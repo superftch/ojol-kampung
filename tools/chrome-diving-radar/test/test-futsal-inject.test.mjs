@@ -91,10 +91,10 @@ function createHarness() {
     sisa: 147,
     fase: "main",
     faseT: 0,
-    bola: { x: 1, y: 0.11, z: -2, vx: 0, vz: 0, pemilik, sentuh: -1 },
+    bola: { x: 1, y: 0.11, z: -2, vx: 0, vz: 0, pemilik, sentuh: -1, lindungT: 0.25 },
     pemain: [
-      { id: 1, tim: 0, kiper: false, manusia: true, x: 0, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
-      { id: 6, tim: 1, kiper: false, manusia: true, x: 3, z: 1, vx: 0, vz: 0, arah: Math.PI, stamina: 0.85 }
+      { id: 1, tim: 0, kiper: false, manusia: true, x: 0, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9, jedaRebut: 0.4, lepasT: 0 },
+      { id: 6, tim: 1, kiper: false, manusia: true, x: 3, z: 1, vx: 0, vz: 0, arah: Math.PI, stamina: 0.85, jedaRebut: 0, lepasT: 0.1 }
     ]
   });
 
@@ -132,6 +132,9 @@ test("futsal-inject attaches to FutsalLatihan ([data-testid=futsal-layar])", () 
   assert.equal(h.snapshots[0].active, true);
   assert.equal(h.snapshots[0].myId, 1);
   assert.equal(h.snapshots[0].hasInput, true);
+  assert.equal(h.snapshots[0].bola.lindungT, 0.25);
+  assert.equal(h.snapshots[0].pemain[0].jedaRebut, 0.4);
+  assert.equal(h.snapshots[0].pemain[1].lepasT, 0.1);
   assert.deepEqual([...h.snapshots[0].skor], [2, 1]);
 
   h.sendCmd({ action: "input", jx: 0.5, jy: -0.7, kencang: true, tendang: true, jenis: "tembak" });

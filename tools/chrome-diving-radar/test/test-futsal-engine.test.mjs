@@ -249,3 +249,333 @@ test("computeFutsalDecision does not tackle or rush when opponent keeper holds b
   assert.equal(dec.kick, null);
   assert.ok(dec.targetX < 18, "backs off from keeper box to intercept throw");
 });
+
+test("computeFutsalDecision sprints forward while carrying ball in open midfield and when chased from behind", () => {
+  const midfieldOpen = {
+    fase: "main",
+    bola: { x: -10, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -10, z: 0, vx: 3, vz: 0, arah: 0, stamina: 0.85 },
+      { id: 2, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decOpen = futsal.computeFutsalDecision(midfieldOpen, 1, { style: "smart" });
+  assert.equal(decOpen.role, "dribble");
+  assert.equal(decOpen.kencang, true, "sprints forward in open midfield instead of jogging");
+  assert.ok(decOpen.moveX > 0.8, "drives toward opponent goal");
+
+  const chasedBehind = {
+    fase: "main",
+    bola: { x: -4, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -4, z: 0, vx: 4, vz: 0, arah: 0, stamina: 0.45 },
+      { id: 3, tim: 1, kiper: false, x: -6.2, z: 0.1, vx: 6, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 2, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decChaseEscape = futsal.computeFutsalDecision(chasedBehind, 1, { style: "team" });
+  assert.equal(decChaseEscape.kencang, true, "keeps sprinting when defender chases from behind");
+  assert.ok(decChaseEscape.moveX > 0.7);
+});
+
+test("repositions toward central pocket when angle near goal is acute or blocked, and fires if trapped", () => {
+  // Acute angle near endline (x=18.8, z=4.2) with space -> MUST NOT force bad shot or run out over endline
+  const acuteWingState = {
+    fase: "main",
+    bola: { x: 18.8, y: 0.11, z: 4.2, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 18.8, z: 4.2, vx: 1, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 3, tim: 1, kiper: false, x: 16.5, z: 1.5, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0.9, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decReposition = futsal.computeFutsalDecision(acuteWingState, 1, { style: "solo" });
+  assert.notEqual(decReposition.role, "shoot", "does not force bad shot from acute wing/endline");
+  assert.equal(decReposition.kick, null);
+  assert.ok(decReposition.moveX < -0.2, "pulls back from endline instead of dribbling out of bounds");
+  assert.ok(decReposition.targetX < 16 && Math.abs(decReposition.targetZ) < 2, "targets central shooting pocket");
+
+  // When defender is on the outside wing, cuts back inside (-Z) as well as pulling back (-X)
+  const openCutbackState = structuredClone(acuteWingState);
+  openCutbackState.pemain[1] = { id: 3, tim: 1, kiper: false, x: 18.4, z: 6.2, vx: 0, vz: 0, stamina: 0.9 };
+  const decCutback = futsal.computeFutsalDecision(openCutbackState, 1, { style: "solo" });
+  assert.ok(decCutback.moveX < -0.2 && decCutback.moveZ < -0.2, "cuts inside toward central shooting pocket");
+
+  // Trapped tightly right in front of goal -> takes the shot immediately instead of wasting time
+  const trappedBoxState = {
+    fase: "main",
+    bola: { x: 17.5, y: 0.11, z: 2.2, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 17.5, z: 2.2, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 3, tim: 1, kiper: false, x: 16.4, z: 1.8, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 4, tim: 1, kiper: false, x: 18.0, z: 1.1, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0.6, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decMentok = futsal.computeFutsalDecision(trappedBoxState, 1, { style: "solo" });
+  assert.equal(decMentok.role, "shoot", "fires quickly when trapped with no safe dribble/pass escape");
+  assert.equal(decMentok.kick, "tembak");
+});
+
+test("evaluateDribbleHeading dodges multi-opponent trap and avoids opponent keeper grab radius", () => {
+  const multiTrapState = {
+    fase: "main",
+    bola: { x: 2, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 2, z: 0, vx: 4, vz: 0, arah: 0, stamina: 0.9 },
+      // Opp A blocks forward-right (+Z), Opp B blocks right flank (+Z further) -> must cut -Z!
+      { id: 3, tim: 1, kiper: false, x: 4.0, z: 0.4, vx: -1, vz: 0, stamina: 0.9 },
+      { id: 4, tim: 1, kiper: false, x: 3.5, z: 2.8, vx: 0, vz: -1, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(multiTrapState, 1, { style: "solo" });
+  assert.equal(dec.role, "juke");
+  assert.ok(dec.moveZ < -0.35, "cuts toward -Z open lane away from both opponents");
+
+  // Inside box near GK at z=0.4 -> should cut away from GK rather than dribbling into GK
+  const nearGkState = {
+    fase: "main",
+    bola: { x: 17.3, y: 0.11, z: 0.5, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 17.3, z: 0.5, vx: 3, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 18.8, z: 0.4, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dribbleGk = futsal.evaluateDribbleHeading(nearGkState, nearGkState.pemain[0], { x: 20, z: 1.2 }, 1);
+  assert.ok(Math.abs(dribbleGk.angleDiffDeg) >= 20, "cuts around keeper grab radius");
+});
+
+test("team mode reads teammates and opponents: passes when pressed with clear lane, avoids blocked pass", () => {
+  const clearPassState = {
+    fase: "main",
+    bola: { x: -2, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -2, z: 0, vx: 3, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 2, tim: 0, kiper: false, x: 5, z: -4.5, vx: 2, vz: 0, stamina: 0.9 },
+      { id: 3, tim: 1, kiper: false, x: -0.4, z: 0.2, vx: -2, vz: 0, stamina: 0.9 },
+      { id: 4, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decPass = futsal.computeFutsalDecision(clearPassState, 1, { style: "team" });
+  assert.equal(decPass.role, "pass");
+  assert.equal(decPass.kick, "oper");
+  assert.ok(decPass.targetX > 4.5 && decPass.targetZ < -3.5);
+
+  // Defender stands directly on pass line to teammate while another opp is > 2.2m away -> refuses bad pass and jukes instead
+  const blockedPassState = {
+    fase: "main",
+    bola: { x: -2, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -2, z: 0, vx: 3, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 2, tim: 0, kiper: false, x: 4.5, z: -4.0, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 3, tim: 1, kiper: false, x: 0.3, z: 0.2, vx: -1, vz: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: false, x: 1.5, z: -2.0, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 6, tim: 1, kiper: false, x: 4.2, z: -2.6, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 4, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decNoBadPass = futsal.computeFutsalDecision(blockedPassState, 1, { style: "team" });
+  assert.notEqual(decNoBadPass.role, "pass", "does not pass into covered teammate with blocked lane");
+});
+
+test("support role picks open passing lane when primary support spot is guarded", () => {
+  const guardedSupport = {
+    fase: "main",
+    bola: { x: 0, y: 0.11, z: 3, vx: 0, vz: 0, pemilik: 2 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -2, z: 2, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 0, kiper: false, x: 0, z: 3, vx: 0, vz: 0, stamina: 1 },
+      // Defender guarding primary spot (6.5, -4.5)
+      { id: 3, tim: 1, kiper: false, x: 6.2, z: -4.2, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(guardedSupport, 1, { style: "team" });
+  assert.equal(dec.role, "support");
+  assert.ok(Math.hypot(dec.targetX - 6.2, dec.targetZ - -4.2) > 2.5, "moves to open lane away from marker");
+});
+
+test("tackle requires front or front-diagonal cone (rejects pure side and behind) and triggers within 1.15m", () => {
+  // Opponent facing +X (arah=0) at (2.5, 1.0), ball at (3.1, 1.0)
+  // 1) Pure side (me at (2.5, 1.7), diff = 90 deg, cos = 0) -> MUST NOT tackle
+  const pureSide = {
+    fase: "main",
+    bola: { x: 2.9, y: 0.11, z: 1.0, vx: 0, vz: 0, pemilik: 3, lindungT: 0 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 2.5, z: 1.7, vx: 0, vz: 0, stamina: 0.9, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 3, tim: 1, kiper: false, x: 2.5, z: 1.0, vx: 0, vz: 0, arah: 0, stamina: 0.9 }
+    ]
+  };
+  const decSide = futsal.computeFutsalDecision(pureSide, 1);
+  assert.equal(decSide.role, "chase", "refuses pure side tackle");
+  assert.equal(decSide.kick, null);
+  assert.ok(decSide.targetX > 2.5, "cuts ahead into front-diagonal cone");
+
+  // 2) Front-diagonal ~45 deg at 1.05m from ball (me at (3.6, 1.9), opp at (2.5, 1.0), ball at (3.0, 1.0)) -> MUST lunge tackle
+  const frontDiagonal = {
+    fase: "main",
+    bola: { x: 3.0, y: 0.11, z: 1.0, vx: 0, vz: 0, pemilik: 3, lindungT: 0 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 3.6, z: 1.85, vx: 0, vz: 0, stamina: 0.9, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 3, tim: 1, kiper: false, x: 2.5, z: 1.0, vx: 0, vz: 0, arah: 0, stamina: 0.9 }
+    ]
+  };
+  const decFrontDiag = futsal.computeFutsalDecision(frontDiagonal, 1);
+  assert.equal(decFrontDiag.role, "tackle");
+  assert.equal(decFrontDiag.kick, "oper");
+
+  // 3) Blocked when lindungT > 0 or jedaRebut > 0
+  const protectedBall = structuredClone(frontDiagonal);
+  protectedBall.bola.lindungT = 0.2;
+  assert.equal(futsal.computeFutsalDecision(protectedBall, 1).role, "chase");
+
+  const cooldownActive = structuredClone(frontDiagonal);
+  cooldownActive.pemain[0].jedaRebut = 0.5;
+  assert.equal(futsal.computeFutsalDecision(cooldownActive, 1).role, "chase");
+});
+
+test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pressure, and never tackles from behind/side", () => {
+  // Exact constants from 0i11f_doq9u4-.js & 0fly6ma-pfodh.js
+  const DT = 1 / 60;
+  const LARI = 4.4;
+  const KENCANG = 6.3;
+  const BAWA_BOLA = 0.93;
+  const PERCEPATAN = 20;
+  const PUTAR = 11;
+  const PRO_SPEED = 0.98;
+  const CAM = { kananX: 1, kananZ: 0, atasX: 0, atasZ: -1 };
+
+  function stepPlayer(p, moveX, moveZ, kencang, hasBall) {
+    const len = Math.hypot(moveX, moveZ);
+    const l = Math.min(1, len);
+    const ux = l > 0.05 ? moveX / len : 0;
+    const uz = l > 0.05 ? moveZ / len : 0;
+    const isSprint = l > 0.05 && (kencang || l >= 0.92) && p.stamina > 0.03;
+    let speed = isSprint ? KENCANG : LARI * Math.min(1, l / 0.92);
+    if (p.stamina < 0.3) speed *= 0.75 + (0.25 * p.stamina) / 0.3;
+    if (hasBall) speed *= BAWA_BOLA;
+    if (!p.manusia) speed *= PRO_SPEED;
+    const tx = ux * speed;
+    const tz = uz * speed;
+    const dvx = tx - p.vx;
+    const dvz = tz - p.vz;
+    const dvn = Math.hypot(dvx, dvz);
+    const maxDv = PERCEPATAN * DT;
+    if (dvn > maxDv) {
+      p.vx += (dvx / dvn) * maxDv;
+      p.vz += (dvz / dvn) * maxDv;
+    } else {
+      p.vx = tx;
+      p.vz = tz;
+    }
+    p.x = Math.max(-20, Math.min(20, p.x + p.vx * DT));
+    p.z = Math.max(-10, Math.min(10, p.z + p.vz * DT));
+    if (l > 0.15) {
+      const targetArah = Math.atan2(uz, ux);
+      let diff = (targetArah - p.arah) % (2 * Math.PI);
+      if (diff > Math.PI) diff -= 2 * Math.PI;
+      if (diff < -Math.PI) diff += 2 * Math.PI;
+      const maxTurn = PUTAR * DT;
+      p.arah += Math.abs(diff) < maxTurn ? diff : Math.sign(diff) * maxTurn;
+    }
+    p.stamina = Math.max(0, Math.min(1, p.stamina + (isSprint ? -0.085 : 0.12 * 0.45) * DT));
+  }
+
+  // Scenario A: Carrier starts at x=-12 with 2 Pro Bots chasing/blocking -> runs fast (>5.5 m/s), jukes past them without losing ball
+  const stateA = {
+    fase: "main",
+    arahLayar: CAM,
+    bola: { x: -11.4, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1, lindungT: 0 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, manusia: true, x: -12, z: 0, vx: 0, vz: 0, arah: 0, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 2, tim: 0, kiper: false, manusia: false, x: -15, z: -5, vx: 0, vz: 0, arah: 0, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 3, tim: 1, kiper: false, manusia: false, x: -3, z: 0.5, vx: 0, vz: 0, arah: Math.PI, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 4, tim: 1, kiper: false, manusia: false, x: -14.5, z: -0.3, vx: 0, vz: 0, arah: 0, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, arah: Math.PI, stamina: 1 }
+    ]
+  };
+
+  let maxDribbleSpeed = 0;
+  let reachedAttackHalf = false;
+  let minOppBallDistAfterBreak = Infinity;
+  let tacklesAttempted = 0;
+  let tacklesWon = 0;
+  for (let tick = 0; tick < 300; tick++) {
+    const me = stateA.pemain[0];
+    const dec = futsal.computeFutsalDecision(stateA, 1, { style: "team" });
+    if (dec.kick === "tembak" || dec.kick === "oper") break;
+    const joy = futsal.worldDirToJoystick(dec.moveX, dec.moveZ, CAM, dec.kencang ? 1.0 : 0.91);
+    const wx = CAM.kananX * joy.jx - CAM.atasX * joy.jy;
+    const wz = CAM.kananZ * joy.jx - CAM.atasZ * joy.jy;
+    stepPlayer(me, wx, wz, dec.kencang, stateA.bola.pemilik === 1);
+    for (const opp of [stateA.pemain[2], stateA.pemain[3]]) {
+      if (opp.huyungT > 0) { opp.huyungT = Math.max(0, opp.huyungT - DT); continue; }
+      if (opp.jedaRebut > 0) opp.jedaRebut = Math.max(0, opp.jedaRebut - DT);
+      stepPlayer(opp, stateA.bola.x - opp.x, stateA.bola.z - opp.z, true, false);
+      // Real 0.55m player separation from 0fly6ma-pfodh.js
+      const sx = opp.x - me.x;
+      const sz = opp.z - me.z;
+      const sep = Math.hypot(sx, sz);
+      if (sep < 0.55 && sep > 1e-6) {
+        const push = (0.55 - sep) / 2;
+        me.x -= (sx / sep) * push;
+        me.z -= (sz / sep) * push;
+        opp.x += (sx / sep) * push;
+        opp.z += (sz / sep) * push;
+      }
+      const dBall = Math.hypot(opp.x - stateA.bola.x, opp.z - stateA.bola.z);
+      if (tick > 20) minOppBallDistAfterBreak = Math.min(minOppBallDistAfterBreak, dBall);
+      // Real Pro Bot tackle check (rebut.jarak = 0.85, jeda = 0.9, stun = 0.6)
+      if (dBall < 1.1 && opp.jedaRebut <= 0 && opp.rebutT <= 0) {
+        tacklesAttempted++;
+        opp.jedaRebut = 0.9;
+        if (dBall <= 0.85 && futsal.angleCosToFacing(me, opp) >= -0.5) {
+          tacklesWon++;
+        } else {
+          opp.huyungT = 0.6;
+        }
+      }
+    }
+    stateA.bola.x = me.x + Math.cos(me.arah) * 0.65;
+    stateA.bola.z = me.z + Math.sin(me.arah) * 0.65;
+    maxDribbleSpeed = Math.max(maxDribbleSpeed, Math.hypot(me.vx, me.vz));
+    if (me.x > 2) reachedAttackHalf = true;
+  }
+  assert.ok(maxDribbleSpeed >= 5.5, `expected sprint dribble >= 5.5 m/s, got ${maxDribbleSpeed.toFixed(2)}`);
+  assert.equal(tacklesWon, 0, `expected 0 Pro Bot front tackles, got ${tacklesWon}/${tacklesAttempted}`);
+  assert.equal(reachedAttackHalf, true, "progressed into attacking half");
+
+  // Scenario B: Defender starts behind/side of carrier -> must steer ahead and NEVER trigger tackle with cos < 0.45
+  const stateB = {
+    fase: "main",
+    bola: { x: -9.3, y: 0.11, z: 0, vx: 3.9, vz: 0, pemilik: 3, lindungT: 0 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, manusia: true, x: -11.5, z: 1.2, vx: 0, vz: 0, arah: 0, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 3, tim: 1, kiper: false, manusia: false, x: -10.0, z: 0, vx: 3.9, vz: 0, arah: 0, stamina: 1, rebutT: 0, jedaRebut: 0, huyungT: 0 }
+    ]
+  };
+  let illegalTackle = false;
+  let tackledFront = false;
+  for (let tick = 0; tick < 300; tick++) {
+    const me = stateB.pemain[0];
+    const opp = stateB.pemain[1];
+    const dec = futsal.computeFutsalDecision(stateB, 1, { style: "team" });
+    if (dec.role === "tackle") {
+      const cos = futsal.angleCosToFacing(opp, me);
+      if (cos < 0.35) illegalTackle = true;
+      tackledFront = true;
+      break;
+    }
+    const joy = futsal.worldDirToJoystick(dec.moveX, dec.moveZ, CAM, dec.kencang ? 1.0 : 0.91);
+    const wx = CAM.kananX * joy.jx - CAM.atasX * joy.jy;
+    const wz = CAM.kananZ * joy.jx - CAM.atasZ * joy.jy;
+    stepPlayer(me, wx, wz, dec.kencang, false);
+    stepPlayer(opp, 0.88, 0, false, true);
+    stateB.bola.x = opp.x + Math.cos(opp.arah) * 0.5;
+    stateB.bola.z = opp.z + Math.sin(opp.arah) * 0.5;
+    stateB.bola.vx = opp.vx;
+    stateB.bola.vz = opp.vz;
+  }
+  assert.equal(illegalTackle, false, "never triggers tackle from behind or pure side");
+  assert.equal(tackledFront, true, "cuts ahead into front-diagonal cone and tackles legally");
+});

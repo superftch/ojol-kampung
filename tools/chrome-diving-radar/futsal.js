@@ -64,29 +64,46 @@
   }
 
   /**
-   * Mengecek apakah jalur tembakan dari pemain ke titik gawang (goalX, targetZ) bebas dari halangan
-   * pemain lain (baik kawan maupun lawan, kecuali kiper).
+   * Mengecek apakah segmen (ax, az) -> (bx, bz) bebas dari halangan daftar pemain.
    */
-  function isShotLaneClear(state, me, goalX, targetZ, blockRadius = 0.75) {
-    const sx = goalX - me.x;
-    const sz = targetZ - me.z;
+  function isSegmentClear(obstacles, ax, az, bx, bz, blockRadius, predictSec = 0, closeRadius = blockRadius) {
+    const sx = bx - ax;
+    const sz = bz - az;
     const segLenSq = sx * sx + sz * sz;
     if (segLenSq < 1e-6) return true;
 
-    for (const p of state.pemain || []) {
-      if (p.id === me.id || p.kiper) continue;
-      const px = p.x - me.x;
-      const pz = p.z - me.z;
+    for (const p of obstacles) {
+      const ox = p.x + (p.vx || 0) * predictSec;
+      const oz = p.z + (p.vz || 0) * predictSec;
+      const px = ox - ax;
+      const pz = oz - az;
       const t = (px * sx + pz * sz) / segLenSq;
       if (t <= 0.04 || t >= 1.0) continue;
-      const projX = me.x + t * sx;
-      const projZ = me.z + t * sz;
-      const distToLine = Math.hypot(p.x - projX, p.z - projZ);
-      if (distToLine < blockRadius) {
+      const projX = ax + t * sx;
+      const projZ = az + t * sz;
+      const radius = t < 0.22 ? closeRadius : blockRadius;
+      if (Math.hypot(ox - projX, oz - projZ) < radius) {
         return false;
       }
     }
     return true;
+  }
+
+  /**
+   * Mengecek apakah jalur tembakan dari pemain ke titik gawang (goalX, targetZ) bebas dari halangan
+   * pemain lain (baik kawan maupun lawan, kecuali kiper).
+   */
+  function isShotLaneClear(state, me, goalX, targetZ, blockRadius = 0.75) {
+    const obstacles = (state.pemain || []).filter((p) => p.id !== me.id && !p.kiper);
+    return isSegmentClear(obstacles, me.x, me.z, goalX, targetZ, blockRadius, 0);
+  }
+
+  function isPassLaneClear(state, me, targetX, targetZ, blockRadius = 0.78) {
+    const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
+    return (
+      isSegmentClear(opponents, me.x, me.z, targetX, targetZ, blockRadius, 0, 0.55) &&
+      isSegmentClear(opponents, me.x, me.z, targetX, targetZ, blockRadius, 0.2, 0.55)
+    );
   }
 
   /**
@@ -164,31 +181,223 @@
     };
   }
 
-  function findOpenTeammate(state, me, attackDir) {
+  function evaluateTeammates(state, me, attackDir, options = {}) {
     const players = state.pemain || [];
     const teammates = players.filter((p) => p.tim === me.tim && p.id !== me.id && !p.kiper);
-    const opponents = players.filter((p) => p.tim !== me.tim);
+    const opponents = players.filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
+    const minForward = options.allowBackPass ? -4.0 : -2.0;
 
-    let best = null;
-    let bestScore = -Infinity;
+    const ranked = [];
     for (const mate of teammates) {
       const forwardGain = (mate.x - me.x) * attackDir;
-      if (forwardGain < -2.0) continue; // hindari oper ke belakang jauh
+      if (forwardGain < minForward) continue;
+
+      const distToMate = Math.hypot(mate.x - me.x, mate.z - me.z);
+      if (distToMate < 2.0 || distToMate > 18.5) continue;
+
+      const leadX = clamp(mate.x + (mate.vx || 0) * 0.22, -FIELD.halfLength + 1, FIELD.halfLength - 1);
+      const leadZ = clamp(mate.z + (mate.vz || 0) * 0.22, -FIELD.halfWidth + 1, FIELD.halfWidth - 1);
+
       let minOppDist = Infinity;
       for (const opp of opponents) {
-        const d = Math.hypot(opp.x - mate.x, opp.z - mate.z);
+        const dNow = Math.hypot(opp.x - leadX, opp.z - leadZ);
+        const dPred = Math.hypot(opp.x + (opp.vx || 0) * 0.22 - leadX, opp.z + (opp.vz || 0) * 0.22 - leadZ);
+        const d = Math.min(dNow, dPred);
         if (d < minOppDist) minOppDist = d;
       }
-      const distToMate = Math.hypot(mate.x - me.x, mate.z - me.z);
-      if (distToMate < 2.0 || distToMate > 18.0) continue;
 
-      const score = forwardGain * 1.4 + minOppDist * 2.0 - distToMate * 0.25;
-      if (score > bestScore) {
-        bestScore = score;
-        best = mate;
+      const laneClear = isPassLaneClear(state, me, leadX, leadZ, 0.78);
+      const score =
+        forwardGain * 1.35 +
+        Math.min(minOppDist, 7.0) * 2.1 -
+        distToMate * 0.22 +
+        (laneClear ? 3.5 : -6.0);
+
+      ranked.push({ mate, score, forwardGain, minOppDist, distToMate, laneClear, leadX, leadZ });
+    }
+
+    ranked.sort((a, b) => b.score - a.score);
+    return ranked;
+  }
+
+  function findOpenTeammate(state, me, attackDir, options = {}) {
+    return evaluateTeammates(state, me, attackDir, options)[0]?.mate || null;
+  }
+
+  function evaluateDribbleHeading(state, me, goalTarget, attackDir, options = {}) {
+    const isRepositioning = Boolean(options.isRepositioning);
+    const dxGoal = goalTarget.x - me.x;
+    const dzGoal = goalTarget.z - me.z;
+    const distToGoal = Math.hypot(dxGoal, dzGoal) || 1;
+    const goalDirX = dxGoal / distToGoal;
+    const goalDirZ = dzGoal / distToGoal;
+    const goalAngle = Math.atan2(goalDirZ, goalDirX);
+
+    const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
+    const oppGk = opponents.find((p) => p.kiper);
+    const fieldOpps = opponents.filter((p) => !p.kiper);
+    const oppGoalX = me.tim === 0 ? FIELD.halfLength : -FIELD.halfLength;
+
+    let nearestOppDist = Infinity;
+    let hasFrontThreat = false;
+    for (const opp of opponents) {
+      const toOppX = opp.x - me.x;
+      const toOppZ = opp.z - me.z;
+      const d = Math.hypot(toOppX, toOppZ);
+      if (d < nearestOppDist) nearestOppDist = d;
+      if (d < 4.4 && ((toOppX / (d || 1)) * goalDirX + (toOppZ / (d || 1)) * goalDirZ) > -0.2) {
+        hasFrontThreat = true;
       }
     }
-    return best;
+
+    const candidateDegs = [0, 22, -22, 44, -44, 68, -68, 95, -95, 125, -125, 155, -155];
+    let best = null;
+
+    for (const deg of candidateDegs) {
+      const ang = goalAngle + (deg * Math.PI) / 180;
+      const ux = Math.cos(ang);
+      const uz = Math.sin(ang);
+
+      const p0x = clamp(me.x + ux * 0.78, -FIELD.halfLength, FIELD.halfLength);
+      const p0z = clamp(me.z + uz * 0.78, -FIELD.halfWidth, FIELD.halfWidth);
+      const p1x = clamp(me.x + ux * 1.48, -FIELD.halfLength, FIELD.halfLength);
+      const p1z = clamp(me.z + uz * 1.48, -FIELD.halfWidth, FIELD.halfWidth);
+      const p2x = clamp(me.x + ux * 2.95, -FIELD.halfLength, FIELD.halfLength);
+      const p2z = clamp(me.z + uz * 2.95, -FIELD.halfWidth, FIELD.halfWidth);
+
+      let score = isRepositioning
+        ? (ux * goalDirX + uz * goalDirZ) * 3.4 - ux * attackDir * 0.6
+        : ux * attackDir * 2.6 + (ux * goalDirX + uz * goalDirZ) * 1.8;
+
+      if (distToGoal < 14) {
+        score -= Math.abs(p2z) * 0.08;
+      }
+
+      if (Math.abs(me.z + uz * 2.95) > FIELD.halfWidth - 1.15) {
+        score -= 10 * (Math.abs(me.z + uz * 2.95) - (FIELD.halfWidth - 1.15));
+      }
+      if (p2x * attackDir < -FIELD.halfLength + 1.4) {
+        score -= 7.0;
+      }
+      // Cegah menggiring ke garis belakang gawang lawan (out bola kiper) terutama di posisi sayap/sudut sempit
+      const rawP1x = me.x + ux * 1.48;
+      const rawP2x = me.x + ux * 2.95;
+      if (rawP1x * attackDir > FIELD.halfLength - 1.35 && (isRepositioning || Math.abs(p1z) > FIELD.goalHalfWidth + 0.3)) {
+        score -= 14;
+      }
+      if (rawP2x * attackDir > FIELD.halfLength - 0.8 && (isRepositioning || Math.abs(p2z) > FIELD.goalHalfWidth + 0.45)) {
+        score -= 10;
+      }
+
+      for (const opp of fieldOpps) {
+        const ox0 = opp.x + (opp.vx || 0) * 0.14;
+        const oz0 = opp.z + (opp.vz || 0) * 0.14;
+        const ox1 = opp.x + (opp.vx || 0) * 0.26;
+        const oz1 = opp.z + (opp.vz || 0) * 0.26;
+        const ox2 = opp.x + (opp.vx || 0) * 0.48;
+        const oz2 = opp.z + (opp.vz || 0) * 0.48;
+        const d0 = Math.hypot(p0x - ox0, p0z - oz0);
+        const d1 = Math.hypot(p1x - ox1, p1z - oz1);
+        const d2 = Math.hypot(p2x - ox2, p2z - oz2);
+
+        if (d0 < 1.35) score -= 28 * (1.35 - d0);
+        else if (d0 < 2.0) score -= 7.0 * (2.0 - d0);
+
+        if (d1 < 1.55) score -= 18 * (1.55 - d1);
+        else if (d1 < 2.5) score -= 4.8 * (2.5 - d1);
+
+        if (d2 < 1.85) score -= 6.5 * (1.85 - d2);
+        else if (d2 < 2.9) score -= 1.8 * (2.9 - d2);
+
+        if ((opp.rebutT || 0) > 0) {
+          const dLunge = Math.hypot(p0x - (opp.x + (opp.vx || 0) * 0.14), p0z - (opp.z + (opp.vz || 0) * 0.14));
+          if (dLunge < 1.55) score -= 14 * (1.55 - dLunge);
+        }
+      }
+
+      if (oppGk) {
+        const inBox1 = Math.hypot(p1x - oppGoalX, p1z) < 6.4;
+        const inBox2 = Math.hypot(p2x - oppGoalX, p2z) < 6.4;
+        if (inBox1) {
+          const dGk1 = Math.hypot(p1x - oppGk.x, p1z - oppGk.z);
+          if (dGk1 < 1.85) score -= 24 * (1.85 - dGk1);
+        }
+        if (inBox2) {
+          const dGk2 = Math.hypot(p2x - oppGk.x, p2z - oppGk.z);
+          if (dGk2 < 1.65) score -= 10 * (1.65 - dGk2);
+        }
+      }
+
+      if (typeof me.arah === "number") {
+        score += 0.6 * (Math.cos(me.arah) * ux + Math.sin(me.arah) * uz);
+      }
+
+      // Hindari memutar arah mundur jika ada lawan dekat mengejar dari belakang (kecuali sedang sengaja mundur/tarik ke tengah cari posisi tembak)
+      if (!isRepositioning && Math.abs(deg) > 95 && nearestOppDist < 3.0) {
+        score -= 4.5;
+      }
+
+      if (!best || score > best.score) {
+        best = { moveX: ux, moveZ: uz, deg, score };
+      }
+    }
+
+    const chosen = best || { moveX: goalDirX, moveZ: goalDirZ, deg: 0, score: 0 };
+    const isJuking =
+      (hasFrontThreat && nearestOppDist < 4.4) ||
+      (nearestOppDist < 2.6 && Math.abs(chosen.deg) >= 20);
+
+    return {
+      moveX: chosen.moveX,
+      moveZ: chosen.moveZ,
+      angleDiffDeg: chosen.deg,
+      nearestOppDist,
+      isJuking
+    };
+  }
+
+  function chooseSupportPosition(state, me, owner, attackDir) {
+    const primaryX = clamp(owner.x + attackDir * 6.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5);
+    const primaryZ = owner.z >= 0 ? -4.5 : 4.5;
+    const candidates = [
+      { x: primaryX, z: primaryZ, bonus: 0.4 },
+      { x: clamp(owner.x + attackDir * 5.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5), z: owner.z >= 0 ? 5.2 : -5.2, bonus: 0 },
+      { x: clamp(owner.x + attackDir * 8.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5), z: owner.z >= 0 ? -6.0 : 6.0, bonus: 0.1 },
+      { x: clamp(owner.x + attackDir * 3.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5), z: 0, bonus: -0.2 },
+      { x: clamp(owner.x - attackDir * 3.2, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5), z: owner.z >= 0 ? -4.2 : 4.2, bonus: -0.8 }
+    ];
+
+    const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
+    let bestSpot = candidates[0];
+    let bestScore = -Infinity;
+
+    for (const c of candidates) {
+      let minOpp = Infinity;
+      for (const opp of opponents) {
+        const d = Math.hypot(opp.x - c.x, opp.z - c.z);
+        if (d < minOpp) minOpp = d;
+      }
+      const laneClear = isSegmentClear(opponents, owner.x, owner.z, c.x, c.z, 0.9, 0);
+      if (c === candidates[0] && minOpp >= 2.8 && laneClear) {
+        return c;
+      }
+      const distFromMe = Math.hypot(c.x - me.x, c.z - me.z);
+      const score = Math.min(minOpp, 6.5) * 1.8 + (laneClear ? 3.0 : -4.0) - distFromMe * 0.15 + c.bonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSpot = c;
+      }
+    }
+    return bestSpot;
+  }
+
+  function angleCosToFacing(owner, me) {
+    if (!owner || typeof owner.arah !== "number") return 1;
+    const angleFromOwnerToMe = Math.atan2(me.z - owner.z, me.x - owner.x);
+    let diff = (angleFromOwnerToMe - owner.arah) % (2 * Math.PI);
+    if (diff > Math.PI) diff -= 2 * Math.PI;
+    if (diff < -Math.PI) diff += 2 * Math.PI;
+    return Math.cos(diff);
   }
 
   function computeFutsalDecision(state, myId, options = {}) {
@@ -250,7 +459,7 @@
       }
     }
 
-    const style = options.style ?? "solo"; // "solo" (individualis gocek) | "team"
+    const style = options.style ?? "solo"; // "solo" | "team"
 
     // 1. Saya sedang memegang bola
     if (bola.pemilik === me.id) {
@@ -258,165 +467,142 @@
       const dxGoal = goalTarget.x - me.x;
       const dzGoal = goalTarget.z - me.z;
       const distToGoal = Math.hypot(dxGoal, dzGoal);
+      const dxFromGoalLine = (goalTarget.x - me.x) * attackDir;
+      const shotAngleRad = Math.atan2(Math.abs(me.z), Math.max(0.4, dxFromGoalLine));
+      const goodShotAngle = dxFromGoalLine >= 1.8 && shotAngleRad <= (54 * Math.PI) / 180;
 
-      // Cek peluang tembak ke gawang: prioritaskan masuk sangat dekat (<= 7.5m), atau tembak darurat (<= 9.0m) jika ditekan rapat
+      const frontThreats = opponents.filter(
+        (opp) => !opp.kiper && (opp.huyungT || 0) <= 0 && Math.hypot(opp.x - me.x, opp.z - me.z) < 3.4
+      ).length;
+      const isTrapped =
+        nearestOppDist < 1.35 ||
+        (frontThreats >= 2 && nearestOppDist < 2.2) ||
+        (dxFromGoalLine < 1.8 && nearestOppDist < 2.2);
+
+      // Cek peluang tembak ke gawang: tembak jika sudut bagus & jalur bersih; bila sudah mentok tetap tembak peluang sekecil apapun
       const closeShootRange = options.shootRange ?? 7.5;
       const pressureShootRange = options.pressureShootRange ?? 9.0;
-      const inGoodAngle = Math.abs(me.z) < 7.0 || distToGoal < 7.5;
-      const shouldShoot =
-        inGoodAngle &&
-        (distToGoal <= closeShootRange || (distToGoal <= pressureShootRange && nearestOppDist < 1.25));
-      if (shouldShoot) {
-        const shot = selectShotVariation(state, me, distToGoal, goalTarget, options);
-        let chosenZ = shot.targetZ;
-        let laneClear = isShotLaneClear(state, me, goalTarget.x, chosenZ);
-        if (!laneClear) {
-          const altZ = -chosenZ;
-          if (isShotLaneClear(state, me, goalTarget.x, altZ)) {
-            chosenZ = altZ;
-            laneClear = true;
-          }
-        }
-        if (laneClear || distToGoal <= 3.6) {
-          const cornerAim = computeCornerAimDir(bola.x, bola.z, goalTarget.x, chosenZ, shot.aimOffsetDeg);
-          return {
-            role: "shoot",
-            actionLabel: `🎯 ${shot.shotType} (${distToGoal.toFixed(1)}m)`,
-            shotType: shot.shotType,
-            distToGoal: Math.round(distToGoal * 10) / 10,
-            moveX: cornerAim.dx,
-            moveZ: cornerAim.dz,
-            kencang: false,
-            kick: "tembak",
-            chargeMs: shot.chargeMs,
-            targetX: goalTarget.x,
-            targetZ: chosenZ
-          };
+      const inShootDist =
+        distToGoal <= closeShootRange || (distToGoal <= pressureShootRange && nearestOppDist < 1.35);
+      const shot = selectShotVariation(state, me, distToGoal, goalTarget, options);
+      let chosenZ = shot.targetZ;
+      let laneClear = isShotLaneClear(state, me, goalTarget.x, chosenZ);
+      if (!laneClear) {
+        const altZ = -chosenZ;
+        if (isShotLaneClear(state, me, goalTarget.x, altZ)) {
+          chosenZ = altZ;
+          laneClear = true;
         }
       }
 
-      // Mode tim: oper jika ditekan lawan; Mode solo (individualis): tidak oper, langsung gocek!
-      if (style === "team" && nearestOppDist < 2.4) {
-        const mate = findOpenTeammate(state, me, attackDir);
-        if (mate) {
-          const leadX = clamp(mate.x + (mate.vx || 0) * 0.25, -FIELD.halfLength + 1, FIELD.halfLength - 1);
-          const leadZ = clamp(mate.z + (mate.vz || 0) * 0.25, -FIELD.halfWidth + 1, FIELD.halfWidth - 1);
+      const canCleanShot = goodShotAngle && inShootDist && laneClear;
+      const canMentokShot = isTrapped && dxFromGoalLine >= 0.7 && shotAngleRad <= (72 * Math.PI) / 180 && distToGoal <= 9.0;
+      if (canCleanShot || canMentokShot) {
+        const cornerAim = computeCornerAimDir(bola.x, bola.z, goalTarget.x, chosenZ, shot.aimOffsetDeg);
+        return {
+          role: "shoot",
+          actionLabel: `🎯 ${shot.shotType} (${distToGoal.toFixed(1)}m)`,
+          shotType: shot.shotType,
+          distToGoal: Math.round(distToGoal * 10) / 10,
+          moveX: cornerAim.dx,
+          moveZ: cornerAim.dz,
+          kencang: false,
+          kick: "tembak",
+          chargeMs: shot.chargeMs,
+          targetX: goalTarget.x,
+          targetZ: chosenZ
+        };
+      }
+
+      // Mode tim: baca rekan & oper jika ditekan rapat, terkepung, atau rekan terbuka jauh di depan
+      if (style === "team") {
+        const rankedPasses = evaluateTeammates(state, me, attackDir, {
+          allowBackPass: frontThreats >= 2 && nearestOppDist < 2.1
+        });
+        const bestPass = rankedPasses[0] || null;
+        const shouldPass =
+          Boolean(bestPass) &&
+          ((nearestOppDist < 2.4 && (bestPass.laneClear || bestPass.minOppDist > 2.2)) ||
+            (bestPass.laneClear && frontThreats >= 2 && bestPass.forwardGain > -1.0 && bestPass.minOppDist > 1.8) ||
+            (bestPass.laneClear && bestPass.forwardGain > 4.2 && bestPass.minOppDist > 3.2 && distToGoal > 8.5));
+
+        if (shouldPass) {
           return {
             role: "pass",
             actionLabel: "⚡ Oper ke kawan",
-            moveX: leadX - me.x,
-            moveZ: leadZ - me.z,
+            moveX: bestPass.leadX - me.x,
+            moveZ: bestPass.leadZ - me.z,
             kencang: false,
             kick: "oper",
             chargeMs: 120,
-            targetX: leadX,
-            targetZ: leadZ
+            targetX: bestPass.leadX,
+            targetZ: bestPass.leadZ
           };
         }
       }
 
-      // Giring & gocek-gocek musuh menuju gawang
-      const goalDirX = dxGoal / (distToGoal || 1);
-      const goalDirZ = dzGoal / (distToGoal || 1);
-      let moveX = goalDirX;
-      let moveZ = goalDirZ;
-      let actionLabel = "🏃 Giring ke gawang";
-      let isJuking = false;
+      // Jika sudah di depan gawang tapi sudut sempit / terlalu mepet garis / jalur tembak tertutup -> tarik mundur/ke tengah cari posisi pas
+      const needsReposition = dxFromGoalLine < 8.5 && (!goodShotAngle || !laneClear);
+      const dribbleTarget = needsReposition
+        ? {
+            x: goalTarget.x - attackDir * 5.8,
+            z: clamp(me.z * 0.25, -1.6, 1.6)
+          }
+        : goalTarget;
 
-      if (nearestOpp && nearestOppDist < 4.4) {
-        // Vektor dari saya ke lawan terdekat
-        const toOppX = nearestOpp.x - me.x;
-        const toOppZ = nearestOpp.z - me.z;
-        const toOppLen = Math.hypot(toOppX, toOppZ) || 1;
-        const oppForwardDot = (toOppX / toOppLen) * goalDirX + (toOppZ / toOppLen) * goalDirZ;
+      // Giring & gocek multi-lawan dengan sprint di ruang terbuka / saat menghindari tekanan
+      const dribblePlan = evaluateDribbleHeading(state, me, dribbleTarget, attackDir, {
+        isRepositioning: needsReposition
+      });
+      const isJuking = dribblePlan.isJuking;
+      const actionLabel = needsReposition
+        ? isJuking
+          ? `⚡ Gocek ke tengah (${dribblePlan.nearestOppDist.toFixed(1)}m)`
+          : "🎯 Cari posisi tembak"
+        : isJuking
+          ? `⚡ Gocek lawan (${dribblePlan.nearestOppDist.toFixed(1)}m)`
+          : "🏃 Giring cepat ke gawang";
 
-        // Jika lawan berada di depan/samping jalur menuju gawang, lakukan gocekan menyamping + maju
-        if (oppForwardDot > -0.2) {
-          isJuking = true;
-          actionLabel = `⚡ Gocek lawan (${nearestOppDist.toFixed(1)}m)`;
-          // Dua kandidat arah tegak lurus terhadap arah ke lawan
-          const perpAx = -toOppZ / toOppLen;
-          const perpAz = toOppX / toOppLen;
-          const perpBx = -perpAx;
-          const perpBz = -perpAz;
-
-          // Pilih sisi yang paling aman dari garis tepi lapangan & paling jauh dari lawan lain
-          const scoreSide = (px, pz) => {
-            const testX = me.x + (goalDirX * 0.6 + px * 1.1) * 2.5;
-            const testZ = me.z + (goalDirZ * 0.6 + pz * 1.1) * 2.5;
-            let score = 0;
-            if (Math.abs(testZ) > FIELD.halfWidth - 1.3) score -= 10;
-            if (Math.abs(testX) > FIELD.halfLength - 1.0) score -= 6;
-            for (const opp of opponents) {
-              score += Math.min(5, Math.hypot(testX - opp.x, testZ - opp.z));
-            }
-            // Sedikit preferensi maju ke arah gawang
-            score += (testX - me.x) * attackDir * 0.8;
-            return score;
-          };
-
-          const useA = scoreSide(perpAx, perpAz) >= scoreSide(perpBx, perpBz);
-          const jukeX = useA ? perpAx : perpBx;
-          const jukeZ = useA ? perpAz : perpBz;
-
-          const urgency = clamp((4.4 - nearestOppDist) / 4.4, 0.25, 1.0);
-          moveX = goalDirX * 0.75 + jukeX * (0.95 + urgency * 0.65);
-          moveZ = goalDirZ * 0.75 + jukeZ * (0.95 + urgency * 0.65);
-        } else {
-          // Lawan di belakang -> dorong menjauh sedikit & sprint ke gawang
-          const awayX = me.x - nearestOpp.x;
-          const awayZ = me.z - nearestOpp.z;
-          const awayLen = Math.hypot(awayX, awayZ) || 1;
-          const weight = ((4.4 - nearestOppDist) / 4.4) * 0.55;
-          moveX += (awayX / awayLen) * weight;
-          moveZ += (awayZ / awayLen) * weight;
-        }
-      }
-
-      // Jaga agar tidak keluar garis samping/belakang
-      if (Math.abs(me.z) > FIELD.halfWidth - 1.4) {
-        moveZ -= Math.sign(me.z) * 1.1;
-      }
-
+      const oppClosing = dribblePlan.nearestOppDist < 4.5;
+      const openRunway = dribblePlan.nearestOppDist > 2.8;
       const canSprintAttack =
-        me.stamina > 0.36 &&
-        ((isJuking && nearestOppDist < 3.4) || (nearestOppDist > 3.2 && distToGoal < 10.5 && me.stamina > 0.52));
+        me.stamina > 0.22 &&
+        (isJuking || oppClosing || (openRunway && me.stamina > 0.34));
 
       return {
         role: isJuking ? "juke" : "dribble",
         actionLabel,
-        moveX,
-        moveZ,
+        moveX: dribblePlan.moveX,
+        moveZ: dribblePlan.moveZ,
         kencang: canSprintAttack,
         kick: null,
         chargeMs: 0,
-        targetX: goalTarget.x,
-        targetZ: goalTarget.z
+        targetX: dribbleTarget.x,
+        targetZ: dribbleTarget.z
       };
     }
 
-    // 2. Kawan sedang memegang bola -> cari ruang kosong di depan
+    // 2. Kawan sedang memegang bola -> cari ruang kosong dengan jalur umpan terbuka
     const owner =
       bola.pemilik >= 0
         ? state.pemain.find((p) => p.id === bola.pemilik) || state.pemain[bola.pemilik]
         : null;
 
     if (owner && owner.tim === myTeam) {
-      const supportX = clamp(owner.x + attackDir * 6.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5);
-      const supportZ = owner.z >= 0 ? -4.5 : 4.5;
-      const dx = supportX - me.x;
-      const dz = supportZ - me.z;
+      const supportSpot = chooseSupportPosition(state, me, owner, attackDir);
+      const dx = supportSpot.x - me.x;
+      const dz = supportSpot.z - me.z;
       const dist = Math.hypot(dx, dz);
       return {
         role: "support",
         actionLabel: "📍 Cari ruang kosong",
         moveX: dist > 0.8 ? dx : attackDir,
         moveZ: dist > 0.8 ? dz : 0,
-        kencang: false,
+        kencang: dist > 4.5 && me.stamina > 0.4,
         kick: null,
         chargeMs: 0,
-        targetX: supportX,
-        targetZ: supportZ
+        targetX: supportSpot.x,
+        targetZ: supportSpot.z
       };
     }
 
@@ -440,54 +626,41 @@
       };
     }
 
-    // 4. Bola bebas atau dikuasai pemain lapangan lawan -> kejar & rebut (hindari tekel dari belakang)
+    // 4. Bola bebas atau dikuasai pemain lapangan lawan -> potong ke depan/serong depan, rebut hanya dari kerucut depan
     let targetX = clamp(bola.x + (bola.vx || 0) * 0.22, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
     let targetZ = clamp(bola.z + (bola.vz || 0) * 0.22, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
     const distToBall = Math.hypot(bola.x - me.x, bola.z - me.z);
 
-    let isBehindOwner = false;
-    if (owner && owner.tim !== myTeam && typeof owner.arah === "number") {
-      const angleFromOwnerToMe = Math.atan2(me.z - owner.z, me.x - owner.x);
-      let diff = (angleFromOwnerToMe - owner.arah) % (2 * Math.PI);
-      if (diff > Math.PI) diff -= 2 * Math.PI;
-      if (diff < -Math.PI) diff += 2 * Math.PI;
-      isBehindOwner = Math.cos(diff) < -0.35;
+    const cosToOwner = owner && owner.tim !== myTeam ? angleCosToFacing(owner, me) : 1;
+    // Wajib sedikit dari depan atau serong depan (cos >= 0.35, ~69.5°), tolak belakang (<0) & pure samping (~0)
+    const isInFrontOrDiagonal = cosToOwner >= 0.35;
+    const needsFrontIntercept = Boolean(owner && owner.tim !== myTeam && !isInFrontOrDiagonal);
 
-      // Jika kita di belakang pembawa bola, lari memotong jauh ke depan (arah gawang kita / arah gerak lawan) agar berhadapan langsung
-      if (isBehindOwner) {
-        const ownGoalX = myTeam === 0 ? -FIELD.halfLength : FIELD.halfLength;
-        const toGoalX = ownGoalX - bola.x;
-        const toGoalZ = -bola.z;
-        const toGoalLen = Math.hypot(toGoalX, toGoalZ) || 1;
-        const leadDirX = Math.hypot(owner.vx || 0, owner.vz || 0) > 1.0 ? (owner.vx / Math.hypot(owner.vx, owner.vz)) * 0.5 + (toGoalX / toGoalLen) * 0.5 : Math.cos(owner.arah) * 0.5 + (toGoalX / toGoalLen) * 0.5;
-        const leadDirZ = Math.hypot(owner.vx || 0, owner.vz || 0) > 1.0 ? (owner.vz / Math.hypot(owner.vx, owner.vz)) * 0.5 + (toGoalZ / toGoalLen) * 0.5 : Math.sin(owner.arah) * 0.5 + (toGoalZ / toGoalLen) * 0.5;
-        const leadLen = Math.hypot(leadDirX, leadDirZ) || 1;
-        const sideSign = (me.z - owner.z) >= 0 ? 1 : -1;
-        const perpX = -(leadDirZ / leadLen) * sideSign;
-        const perpZ = (leadDirX / leadLen) * sideSign;
-        targetX = clamp(bola.x + (leadDirX / leadLen) * 3.2 + perpX * 1.1, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
-        targetZ = clamp(bola.z + (leadDirZ / leadLen) * 3.2 + perpZ * 1.1, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
-      }
+    if (needsFrontIntercept) {
+      const ownerSpeed = Math.hypot(owner.vx || 0, owner.vz || 0);
+      const ownerDirX = ownerSpeed > 0.8 ? owner.vx / ownerSpeed : Math.cos(owner.arah || 0);
+      const ownerDirZ = ownerSpeed > 0.8 ? owner.vz / ownerSpeed : Math.sin(owner.arah || 0);
+      const sideSign = me.z - owner.z >= 0 ? 1 : -1;
+      const perpX = -ownerDirZ * sideSign;
+      const perpZ = ownerDirX * sideSign;
+      // Jika masih di belakang/samping jauh, kejar titik jauh di depan jalur gerak lawan; saat hampir masuk kerucut serong depan, potong masuk ke depan bola
+      const leadForward = cosToOwner < 0.05 ? 2.5 : 1.05;
+      const sideOffset = cosToOwner < 0.05 ? 0.75 : 0.0;
+      targetX = clamp(bola.x + ownerDirX * leadForward + perpX * sideOffset, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
+      targetZ = clamp(bola.z + ownerDirZ * leadForward + perpZ * sideOffset, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
     }
 
     const dxBall = targetX - me.x;
     const dzBall = targetZ - me.z;
 
-    // Jarak rebut <= 0.85m saat di depan/samping pembawa bola (cos >= -0.1) agar tidak kena stun & penalti dari belakang
-    let isInFrontOrSide = true;
-    if (owner && owner.tim !== myTeam && typeof owner.arah === "number") {
-      const angleFromOwnerToMe = Math.atan2(me.z - owner.z, me.x - owner.x);
-      let diff = (angleFromOwnerToMe - owner.arah) % (2 * Math.PI);
-      if (diff > Math.PI) diff -= 2 * Math.PI;
-      if (diff < -Math.PI) diff += 2 * Math.PI;
-      isInFrontOrSide = Math.cos(diff) >= -0.1;
-    }
-
     const canTackle =
       owner &&
       owner.tim !== myTeam &&
-      distToBall <= 0.85 &&
-      isInFrontOrSide &&
+      !owner.kiper &&
+      distToBall <= 1.15 &&
+      isInFrontOrDiagonal &&
+      (bola.lindungT || 0) <= 0 &&
+      (me.jedaRebut || 0) <= 0 &&
       (me.rebutT || 0) <= 0 &&
       (me.huyungT || 0) <= 0;
 
@@ -511,12 +684,12 @@
     const dangerDefense = Math.abs(bola.x - ownGoalX) < 13.5;
     const canSprintChase =
       (dangerDefense && me.stamina > 0.25) ||
-      (isBehindOwner && me.stamina > 0.36) ||
-      (!owner && distToBall > 2.2 && me.stamina > 0.42);
+      (needsFrontIntercept && me.stamina > 0.28) ||
+      (!owner && distToBall > 2.0 && me.stamina > 0.36);
 
     return {
       role: "chase",
-      actionLabel: owner ? (isBehindOwner ? "🏃 Potong jalur lawan" : "🛡️ Tekan lawan") : "⚽ Kejar bola",
+      actionLabel: owner ? (needsFrontIntercept ? "🏃 Potong ke depan lawan" : "🛡️ Tekan dari depan") : "⚽ Kejar bola",
       moveX: dxBall,
       moveZ: dzBall,
       kencang: canSprintChase,
@@ -555,8 +728,39 @@
       let debugTextEl = null;
       let btnCopyDebug = null;
       let autoEnabled = false;
-      let mode = "solo"; // "solo" | "team" | "radar"
+      let mode = localStorage.getItem("ks_futsal_mode") || "solo"; // "solo" | "team" | "radar"
+      if (!["solo", "team", "radar"].includes(mode)) mode = "solo";
       let lastState = null;
+
+      const MAX_DEBUG_LOGS = 250;
+      const debugLogs = [];
+      let lastLogRole = null;
+      let lastLogAt = 0;
+
+      function syncDebugToMainWorld() {
+        window.dispatchEvent(
+          new CustomEvent("ks_futsal_debug_sync", {
+            detail: {
+              mode,
+              summary: formatDebugSummary(matchStats),
+              recentLogs: debugLogs.slice(-60)
+            }
+          })
+        );
+      }
+
+      function pushDebugLog(event, data = {}) {
+        const entry = { t: Date.now(), event, ...data };
+        debugLogs.push(entry);
+        if (debugLogs.length > MAX_DEBUG_LOGS) debugLogs.shift();
+        syncDebugToMainWorld();
+      }
+
+      window.__KS_FUTSAL_LOGS = debugLogs;
+      window.__KS_FUTSAL_DEBUG = {
+        getSummary: () => formatDebugSummary(matchStats),
+        getLogs: () => debugLogs.slice()
+      };
 
       function createMatchStats() {
         return {
@@ -743,9 +947,17 @@
 
         modeSelect = document.createElement("select");
         modeSelect.style.cssText = "width:100%;margin-bottom:7px;padding:5px 7px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid rgba(255,255,255,0.18);font-size:11px;";
-        modeSelect.innerHTML = `<option value="solo">⚡ Mode: Solo Gocek (Individualis)</option><option value="team">🤝 Mode: Tim (Oper & Tembak)</option><option value="radar">👁️ Mode: Radar Saja</option>`;
+        modeSelect.innerHTML = [
+          `<option value="solo">⚡ Mode: Solo Gocek (Individualis)</option>`,
+          `<option value="team">🤝 Mode: Tim (Oper & Tembak)</option>`,
+          `<option value="radar">👁️ Mode: Radar Saja</option>`
+        ].join("");
+        modeSelect.value = mode;
         modeSelect.onchange = () => {
           mode = modeSelect.value;
+          try {
+            localStorage.setItem("ks_futsal_mode", mode);
+          } catch (_) {}
           if (mode === "radar" && autoEnabled) setAutoEnabled(false);
         };
         hud.appendChild(modeSelect);
@@ -758,10 +970,35 @@
           if (mode === "radar") {
             mode = "solo";
             modeSelect.value = "solo";
+            try {
+              localStorage.setItem("ks_futsal_mode", mode);
+            } catch (_) {}
           }
           setAutoEnabled(!autoEnabled);
         };
         hud.appendChild(btnToggle);
+
+        const btnCopyLiveLog = document.createElement("button");
+        btnCopyLiveLog.type = "button";
+        btnCopyLiveLog.style.cssText = "width:100%;margin-top:6px;padding:4px 6px;border:1px solid rgba(148,163,184,0.3);border-radius:6px;background:rgba(30,41,59,0.85);color:#cbd5e1;cursor:pointer;font-size:10.5px;font-weight:600;";
+        btnCopyLiveLog.textContent = "📋 Salin Log Debug";
+        btnCopyLiveLog.onclick = () => {
+          const payload = JSON.stringify(
+            {
+              mode,
+              summary: formatDebugSummary(matchStats),
+              recentLogs: debugLogs.slice(-60)
+            },
+            null,
+            2
+          );
+          navigator.clipboard?.writeText(payload).catch(() => {});
+          btnCopyLiveLog.textContent = "✅ Log Tersalin!";
+          setTimeout(() => {
+            btnCopyLiveLog.textContent = "📋 Salin Log Debug";
+          }, 1500);
+        };
+        hud.appendChild(btnCopyLiveLog);
 
         debugBoxEl = document.createElement("div");
         debugBoxEl.style.cssText = "display:none;margin-top:8px;padding:7px;border-radius:7px;background:rgba(15,23,42,0.9);border:1px solid rgba(250,204,21,0.35);font-size:10.5px;line-height:1.45;color:#fef08a;";
@@ -772,7 +1009,15 @@
         btnCopyDebug.style.cssText = "width:100%;padding:5px;border:none;border-radius:5px;background:#334155;color:#f8fafc;cursor:pointer;font-size:10.5px;font-weight:600;";
         btnCopyDebug.textContent = "📋 Salin Debug Statistik";
         btnCopyDebug.onclick = () => {
-          const payload = JSON.stringify(formatDebugSummary(matchStats), null, 2);
+          const payload = JSON.stringify(
+            {
+              mode,
+              summary: formatDebugSummary(matchStats),
+              recentLogs: debugLogs.slice(-40)
+            },
+            null,
+            2
+          );
           navigator.clipboard?.writeText(payload).catch(() => {});
           btnCopyDebug.textContent = "✅ Tersalin!";
           setTimeout(() => {
@@ -861,6 +1106,9 @@
           if (mode === "radar") {
             mode = "solo";
             if (modeSelect) modeSelect.value = "solo";
+            try {
+              localStorage.setItem("ks_futsal_mode", mode);
+            } catch (_) {}
           }
           setAutoEnabled(!autoEnabled);
         }
@@ -907,6 +1155,7 @@
 
           if ((me.huyungT || 0) > 0 && matchStats.prevHuyung <= 0) {
             matchStats.stuns++;
+            pushDebugLog("stun", { x: Math.round(me.x * 10) / 10, z: Math.round(me.z * 10) / 10, huyungT: me.huyungT });
           }
           matchStats.prevHuyung = me.huyungT || 0;
 
@@ -953,7 +1202,8 @@
           return;
         }
 
-        const decision = computeFutsalDecision(state, state.myId, { style: mode === "team" ? "team" : "solo" });
+        const style = mode === "team" ? "team" : "solo";
+        const decision = computeFutsalDecision(state, state.myId, { style });
         if (!autoEnabled || mode === "radar") {
           statusEl.textContent = `Saran: ${decision.actionLabel}`;
           return;
@@ -961,12 +1211,25 @@
 
         statusEl.textContent = decision.actionLabel;
         const now = performance.now();
+        if (decision.role !== lastLogRole || now - lastLogAt > 500 || decision.kick) {
+          lastLogRole = decision.role;
+          lastLogAt = now;
+          pushDebugLog(decision.role, {
+            kencang: Boolean(decision.kencang),
+            kick: decision.kick,
+            speed: me ? Math.round(Math.hypot(me.vx || 0, me.vz || 0) * 100) / 100 : 0,
+            stam: me ? Math.round((me.stamina ?? 1) * 100) : 0,
+            x: me ? Math.round(me.x * 10) / 10 : 0,
+            z: me ? Math.round(me.z * 10) / 10 : 0
+          });
+        }
         if (decision.role === "idle") {
           if (kickState.active) kickState.active = false;
           sendCmd({ action: "release" });
           return;
         }
-        const joy = worldDirToJoystick(decision.moveX, decision.moveZ, state.arahLayar, 0.85);
+        const joyMag = decision.kencang ? 1.0 : 0.91;
+        const joy = worldDirToJoystick(decision.moveX, decision.moveZ, state.arahLayar, joyMag);
 
         // Kelola fase tahan & lepas tendangan/operan
         if (kickState.active) {
@@ -1025,9 +1288,13 @@
     worldDirToJoystick,
     pickBestGoalTarget,
     isShotLaneClear,
+    isPassLaneClear,
     computeCornerAimDir,
     selectShotVariation,
+    evaluateTeammates,
     findOpenTeammate,
+    evaluateDribbleHeading,
+    angleCosToFacing,
     computeFutsalDecision
   };
 });

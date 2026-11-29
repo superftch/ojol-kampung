@@ -135,7 +135,8 @@
             vx: lastState.bola.vx,
             vz: lastState.bola.vz,
             pemilik: lastState.bola.pemilik,
-            sentuh: lastState.bola.sentuh
+            sentuh: lastState.bola.sentuh,
+            lindungT: typeof lastState.bola.lindungT === "number" ? lastState.bola.lindungT : 0
           }
         : null,
       pemain: Array.isArray(lastState.pemain)
@@ -152,6 +153,8 @@
             stamina: typeof p.stamina === "number" ? p.stamina : 1,
             tahan: typeof p.tahan === "number" ? p.tahan : 0,
             rebutT: typeof p.rebutT === "number" ? p.rebutT : 0,
+            jedaRebut: typeof p.jedaRebut === "number" ? p.jedaRebut : 0,
+            lepasT: typeof p.lepasT === "number" ? p.lepasT : 0,
             huyungT: typeof p.huyungT === "number" ? p.huyungT : 0
           }))
         : []
@@ -177,6 +180,18 @@
       cachedInput.jenis = null;
     }
   });
+
+  let latestDebug = { mode: "solo", summary: null, recentLogs: [] };
+  window.addEventListener("ks_futsal_debug_sync", (e) => {
+    if (e.detail && typeof e.detail === "object") {
+      latestDebug = e.detail;
+    }
+  });
+  window.__KS_FUTSAL_DEBUG = {
+    getMode: () => latestDebug.mode,
+    getSummary: () => latestDebug.summary,
+    getLogs: () => (Array.isArray(latestDebug.recentLogs) ? latestDebug.recentLogs.slice() : [])
+  };
 
   setInterval(() => {
     const snap = buildSnapshot();
