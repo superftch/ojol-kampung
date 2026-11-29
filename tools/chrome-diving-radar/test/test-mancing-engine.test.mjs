@@ -1245,25 +1245,25 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.doesNotMatch(src, /history\.slice\(0,\s*8\)/, "daily history must not be capped to 8 items");
     assert.doesNotMatch(src, /history\.length\s*>\s*8/, "daily history must keep all of today's entries");
 
-    // Compact tabbed HUD layout order: Pinned Hero (Status + Start) -> 3 Tabs -> Main (Templates -> Sonar -> Count) -> Riwayat -> Settings
+    // Compact tabbed HUD layout order: Pinned Hero (Status + Start) -> 3 Tabs -> Main (Dashboard/Count -> Templates -> Sonar) -> Riwayat -> Settings
     const statusIdx = src.indexOf('id="ks-mancing-status"');
     const startIdx = src.indexOf('id="ks-mancing-start-btn"');
     const tabsIdx = src.indexOf('id="ks-tab-main"');
+    const countIdx = src.indexOf('id="ks-mancing-count"');
     const tplIdx = src.indexOf('id="ks-tpl-cumi"');
     const sonarIdx = src.indexOf('id="ks-mancing-sonar-info"');
-    const countIdx = src.indexOf('id="ks-mancing-count"');
     const histPanelIdx = src.indexOf('id="ks-panel-history"');
     const settingsPanelIdx = src.indexOf('id="ks-panel-settings"');
     assert.ok(
       statusIdx > 0 &&
         startIdx > statusIdx &&
         tabsIdx > startIdx &&
-        tplIdx > tabsIdx &&
+        countIdx > tabsIdx &&
+        tplIdx > countIdx &&
         sonarIdx > tplIdx &&
-        countIdx > sonarIdx &&
-        histPanelIdx > countIdx &&
+        histPanelIdx > sonarIdx &&
         settingsPanelIdx > histPanelIdx,
-      "HUD order must be Pinned Hero (Status -> Start) -> Tabs -> Main Panel (Templates -> Sonar -> Count) -> History Panel -> Settings Panel"
+      "HUD order must be Pinned Hero (Status -> Start) -> Tabs -> Main Panel (Dashboard -> Templates -> Sonar) -> History Panel -> Settings Panel"
     );
 
     // Hari Ini catch counter shows clean catch count without "-X rugi" suffix

@@ -1665,45 +1665,48 @@
     }
 
     const ramaiSpots = getReachableRamaiSpots(spots, pancingProfile.lepasM || 0);
-    const sig = ramaiSpots.map((s) => `${s.depthM}:${s.bars}:${Math.round(s.kaya * 100)}`).join("|") + `@${pancingProfile.lepasM || 0}`;
+    // Tampilkan hanya spot dalam ≥25m (maks 4 teratas) agar rapi 1 baris; bila rotasi ini tidak punya ≥25m, tampilkan maks 3 terdalam
+    const deepSpots = ramaiSpots.filter((s) => s.depthM >= 25);
+    const displaySpots = (deepSpots.length > 0 ? deepSpots : ramaiSpots).slice(0, deepSpots.length > 0 ? 4 : 3);
+    const sig = displaySpots.map((s) => `${s.depthM}:${s.bars}:${Math.round(s.kaya * 100)}`).join("|") + `@${pancingProfile.lepasM || 0}`;
     if (sig === lastRamaiSpotsSig && el.dataset?.ksRendered === "1") return;
     lastRamaiSpotsSig = sig;
     if (el.dataset) el.dataset.ksRendered = "1";
 
-    if (ramaiSpots.length === 0) {
-      el.innerHTML = `<span style="color: #94a3b8;">🗺️ Spot Ramai: <b style="color: #f59e0b;">Tidak ada di jangkauan kapal</b></span>`;
+    if (displaySpots.length === 0) {
+      el.innerHTML = `<span style="color: #94a3b8;">🗺️ Ramai: <b style="color: #f59e0b;">Tidak ada di jangkauan kapal</b></span>`;
       return;
     }
 
-    const chipsHtml = ramaiSpots.map((s, idx) => {
-      const isDeep = s.depthM >= 25;
-      const isDeepest = idx === 0;
+    const chipsHtml = displaySpots.map((s) => {
+      const isDeep30 = s.depthM >= 30;
+      const isDeep25 = s.depthM >= 25;
       const distTxt = liveShipData.synced
         ? ` · jarak ${Math.round(Math.hypot(s.x - liveShipData.x, s.z - liveShipData.z))}m`
         : "";
-      const tip = `${s.depthM}m · ${s.bars}/5 bar (${Math.round(s.kaya * 100)}% kaya)${distTxt}`;
-      const bg = isDeepest && isDeep
+      const tierTxt = isDeep30 ? "≥30m (Kuwe GT)" : isDeep25 ? "25–29m (Barakuda)" : "<25m";
+      const tip = `${s.depthM}m · ${s.bars}/5 bar · ${tierTxt} (${Math.round(s.kaya * 100)}% kaya)${distTxt}`;
+      const bg = isDeep30
         ? "rgba(34, 197, 94, 0.22)"
-        : isDeep
+        : isDeep25
         ? "rgba(0, 229, 255, 0.16)"
         : "rgba(148, 163, 184, 0.14)";
-      const border = isDeepest && isDeep
+      const border = isDeep30
         ? "rgba(74, 222, 128, 0.55)"
-        : isDeep
+        : isDeep25
         ? "rgba(0, 229, 255, 0.4)"
         : "rgba(148, 163, 184, 0.28)";
-      const color = isDeepest && isDeep
+      const color = isDeep30
         ? "#86efac"
-        : isDeep
+        : isDeep25
         ? "#67e8f9"
         : "#cbd5e1";
-      const barTag = s.bars >= 5 ? " · 5/5" : "";
-      return `<span title="${escapeHtml(tip)}" style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;background:${bg};border:1px solid ${border};color:${color};font-size:9.2px;font-weight:700;line-height:1.35;">${s.depthM}m${barTag}</span>`;
+      return `<span title="${escapeHtml(tip)}" style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;background:${bg};border:1px solid ${border};color:${color};font-size:9px;font-weight:700;line-height:1.35;white-space:nowrap;">${s.depthM}m · ${s.bars}/5</span>`;
     }).join("");
 
     el.innerHTML =
-      `<div style="display:flex;align-items:flex-start;gap:4px;flex-wrap:wrap;">` +
-        `<span style="color:#94a3b8;font-size:9.3px;font-weight:700;padding-top:1px;flex-shrink:0;">🗺️ Ramai:</span>` +
+      `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;" title="Hijau: ≥30m (Kuwe GT) · Biru: 25–29m (Barakuda) · Abu: <25m">` +
+        `<span style="color:#94a3b8;font-size:9.2px;font-weight:700;flex-shrink:0;">🗺️ Ramai:</span>` +
         `<div style="display:flex;flex-wrap:wrap;gap:3px;flex:1;min-width:0;">${chipsHtml}</div>` +
       `</div>`;
   }
@@ -3036,7 +3039,46 @@
         <div class="ks-body ks-scroll">
           <!-- PANEL 1: MAIN (Compact, Zero-Scroll) -->
           <div id="ks-panel-main" data-panel="main">
-            <!-- 1-Click Templates -->
+            <!-- 1. Dashboard: 3 Quick KPIs + Gear & Profit Status -->
+            <div class="ks-kpi-grid">
+              <div class="ks-kpi">
+                <span class="ks-kpi-lbl">🎣 Celup</span>
+                <span id="ks-stat-hari-ini" class="ks-kpi-val" style="color: #38bdf8;">...</span>
+              </div>
+              <div class="ks-kpi">
+                <span class="ks-kpi-lbl">🎒 Tas</span>
+                <span id="ks-stat-tas" class="ks-kpi-val" style="color: #4ade80;">...</span>
+              </div>
+              <div class="ks-kpi">
+                <span class="ks-kpi-lbl">💰 Jual</span>
+                <span id="ks-stat-jual" class="ks-kpi-val" style="color: #fbbf24;">...</span>
+              </div>
+            </div>
+
+            <div class="ks-card">
+              <div class="ks-kv">
+                <span style="color: #94a3b8;">🪙 Koin · Joran</span>
+                <span style="text-align: right;"><b id="ks-stat-saldo" style="color: #f1f5f9;">...</b> · <b id="ks-stat-joran" style="color: #c084fc;">...</b></span>
+              </div>
+              <div class="ks-kv">
+                <span style="color: #94a3b8;">🪱 Umpan</span>
+                <b id="ks-stat-umpan" style="color: #fde047;">Memuat...</b>
+              </div>
+              <div class="ks-kv">
+                <span style="color: #94a3b8;">⛵ Kapal</span>
+                <b id="ks-stat-kapal" style="color: #67e8f9; text-align: right;">Memuat...</b>
+              </div>
+              <div id="ks-stat-fitur-row" class="ks-kv" style="display: none;">
+                <span style="color: #94a3b8;">🧰 Fitur</span>
+                <b id="ks-stat-fitur-kapal" style="color: #cbd5e1;">-</b>
+              </div>
+              <div id="ks-main-profit-row" title="Klik untuk buka tab Riwayat" style="display: flex; justify-content: space-between; align-items: center; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.08); cursor: pointer;">
+                <span style="font-size: 10px; color: #cbd5e1;">Hari Ini: <b id="ks-mancing-count" style="color: #4ade80;">0 ekor</b></span>
+                <span id="ks-mancing-profit" style="color: #4ade80; font-weight: 800; font-size: 10.5px;">💰 +0.00 koin</span>
+              </div>
+            </div>
+
+            <!-- 2. Template (1-Click Presets) -->
             <div class="ks-card" style="background: rgba(14, 165, 233, 0.08); border-color: rgba(0, 229, 255, 0.26);">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
                 <span style="font-weight: 800; color: #67e8f9; font-size: 10px;">🎯 Template</span>
@@ -3065,8 +3107,8 @@
               </div>
             </div>
 
-            <!-- Sonar & Plan -->
-            <div class="ks-card" style="background: rgba(14, 165, 233, 0.1); border-color: rgba(0, 229, 255, 0.28);">
+            <!-- 3. Sonar & Plan (Bottom) -->
+            <div class="ks-card" style="background: rgba(14, 165, 233, 0.1); border-color: rgba(0, 229, 255, 0.28); margin-bottom: 0;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="color: #38bdf8; font-weight: 700; font-size: 10px;">📡 Sonar</span>
                 <b id="ks-mancing-sonar-info" style="color: #4ade80; font-size: 10.5px;">Membaca...</b>
@@ -3076,46 +3118,6 @@
               </div>
               <div id="ks-mancing-plan" style="font-size: 9.5px; color: #cbd5e1; margin-top: 5px; padding-top: 4px; border-top: 1px solid rgba(0, 229, 255, 0.16); line-height: 1.35;">
                 📋 Plan: Menunggu status...
-              </div>
-            </div>
-
-            <!-- 3 Quick KPIs -->
-            <div class="ks-kpi-grid">
-              <div class="ks-kpi">
-                <span class="ks-kpi-lbl">🎣 Celup</span>
-                <span id="ks-stat-hari-ini" class="ks-kpi-val" style="color: #38bdf8;">...</span>
-              </div>
-              <div class="ks-kpi">
-                <span class="ks-kpi-lbl">🎒 Tas</span>
-                <span id="ks-stat-tas" class="ks-kpi-val" style="color: #4ade80;">...</span>
-              </div>
-              <div class="ks-kpi">
-                <span class="ks-kpi-lbl">💰 Jual</span>
-                <span id="ks-stat-jual" class="ks-kpi-val" style="color: #fbbf24;">...</span>
-              </div>
-            </div>
-
-            <!-- Gear & Profit Summary -->
-            <div class="ks-card" style="margin-bottom: 0;">
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">🪙 Koin · Joran</span>
-                <span style="text-align: right;"><b id="ks-stat-saldo" style="color: #f1f5f9;">...</b> · <b id="ks-stat-joran" style="color: #c084fc;">...</b></span>
-              </div>
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">🪱 Umpan</span>
-                <b id="ks-stat-umpan" style="color: #fde047;">Memuat...</b>
-              </div>
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">⛵ Kapal</span>
-                <b id="ks-stat-kapal" style="color: #67e8f9; text-align: right;">Memuat...</b>
-              </div>
-              <div id="ks-stat-fitur-row" class="ks-kv" style="display: none;">
-                <span style="color: #94a3b8;">🧰 Fitur</span>
-                <b id="ks-stat-fitur-kapal" style="color: #cbd5e1;">-</b>
-              </div>
-              <div id="ks-main-profit-row" title="Klik untuk buka tab Riwayat" style="display: flex; justify-content: space-between; align-items: center; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.08); cursor: pointer;">
-                <span style="font-size: 10px; color: #cbd5e1;">Hari Ini: <b id="ks-mancing-count" style="color: #4ade80;">0 ekor</b></span>
-                <span id="ks-mancing-profit" style="color: #4ade80; font-weight: 800; font-size: 10.5px;">💰 +0.00 koin</span>
               </div>
             </div>
           </div>
