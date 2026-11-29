@@ -11,7 +11,10 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 
 from app.web.extension_crx import (
+    EXTENSION_DIR,
+    EXTENSION_FILES,
     build_extension_crx3,
+    build_extension_zip,
     build_linux_policy_json,
     build_macos_mobileconfig,
     build_update_xml,
@@ -72,14 +75,30 @@ def test_build_extension_crx3_and_verify_signature(tmp_path: Path):
 
     assert derive_extension_id(pub_der) == ext_id
 
-    # Verify ZIP payload has manifest.json at root (required for CRX)
+    # Verify ZIP payload has manifest.json at root (required for CRX) and all manifest files
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        names = zf.namelist()
+        names = set(zf.namelist())
         assert "manifest.json" in names
         assert "ojol.js" in names
+        assert "diving-route.js" in names
+        assert "kebutuhan.js" in names
         assert "futsal.js" in names
         assert "futsal-inject.js" in names
         assert not any(name.startswith("kampungsebelah-extension/") for name in names)
+
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        for block in manifest.get("content_scripts", []):
+            for script in block.get("js", []):
+                assert script in names, f"Missing content_script {script} in CRX"
+                assert script in EXTENSION_FILES, f"Missing {script} in EXTENSION_FILES"
+        for block in manifest.get("web_accessible_resources", []):
+            for resource in block.get("resources", []):
+                assert resource in names, f"Missing web_accessible_resource {resource} in CRX"
+                assert resource in EXTENSION_FILES, f"Missing {resource} in EXTENSION_FILES"
+        popup = manifest.get("action", {}).get("default_popup")
+        if popup:
+            assert popup in names
+            assert popup in EXTENSION_FILES
 
     # Verify RSA-SHA256 signature with OpenSSL
     openssl = shutil.which("openssl")
@@ -180,3 +199,44 @@ def test_resolve_public_origin():
         )
         == "http://testserver"
     )
+
+
+def test_build_extension_zip_includes_all_manifest_files_and_auto_discovers_new_ones(
+    tmp_path: Path,
+):
+    # Real extension ZIP includes every file declared in manifest.json
+    zip_bytes = build_extension_zip(EXTENSION_DIR)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        names = set(zf.namelist())
+        manifest = json.loads(zf.read("kampungsebelah-extension/manifest.json").decode("utf-8"))
+        for block in manifest.get("content_scripts", []):
+            for script in block.get("js", []):
+                assert f"kampungsebelah-extension/{script}" in names
+        for block in manifest.get("web_accessible_resources", []):
+            for resource in block.get("resources", []):
+                assert f"kampungsebelah-extension/{resource}" in names
+
+    # Synthetic extension with an extra manifest script not listed in EXTENSION_FILES
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    (ext_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifest_version": 3,
+                "name": "Test Ext",
+                "version": "1.0.0",
+                "content_scripts": [{"matches": ["https://example.com/*"], "js": ["extra-mod.js"]}],
+                "web_accessible_resources": [
+                    {"resources": ["extra-inject.js"], "matches": ["https://example.com/*"]}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ext_dir / "extra-mod.js").write_text("console.log('mod');\n", encoding="utf-8")
+    (ext_dir / "extra-inject.js").write_text("console.log('inj');\n", encoding="utf-8")
+
+    custom_zip = build_extension_zip(ext_dir, root_prefix="")
+    with zipfile.ZipFile(io.BytesIO(custom_zip), "r") as zf:
+        custom_names = set(zf.namelist())
+        assert {"manifest.json", "extra-mod.js", "extra-inject.js"} <= custom_names

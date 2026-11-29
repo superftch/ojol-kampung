@@ -27,9 +27,11 @@ EXTENSION_FILES = (
     "diving-avoid.js",
     "diving-human.js",
     "diving-open.js",
+    "diving-route.js",
     "diving-shark.js",
     "ojol.js",
     "mancing.js",
+    "kebutuhan.js",
     "tpu.js",
     "berburu.js",
     "berburu-inject.js",
@@ -133,6 +135,66 @@ def read_extension_version(extension_dir: Path = EXTENSION_DIR) -> str:
     return version
 
 
+def _manifest_referenced_files(extension_dir: Path) -> list[str]:
+    """Extract relative file paths referenced by manifest.json."""
+    manifest_path = extension_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    refs: list[str] = []
+
+    def _add(item: object) -> None:
+        if not isinstance(item, str):
+            return
+        cleaned = item.strip().lstrip("/")
+        if not cleaned or "*" in cleaned or ".." in Path(cleaned).parts:
+            return
+        if cleaned not in refs:
+            refs.append(cleaned)
+
+    for block in manifest.get("content_scripts") or []:
+        if isinstance(block, dict):
+            for key in ("js", "css"):
+                for entry in block.get(key) or []:
+                    _add(entry)
+
+    for block in manifest.get("web_accessible_resources") or []:
+        if isinstance(block, dict):
+            for entry in block.get("resources") or []:
+                _add(entry)
+        elif isinstance(block, str):
+            _add(block)
+
+    for action_key in ("action", "browser_action", "page_action"):
+        action = manifest.get(action_key)
+        if isinstance(action, dict):
+            _add(action.get("default_popup"))
+
+    background = manifest.get("background")
+    if isinstance(background, dict):
+        _add(background.get("service_worker"))
+        for entry in background.get("scripts") or []:
+            _add(entry)
+
+    _add(manifest.get("options_page"))
+    options_ui = manifest.get("options_ui")
+    if isinstance(options_ui, dict):
+        _add(options_ui.get("page"))
+
+    return refs
+
+
+def collect_extension_files(extension_dir: Path = EXTENSION_DIR) -> tuple[str, ...]:
+    """Return deterministic tuple of files to package, including all manifest-declared assets."""
+    ordered: list[str] = list(EXTENSION_FILES)
+    seen = set(ordered)
+    for fname in _manifest_referenced_files(extension_dir):
+        if fname not in seen:
+            ordered.append(fname)
+            seen.add(fname)
+    return tuple(ordered)
+
+
 def build_extension_zip(
     extension_dir: Path = EXTENSION_DIR,
     *,
@@ -141,7 +203,7 @@ def build_extension_zip(
     """Build deterministic ZIP archive of extension files."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fname in EXTENSION_FILES:
+        for fname in collect_extension_files(extension_dir):
             fpath = extension_dir / fname
             if fpath.is_file():
                 arcname = f"{root_prefix}{fname}" if root_prefix else fname
@@ -183,7 +245,7 @@ def _extension_cache_fingerprint(
     stats: list[tuple[str, int]] = []
     if key_path.is_file():
         stats.append(("__key__", key_path.stat().st_mtime_ns))
-    for fname in EXTENSION_FILES:
+    for fname in collect_extension_files(extension_dir):
         fpath = extension_dir / fname
         if fpath.is_file():
             stats.append((fname, fpath.stat().st_mtime_ns))
