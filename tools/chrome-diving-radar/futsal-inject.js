@@ -1,10 +1,11 @@
 // KampungSebelah - Sepak Bola / Futsal Main World Injector
-// Mengaitkan langsung ke instance Stadion 3D & Input Controller pada [data-testid="futsal-layar"]
-// Bekerja untuk Mode Latihan (FutsalLatihan) maupun Mode Live Liga/Tantangan/Uji Coba (FutsalLive).
+// Mengaitkan langsung ke instance Stadion 3D & Input Controller pada [data-testid="futsal-layar"] (Latihan)
+// maupun [data-testid="futsal-live"] (Mode Live Liga/Tantangan/Uji Coba/Latihan Klub).
 
 (function () {
   console.log("[FutsalInject] Main world injector initialized");
 
+  let cachedEl = null;
   let cachedStadium = null;
   let cachedInput = null;
   let lastState = null;
@@ -14,6 +15,7 @@
     return (
       obj &&
       typeof obj === "object" &&
+      !obj.disposed &&
       typeof obj.arahLayar === "function" &&
       typeof obj.render === "function" &&
       obj.scene &&
@@ -44,12 +46,25 @@
   }
 
   function scanFutsalFiber() {
-    const el = document.querySelector('[data-testid="futsal-layar"]');
+    const el = document.querySelector('[data-testid="futsal-layar"], [data-testid="futsal-live"]');
     if (!el) {
+      cachedEl = null;
       cachedStadium = null;
       cachedInput = null;
       lastState = null;
       return false;
+    }
+
+    if (el !== cachedEl) {
+      cachedEl = el;
+      cachedStadium = null;
+      cachedInput = null;
+      lastState = null;
+    }
+
+    if (cachedStadium && cachedStadium.disposed) {
+      cachedStadium = null;
+      lastState = null;
     }
 
     if (isStadiumInstance(cachedStadium) && isInputRef(cachedInput)) {
@@ -78,14 +93,14 @@
           }
           hook = hook.next;
         }
-        if (cachedStadium && cachedInput) break;
+        if (isStadiumInstance(cachedStadium) && isInputRef(cachedInput)) break;
         fiber = fiber.return;
       }
     } catch (err) {
       console.warn("[FutsalInject] Fiber scan error:", err);
     }
 
-    return Boolean(cachedStadium);
+    return isStadiumInstance(cachedStadium);
   }
 
   function buildSnapshot() {

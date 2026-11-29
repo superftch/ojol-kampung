@@ -930,7 +930,7 @@
           matchStats.prevPemilik = state.bola.pemilik;
         }
 
-        const selesaiModal = document.querySelector('[data-testid="futsal-selesai"]');
+        const selesaiModal = document.querySelector('[data-testid="futsal-selesai"], [data-testid="futsal-live-selesai"]');
         if (state.fase === "selesai" || selesaiModal) {
           if (!matchStats.shownAfterMatch) {
             matchStats.shownAfterMatch = true;
@@ -943,6 +943,15 @@
         }
 
         drawRadar(state);
+
+        if (typeof state.myId === "number" && state.myId < 0) {
+          statusEl.textContent = "👁️ Menonton / Cadangan";
+          if (autoEnabled || kickState.active) {
+            kickState.active = false;
+            sendCmd({ action: "release" });
+          }
+          return;
+        }
 
         const decision = computeFutsalDecision(state, state.myId, { style: mode === "team" ? "team" : "solo" });
         if (!autoEnabled || mode === "radar") {
