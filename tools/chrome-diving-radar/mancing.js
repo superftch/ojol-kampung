@@ -76,7 +76,7 @@
     justGoCastMode: "celup",     // Pilihan gaya lempar untuk template Just Go: "celup" | "lempar"
     autoJaring: true,            // Otomatis tebar jaring untuk dapat umpan gratis harian
     autoLampu: true,             // Otomatis nyalakan lampu kapal saat malam (18.30 - 04.30) agar ikan lebih ramai
-    singleRodProfit: true,       // Selalu ON: pertahankan 1 joran (1 umpan/celup) agar tidak boros umpan 2x-3x
+    singleRodProfit: true,       // Selalu ON: jaga jumlah joran sesuai profil (1 joran; Laut Lepas = joran maks kapal, hingga 3)
     autoJualTasPenuh: true,      // Jika tas ikan penuh, otomatis jual agar tangkapan tidak sia-sia
     autoJualSampah: true,        // Otomatis buang/jual sampah laut (Sandal jepit, dll)
     autoUmpan: false,            // Opt-in (OFF default): otomatis beli umpan terpilih saat stok 0 (kecuali Ternak selalu Cacing)
@@ -84,7 +84,10 @@
     autoUpgrade: false,          // Opt-in (OFF default): otomatis beli upgrade joran & pendingin bernilai tinggi
     autoNavigasi: true,          // Otomatis arahkan & kemudikan kapal ke kedalaman paling worth it sesuai umpan & joran
     preferredUmpan: "umpan-cumi", // "umpan-cumi" / "umpan-udang" / "umpan-cacing" / "umpan-ikan"
-    strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan"
+    strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan" | "laut-lepas" | "numpang"
+    crewMode: "pilot",           // Mode kapal: "pilot" (kemudi sendiri + ajak teman) | "numpang" (ikut kapal teman, auto terima ajakan)
+    pilotTemplate: "",           // Template Pilot terakhir, dipulihkan saat kembali dari mode Numpang
+    pinnedCrew: [],              // Kru di-pin (mode Pilot): [{id, nama}] -> otomatis diajak ulang bila turun/ter-kick
     baseMaxTension: 80,          // % batas atas default saat mode Natural mati (saat Natural ON acak 70-85%)
     baseMinTension: 35,          // % batas bawah default saat mode Natural mati (saat Natural ON acak 29-45%)
     reelMinRange: [29, 45],      // Rentang acak mulai gulung (mode Natural)
@@ -93,12 +96,13 @@
 
   const DAILY_STATS_KEY = "ks_mancing_daily_stats";
   const SETTINGS_KEY = "ks_mancing_settings_v1";
-  const VALID_STRATEGIES = new Set(["", "just-go", "cumi", "ternak-ikan"]);
+  const VALID_STRATEGIES = new Set(["", "just-go", "cumi", "ternak-ikan", "laut-lepas", "numpang"]);
   const VALID_JUSTGO_UMPAN = new Set(["umpan-cacing", "umpan-udang", "umpan-cumi", "umpan-ikan"]);
   const VALID_CAST_MODES = new Set(["celup", "lempar"]);
   const VALID_STOP_RULES = new Set(["all-full", "sell-full", "bait-empty"]);
   const VALID_SELL_METHODS = new Set(["all", "above-min"]);
   const VALID_TABS = new Set(["main", "history", "settings"]);
+  const VALID_CREW_MODES = new Set(["pilot", "numpang"]);
 
   const MANCING_TEMPLATES = {
     "just-go": {
@@ -153,12 +157,578 @@
       autoJualSampah: true,
       autoUmpan: false,
       autoUpgrade: false
+    },
+    // Endgame: Kapal nelayan (lepas_m 450) atau Kapal besar (lepas_m 600), keduanya 3 joran + jaring besar + lampu; + Joran samudra (2x kuwe/tuna/layaran/marlin)
+    "laut-lepas": {
+      strategiUmpan: "laut-lepas",
+      preferredUmpan: "umpan-ikan",
+      lootMode: "jual-semua",
+      autoUmpanIkan: true,
+      stopRule: "all-full",
+      modeNatural: true,
+      zeroLossGuard: true,
+      autoCelup: true,
+      autoSentak: true,
+      autoGulung: true,
+      autoSimpan: true,
+      autoNavigasi: true,
+      autoJaring: true,
+      autoLampu: true,
+      autoJualTasPenuh: true,
+      autoJualSampah: true,
+      autoUmpan: false,
+      autoUpgrade: false
+    },
+    // Numpang: ikut kapal teman (fitur Naik bareng). Kapten yang mengemudi, penumpang 1 joran & umpan sendiri.
+    numpang: {
+      strategiUmpan: "numpang",
+      preferredUmpan: "umpan-ikan",
+      lootMode: "jual-semua",
+      autoUmpanIkan: true,
+      stopRule: "all-full",
+      modeNatural: true,
+      zeroLossGuard: true,
+      autoCelup: true,
+      autoSentak: true,
+      autoGulung: true,
+      autoSimpan: true,
+      autoNavigasi: false,
+      autoJaring: true,
+      autoLampu: true,
+      autoJualTasPenuh: true,
+      autoJualSampah: true,
+      autoUmpan: false,
+      autoUpgrade: false
     }
   };
+
+  // Profil yang memakai urutan umpan umpan-ikan -> Cumi
+  function usesIkanCumiBait(strategi = mancingConfig.strategiUmpan) {
+    return strategi === "laut-lepas" || strategi === "numpang";
+  }
+
+  // Status Numpang dari DOM game (bundle 2vnqmyf49gqoa.js, 30 Nov 2026):
+  // chip "pancing-ikut" ("Ikut kapal <nama>") tampil saat menumpang di fase jalan;
+  // kartu "pancing-ajakan" berisi tombol "pancing-ajakan-naik" / "pancing-ajakan-tolak".
+  function readNumpangState(root = document) {
+    const chip = root.querySelector('[data-testid="pancing-ikut"]');
+    const ajakan = root.querySelector('[data-testid="pancing-ajakan"]');
+    const kaptenNama = chip ? String(chip.textContent || "").replace(/^\s*Ikut kapal\s*/i, "").trim() : "";
+    const pengajak = ajakan
+      ? String(ajakan.querySelector("p")?.textContent || "").replace(/\s*mengajakmu naik kapalnya.*$/i, "").trim()
+      : "";
+    return {
+      aboard: Boolean(chip),
+      kaptenNama,
+      hasAjakan: Boolean(ajakan),
+      pengajak,
+      btnNaik: ajakan ? ajakan.querySelector('[data-testid="pancing-ajakan-naik"]') : null
+    };
+  }
+
+  // Realtime game hanya mengirim perahu di dekat kita (bukti log kru 30 Nov 2026: kapten ratusan meter jauhnya
+  // tidak pernah muncul di peta teman penumpang -> client penumpang auto "turun" setelah 12 dtk). Maka ajak/terima
+  // hanya bila kapal pihak lain TERLIHAT, dan bila jauh kedua pihak berkumpul dulu di titik jemput (tepi utara teluk).
+  const CREW_VISIBLE_M = 120;
+  // Titik jemput = titik terjauh yang masih bisa dicapai perahu awal (jukung, lepas_m 0): tepi utara teluk di batas
+  // pelampung (LAUT_BOUNDS.z0 -640 + margin 18 = -622). Dekat laut lepas, jadi kapten tidak perlu pulang ke dermaga.
+  const PICKUP_POINT = { x: 0, z: -622 };
+  const PICKUP_ARRIVE_M = 15;
+  const PICKUP_WAIT_MS = 120000;
+  const PICKUP_RETRY_MS = 5 * 60 * 1000;
+
+  // Nama perahu (non-penumpang) yang terlihat dalam radius CREW_VISIBLE_M dari posisi kita.
+  function getVisibleBoatNames(others, shipX, shipZ, maxDist = CREW_VISIBLE_M) {
+    const out = new Set();
+    for (const o of Array.isArray(others) ? others : []) {
+      if (!o || !o.nama || typeof o.x !== "number" || typeof o.z !== "number") continue;
+      if (Math.hypot(o.x - shipX, o.z - shipZ) <= maxDist) out.add(String(o.nama).trim().toLowerCase());
+    }
+    return out;
+  }
+
+  const MAX_PINNED_CREW = 10;
+  function normalizePinnedCrew(list) {
+    const out = [];
+    const seen = new Set();
+    for (const p of Array.isArray(list) ? list : []) {
+      const id = typeof p?.id === "string" ? p.id.trim() : "";
+      const nama = typeof p?.nama === "string" ? p.nama.trim().slice(0, 60) : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, nama });
+      if (out.length >= MAX_PINNED_CREW) break;
+    }
+    return out;
+  }
+
+  // Kru di-pin yang perlu diajak ulang: tidak di kapal & tidak sedang diajak, online/sedang mancing,
+  // kursi masih ada, dan lewat cooldown per teman (hindari spam ajakan; ajakan game berlaku 5 menit).
+  const PIN_REINVITE_COOLDOWN_MS = 60000;
+  // Kru harus benar-benar absen >= 15 dtk (>= 2x polling kru) sebelum diajak ulang. Mengirim "ajak" ke teman
+  // yang sebenarnya masih duduk di kapal (data kru/teman sesaat tidak sinkron) bisa mengeluarkannya dari kursi.
+  const PIN_ABSENT_GRACE_MS = 15000;
+
+  function isPinnedAboard(pin, kru, friend) {
+    const crew = [
+      ...(Array.isArray(kru?.penumpang) ? kru.penumpang : []),
+      ...(Array.isArray(kru?.terkirim) ? kru.terkirim : [])
+    ];
+    const names = new Set([pin?.nama, friend?.nama].filter(Boolean).map(n => String(n).trim().toLowerCase()));
+    const ids = new Set([pin?.id, friend?.id].filter(Boolean));
+    return crew.some(p => p && (ids.has(p.id) || ids.has(p.teman) || ids.has(p.userId) || names.has(String(p.nama || "").trim().toLowerCase())));
+  }
+
+  // Catat sejak kapan tiap kru di-pin terlihat absen; hapus catatan begitu terlihat di kapal lagi.
+  function updatePinnedAbsence(kru, teman, pinned, absentSince, now = Date.now()) {
+    const byId = new Map((Array.isArray(teman) ? teman : []).filter(t => t && t.id).map(t => [t.id, t]));
+    for (const pin of Array.isArray(pinned) ? pinned : []) {
+      if (!kru || kru.kapten || isPinnedAboard(pin, kru, byId.get(pin.id))) delete absentSince[pin.id];
+      else if (!absentSince[pin.id]) absentSince[pin.id] = now;
+    }
+    return absentSince;
+  }
+
+  function pickPinnedReinvite(kru, teman, pinned, lastInviteAt = {}, now = Date.now(), absentSince = null, visibleNames = null) {
+    if (!kru || kru.kapten || !Array.isArray(pinned) || pinned.length === 0) return null;
+    const sum = summarizeCrew(kru, teman);
+    if (sum.full) return null;
+    const byId = new Map((Array.isArray(teman) ? teman : []).filter(t => t && t.id).map(t => [t.id, t]));
+    for (const pin of pinned) {
+      const t = byId.get(pin.id);
+      if (!t || isPinnedAboard(pin, kru, t)) continue;
+      if (!t.online && !t.diLaut) continue;
+      if (visibleNames && !visibleNames.has(String(t.nama || "").trim().toLowerCase())) continue;
+      if (!absentSince || !absentSince[pin.id] || now - absentSince[pin.id] < PIN_ABSENT_GRACE_MS) continue;
+      if (now - (lastInviteAt[pin.id] || 0) < PIN_REINVITE_COOLDOWN_MS) continue;
+      return t;
+    }
+    return null;
+  }
+
+  // Kru di-pin yang online tapi tidak di kapal & tidak sedang diajak (kandidat dijemput)
+  function getMissingPinnedCrew(kru, teman, pinned) {
+    if (!kru || kru.kapten || !Array.isArray(pinned) || pinned.length === 0) return [];
+    const sum = summarizeCrew(kru, teman);
+    if (sum.full) return [];
+    const byId = new Map((Array.isArray(teman) ? teman : []).filter(t => t && t.id).map(t => [t.id, t]));
+    return pinned
+      .map(pin => ({ pin, t: byId.get(pin.id) }))
+      .filter(({ pin, t }) => t && (t.online || t.diLaut) && !isPinnedAboard(pin, kru, t))
+      .map(({ t }) => t);
+  }
+
+  // Numpang: kapal kapten dianggap stabil bila posisi kita (ikut kapal kapten) tidak bergeser
+  // > maxDrift meter & arah tidak berubah selama windowMs terakhir. laju selalu 0 saat menumpang, jadi pakai posisi.
+  const NUMPANG_STABLE_WINDOW_MS = 4000;
+  const NUMPANG_STABLE_MAX_DRIFT_M = 1.5;
+  function evaluateBoatStability(samples, now, { windowMs = NUMPANG_STABLE_WINDOW_MS, maxDrift = NUMPANG_STABLE_MAX_DRIFT_M, maxTurn = 0.15 } = {}) {
+    const list = Array.isArray(samples) ? samples : [];
+    const last = list[list.length - 1];
+    if (!last || now - last.t > 1500) return { stable: false, drift: Infinity, stillMs: 0, reason: "no-data" };
+    let stillMs = 0;
+    let drift = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s0 = list[i];
+      const d = Math.hypot(s0.x - last.x, s0.z - last.z);
+      let dh = Math.abs((s0.h || 0) - (last.h || 0)) % (Math.PI * 2);
+      if (dh > Math.PI) dh = Math.PI * 2 - dh;
+      if (d > maxDrift || dh > maxTurn) break;
+      drift = Math.max(drift, d);
+      stillMs = last.t - s0.t;
+    }
+    return { stable: stillMs >= windowMs, drift, stillMs, reason: stillMs >= windowMs ? "stable" : "moving" };
+  }
+
+  // ---- Teman sekapal: auto tambah & terima pertemanan HANYA dengan orang di kapal yang sama ----
+  // Numpang: kapten + penumpang lain (kru.kapten.nama & kru.kapten.teman[]). Pilot: penumpang kapalmu.
+  const FRIEND_RETRY_MS = 10 * 60 * 1000;
+  const normName = (n) => String(n || "").trim().toLowerCase();
+
+  function getBoatmateNames(kru) {
+    if (!kru) return [];
+    const names = kru.kapten
+      ? [kru.kapten.nama, ...(Array.isArray(kru.kapten.teman) ? kru.kapten.teman : [])]
+      : (Array.isArray(kru.penumpang) ? kru.penumpang.map(p => p?.nama) : []);
+    const seen = new Set();
+    return names
+      .map(n => (typeof n === "string" ? n : n?.nama || ""))
+      .map(n => n.trim())
+      .filter(n => n && !seen.has(normName(n)) && seen.add(normName(n)));
+  }
+
+  // Satu aksi per siklus: terima permintaan masuk dari teman sekapal dulu, lalu cari & tambah yang belum berteman.
+  function planBoatFriendAction(boatmates, temanData, attempts = {}, now = Date.now()) {
+    if (!temanData || temanData.allowed === false || !Array.isArray(boatmates) || boatmates.length === 0) return null;
+    const mates = new Set(boatmates.map(normName));
+    const incoming = Array.isArray(temanData.incoming) ? temanData.incoming : [];
+    const accept = incoming.find(r => r && r.id && mates.has(normName(r.nickname)));
+    if (accept) return { type: "accept", id: accept.id, nickname: accept.nickname };
+    const known = new Set([
+      ...(Array.isArray(temanData.friends) ? temanData.friends : []),
+      ...(Array.isArray(temanData.outgoing) ? temanData.outgoing : []),
+      ...incoming
+    ].map(f => normName(f?.nickname)));
+    for (const name of boatmates) {
+      if (known.has(normName(name))) continue;
+      const lastTry = attempts[normName(name)];
+      if (lastTry && now - lastTry < FRIEND_RETRY_MS) continue;
+      return { type: "search", nickname: name };
+    }
+    return null;
+  }
+
+  // Dari hasil /api/teman/cari: hanya nama yang persis sama (abaikan kapital/spasi) agar tidak salah orang.
+  function pickFriendSearchAction(results, nickname) {
+    const matches = (Array.isArray(results) ? results : []).filter(r => r && normName(r.nickname) === normName(nickname));
+    if (matches.length !== 1) return null;
+    const m = matches[0];
+    if (m.state === "none" && m.plotId != null) return { type: "add", plotId: m.plotId, nickname: m.nickname };
+    if (m.state === "received" && m.id) return { type: "accept", id: m.id, nickname: m.nickname };
+    return null;
+  }
+
+  // Ringkasan kru untuk panel Pilot (GET /api/pancing/kru & /api/pancing/kru?teman=1, bundle 2vnqmyf49gqoa.js)
+  function summarizeCrew(kru, teman) {
+    const penumpang = Array.isArray(kru?.penumpang) ? kru.penumpang : [];
+    const terkirim = Array.isArray(kru?.terkirim) ? kru.terkirim : [];
+    const kursi = Math.max(0, Number(kru?.kursi) || 0);
+    const used = penumpang.length + terkirim.length;
+    const taken = new Set([...penumpang, ...terkirim].map(p => p?.nama));
+    const friends = (Array.isArray(teman) ? teman : [])
+      .filter(t => t && t.id && !taken.has(t.nama))
+      .map(t => ({ ...t, statusLabel: t.diLaut ? "Sedang mancing" : t.online ? "Online" : "Offline" }))
+      .sort((a, b) => (Number(!!b.diLaut) - Number(!!a.diLaut)) || (Number(!!b.online) - Number(!!a.online)) || String(a.nama).localeCompare(String(b.nama)));
+    return {
+      namaKapal: kru?.namaKapal || "Kapalmu",
+      kursi,
+      used,
+      full: kursi === 0 || used >= kursi,
+      penumpang,
+      terkirim,
+      friends,
+      kapten: kru?.kapten || null
+    };
+  }
+
+  // Log aksi kru dari extension (digabung dengan log halaman game di inject.js saat disalin)
+  const extKruLog = [];
+  function extKruLogPush(type, data = {}) {
+    extKruLog.push({ t: new Date().toISOString(), src: "ext", type, ...data });
+    if (extKruLog.length > 200) extKruLog.splice(0, extKruLog.length - 200);
+  }
+
+  const crewState = { kru: null, teman: null, loading: false, lastFetch: 0, busyId: null, error: null, sig: "", friendNote: "" };
+
+  async function fetchCrewState(force = false) {
+    const nowCrew = performance.now();
+    if (crewState.loading || (!force && nowCrew - crewState.lastFetch < 10000)) return;
+    crewState.loading = true;
+    crewState.lastFetch = nowCrew;
+    try {
+      const res = await fetch("/api/pancing/kru", { credentials: "same-origin", cache: "no-store" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error?.message || data?.message || `HTTP ${res.status}`);
+      const prevKapten = crewState.kru?.kapten?.nama || null;
+      const prevPenumpang = (crewState.kru?.penumpang || []).map(p => p?.nama).join(",");
+      crewState.kru = data?.kru || null;
+      const nextKapten = crewState.kru?.kapten?.nama || null;
+      const nextPenumpang = (crewState.kru?.penumpang || []).map(p => p?.nama).join(",");
+      if (prevKapten !== nextKapten) extKruLogPush("kru-kapten", { dari: prevKapten, ke: nextKapten, hidden: document.hidden });
+      if (prevPenumpang !== nextPenumpang) extKruLogPush("kru-penumpang", { dari: prevPenumpang, ke: nextPenumpang, hidden: document.hidden });
+      window.dispatchEvent(new CustomEvent("ks_kru_kapten", { detail: { nama: nextKapten || "" } }));
+      if (mancingConfig.crewMode === "pilot" && crewState.kru && !crewState.kru.kapten) {
+        const tRes = await fetch("/api/pancing/kru?teman=1", { credentials: "same-origin", cache: "no-store" });
+        const tData = await tRes.json().catch(() => null);
+        crewState.teman = tRes.ok && Array.isArray(tData?.teman) ? tData.teman : [];
+      }
+      crewState.error = null;
+    } catch (err) {
+      crewState.error = err?.message || "Gagal memuat kru";
+    } finally {
+      crewState.loading = false;
+      renderCrewPanel();
+    }
+    maybeReinvitePinnedCrew();
+    syncBoatFriends();
+  }
+
+  const boatFriendAttempts = {};
+  let boatFriendBusy = false;
+  let lastBoatFriendSync = 0;
+  async function friendApi(url, body) {
+    const res = await fetch(url, body
+      ? { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) }
+      : { credentials: "same-origin", cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error?.message || data?.message || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async function syncBoatFriends() {
+    const nowF = Date.now();
+    if (boatFriendBusy || nowF - lastBoatFriendSync < 30000) return;
+    const mates = getBoatmateNames(crewState.kru);
+    if (mates.length === 0) return;
+    boatFriendBusy = true;
+    lastBoatFriendSync = nowF;
+    try {
+      const temanData = await friendApi("/api/teman");
+      let action = planBoatFriendAction(mates, temanData, boatFriendAttempts, nowF);
+      if (action?.type === "search") {
+        boatFriendAttempts[normName(action.nickname)] = nowF;
+        if ([...action.nickname].length < 2) return;
+        const found = await friendApi(`/api/teman/cari?q=${encodeURIComponent(action.nickname)}`);
+        action = pickFriendSearchAction(found?.results, action.nickname);
+      }
+      if (action?.type === "accept") {
+        await friendApi(`/api/teman/${encodeURIComponent(action.id)}`, { action: "terima" });
+        crewState.friendNote = `🤝 ${action.nickname} (sekapal) sekarang temanmu.`;
+      } else if (action?.type === "add") {
+        const r = await friendApi("/api/teman", { plotId: action.plotId });
+        crewState.friendNote = r?.state === "friends"
+          ? `🤝 ${action.nickname} (sekapal) sekarang temanmu.`
+          : `🤝 Permintaan teman terkirim ke ${action.nickname} (sekapal).`;
+      }
+    } catch (err) {
+      crewState.friendNote = `🤝 Gagal sinkron teman sekapal: ${err?.message || "error"}`;
+    } finally {
+      boatFriendBusy = false;
+      crewState.sig = "";
+      renderCrewPanel();
+    }
+  }
+
+  const pinnedInviteAt = {};
+  const pinnedAbsentSince = {};
+  function maybeReinvitePinnedCrew() {
+    if (mancingConfig.crewMode !== "pilot" || crewState.busyId || crewState.error || crewState.teman == null) return;
+    const nowPin = Date.now();
+    updatePinnedAbsence(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedAbsentSince, nowPin);
+    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+    const t = pickPinnedReinvite(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedInviteAt, nowPin, pinnedAbsentSince, visible);
+    if (!t) return;
+    pinnedInviteAt[t.id] = Date.now();
+    updateStatusMsg("📌 Ajak Ulang Kru", `${t.nama} tidak di kapal · mengirim ajakan lagi...`, "#5eead4");
+    crewAction(`ajak:${t.id}`, { aksi: "ajak", teman: t.id });
+  }
+
+  function isCrewPinned(id) {
+    return mancingConfig.pinnedCrew.some(p => p.id === id);
+  }
+
+  function togglePinCrew(id, nama) {
+    if (!id) return;
+    if (isCrewPinned(id)) {
+      mancingConfig.pinnedCrew = mancingConfig.pinnedCrew.filter(p => p.id !== id);
+    } else {
+      mancingConfig.pinnedCrew = normalizePinnedCrew([...mancingConfig.pinnedCrew, { id, nama }]);
+    }
+    saveMancingSettings();
+    crewState.sig = "";
+    renderCrewPanel();
+    maybeReinvitePinnedCrew();
+  }
+
+  function unpinCrewByName(nama) {
+    const before = mancingConfig.pinnedCrew.length;
+    mancingConfig.pinnedCrew = mancingConfig.pinnedCrew.filter(p => p.nama !== nama);
+    if (mancingConfig.pinnedCrew.length !== before) saveMancingSettings();
+  }
+
+  async function crewAction(busyId, body) {
+    if (crewState.busyId) return;
+    extKruLogPush("ext-post", { aksi: body?.aksi || null, id: body?.id || body?.teman || null, busyId });
+    crewState.busyId = busyId;
+    renderCrewPanel();
+    try {
+      const res = await fetch("/api/pancing/kru", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error?.message || data?.message || `HTTP ${res.status}`);
+      crewState.error = null;
+    } catch (err) {
+      crewState.error = err?.message || "Aksi kru gagal";
+    } finally {
+      crewState.busyId = null;
+      await fetchCrewState(true);
+    }
+  }
+
+  // Mode Numpang: terima ajakan otomatis lewat tombol "Naik" di kartu ajakan game (tampil di fase jalan)
+  let lastAjakanNaikTime = 0;
+  function autoAcceptAjakan() {
+    if (mancingConfig.crewMode !== "numpang") return false;
+    const st = readNumpangState();
+    if (st.aboard || !st.btnNaik || st.btnNaik.disabled || st.btnNaik.getAttribute("aria-busy")) return false;
+    // Terima hanya bila kapal pengajak terlihat; bila jauh, client game akan auto "turun" 12 dtk setelah naik.
+    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+    if (!visible.has(String(st.pengajak || "").trim().toLowerCase())) return false;
+    stopAutopilot(); // berhenti dulu sebelum naik (jangan biarkan perahu sendiri tetap melaju)
+    const nowAjak = performance.now();
+    if (nowAjak - lastAjakanNaikTime <= 4000) return true;
+    lastAjakanNaikTime = nowAjak;
+    extKruLogPush("ext-terima-ajakan", { dari: st.pengajak || null });
+    updateStatusMsg("🚣 Naik Kapal Teman!", `Menerima ajakan ${st.pengajak || "teman"}...`, "#22c55e");
+    naturalClick(st.btnNaik);
+    setTimeout(() => fetchCrewState(true), 1500);
+    return true;
+  }
+
+  function renderCrewPanel() {
+    const pilotBtn = document.getElementById("ks-crew-pilot");
+    const numpangBtn = document.getElementById("ks-crew-numpang");
+    if (!pilotBtn || !numpangBtn) return;
+    const isNumpang = mancingConfig.crewMode === "numpang";
+    const lockMode = Boolean(mancingConfig.autoMancing);
+    [[pilotBtn, !isNumpang], [numpangBtn, isNumpang]].forEach(([el, active]) => {
+      el.disabled = lockMode && !active;
+      el.title = lockMode && !active ? "Stop Auto-Mancing dulu untuk ganti mode." : el.dataset.title || "";
+      el.style.opacity = el.disabled ? "0.55" : "1";
+      el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
+      el.style.borderColor = active ? "#2dd4bf" : "rgba(255, 255, 255, 0.1)";
+      el.style.color = active ? "#ffffff" : "#d1d5db";
+    });
+    const pilotPanel = document.getElementById("ks-crew-pilot-panel");
+    const numpangPanel = document.getElementById("ks-crew-numpang-panel");
+    const tplGrid = document.getElementById("ks-tpl-grid");
+    if (pilotPanel) pilotPanel.style.display = isNumpang ? "none" : "block";
+    if (numpangPanel) numpangPanel.style.display = isNumpang ? "block" : "none";
+    if (tplGrid) tplGrid.style.display = isNumpang ? "none" : "grid";
+    const badge = document.getElementById("ks-crew-badge");
+
+    const kru = crewState.kru;
+    const errHtml = crewState.error ? `<div style="color:#fca5a5;">${escapeHtml(crewState.error)}</div>` : "";
+    let html = "";
+    let badgeText = "";
+    if (isNumpang) {
+      const st = readNumpangState();
+      const kapten = kru?.kapten || null;
+      if (kapten || st.aboard) {
+        const namaKapten = kapten?.nama || st.kaptenNama || "teman";
+        const kapal = kapten?.namaKapal ? `${String(kapten.namaKapal).toLowerCase()} milik ` : "kapal ";
+        const kursi = kapten?.kursi ? ` · kursi ${kapten.kursi}` : "";
+        const lain = Array.isArray(kapten?.teman) && kapten.teman.length ? `<div>Juga di kapal: ${escapeHtml(kapten.teman.join(", "))}</div>` : "";
+        html = `<div style="color:#4ade80;font-weight:700;">✓ Ikut ${escapeHtml(kapal)}${escapeHtml(namaKapten)}${escapeHtml(kursi)}</div>${lain}` +
+          `<div>Kapten yang mengemudi · kamu mancing pakai umpan &amp; joran sendiri (1 joran).</div>` +
+          `<div style="color:#fbbf24;">⚠️ Jaga tab ini tetap terbuka. Game otomatis menurunkanmu bila kapal kapten tak terlihat &gt;12 dtk (tab kapten/kamu tersembunyi).</div>` +
+          `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:5px;width:100%;">${crewState.busyId === "turun-self" ? "⏳" : "⬇️"} Turun ke perahuku</button>`;
+        badgeText = "Di kapal teman";
+      } else if (st.hasAjakan || (Array.isArray(kru?.ajakan) && kru.ajakan.length)) {
+        const dari = st.pengajak || kru?.ajakan?.[0]?.nama || "teman";
+        html = `<div style="color:#fbbf24;font-weight:700;">📨 Ajakan dari ${escapeHtml(dari)} · menerima otomatis...</div>`;
+        badgeText = "Ada ajakan";
+      } else {
+        html = `<div>🚣 Menunggu ajakan. Minta teman (Pilot) mengajakmu naik kapalnya — ajakan diterima otomatis.</div>` +
+          `<div style="color:#6b7280;">Tidak melempar dari perahu sendiri selama mode Numpang.</div>`;
+        badgeText = "Menunggu ajakan";
+      }
+    } else if (!kru) {
+      html = crewState.loading ? "Memuat kru..." : "Kru belum dimuat.";
+      badgeText = "Pilot";
+    } else if (kru.kapten) {
+      html = `<div style="color:#fbbf24;">Kamu sedang ikut kapal ${escapeHtml(kru.kapten.nama || "teman")}. Pindah ke mode Numpang, atau turun dulu untuk jadi Pilot.</div>` +
+        `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:5px;width:100%;">⬇️ Turun ke perahuku</button>`;
+      badgeText = "Sedang numpang";
+    } else {
+      const sum = summarizeCrew(kru, crewState.teman);
+      badgeText = `Kru ${sum.used}/${sum.kursi}${mancingConfig.pinnedCrew.length ? ` · 📌${mancingConfig.pinnedCrew.length}` : ""}`;
+      const temanByName = new Map((crewState.teman || []).map(t => [t.nama, t]));
+      const pinBtn = (friendId, nama) => {
+        if (!friendId) return "";
+        const pinned = isCrewPinned(friendId);
+        return `<button type="button" class="ks-tpl-btn" data-crew-action="pin" data-crew-id="${escapeHtml(String(friendId))}" data-crew-nama="${escapeHtml(String(nama || ""))}" title="${pinned ? "Lepas pin" : "Pin kru: otomatis diajak ulang bila turun/ter-kick"}" style="padding:3px 6px;font-size:9.6px;flex-shrink:0;${pinned ? "border-color:#f59e0b;color:#fbbf24;" : "opacity:0.6;"}">📌</button>`;
+      };
+      const row = (label, sub, action, id, btnLabel, disabled, friendId = null, nama = "") =>
+        `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-top:1px solid rgba(255,255,255,0.05);">` +
+        `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b style="color:#e5e7eb;">${escapeHtml(label)}</b> <span style="color:#6b7280;">${escapeHtml(sub)}</span></span>` +
+        `<span style="display:flex;gap:4px;flex-shrink:0;">${pinBtn(friendId, nama)}` +
+        `<button type="button" class="ks-tpl-btn" data-crew-action="${action}" data-crew-id="${escapeHtml(String(id))}" data-crew-nama="${escapeHtml(String(nama || ""))}" style="padding:3px 8px;font-size:9.6px;"${disabled ? " disabled" : ""}>${crewState.busyId === `${action}:${id}` ? "⏳" : escapeHtml(btnLabel)}</button></span></div>`;
+      html = (sum.penumpang.length ? `<div style="color:#fbbf24;">⚠️ Jangan sembunyikan tab kapten: penumpang otomatis turun bila kapalmu tak terlihat &gt;12 dtk.</div>` : "") +
+        `<div>${escapeHtml(sum.namaKapal)}: ${sum.kursi > 0 ? `${sum.used}/${sum.kursi} kursi teman terisi` : "belum ada kursi teman (naikkan jenjang kapal atau sewa)"}.</div>`;
+      html += sum.penumpang.map(p => row(`🪑 ${p.nama}`, "di kapal", "turunkan", p.id, "Turunkan", !!crewState.busyId, temanByName.get(p.nama)?.id, p.nama)).join("");
+      html += sum.terkirim.map(p => row(`⏳ ${p.nama}`, "menunggu jawaban", "batal", p.id, "Batal", !!crewState.busyId, temanByName.get(p.nama)?.id, p.nama)).join("");
+      if (sum.kursi > 0) {
+        if (crewState.teman == null) {
+          html += `<div style="color:#6b7280;">Memuat teman...</div>`;
+        } else if (sum.friends.length === 0 && sum.used === 0) {
+          html += `<div style="color:#6b7280;">Belum ada teman. Tambah teman lewat menu Chat, bagian Teman.</div>`;
+        } else {
+          const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+          html += sum.friends.map(t => {
+            const near = visibleNow.has(String(t.nama || "").trim().toLowerCase());
+            const sub = `· ${t.statusLabel}${near ? " · dekat" : " · jauh"}${isCrewPinned(t.id) ? " · 📌 auto-ajak" : ""}`;
+            return row(t.nama, sub, "ajak", t.id, near ? "Ajak" : "Jauh", sum.full || !!crewState.busyId || !near, t.id, t.nama);
+          }).join("");
+          if (sum.friends.some(t => !visibleNow.has(String(t.nama || "").trim().toLowerCase()))) {
+            html += `<div style="color:#6b7280;">Ajak hanya bisa saat perahu teman terlihat dekat (realtime game hanya mengirim perahu di sekitarmu). Kru 📌 dijemput otomatis di titik jemput (tepi utara teluk, batas pelampung).</div>`;
+          }
+        }
+      }
+    }
+    if (badge) {
+      badge.textContent = badgeText;
+      badge.style.color = isNumpang ? "#38bdf8" : "#5eead4";
+    }
+    const target = document.getElementById(isNumpang ? "ks-crew-numpang-status" : "ks-crew-list");
+    const friendHtml = crewState.friendNote ? `<div style="color:#86efac;">${escapeHtml(crewState.friendNote)}</div>` : "";
+    const finalHtml = html + friendHtml + errHtml;
+    if (target && crewState.sig !== `${mancingConfig.crewMode}|${finalHtml}`) {
+      crewState.sig = `${mancingConfig.crewMode}|${finalHtml}`;
+      target.innerHTML = finalHtml;
+    }
+  }
+
+  // Syarat profil Laut Lepas (config pancing 3a5rfgc5wb229.js, 30 Nov 2026):
+  // kapal-nelayan lepas_m 450 (kapal-besar 600 juga lolos), joran-samudra suka kuwe/tuna/layaran/marlin.
+  // Ikan laut lepas: tuna dalam 40m, layaran 44m, marlin 50m — hanya ada di utara batas pelampung (z < -640).
+  const LAUT_LEPAS_MIN_LEPAS_M = 450;
+  const LAUT_LEPAS_TARGET_DEPTH = 50;
+  // Kapal endgame yang diterima (bukan hanya Kapal besar): termasuk Kapal besar sewaan
+  const LAUT_LEPAS_KAPAL_IDS = new Set(["kapal-nelayan", "kapal-besar"]);
+  const LAUT_LEPAS_KAPAL_LABEL = "Kapal nelayan / Kapal besar";
+
+  function getLautLepasReadiness(profile = pancingProfile) {
+    const lepasM = profile?.lepasM || 0;
+    const kapalId = String(profile?.kapalId || "").toLowerCase();
+    const joranId = String(profile?.joranId || "").toLowerCase();
+    const kapalOk = LAUT_LEPAS_KAPAL_IDS.has(kapalId) || lepasM >= LAUT_LEPAS_MIN_LEPAS_M;
+    const joranOk = joranId.includes("samudra");
+    return { kapalOk, joranOk, ready: kapalOk && joranOk, lepasM, kapalNama: profile?.kapalNama || "" };
+  }
+
+  // Laut Lepas: pakai umpan-ikan (2.3x besar/raksasa) selama stok ada, selain itu Cumi
+  function getLautLepasBait() {
+    return getOwnedBaitStock("umpan-ikan") > 0 ? "umpan-ikan" : "umpan-cumi";
+  }
+
+  // Jumlah joran yang dipasang. Tiap joran memakai 1 umpan per lemparan (cumi 0,5 -> 3 joran = 1,5 koin/lemparan),
+  // tapi tetap 1 ikan per lemparan. Jumlah ikan per hari dibatasi (jual 30 + tas), jadi yang menentukan untung adalah
+  // laba PER IKAN, bukan kecepatan: joran ganda hanya dipakai bila umpan gratis (umpan-ikan, hargaMilli 0).
+  // Laut Lepas + umpan gratis = joran maks kapal (Kapal nelayan/besar = 3). Client game membatasi kail = min(joran, stok).
+  function getDesiredRodCount(
+    strategi = mancingConfig.strategiUmpan,
+    joranMaks = pancingProfile.joranMaks,
+    baitCostPerUnit = getUmpanCostByType(getEquippedUmpanType())
+  ) {
+    if (strategi !== "laut-lepas") return 1;
+    if (Number(baitCostPerUnit) > 0) return 1;
+    return Math.max(1, Math.min(3, Math.round(Number(joranMaks)) || 1));
+  }
+
+  function getCastRodCount(castState) {
+    const n = Math.round(Number(castState?.kail));
+    return Number.isFinite(n) && n >= 1 ? Math.min(3, n) : 1;
+  }
 
   function getActiveSelectedBait() {
     if (mancingConfig.strategiUmpan === "ternak-ikan") return "umpan-cacing";
     if (mancingConfig.strategiUmpan === "cumi") return "umpan-cumi";
+    if (usesIkanCumiBait()) return getLautLepasBait();
     if (mancingConfig.strategiUmpan === "just-go") {
       return VALID_JUSTGO_UMPAN.has(mancingConfig.justGoUmpan)
         ? mancingConfig.justGoUmpan
@@ -186,6 +756,8 @@
           mancingConfig.preferredUmpan = "umpan-cacing";
         } else if (saved.strategiUmpan === "cumi") {
           mancingConfig.preferredUmpan = "umpan-cumi";
+        } else if (usesIkanCumiBait(saved.strategiUmpan)) {
+          mancingConfig.preferredUmpan = "umpan-ikan";
         } else if (saved.strategiUmpan === "just-go") {
           mancingConfig.preferredUmpan = mancingConfig.justGoUmpan;
         }
@@ -207,6 +779,23 @@
       if (typeof saved.activeTab === "string" && VALID_TABS.has(saved.activeTab)) {
         mancingConfig.activeTab = saved.activeTab;
       }
+      if (typeof saved.crewMode === "string" && VALID_CREW_MODES.has(saved.crewMode)) {
+        mancingConfig.crewMode = saved.crewMode;
+      }
+      if (Array.isArray(saved.pinnedCrew)) {
+        mancingConfig.pinnedCrew = normalizePinnedCrew(saved.pinnedCrew);
+      }
+      if (typeof saved.pilotTemplate === "string" && VALID_STRATEGIES.has(saved.pilotTemplate) && saved.pilotTemplate !== "numpang") {
+        mancingConfig.pilotTemplate = saved.pilotTemplate;
+      }
+      // Mode kapal menentukan profil: Numpang selalu profil numpang, Pilot tidak boleh memakai profil numpang
+      if (mancingConfig.crewMode === "numpang") {
+        mancingConfig.strategiUmpan = "numpang";
+        mancingConfig.preferredUmpan = "umpan-ikan";
+        mancingConfig.autoNavigasi = false;
+      } else if (mancingConfig.strategiUmpan === "numpang") {
+        mancingConfig.strategiUmpan = mancingConfig.pilotTemplate || "";
+      }
 
       const boolKeys = [
         "modeNatural", "autoCelup", "autoSentak", "autoGulung",
@@ -224,6 +813,9 @@
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
         strategiUmpan: mancingConfig.strategiUmpan,
+        crewMode: mancingConfig.crewMode,
+        pilotTemplate: mancingConfig.pilotTemplate,
+        pinnedCrew: mancingConfig.pinnedCrew,
         justGoUmpan: mancingConfig.justGoUmpan,
         justGoCastMode: mancingConfig.justGoCastMode,
         lootMode: "jual-semua",
@@ -358,7 +950,7 @@
 
   function describePendingPlanChange(pending, currentConfig = mancingConfig, ownedStock = null) {
     if (!pending) return null;
-    const tplNames = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak" };
+    const tplNames = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak", "laut-lepas": "Laut Lepas", numpang: "Numpang" };
     const baitNames = {
       "umpan-ikan": "Ikan",
       "umpan-cumi": "Cumi",
@@ -372,7 +964,7 @@
       targetBait =
         pending.value === "ternak-ikan"
           ? "umpan-cacing"
-          : pending.value === "cumi"
+          : pending.value === "cumi" || usesIkanCumiBait(pending.value)
           ? "umpan-cumi"
           : currentConfig.justGoUmpan || "umpan-cumi";
     } else if (pending.type === "bait") {
@@ -795,8 +1387,17 @@
     return mancingConfig.preferredUmpan;
   }
 
+  // Harga umpan PER BUTIR (koin). Sumber utama: GET /api/pancing umpan[].hargaMilli (harga live, sama dengan
+  // toko game "X koin · punya N"); fallback ke config 30 Nov 2026: cacing 200, udang 300, cumi 500, ikan 0 mili-koin.
   function getUmpanCostByType(active) {
     const norm = normalizeUmpanType(active);
+    let live = null;
+    try {
+      live = Array.isArray(pancingProfile?.umpanList)
+        ? pancingProfile.umpanList.find(u => u && u.id === norm && typeof u.hargaMilli === "number" && Number.isFinite(u.hargaMilli))
+        : null;
+    } catch (_) {}
+    if (live) return Math.max(0, live.hargaMilli) / 1000;
     if (norm === "umpan-ikan") return 0.00;
     if (norm === "umpan-cumi") return 0.50;
     if (norm === "umpan-udang") return 0.30;
@@ -879,7 +1480,7 @@
     }
 
     const baitType = normalizeUmpanType(umpan) || activeCastState?.baitType || getEquippedUmpanType();
-    const baitCost = getUmpanCostByType(baitType);
+    const baitCost = roundCoin(getUmpanCostByType(baitType) * getCastRodCount(activeCastState || timingCast));
     const baitLabel = getUmpanShortName(baitType);
     const noticeHint = readGameNoticeText();
     const reasonKey = String(reason || "dimakan").toLowerCase();
@@ -943,9 +1544,11 @@
     // Simpan jenis umpan lemparan terbaru tanpa membuka activeCastState sebelum DOM masuk fase tunggu/sambar/tarik
     // (mencegah false positive "Umpan Dimakan" bila tick 40ms berjalan sebelum React mengubah data-fase)
     const nowWall = Date.now();
-    lastApiCastBait = { baitType: norm, at: performance.now(), wallAt: nowWall };
+    const kail = getCastRodCount(e.detail);
+    lastApiCastBait = { baitType: norm, kail, at: performance.now(), wallAt: nowWall };
     if (activeCastState && !activeCastState.closed) {
       activeCastState.baitType = norm;
+      activeCastState.kail = kail;
     }
   });
 
@@ -1163,7 +1766,11 @@
       activeCastState?.baitType ||
       (lastApiCastBait && performance.now() - lastApiCastBait.at < 180000 ? lastApiCastBait.baitType : "") ||
       getEquippedUmpanType();
-    const baitCost = getUmpanCostByType(activeBaitType);
+    const castRods = getCastRodCount(
+      activeCastState ||
+      (lastApiCastBait && performance.now() - lastApiCastBait.at < 180000 ? lastApiCastBait : null)
+    );
+    const baitCost = roundCoin(getUmpanCostByType(activeBaitType) * castRods);
     const profit = roundCoin(sellPrice - baitCost);
     const profitSign = profit >= 0 ? "+" : "";
     const profitText = `${profitSign}${profit.toFixed(2)} koin`;
@@ -1582,6 +2189,23 @@
       };
     }
 
+    // 0c. Profil Laut Lepas (endgame): masuk laut lepas ke zona marlin (≥50m), tuna/layaran ikut tersambar
+    if (mancingConfig.strategiUmpan === "laut-lepas" && hasOffshoreAccess) {
+      const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
+      const maxReach = calcDepth(0, b.safeZ0);
+      const minDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH, Math.max(41, Math.floor(maxReach - 3)));
+      const optimalDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH + 5, Math.max(minDepth + 1, Math.floor(maxReach - 2)));
+      return {
+        minDepth,
+        optimalDepth,
+        allowCrowdStopAt: minDepth,
+        targetFish: minDepth >= LAUT_LEPAS_TARGET_DEPTH
+          ? "Marlin, Layaran, Tuna & Kuwe GT (Laut Lepas)"
+          : "Tuna & Layaran (Laut Lepas)",
+        reason: hasSamudra ? "Laut Lepas · Joran Samudra (2x Raksasa)" : "Laut Lepas"
+      };
+    }
+
     // 1. Umpan Ikan Hidup (2.3x), Umpan Cumi (1.7x), atau Joran Samudra: Target Ikan Raksasa
     if (hasSamudra || isIkanHidup || isCumi) {
       const targetFish = hasOffshoreAccess
@@ -1660,8 +2284,15 @@
         cachedTitik = e.detail.titik;
         renderSonarRamaiSpots();
       }
+      if (hasCoords) {
+        const nowMotion = performance.now();
+        shipMotionSamples.push({ t: nowMotion, x: e.detail.x, z: e.detail.z, h: e.detail.h });
+        updateCompanionTrack(e.detail.others, e.detail.x, e.detail.z, nowMotion);
+        while (shipMotionSamples.length && nowMotion - shipMotionSamples[0].t > 10000) shipMotionSamples.shift();
+      }
     }
   });
+  const shipMotionSamples = [];
 
   let cachedTitik = [];
   let lastTitikFetchTime = 0;
@@ -1677,7 +2308,9 @@
     jualMaks: 30,
     saldoKoin: 0,
     kapalNama: "Perahu jukung",
+    kapalId: "jukung",
     lepasM: 0,
+    joranMaks: 1,
     hasJaring: false,
     jaringSisa: 0,
     jaringHarian: 0,
@@ -1725,10 +2358,13 @@
             ? data.kapal.daftar.find(k => k.dipakai)
             : null;
           pancingProfile.kapalNama = aktifKapal?.nama || pancingProfile.kapalNama;
+          pancingProfile.kapalId = aktifKapal?.id || pancingProfile.kapalId;
           pancingProfile.lepasM = typeof data.kapal.lepasM === "number"
             ? data.kapal.lepasM
             : (aktifKapal?.lepasM ?? 0);
           pancingProfile.hasLampu = !!(data.kapal.lampu ?? aktifKapal?.lampu);
+          const joranMaks = Number(data.kapal.joran ?? aktifKapal?.joran ?? 1);
+          pancingProfile.joranMaks = Number.isFinite(joranMaks) && joranMaks >= 1 ? Math.min(3, Math.round(joranMaks)) : 1;
         }
         pancingProfile.hasJaring = !!data.jaring;
         pancingProfile.jaringSisa = data.jaring?.sisa ?? 0;
@@ -2077,6 +2713,51 @@
     return { depth, rame: Math.min(1, rame) };
   }
 
+  // ---- Saring kru sendiri dari daftar "perahu lain" (anti-dempet) ----
+  // 1) nama cocok dengan kru sekapal (/api/pancing/kru), 2) perahu yang "ikut terbawa": tetap < COMPANION_NEAR_M
+  // dari kita sementara kapal kita sudah melaju >= COMPANION_TRAVEL_M (penumpang yang tampil sebagai perahu biasa).
+  const COMPANION_NEAR_M = 12;
+  const COMPANION_TRAVEL_M = 25;
+  const COMPANION_HOLD_MS = 60000;
+  const companionTrack = new Map(); // id -> { startX, startZ, startAt, companionUntil }
+
+  function updateCompanionTrack(others, shipX, shipZ, now, track = companionTrack) {
+    const seen = new Set();
+    for (const o of Array.isArray(others) ? others : []) {
+      if (!o || !o.id) continue;
+      seen.add(o.id);
+      const near = Math.hypot(o.x - shipX, o.z - shipZ) < COMPANION_NEAR_M;
+      let rec = track.get(o.id);
+      if (!near) {
+        if (rec) { rec.startAt = 0; }
+        continue;
+      }
+      if (!rec) { rec = { startX: shipX, startZ: shipZ, startAt: now, companionUntil: 0 }; track.set(o.id, rec); }
+      if (!rec.startAt) { rec.startX = shipX; rec.startZ = shipZ; rec.startAt = now; }
+      if (Math.hypot(shipX - rec.startX, shipZ - rec.startZ) >= COMPANION_TRAVEL_M) {
+        rec.companionUntil = now + COMPANION_HOLD_MS;
+        rec.startX = shipX; rec.startZ = shipZ; rec.startAt = now;
+      }
+    }
+    for (const id of [...track.keys()]) if (!seen.has(id)) track.delete(id);
+    return track;
+  }
+
+  function filterCrewFromOthers(others, crewNames = [], track = companionTrack, now = performance.now()) {
+    const names = new Set((crewNames || []).map(n => String(n || "").trim().toLowerCase()).filter(Boolean));
+    return (Array.isArray(others) ? others : []).filter(o => {
+      if (!o) return false;
+      if (o.nama && names.has(String(o.nama).trim().toLowerCase())) return false;
+      const rec = o.id ? track.get(o.id) : null;
+      if (rec && rec.companionUntil > now) return false;
+      return true;
+    });
+  }
+
+  function getForeignOtherBoats() {
+    return filterCrewFromOthers(liveShipData.others || [], getBoatmateNames(crewState.kru), companionTrack, performance.now());
+  }
+
   function getNearestOtherBoatDist(px, pz, others = liveShipData.others) {
     if (!Array.isArray(others) || others.length === 0) return Infinity;
     let best = Infinity;
@@ -2125,7 +2806,7 @@
     const centerEval = calcSpotRameAt(basePt.x, basePt.z, spots);
     const radius = Math.max(12, spot.r || 30);
     const wantsDeep30 = target && target.maxDepth == null && centerEval.depth >= 30;
-    const reqMinDepth = wantsDeep30 ? 30 : (target?.minDepth || 0);
+    const reqMinDepth = wantsDeep30 ? Math.max(30, target?.minDepth || 0) : (target?.minDepth || 0);
     const reqMaxDepth = target?.maxDepth ?? null;
     // Pertahankan 5/5 Ramai bila pusat spot 5/5, atau tetap Ramai
     const minRame = centerEval.rame >= 0.85
@@ -2197,8 +2878,9 @@
       const isRamai = kaya >= RAMAI_MIN_KAYA || rame >= 0.65;
       const isFiveBar = kaya >= FIVE_BAR_MIN_KAYA || rame >= 0.85;
       const bars = isFiveBar ? 5 : Math.max(1, Math.min(5, Math.round(rame * 5)));
-      // Untuk target laut dalam (tanpa maxDepth), SELALU prioritaskan spot 30m+ Ramai di atas spot <30m
-      const isDeep30 = maxDepth === null && d >= 30;
+      // Untuk target laut dalam (tanpa maxDepth), SELALU prioritaskan spot dalam Ramai (≥30m, atau ≥minDepth profil
+      // bila lebih dalam, mis. Laut Lepas ≥50m) agar spot 5/5 di 35–45m tidak mengalahkan spot 5/5 di zona marlin.
+      const isDeep30 = maxDepth === null && d >= Math.max(30, minDepth);
       const tier = (isDeep30 && isFiveBar)
         ? 6
         : (isDeep30 && isRamai)
@@ -2459,6 +3141,73 @@
     updateStatusMsg(apLive.title, apLive.detail, "#2dd4bf");
   }
 
+  // ---- Titik jemput Naik bareng (kapten & penumpang berkumpul agar saling terlihat di realtime) ----
+  let pickupArrived = false;
+  function sailToPickup(detail) {
+    if (!liveShipData.synced) return "nodata";
+    const d = Math.hypot(PICKUP_POINT.x - liveShipData.x, PICKUP_POINT.z - liveShipData.z);
+    if (d <= PICKUP_ARRIVE_M || (pickupArrived && d <= PICKUP_ARRIVE_M * 2)) {
+      pickupArrived = true;
+      stopAutopilot();
+      return "arrived";
+    }
+    pickupArrived = false;
+    startAutopilotToSpot(
+      { id: "titik-jemput", x: PICKUP_POINT.x, z: PICKUP_POINT.z, r: PICKUP_ARRIVE_M, kaya: 0, isRamai: false, depth: 0 },
+      liveShipData.x, liveShipData.z, liveShipData.h, liveShipData.laju || 0
+    );
+    updateStatusMsg(`🚏 Menuju Titik Jemput · ${Math.round(d)}m`, detail, "#38bdf8");
+    return "sailing";
+  }
+
+  const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false };
+  function pilotPickupStep() {
+    if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi || !mancingConfig.pinnedCrew.length) return false;
+    const nowP = performance.now();
+    if (nowP < pilotPickup.cooldownUntil) return false;
+    const missing = getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew)
+      .filter(t => pinnedAbsentSince[t.id] && Date.now() - pinnedAbsentSince[t.id] >= PIN_ABSENT_GRACE_MS);
+    if (!missing.length) {
+      pilotPickup.arrivedAt = 0;
+      pilotPickup.logged = false;
+      pickupArrived = false;
+      return false;
+    }
+    const names = missing.map(t => t.nama).join(", ");
+    if (!pilotPickup.logged) {
+      pilotPickup.logged = true;
+      extKruLogPush("jemput-mulai", { kru: names });
+    }
+    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+    const nearCrew = missing.filter(t => visible.has(String(t.nama || "").trim().toLowerCase()));
+    let res = "arrived";
+    if (nearCrew.length) {
+      // Kru terlihat di dekat: diam di sini & ajak (tidak perlu ke titik jemput)
+      stopAutopilot();
+      maybeReinvitePinnedCrew();
+    } else {
+      res = sailToPickup(`Menjemput kru 📌 ${names} (kapal harus saling terlihat agar tidak ter-kick)`);
+    }
+    if (res === "arrived") {
+      if (!pilotPickup.arrivedAt) pilotPickup.arrivedAt = nowP;
+      const left = Math.max(0, Math.ceil((PICKUP_WAIT_MS - (nowP - pilotPickup.arrivedAt)) / 1000));
+      if (nowP - pilotPickup.arrivedAt > PICKUP_WAIT_MS) {
+        extKruLogPush("jemput-timeout", { kru: names });
+        pilotPickup.cooldownUntil = nowP + PICKUP_RETRY_MS;
+        pilotPickup.arrivedAt = 0;
+        pilotPickup.logged = false;
+        pickupArrived = false;
+        return false;
+      }
+      updateStatusMsg(
+        nearCrew.length ? `📨 Mengajak Kru · ${nearCrew.map(t => t.nama).join(", ")}` : "🚏 Menunggu Kru di Titik Jemput",
+        nearCrew.length ? `Kru terlihat dekat · menunggu naik (${left}s)` : `${names} belum terlihat · tunggu ${left}s lalu lanjut mancing`,
+        "#38bdf8"
+      );
+    }
+    return true;
+  }
+
   function stopAutopilot(reasonMsg) {
     if (isNavigating) {
       isNavigating = false;
@@ -2513,6 +3262,7 @@
 
       const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
       const isJustGoMode = mancingConfig.strategiUmpan === "just-go";
+      const isLautLepasMode = usesIkanCumiBait();
       const labelMap = {
         "umpan-ikan": "Ikan Kecil Hidup",
         "umpan-cacing": "Cacing Laut",
@@ -2524,6 +3274,8 @@
       const selectedBait = preferredBaitId || getActiveSelectedBait();
       const defaultOwnedOrder = isJustGoMode
         ? [selectedBait]
+        : isLautLepasMode
+        ? ["umpan-ikan", "umpan-cumi"]
         : isTernakMode
         ? (allowBuy ? ["umpan-cacing"] : ["umpan-ikan", "umpan-cacing"])
         : [selectedBait];
@@ -2558,7 +3310,7 @@
       }
 
       // Umpan ikan tidak tersedia dibeli di toko (hanya dari hasil ternak)
-      const targetPref = isTernakMode ? "umpan-cacing" : selectedBait;
+      const targetPref = isTernakMode ? "umpan-cacing" : isLautLepasMode ? "umpan-cumi" : selectedBait;
       if (targetPref === "umpan-ikan") {
         setTimeout(() => {
           const btnTutup = sheetToko.querySelector('button[aria-label="Tutup"], button[class*="tutup"]');
@@ -2870,6 +3622,24 @@
         };
         updateMancingUI();
         return;
+      }
+
+      if (mancingConfig.strategiUmpan === "laut-lepas") {
+        const readiness = getLautLepasReadiness();
+        if (!readiness.ready) {
+          mancingConfig.autoMancing = false;
+          const missing = [
+            !readiness.kapalOk ? `${LAUT_LEPAS_KAPAL_LABEL} (laut lepas ≥${LAUT_LEPAS_MIN_LEPAS_M}m, sekarang ${readiness.kapalNama || "kapal"} ${readiness.lepasM}m)` : "",
+            !readiness.joranOk ? "Joran samudra terpasang" : ""
+          ].filter(Boolean).join(" & ");
+          stopStatusOverride = {
+            title: "⚠️ Syarat Laut Lepas Belum Lengkap",
+            detail: `Butuh ${missing}. Pakai kapal & joran itu di game lalu muat ulang status.`,
+            color: "#f59e0b"
+          };
+          updateMancingUI();
+          return;
+        }
       }
 
       const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
@@ -3882,16 +4652,36 @@
               </div>
             </div>
 
+            <!-- 2b. Mode Kapal: Pilot (kemudi sendiri + ajak teman) / Numpang (ikut kapal teman) -->
+            <div class="ks-card" id="ks-crew-card">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Mode Kapal</span>
+                <span id="ks-crew-badge" style="font-size: 9.8px; color: #5eead4; font-weight: 700;">Pilot</span>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px;">
+                <button type="button" id="ks-crew-pilot" data-crew-mode="pilot" class="ks-tpl-btn" data-title="Mode Pilot: kemudikan kapalmu sendiri (autopilot) dan ajak teman naik ke kapalmu.">🧭 Pilot</button>
+                <button type="button" id="ks-crew-numpang" data-crew-mode="numpang" class="ks-tpl-btn" data-title="Mode Numpang: otomatis terima ajakan teman & pakai profil Numpang (kapten yang mengemudi).">🚣 Numpang</button>
+              </div>
+              <div id="ks-crew-pilot-panel" style="margin-top: 6px; font-size: 9.6px; color: #9ca3af; line-height: 1.4;">
+                <div id="ks-crew-list">Memuat kru...</div>
+              </div>
+              <div id="ks-crew-numpang-panel" style="display: none; margin-top: 6px; font-size: 9.6px; color: #9ca3af; line-height: 1.4;">
+                <div id="ks-crew-numpang-status">Menunggu ajakan...</div>
+              </div>
+              <button type="button" id="ks-crew-log-copy" class="ks-tpl-btn" title="Salin log diagnostik Naik bareng (siapa yang mengirim turun, kapan kapten tak terlihat) untuk dicek." style="margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 9.6px; opacity: 0.8;">📋 Salin log kru</button>
+            </div>
+
             <!-- 3. Template (1-Click Presets + Umpan + Plan) -->
             <div class="ks-card">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <span style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Template</span>
                 <span id="ks-tpl-badge" style="font-size: 9.8px; color: #9ca3af; font-weight: 700;">Pilih preset</span>
               </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
+              <div id="ks-tpl-grid" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
                 <button type="button" id="ks-tpl-just-go" data-template="just-go" class="ks-tpl-btn" title="Preset Gas Aja: pilih umpan &amp; gaya Celup/Lempar sendiri, full Jual Semua.">Gas Aja</button>
                 <button type="button" id="ks-tpl-cumi" data-template="cumi" class="ks-tpl-btn" title="Preset Langsung Cumi: langsung ke laut dalam ≥25m (Celup), full Jual Semua.">Cumi</button>
                 <button type="button" id="ks-tpl-ternak" data-template="ternak-ikan" class="ks-tpl-btn" title="Preset Ternak Umpan: Cacing di dangkal (2–10m) kumpul 5 umpan-ikan (2.3×), lalu Celup di ≥25m &amp; Jual Semua.">Ternak</button>
+                <button type="button" id="ks-tpl-laut-lepas" data-template="laut-lepas" class="ks-tpl-btn" style="grid-column: 1 / -1;" title="Preset Endgame Laut Lepas: Kapal nelayan atau Kapal besar (termasuk sewaan) + Joran samudra. Umpan-ikan (fallback Cumi), berlayar ke laut lepas ≥50m (marlin/layaran/tuna), Celup &amp; Jual Semua. Memakai semua joran kapal (Kapal nelayan / Kapal besar = 3 joran, 3 umpan per lemparan).">🌊 Laut Lepas · Endgame</button>
               </div>
               <!-- Inline Options untuk Gas Aja (hanya tampil saat Gas Aja aktif) -->
               <div id="ks-just-go-opts" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); gap: 5px; align-items: center;">
@@ -4266,6 +5056,69 @@
       if (!pancingProfile.loaded) return;
       requestPlanChange({ type: "template", value: "ternak-ikan" });
     };
+    document.getElementById("ks-tpl-laut-lepas").onclick = () => {
+      if (!pancingProfile.loaded) return;
+      requestPlanChange({ type: "template", value: "laut-lepas" });
+    };
+    function setCrewMode(mode) {
+      if (!VALID_CREW_MODES.has(mode) || mode === mancingConfig.crewMode || mancingConfig.autoMancing) return;
+      if (mode === "numpang") {
+        if (mancingConfig.strategiUmpan && mancingConfig.strategiUmpan !== "numpang") {
+          mancingConfig.pilotTemplate = mancingConfig.strategiUmpan;
+        }
+        mancingConfig.crewMode = "numpang";
+        applyTemplatePreset("numpang");
+      } else {
+        mancingConfig.crewMode = "pilot";
+        if (mancingConfig.pilotTemplate && MANCING_TEMPLATES[mancingConfig.pilotTemplate]) {
+          applyTemplatePreset(mancingConfig.pilotTemplate);
+        } else {
+          mancingConfig.strategiUmpan = "";
+          mancingConfig.autoNavigasi = true;
+          syncHudControlsFromConfig();
+          saveMancingSettings();
+          updateMancingUI();
+        }
+      }
+      crewState.teman = null;
+      crewState.sig = "";
+      fetchCrewState(true);
+      renderCrewPanel();
+    }
+    document.getElementById("ks-crew-log-copy").onclick = () => {
+      const btnLog = document.getElementById("ks-crew-log-copy");
+      const finish = (pageEntries) => {
+        const all = [...(pageEntries || []).map(e => ({ src: "game", ...e })), ...extKruLog]
+          .sort((a, b) => String(a.t).localeCompare(String(b.t)));
+        const text = `KS Kru log | ${new Date().toISOString()} | mode ${mancingConfig.crewMode}\n` + all.map(e => JSON.stringify(e)).join("\n");
+        const done = (ok) => { if (btnLog) { btnLog.textContent = ok ? `✅ ${all.length} baris disalin` : "⚠️ Gagal menyalin"; setTimeout(() => { btnLog.textContent = "📋 Salin log kru"; }, 2500); } };
+        try {
+          navigator.clipboard.writeText(text).then(() => done(true), () => { console.log(text); done(false); });
+        } catch (_) { console.log(text); done(false); }
+      };
+      let answered = false;
+      const onResult = (e) => { answered = true; window.removeEventListener("ks_kru_log_dump_result", onResult); finish(e.detail?.entries); };
+      window.addEventListener("ks_kru_log_dump_result", onResult);
+      window.dispatchEvent(new CustomEvent("ks_kru_log_dump"));
+      setTimeout(() => { if (!answered) { window.removeEventListener("ks_kru_log_dump_result", onResult); finish([]); } }, 800);
+    };
+    document.getElementById("ks-crew-pilot").onclick = () => setCrewMode("pilot");
+    document.getElementById("ks-crew-numpang").onclick = () => setCrewMode("numpang");
+    document.getElementById("ks-crew-card").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-crew-action]");
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.crewAction;
+      const id = btn.dataset.crewId;
+      if (action === "pin" && id) togglePinCrew(id, btn.dataset.crewNama || "");
+      else if (action === "ajak" && id) crewAction(`ajak:${id}`, { aksi: "ajak", teman: id });
+      else if ((action === "turunkan" || action === "batal") && id) {
+        // Turunkan/Batal manual = sengaja, jadi lepas pin agar tidak langsung diajak ulang
+        unpinCrewByName(btn.dataset.crewNama || "");
+        crewAction(`${action}:${id}`, { aksi: "turun", id });
+      }
+      else if (action === "turun-self") crewAction("turun-self", { aksi: "turun" });
+    });
+    fetchCrewState(true);
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
     if (justGoUmpanSel) {
@@ -4460,6 +5313,7 @@
     renderSonarRamaiSpots();
 
     renderMancingPlan();
+    renderCrewPanel();
 
     if (hud) {
       const jaringWrap = document.getElementById("ks-opt-jaring-lampu-wrap");
@@ -4512,7 +5366,8 @@
       const tplButtons = [
         { el: document.getElementById("ks-tpl-just-go"), key: "just-go" },
         { el: document.getElementById("ks-tpl-cumi"), key: "cumi" },
-        { el: document.getElementById("ks-tpl-ternak"), key: "ternak-ikan" }
+        { el: document.getElementById("ks-tpl-ternak"), key: "ternak-ikan" },
+        { el: document.getElementById("ks-tpl-laut-lepas"), key: "laut-lepas" }
       ];
       tplButtons.forEach(({ el, key }) => {
         if (!el) return;
@@ -4539,6 +5394,10 @@
             ? "Gas Aja"
             : mancingConfig.strategiUmpan === "cumi"
             ? "Cumi"
+            : mancingConfig.strategiUmpan === "laut-lepas"
+            ? "Laut Lepas"
+            : mancingConfig.strategiUmpan === "numpang"
+            ? "Numpang"
             : "Ternak Umpan";
           tplBadge.textContent = mancingConfig.templateCustom ? `${baseName} · Custom` : `${baseName} ✓`;
           tplBadge.style.color = mancingConfig.templateCustom ? "#fbbf24" : "#4ade80";
@@ -4553,6 +5412,17 @@
           tplDesc.textContent = "↳ Langsung pakai Cumi ke ≥25m (Celup · Jual Semua).";
         } else if (mancingConfig.strategiUmpan === "ternak-ikan") {
           tplDesc.textContent = "↳ Cacing dangkal (2–10m) ➔ kumpul 5 umpan-ikan ➔ ≥25m (2.3×).";
+        } else if (mancingConfig.strategiUmpan === "numpang") {
+          const st = readNumpangState();
+          tplDesc.textContent = st.aboard
+            ? `↳ Ikut kapal ${st.kaptenNama || "teman"} · Umpan-ikan/Cumi · Celup · kemudi oleh kapten.`
+            : "↳ Tunggu ajakan teman ➔ auto Naik ➔ Celup di kapalnya (tidak melempar dari perahu sendiri).";
+        } else if (mancingConfig.strategiUmpan === "laut-lepas") {
+          const ready = getLautLepasReadiness();
+          const syarat = ready.ready
+            ? `${ready.kapalNama || "Kapal"} & Joran Samudra siap`
+            : `Kurang: ${[!ready.kapalOk ? LAUT_LEPAS_KAPAL_LABEL : "", !ready.joranOk ? "Joran samudra" : ""].filter(Boolean).join(" + ")}`;
+          tplDesc.textContent = `↳ Umpan-ikan/Cumi ➔ laut lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/layaran/tuna) · ${syarat}.`;
         } else {
           tplDesc.textContent = "Pilih template di atas untuk langsung mengisi Settings.";
         }
@@ -4665,7 +5535,7 @@
             ? getOwnedBaitStock(
                 pendingPlanChange.value === "ternak-ikan"
                   ? "umpan-cacing"
-                  : pendingPlanChange.value === "cumi"
+                  : pendingPlanChange.value === "cumi" || usesIkanCumiBait(pendingPlanChange.value)
                   ? "umpan-cumi"
                   : mancingConfig.justGoUmpan
               )
@@ -4822,7 +5692,7 @@
     }
 
     if (!mancingConfig.strategiUmpan) {
-      planEl.innerHTML = "<b>Plan:</b> Pilih template (Gas Aja / Cumi / Ternak) dulu.";
+      planEl.innerHTML = "<b>Plan:</b> Pilih template (Gas Aja / Cumi / Ternak / Laut Lepas / Numpang) dulu.";
       return;
     }
 
@@ -4874,6 +5744,50 @@
         `<div style="color:#d1d5db;"><b>Plan Ternak Umpan</b></div>` +
         `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Kumpul Ikan (${umpanIkanStok}/${batchTarget})</div>` +
         `<div>${mark(3, s3Done)} 3. Ke ≥25m (5/5) · ${mark(4, false)} 4. Celup 2.3× &amp; ${lootStepLabel}</div>`;
+      return;
+    }
+
+    if (mancingConfig.strategiUmpan === "numpang") {
+      const st = readNumpangState();
+      const baitName = getUmpanShortName(getActiveSelectedBait());
+      const n1Done = st.aboard;
+      const n2Done = n1Done && stok > 0;
+      const activeN = !n1Done ? 1 : !n2Done ? 2 : 3;
+      const markN = (n, done) =>
+        done
+          ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+          : activeN === n
+          ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+          : '<span style="color:#6b7280;">·</span>';
+      const step1 = st.aboard
+        ? `Ikut kapal ${escapeHtml(st.kaptenNama || "teman")}`
+        : st.hasAjakan
+        ? `Naik ajakan ${escapeHtml(st.pengajak || "teman")}`
+        : "Tunggu ajakan teman";
+      planEl.innerHTML =
+        `<div style="color:#d1d5db;"><b>Plan Numpang (Naik Bareng)</b></div>` +
+        `<div>${markN(1, n1Done)} 1. ${step1} · ${markN(2, n2Done)} 2. ${escapeHtml(baitName)} (ikan ${umpanIkanStok})</div>` +
+        `<div>${markN(3, false)} 3. Celup &amp; ${lootStepLabel} (kemudi oleh kapten)</div>`;
+      return;
+    }
+
+    if (mancingConfig.strategiUmpan === "laut-lepas") {
+      const ready = getLautLepasReadiness();
+      const baitName = getUmpanShortName(getActiveSelectedBait());
+      const l1Done = ready.ready;
+      const l2Done = l1Done && stok > 0;
+      const l3Done = l2Done && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
+      const activeL = !l1Done ? 1 : !l2Done ? 2 : !l3Done ? 3 : 4;
+      const markL = (n, done) =>
+        done
+          ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+          : activeL === n
+          ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+          : '<span style="color:#6b7280;">·</span>';
+      planEl.innerHTML =
+        `<div style="color:#d1d5db;"><b>Plan Laut Lepas (Endgame · ${getDesiredRodCount()} joran)</b></div>` +
+        `<div>${markL(1, l1Done)} 1. ${escapeHtml(ready.kapalOk ? (ready.kapalNama || "Kapal") : LAUT_LEPAS_KAPAL_LABEL)} + Joran samudra · ${markL(2, l2Done)} 2. ${escapeHtml(baitName)} (ikan ${umpanIkanStok})</div>` +
+        `<div>${markL(3, l3Done)} 3. Ke laut lepas ≥${target.minDepth}m · ${markL(4, false)} 4. Celup &amp; ${lootStepLabel}</div>`;
       return;
     }
 
@@ -4968,13 +5882,17 @@
       }
     }
 
-    // 3. Guard 1-Joran Hemat Umpan: 2+ joran menghabiskan 2x-3x umpan per celup
+    // 3. Guard Jumlah Joran: profil biasa 1 joran (hemat umpan), Laut Lepas pakai joran maks kapal (hingga 3).
+    // Tombol game berputar 1 -> 2 -> 3 -> 1; aria-label: "Joran dipasang: X dari Y".
     if (mancingConfig.singleRodProfit && now - lastKailCheckTime > 2000) {
       const btnKail = document.querySelector('[data-testid="pancing-kail"]');
       if (btnKail) {
         const bEl = btnKail.querySelector("b");
         const activeRods = bEl ? parseInt(bEl.textContent.trim(), 10) : 1;
-        if (!isNaN(activeRods) && activeRods > 1) {
+        const ariaMax = (btnKail.getAttribute("aria-label") || "").match(/dari\s+(\d+)/i);
+        const boatMax = ariaMax ? parseInt(ariaMax[1], 10) : pancingProfile.joranMaks;
+        const desiredRods = Math.min(getDesiredRodCount(), Math.max(1, boatMax || 1));
+        if (!isNaN(activeRods) && activeRods !== desiredRods) {
           lastKailCheckTime = now;
           naturalClick(btnKail);
           return true;
@@ -5001,6 +5919,12 @@
     if (!layar) return;
 
     const fase = layar.getAttribute("data-fase") || "jalan";
+
+    // Mode Kapal: segarkan status kru (10 dtk) & mode Numpang terima ajakan otomatis walau Auto-Mancing belum Start
+    if (!document.hidden) fetchCrewState(false);
+    if (mancingConfig.crewMode === "numpang" && !mancingConfig.autoMancing && (fase === "jalan" || fase === "diam")) {
+      autoAcceptAjakan();
+    }
     const hasilCard = document.querySelector('[data-testid="pancing-hasil"]');
 
     // Passive tracker fase lemparan (fallback bila umpan dimakan / ikan lepas tanpa memunculkan kartu hasil)
@@ -5018,6 +5942,7 @@
         wasHiddenDuringCast = Boolean(document.hidden);
         activeCastState = {
           baitType: resolvedCastBait,
+          kail: recentApiCast ? getCastRodCount(lastApiCastBait) : 1,
           startedAt,
           biteAt: fase === "sambar" || fase === "tarik" ? nowWall : null,
           finishedAt: null,
@@ -5226,6 +6151,53 @@
         return;
       }
 
+      // 4b-4. Profil Numpang: hanya mancing saat sudah ikut kapal teman; terima ajakan otomatis
+      if (mancingConfig.strategiUmpan === "numpang") {
+        const numpang = readNumpangState();
+        if (numpang.aboard) {
+          stopAutopilot(); // kapten yang mengemudi
+          pickupArrived = false;
+          const stab = evaluateBoatStability(shipMotionSamples, performance.now());
+          if (!stab.stable) {
+            const waitSec = Math.max(0, Math.ceil((NUMPANG_STABLE_WINDOW_MS - stab.stillMs) / 1000));
+            updateStatusMsg(
+              "⏳ Menunggu Kapal Stabil...",
+              stab.reason === "no-data"
+                ? `Ikut kapal ${numpang.kaptenNama || "teman"} · menunggu data posisi kapal...`
+                : stab.stillMs < 500
+                ? `Kapten ${numpang.kaptenNama || ""} masih berlayar · lempar setelah kapal diam ${NUMPANG_STABLE_WINDOW_MS / 1000} dtk.`
+                : `Kapal mulai diam · lempar dalam ${waitSec} dtk...`,
+              "#38bdf8"
+            );
+            return;
+          }
+        }
+        if (!numpang.aboard) {
+          if (autoAcceptAjakan()) return;
+          const pengajakJauh = numpang.hasAjakan
+            ? `Ajakan ${numpang.pengajak || "kapten"} ada, tapi kapalnya belum terlihat · `
+            : "";
+          const res = sailToPickup(`${pengajakJauh}Numpang: kumpul di titik jemput (tepi utara teluk) supaya kapal kapten terlihat.`);
+          if (res === "sailing") return;
+          if (res === "arrived") {
+            updateStatusMsg(
+              numpang.hasAjakan ? "🚏 Menunggu Kapal Kapten Mendekat" : "🚏 Menunggu Ajakan di Titik Jemput",
+              numpang.hasAjakan
+                ? `${numpang.pengajak || "Kapten"} belum terlihat · ajakan diterima otomatis begitu kapalnya dekat.`
+                : "Profil Numpang: menunggu kapten menjemput & mengajak. Tidak melempar dari perahu sendiri.",
+              "#38bdf8"
+            );
+            return;
+          }
+          updateStatusMsg(
+            "🚣 Menunggu Ajakan Kapal...",
+            "Profil Numpang: minta teman mengajakmu naik kapalnya. Tidak melempar dari perahu sendiri.",
+            "#38bdf8"
+          );
+          return;
+        }
+      }
+
       // 4c. Cek stok umpan aktif sebelum berlayar: kalau sudah ada umpan (> 0), jangan beli lagi!
       const stokUmpan = getUmpanStok();
       const bodyText = document.body ? document.body.innerText : "";
@@ -5267,6 +6239,15 @@
             scheduleSwitchOwnedBait("umpan-cacing");
             return;
           }
+        } else if (usesIkanCumiBait()) {
+          if (umpanIkanStok > 0) {
+            scheduleSwitchOwnedBait("umpan-ikan");
+            return;
+          }
+          if (getOwnedBaitStock("umpan-cumi") > 0) {
+            scheduleSwitchOwnedBait("umpan-cumi");
+            return;
+          }
         } else if (getOwnedBaitStock(selectedBait) > 0) {
           scheduleSwitchOwnedBait(selectedBait);
           return;
@@ -5286,7 +6267,7 @@
       }
 
       // 4c-1. Sinkronisasi Umpan untuk Just Go & Cumi: pastikan umpan yang dipasang sesuai pilihan pengguna
-      if (mancingConfig.strategiUmpan === "just-go" || mancingConfig.strategiUmpan === "cumi") {
+      if (mancingConfig.strategiUmpan === "just-go" || mancingConfig.strategiUmpan === "cumi" || usesIkanCumiBait()) {
         const desiredBait = getActiveSelectedBait();
         const equippedNow = getEquippedUmpanType();
         if (desiredBait && equippedNow !== desiredBait) {
@@ -5355,8 +6336,11 @@
         return;
       }
 
+      // 4d-2. Pilot: jemput kru 📌 yang hilang di titik jemput (bila jauh tidak saling terlihat di realtime)
+      if (pilotPickupStep()) return;
+
       // 4e. Autopilot Navigasi Kapal ke Spot Laut Dalam Paling Ramai (kunci akurasi mode Celup)
-      if (mancingConfig.autoNavigasi) {
+      if (mancingConfig.autoNavigasi && mancingConfig.strategiUmpan !== "numpang") {
         const sonar = getSonarData();
         const target = getTargetDepth();
 
@@ -5386,7 +6370,9 @@
 
         if (navTarget && liveShipData.synced) {
           const bounds = getBoatSafeBounds(pancingProfile.lepasM || 0);
-          const offsetPt = pickOffsetPointInSpot(navTarget, spots, liveShipData.others, target, bounds);
+          // Perahu lain TANPA kru sendiri (penumpang Naik bareng tidak boleh memicu "Geser Sedikit")
+          const foreignBoats = getForeignOtherBoats();
+          const offsetPt = pickOffsetPointInSpot(navTarget, spots, foreignBoats, target, bounds);
           const safeSpotCoords = offsetPt
             ? clampPointToSafeBounds(offsetPt.x, offsetPt.z, pancingProfile.lepasM || 0)
             : clampPointToSafeBounds(navTarget.x, navTarget.z, pancingProfile.lepasM || 0);
@@ -5395,25 +6381,26 @@
           const dist = Math.hypot(dx, dz);
 
           // Bila target terbaik adalah spot 30m+ Ramai, jangan berhenti prematur di spot 25–29m di tengah jalan
+          const deepArrivalDepth = Math.max(30, target.minDepth || 0);
           const wantsDeep30Target = Boolean(
             !navTarget.isSyntheticDepthPoint &&
             target.maxDepth == null &&
-            navTarget.depth >= 30 &&
+            navTarget.depth >= deepArrivalDepth &&
             navTarget.isRamai
           );
-          const arrivalDepthOk = wantsDeep30Target ? sonar.depth >= 30 : inDepthRange;
+          const arrivalDepthOk = wantsDeep30Target ? sonar.depth >= deepArrivalDepth : inDepthRange;
 
           // Anti-dempet pemain lain: bila sedang idle & ada perahu pemain lain terlalu dekat (<9m),
           // geser sedikit ke titik acak lain yang masih 5/5 Ramai di dalam spot (dengan jeda 15 detik agar tidak bolak-balik).
-          const nearestPlayerDist = getNearestOtherBoatDist(liveShipData.x, liveShipData.z, liveShipData.others);
-          const targetPlayerDist = getNearestOtherBoatDist(safeSpotCoords.x, safeSpotCoords.z, liveShipData.others);
+          const nearestPlayerDist = getNearestOtherBoatDist(liveShipData.x, liveShipData.z, foreignBoats);
+          const targetPlayerDist = getNearestOtherBoatDist(safeSpotCoords.x, safeSpotCoords.z, foreignBoats);
           const hasBetterClearSpot = targetPlayerDist > nearestPlayerDist + 2 && dist > 4;
           const tooCloseToPlayer = nearestPlayerDist < PLAYER_CROWD_DIST && hasBetterClearSpot;
           const nowNudge = performance.now();
           let nudgingForPlayer = false;
           if (nearestPlayerDist < PLAYER_CROWD_DIST && !isNavigating && nowNudge - lastPlayerNudgeAt >= PLAYER_NUDGE_COOLDOWN_MS) {
-            const altPt = pickOffsetPointInSpot(navTarget, spots, liveShipData.others, target, bounds, { forceRepick: true });
-            if (altPt && Math.hypot(altPt.x - liveShipData.x, altPt.z - liveShipData.z) >= 5 && getNearestOtherBoatDist(altPt.x, altPt.z, liveShipData.others) > nearestPlayerDist + 2) {
+            const altPt = pickOffsetPointInSpot(navTarget, spots, foreignBoats, target, bounds, { forceRepick: true });
+            if (altPt && Math.hypot(altPt.x - liveShipData.x, altPt.z - liveShipData.z) >= 5 && getNearestOtherBoatDist(altPt.x, altPt.z, foreignBoats) > nearestPlayerDist + 2) {
               lastPlayerNudgeAt = nowNudge;
               nudgingForPlayer = true;
             }

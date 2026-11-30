@@ -4,6 +4,30 @@
 (function () {
   console.log("[DivingRadar] Injector v1.8.0 initializing in page context...");
 
+  // Log diagnostik Naik bareng (ring buffer, disalin dari HUD mancing lewat event ks_kru_log_dump)
+  const KRU_LOG = window.__KS_KRU_LOG || (window.__KS_KRU_LOG = []);
+  function kruLog(type, data = {}) {
+    KRU_LOG.push({ t: new Date().toISOString(), type, ...data });
+    if (KRU_LOG.length > 400) KRU_LOG.splice(0, KRU_LOG.length - 400);
+  }
+  window.__KS_KRU_LOG_PUSH = kruLog;
+  // Realtime mancing game di-stop() saat document.hidden (tab lain, jendela di-minimize, atau di macOS jendela
+  // tertutup penuh jendela lain). Catat perubahannya agar terlihat kapan kapten/penumpang "hilang" dari realtime.
+  document.addEventListener("visibilitychange", () => {
+    if (!/\/mancing/.test(location.pathname)) return;
+    kruLog("visibility", { state: document.visibilityState, focus: document.hasFocus() });
+  });
+  window.addEventListener("ks_kru_log_dump", () => {
+    window.dispatchEvent(new CustomEvent("ks_kru_log_dump_result", { detail: { entries: KRU_LOG.slice() } }));
+  });
+  // Nama kapten dari /api/pancing/kru (dikirim mancing.js) untuk memperbaiki entri kapten tanpa kode
+  let kruKaptenNama = "";
+  window.addEventListener("ks_kru_kapten", (e) => {
+    const next = String(e.detail?.nama || "");
+    if (next !== kruKaptenNama) kruLog("kapten-api", { nama: next || null });
+    kruKaptenNama = next;
+  });
+
   // 0. Passive fetch observer untuk /api/pancing (deteksi umpan aktif per lemparan & umpan dimakan / lepas / putus)
   if (!window.__KS_PANCING_FETCH_HOOKED && typeof window.fetch === "function") {
     window.__KS_PANCING_FETCH_HOOKED = true;
@@ -15,6 +39,23 @@
       try {
         const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
         const method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+        if (method === "POST" && /\/api\/pancing\/kru(?:\?|$)/.test(url)) {
+          // Catat aksi kru yang dikirim halaman game sendiri (mis. auto "turun" saat kapten hilang >12 dtk)
+          let kruBody = {};
+          try { if (init && typeof init.body === "string") kruBody = JSON.parse(init.body); } catch (_) {}
+          const mi = window.__KS_MANCING_INSTANCE;
+          kruLog("game-post", {
+            aksi: kruBody.aksi || null,
+            id: kruBody.id || kruBody.teman || null,
+            menumpang: !!mi?.numpang,
+            kaptenTerlihat: mi ? !!mi.kaptenTerlihat : null,
+            kaptenHilangDetik: mi && typeof mi.kaptenHilangDetik === "number" ? Math.round(mi.kaptenHilangDetik * 10) / 10 : null,
+            hidden: document.hidden
+          });
+          fetchPromise.then((res) => {
+            res.clone().json().then((d) => kruLog("game-post-res", { aksi: kruBody.aksi || null, status: res.status, pesan: d?.error?.message || d?.message || null })).catch(() => {});
+          }).catch(() => {});
+        }
         if (method === "POST" && /\/api\/pancing(?:\?|$)/.test(url)) {
           let reqBody = {};
           try {
@@ -38,8 +79,9 @@
               const statusUpper = String(data.lemparan?.status || "").toUpperCase();
 
               if (aksi === "lempar" && umpan) {
+                const kail = Math.max(1, Math.min(3, Math.round(Number(reqBody.kail)) || 1));
                 window.dispatchEvent(new CustomEvent("ks_mancing_cast_started", {
-                  detail: { id: castId, umpan }
+                  detail: { id: castId, umpan, kail }
                 }));
               }
 
@@ -107,22 +149,88 @@
     const sources = [mInst.teman, mInst.warga, mInst.lain, mInst.pemain];
     for (const src of sources) {
       if (!src) continue;
-      const items = src instanceof Map
-        ? Array.from(src.values())
+      const entries = src instanceof Map
+        ? Array.from(src.entries())
         : Array.isArray(src)
-        ? src
-        : (typeof src === "object" ? Object.values(src) : []);
-      for (const item of items) {
+        ? src.map((v, i) => [String(i), v])
+        : (typeof src === "object" ? Object.entries(src) : []);
+      for (const [key, item] of entries) {
         if (!item || typeof item !== "object") continue;
+        // Penumpang Naik bareng (teman.ikut = {kode, kursi}) duduk di kapal kaptennya: bukan perahu terpisah.
+        // Catatan: entri penumpang hanya punya `ikut` bila update realtime membawa look (a.a); tanpa itu ia
+        // tampil sebagai perahu biasa, jadi mancing.js juga menyaring lewat nama kru & deteksi "ikut terbawa".
+        if (item.ikut) continue;
         const bx = typeof item.x === "number" ? item.x : item.g?.position?.x;
         const bz = typeof item.z === "number" ? item.z : item.g?.position?.z;
         if (typeof bx === "number" && Number.isFinite(bx) && typeof bz === "number" && Number.isFinite(bz)) {
-          out.push({ x: bx, z: bz });
+          out.push({ x: bx, z: bz, id: String(key), nama: typeof item.nama === "string" ? item.nama : "" });
         }
       }
       if (out.length > 0) break;
     }
     return out;
+  }
+
+  // Numpang: client game mengenali kapal kapten lewat teman.kode (dari look realtime a.a.kr, hanya diisi saat
+  // entri dibuat). Bila entri kapten ada (kapalnya benar-benar terlihat) tapi kode kosong, client menganggap kapten
+  // hilang & otomatis "turun" setelah 12 dtk. Isi kode HANYA bila tepat satu perahu non-penumpang bernama sama
+  // dengan kapten dari /api/pancing/kru. Tidak memalsukan kehadiran: tanpa entri kapten, aturan 12 dtk tetap jalan.
+  let lastNumpangKode = null;
+  let lastKaptenSnapAt = 0;
+  let lastKruStatusAt = 0;
+  function normKruName(n) { return String(n || "").trim().toLowerCase(); }
+  function repairNumpangCaptainCode(mInst, kaptenNama) {
+    const kode = mInst?.numpang?.kode;
+    if (!kode || !kaptenNama || !(mInst.teman instanceof Map)) return null;
+    const cands = Array.from(mInst.teman.values()).filter(t => t && !t.ikut && normKruName(t.nama) === normKruName(kaptenNama));
+    if (cands.length !== 1) return null;
+    const cap = cands[0];
+    if (cap.kode === kode) return null;
+    if (cap.kode && cap.kode !== kode) return null; // kode lain = perahu orang lain bernama sama
+    cap.kode = kode;
+    return cap;
+  }
+  function watchNumpangCaptain(mInst) {
+    if (!mInst) return;
+    const kode = mInst.numpang?.kode || null;
+    const nowStatus = Date.now();
+    if (nowStatus - lastKruStatusAt > 15000) {
+      lastKruStatusAt = nowStatus;
+      const peers = mInst.teman instanceof Map ? Array.from(mInst.teman.values()) : [];
+      kruLog("status", {
+        hidden: document.hidden,
+        focus: document.hasFocus(),
+        menumpang: !!kode,
+        perahuRealtime: peers.filter(t => t && !t.ikut).length,
+        penumpangDiKapalku: peers.filter(t => t && t.ikut && t.ikut.kode === mInst.kodeSaya).map(t => t.nama),
+        kodeSaya: mInst.kodeSaya || null
+      });
+    }
+    if (kode !== lastNumpangKode) {
+      kruLog(kode ? "numpang-mulai" : "numpang-selesai", { kode, kaptenNama: kruKaptenNama || null, hidden: document.hidden });
+      lastNumpangKode = kode;
+    }
+    if (!kode) return;
+    const fixed = repairNumpangCaptainCode(mInst, kruKaptenNama);
+    if (fixed) kruLog("repair-kode-kapten", { nama: fixed.nama, kode });
+    const hilang = typeof mInst.kaptenHilangDetik === "number" ? mInst.kaptenHilangDetik : 0;
+    const now = Date.now();
+    if (!mInst.kaptenTerlihat && hilang > 2 && now - lastKaptenSnapAt > 2000) {
+      lastKaptenSnapAt = now;
+      const me = typeof mInst.posisi === "function" ? mInst.posisi() : { x: 0, z: 0 };
+      kruLog("kapten-tak-terlihat", {
+        kode,
+        hilangDetik: Math.round(hilang * 10) / 10,
+        kaptenNama: kruKaptenNama || null,
+        hidden: document.hidden,
+        teman: mInst.teman instanceof Map
+          ? Array.from(mInst.teman.values()).slice(0, 12).map(t => ({
+              nama: t?.nama, kode: t?.kode || null, ikut: t?.ikut ? `${t.ikut.kode}-${t.ikut.kursi}` : null,
+              jarak: typeof t?.x === "number" ? Math.round(Math.hypot(t.x - me.x, t.z - me.z)) : null
+            }))
+          : null
+      });
+    }
   }
 
   // 0b. Proteksi anti-macet "⏳ Lempar/Celup" (race condition buangIkan() & rAF throttled saat tab tidak fokus)
@@ -637,6 +745,7 @@
     if (window.__KS_MANCING_INSTANCE) {
       try {
         const mInst = window.__KS_MANCING_INSTANCE;
+        watchNumpangCaptain(mInst);
         patchMancingCastGuard(mInst);
         recoverDeadlockedMancingCast(mInst, { force: false });
         const pos = mInst.posisi();

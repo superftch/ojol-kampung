@@ -1171,6 +1171,441 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     );
   });
 
+  await t.test("Laut Lepas endgame profile requires Kapal nelayan + Joran samudra and targets marlin depth", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const pick = (startToken, endToken) => {
+      const a = src.indexOf(startToken);
+      const b = src.indexOf(endToken, a);
+      assert.ok(a > 0 && b > a, `${startToken} must exist`);
+      return src.slice(a, b);
+    };
+    const tplStart = src.indexOf('"laut-lepas": {');
+    assert.ok(tplStart > 0, "laut-lepas template must exist");
+    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
+    assert.match(tplBlock, /preferredUmpan:\s*"umpan-ikan"/);
+    assert.match(tplBlock, /autoCelup:\s*true/);
+    assert.match(tplBlock, /autoUmpan:\s*false/);
+    assert.match(tplBlock, /autoUpgrade:\s*false/);
+
+    const sandbox = {
+      Math,
+      String,
+      pancingProfile: { lepasM: 0, joranId: "joran-bambu" },
+      stock: {}
+    };
+    sandbox.getOwnedBaitStock = (id) => sandbox.stock[id] || 0;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(
+      pick("const LAUT_LEPAS_MIN_LEPAS_M", "function getActiveSelectedBait") +
+        pick("const LAUT_BOUNDS = {", "// Kolisi dermaga") +
+        pick("function getBoatSafeBounds(", "function clampPointToSafeBounds(") +
+        pick("function calcDepth(", "function findSafeWaypointForDepth(") +
+        "this.api = { getLautLepasReadiness, getLautLepasBait, getBoatSafeBounds, calcDepth, LAUT_LEPAS_TARGET_DEPTH };",
+      ctx
+    );
+    const api = ctx.api;
+
+    assert.equal(api.getLautLepasReadiness({ lepasM: 450, joranId: "joran-samudra" }).ready, true);
+    assert.equal(api.getLautLepasReadiness({ lepasM: 600, joranId: "joran-samudra" }).ready, true, "Kapal besar also qualifies");
+    assert.deepEqual(
+      { ...api.getLautLepasReadiness({ lepasM: 300, joranId: "joran-samudra" }) },
+      { kapalOk: false, joranOk: true, ready: false, lepasM: 300, kapalNama: "" }
+    );
+    assert.equal(api.getLautLepasReadiness({ lepasM: 450, joranId: "joran-tonda" }).joranOk, false);
+    // Kapal nelayan & Kapal besar sama-sama lolos, dikenali dari id kapal walau lepasM belum terbaca
+    assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-nelayan", lepasM: 0, joranId: "joran-samudra" }).ready, true);
+    assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-besar", lepasM: 0, joranId: "joran-samudra" }).ready, true);
+    assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-pancing", lepasM: 300, joranId: "joran-samudra" }).kapalOk, false);
+
+    sandbox.stock = { "umpan-ikan": 3, "umpan-cumi": 10 };
+    assert.equal(api.getLautLepasBait(), "umpan-ikan");
+    sandbox.stock = { "umpan-ikan": 0, "umpan-cumi": 10 };
+    assert.equal(api.getLautLepasBait(), "umpan-cumi");
+
+    // Kapal nelayan bisa menjangkau zona marlin (>= 55m) di dalam batas aman laut lepas
+    const b = api.getBoatSafeBounds(450);
+    assert.ok(api.calcDepth(0, b.safeZ0) >= api.LAUT_LEPAS_TARGET_DEPTH + 5);
+    // Jukung (tanpa laut lepas) tidak pernah mencapai 50m
+    const bj = api.getBoatSafeBounds(0);
+    assert.ok(api.calcDepth(0, bj.safeZ0) < api.LAUT_LEPAS_TARGET_DEPTH);
+
+    // Jumlah joran: Laut Lepas = joran maks kapal (Kapal nelayan 3), profil lain tetap 1
+    const rodCtx = vm.createContext({ Math, Number, mancingConfig: { strategiUmpan: "laut-lepas" }, pancingProfile: { joranMaks: 3 } });
+    vm.runInContext(
+      pick("function getDesiredRodCount(", "function getActiveSelectedBait") +
+        "this.api = { getDesiredRodCount, getCastRodCount };",
+      rodCtx
+    );
+    // Umpan gratis (umpan-ikan) -> joran maks kapal; umpan berbayar (cumi 0,5) -> 1 joran (laba per ikan)
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0), 3);
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 2, 0), 2);
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 5, 0), 3);
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0.5), 1, "cumi berbayar: 3 joran = -1,5/ikan, pakai 1 joran");
+    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0), 1);
+    assert.equal(rodCtx.api.getDesiredRodCount("ternak-ikan", 3, 0), 1);
+
+    // Harga umpan per butir dibaca live dari /api/pancing umpan[].hargaMilli, fallback config (cumi 0,5)
+    const ca = src.indexOf("function normalizeUmpanType(");
+    const cb = src.indexOf("function getUmpanShortName(", ca);
+    const ia = src.indexOf("// Harga umpan PER BUTIR");
+    assert.ok(ca > 0 && cb > ca && ia > 0);
+    const priceCtx = vm.createContext({ String, Number, Math, Array, pancingProfile: { umpanList: [] } });
+    vm.runInContext(src.slice(ca, src.indexOf("function getEquippedUmpanType(", ca)) + src.slice(ia, cb) + "this.cost = getUmpanCostByType;", priceCtx);
+    assert.equal(priceCtx.cost("umpan-cumi"), 0.5);
+    assert.equal(priceCtx.cost("umpan-ikan"), 0);
+    priceCtx.pancingProfile.umpanList = [{ id: "umpan-cumi", hargaMilli: 1500, stok: 4 }];
+    assert.equal(priceCtx.cost("Potongan cumi"), 1.5, "live price wins over fallback");
+    assert.equal(rodCtx.api.getCastRodCount({ kail: 3 }), 3);
+    assert.equal(rodCtx.api.getCastRodCount(null), 1);
+    assert.equal(rodCtx.api.getCastRodCount({ kail: "x" }), 1);
+    // Guard joran mengikuti target profil (bukan selalu turun ke 1) & biaya umpan dikali jumlah joran
+    assert.match(src, /activeRods !== desiredRods/);
+    assert.match(src, /getUmpanCostByType\(activeBaitType\) \* castRods/);
+
+    // Start gate & target depth branch wired in
+    assert.match(src, /Syarat Laut Lepas Belum Lengkap/);
+    assert.match(src, /mancingConfig\.strategiUmpan === "laut-lepas" && hasOffshoreAccess/);
+  });
+
+  await t.test("rankFishingAreas honors deep profile minDepth (Laut Lepas >=50m beats nearer 5/5 spot at ~37m)", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const pick = (startToken, endToken) => {
+      const a = src.indexOf(startToken);
+      const b = src.indexOf(endToken, a);
+      assert.ok(a > 0 && b > a, `${startToken} must exist`);
+      return src.slice(a, b);
+    };
+    const ctx = vm.createContext({ Math, pancingProfile: { lepasM: 450 } });
+    vm.runInContext(
+      pick("const LAUT_BOUNDS = {", "// Kolisi dermaga") +
+        pick("function getBoatSafeBounds(", "function clampPointToSafeBounds(") +
+        pick("function calcDepth(", "function findSafeWaypointForDepth(") +
+        pick("function calcSpotRameAt(", "function getNearestOtherBoatDist(") +
+        pick("const RAMAI_MIN_KAYA", "function findBestCrowdedSpot(") +
+        "this.api = { rankFishingAreas, calcDepth };",
+      ctx
+    );
+    const { rankFishingAreas, calcDepth } = ctx.api;
+    const near = { id: "near", x: 0, z: -600, r: 40, kaya: 0.9 };
+    const far = { id: "far", x: 0, z: -1000, r: 40, kaya: 0.9 };
+    assert.ok(calcDepth(near.x, near.z) < 50 && calcDepth(near.x, near.z) >= 30);
+    assert.ok(calcDepth(far.x, far.z) >= 50);
+
+    const lautLepasTarget = { minDepth: 50, optimalDepth: 55, allowCrowdStopAt: 50 };
+    const ranked = rankFishingAreas([near, far], 0, -400, lautLepasTarget);
+    assert.equal(ranked[0].id, "far", "Laut Lepas must sail to the 5/5 spot that meets >=50m");
+    assert.equal(ranked[0].meetsDepth, true);
+
+    // Profil Cumi (minDepth 25) tetap memilih spot 30m+ terdekat seperti sebelumnya
+    const cumiRanked = rankFishingAreas([near, far], 0, -400, { minDepth: 25, optimalDepth: 28 });
+    assert.equal(cumiRanked[0].tier, 6);
+    assert.match(src, /const reqMinDepth = wantsDeep30 \? Math\.max\(30, target\?\.minDepth \|\| 0\)/);
+  });
+
+  await t.test("Mode Kapal: Pilot ajak teman & Numpang auto-terima ajakan dengan profil numpang", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const a = src.indexOf("function summarizeCrew(");
+    const b = src.indexOf("const crewState", a);
+    assert.ok(a > 0 && b > a, "summarizeCrew must exist");
+    const ctx = vm.createContext({ Math, Number, String, Set });
+    vm.runInContext(src.slice(a, b) + "this.api = { summarizeCrew };", ctx);
+    const { summarizeCrew } = ctx.api;
+
+    const kru = {
+      namaKapal: "Kapal nelayan",
+      kursi: 3,
+      penumpang: [{ id: "p1", nama: "Ani" }],
+      terkirim: [{ id: "t1", nama: "Budi" }]
+    };
+    const teman = [
+      { id: "f1", nama: "Ani", online: true, diLaut: true },
+      { id: "f2", nama: "Budi", online: true },
+      { id: "f3", nama: "Cici", online: false },
+      { id: "f4", nama: "Dodi", online: true, diLaut: true },
+      { id: "f5", nama: "Eka", online: true }
+    ];
+    const sum = summarizeCrew(kru, teman);
+    assert.equal(sum.kursi, 3);
+    assert.equal(sum.used, 2);
+    assert.equal(sum.full, false);
+    assert.deepEqual(sum.friends.map(f => f.nama), ["Dodi", "Eka", "Cici"], "excludes aboard/invited, sorts sedang mancing > online > offline");
+    assert.equal(sum.friends[0].statusLabel, "Sedang mancing");
+    assert.equal(summarizeCrew({ kursi: 1, penumpang: [{ id: "p", nama: "X" }] }, []).full, true);
+    assert.equal(summarizeCrew({ kursi: 0 }, teman).full, true, "no seats -> cannot invite");
+
+    // Kontrak API dari bundle (inventaris docs/http-endpoints.md)
+    assert.match(src, /\{ aksi: "ajak", teman: id \}/);
+    assert.match(src, /\{ aksi: "turun", id \}/);
+    assert.match(src, /fetch\("\/api\/pancing\/kru\?teman=1"/);
+    // Mode Numpang mengunci profil numpang; Pilot tidak boleh memakai profil numpang
+    assert.match(src, /if \(mancingConfig\.crewMode === "numpang"\) \{\s*mancingConfig\.strategiUmpan = "numpang";/);
+    assert.match(src, /applyTemplatePreset\("numpang"\)/);
+    // Auto-terima ajakan juga berjalan sebelum Start
+    assert.match(src, /mancingConfig\.crewMode === "numpang" && !mancingConfig\.autoMancing && \(fase === "jalan" \|\| fase === "diam"\)\) \{\s*autoAcceptAjakan\(\);/);
+    assert.match(src, /VALID_CREW_MODES = new Set\(\["pilot", "numpang"\]\)/);
+
+    const docs = fs.readFileSync(path.resolve(extDir, "../../docs/http-endpoints.md"), "utf-8");
+    assert.match(docs, /POST `\/api\/pancing\/kru`/);
+  });
+
+  await t.test("Numpang menunggu kapal stabil & Pilot mengajak ulang kru yang di-pin", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const a = src.indexOf("const CREW_VISIBLE_M");
+    const b = src.indexOf("const crewState", a);
+    assert.ok(a > 0 && b > a);
+    const ctx = vm.createContext({ Math, Number, String, Set, Map, Array, Infinity });
+    vm.runInContext(src.slice(a, b) + "this.api = { normalizePinnedCrew, pickPinnedReinvite, evaluateBoatStability, PIN_REINVITE_COOLDOWN_MS, getVisibleBoatNames, getMissingPinnedCrew, CREW_VISIBLE_M };", ctx);
+    const { normalizePinnedCrew, pickPinnedReinvite, evaluateBoatStability, PIN_REINVITE_COOLDOWN_MS } = ctx.api;
+
+    // --- Stabilitas kapal saat numpang
+    const moving = [];
+    for (let t = 0; t <= 6000; t += 200) moving.push({ t, x: t / 100, z: 0, h: 0 }); // 2 m/s
+    assert.equal(evaluateBoatStability(moving, 6000).stable, false, "captain still sailing");
+
+    const stopped = [];
+    for (let t = 0; t <= 2000; t += 200) stopped.push({ t, x: t / 100, z: 0, h: 0 });
+    for (let t = 2200; t <= 7000; t += 200) stopped.push({ t, x: 20 + Math.sin(t) * 0.2, z: 0, h: 0 });
+    const st = evaluateBoatStability(stopped, 7000);
+    assert.equal(st.stable, true, "still >= 4s with small bobbing");
+
+    const justStopped = stopped.filter(s => s.t <= 4400);
+    assert.equal(evaluateBoatStability(justStopped, 4400).stable, false, "needs 4s of stillness first");
+
+    const turning = [];
+    for (let t = 0; t <= 6000; t += 200) turning.push({ t, x: 0, z: 0, h: t / 2000 });
+    assert.equal(evaluateBoatStability(turning, 6000).stable, false, "rotating in place is not stable");
+    assert.equal(evaluateBoatStability(stopped, 20000).reason, "no-data", "stale telemetry is not stable");
+    assert.equal(evaluateBoatStability([], 1000).stable, false);
+
+    // --- Pin kru
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(normalizePinnedCrew([{ id: "a", nama: "Ani" }, { id: "a", nama: "dup" }, { id: "", nama: "x" }, null]))),
+      [{ id: "a", nama: "Ani" }]
+    );
+    const teman = [
+      { id: "a", nama: "Ani", online: true },
+      { id: "b", nama: "Budi", online: false },
+      { id: "c", nama: "Cici", online: true, diLaut: true }
+    ];
+    const pinned = [{ id: "a", nama: "Ani" }, { id: "b", nama: "Budi" }, { id: "c", nama: "Cici" }];
+    const kru = { kursi: 3, penumpang: [{ id: "k1", nama: "Cici" }], terkirim: [] };
+    const T0 = 100000;
+    // Absen baru terlihat -> belum boleh diajak (grace 15 dtk mencegah ajak ke penumpang yang masih duduk)
+    const absent = {};
+    ctx.api2 = null;
+    vm.runInContext("this.api2 = { updatePinnedAbsence, isPinnedAboard, PIN_ABSENT_GRACE_MS };", ctx);
+    const { updatePinnedAbsence, isPinnedAboard, PIN_ABSENT_GRACE_MS } = ctx.api2;
+    updatePinnedAbsence(kru, teman, pinned, absent, T0);
+    assert.equal(absent.c, undefined, "Cici aboard -> not absent");
+    assert.equal(absent.a, T0);
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0, absent), null, "no instant re-invite");
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + PIN_ABSENT_GRACE_MS, absent).id, "a", "Ani absent >=15s -> re-invite");
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + PIN_ABSENT_GRACE_MS), null, "absence tracking required");
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, { a: T0 + PIN_ABSENT_GRACE_MS - 1000 }, T0 + PIN_ABSENT_GRACE_MS, absent), null, "cooldown; Budi offline; Cici aboard");
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, { a: T0 + PIN_ABSENT_GRACE_MS - PIN_REINVITE_COOLDOWN_MS }, T0 + PIN_ABSENT_GRACE_MS, absent).id, "a");
+    // Kembali di kapal -> catatan absen dihapus
+    const kruBack = { ...kru, penumpang: [...kru.penumpang, { id: "k2", nama: "Ani" }] };
+    updatePinnedAbsence(kruBack, teman, pinned, absent, T0 + 20000);
+    assert.equal(absent.a, undefined);
+    assert.equal(pickPinnedReinvite(kruBack, teman, pinned, {}, T0 + 60000, { a: 1 }), null, "never re-invite someone aboard");
+    // Cocokkan juga ID & nama tanpa beda kapital/spasi
+    assert.equal(isPinnedAboard({ id: "a", nama: "Ani" }, { penumpang: [{ id: "a", nama: "Ani Kirana" }] }, null), true);
+    assert.equal(isPinnedAboard({ id: "a", nama: "Ani" }, { penumpang: [{ id: "x", nama: " ani " }] }, null), true);
+    assert.equal(pickPinnedReinvite({ ...kru, terkirim: [{ id: "t", nama: "Ani" }] }, teman, pinned, {}, T0 + 60000, { a: 1 }), null, "already invited");
+    assert.equal(pickPinnedReinvite({ kursi: 1, penumpang: [{ id: "k", nama: "Cici" }] }, teman, pinned, {}, T0 + 60000, { a: 1 }), null, "boat full");
+    assert.equal(pickPinnedReinvite({ ...kru, kapten: { nama: "X" } }, teman, pinned, {}, T0 + 60000, { a: 1 }), null, "not a pilot while numpang");
+
+    // Realtime hanya mengirim perahu dekat: ajak/terima hanya bila kapal terlihat (log 30 Nov: kapten jauh -> auto turun 12 dtk)
+    const { getVisibleBoatNames, getMissingPinnedCrew, CREW_VISIBLE_M } = ctx.api;
+    const vis = getVisibleBoatNames([
+      { nama: "Ani", x: 10, z: 0 }, { nama: "Budi", x: CREW_VISIBLE_M + 50, z: 0 }, { x: 1, z: 1 }
+    ], 0, 0);
+    assert.deepEqual([...vis], ["ani"]);
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + 60000, { a: 1 }, new Set()), null, "Ani far away -> do not invite");
+    assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + 60000, { a: 1 }, new Set(["ani"])).id, "a", "Ani visible -> invite");
+    assert.deepEqual(getMissingPinnedCrew(kru, teman, pinned).map(t => t.id), ["a"], "Budi offline, Cici aboard");
+    assert.match(src, /if \(!visible\.has\(String\(st\.pengajak \|\| ""\)\.trim\(\)\.toLowerCase\(\)\)\) return false;/, "numpang accepts only visible captain");
+    assert.match(src, /if \(pilotPickupStep\(\)\) return;/);
+    assert.match(src, /const res = sailToPickup\(/);
+
+    // Anti-dempet kapten tidak menghitung penumpang Naik bareng sebagai perahu lain
+    const injectSrc = fs.readFileSync(path.join(extDir, "inject.js"), "utf-8");
+    const ia = injectSrc.indexOf("function extractOtherMancingBoats(");
+    const ib = injectSrc.indexOf("// 0b. Proteksi anti-macet", ia);
+    const ictx = vm.createContext({ Map, Array, Object, Number });
+    vm.runInContext(injectSrc.slice(ia, ib) + "this.fn = extractOtherMancingBoats;", ictx);
+    const others = ictx.fn({ teman: new Map([
+      ["p1", { x: 10, z: -500, ikut: { kode: "abcd1234", kursi: 1 } }],
+      ["w1", { x: 40, z: -520 }]
+    ]) });
+    assert.deepEqual(JSON.parse(JSON.stringify(others)), [{ x: 40, z: -520, id: "w1", nama: "" }]);
+
+    // Penumpang yang tampil sebagai perahu biasa (tanpa ikut): disaring via nama kru & deteksi "ikut terbawa"
+    const ca = src.indexOf("const COMPANION_NEAR_M");
+    const cb = src.indexOf("function getForeignOtherBoats(", ca);
+    assert.ok(ca > 0 && cb > ca);
+    const cctx = vm.createContext({ Math, Map, Set, String, Array });
+    vm.runInContext(src.slice(ca, cb) + "this.api = { updateCompanionTrack, filterCrewFromOthers, companionTrack };", cctx);
+    const { updateCompanionTrack, filterCrewFromOthers } = cctx.api;
+    const boats = [
+      { id: "g", nama: "Gregory", x: 5, z: 0 },
+      { id: "e", nama: "Eskobar", x: 3, z: 0 },
+      { id: "w", nama: "Warga Lain", x: 6, z: 0 }
+    ];
+    const byName = filterCrewFromOthers(boats, ["Gregory", " eskobar "], new Map(), 0);
+    assert.deepEqual(byName.map(b => b.id), ["w"], "crew names are not foreign boats");
+
+    // Nama tak cocok: perahu yang tetap <12 m saat kapal kita melaju 30 m dianggap penumpang
+    const track = new Map();
+    for (let i = 0; i <= 30; i += 2) {
+      updateCompanionTrack([{ id: "x", x: i + 4, z: -100 }, { id: "far", x: 200, z: -100 }], i, -100, i * 100, track);
+    }
+    const filtered = filterCrewFromOthers([{ id: "x", nama: "??", x: 34, z: -100 }, { id: "far", x: 200, z: -100 }], [], track, 3000);
+    assert.deepEqual(filtered.map(b => b.id), ["far"], "riding-along boat ignored");
+    // Perahu warga yang sekadar dekat saat kita diam tetap dihitung
+    const idleTrack = new Map();
+    for (let t = 0; t <= 10000; t += 500) updateCompanionTrack([{ id: "y", x: 4, z: 0 }], 0, 0, t, idleTrack);
+    assert.equal(filterCrewFromOthers([{ id: "y", x: 4, z: 0 }], [], idleTrack, 10000).length, 1);
+    assert.match(src, /const foreignBoats = getForeignOtherBoats\(\);/);
+
+    // Wiring
+    assert.match(src, /if \(numpang\.aboard\) \{\s*stopAutopilot\(\);[^\n]*\n\s*pickupArrived = false;\s*const stab = evaluateBoatStability\(shipMotionSamples, performance\.now\(\)\);\s*if \(!stab\.stable\)/);
+    assert.match(src, /maybeReinvitePinnedCrew\(\);\n  \}/);
+    assert.match(src, /unpinCrewByName\(btn\.dataset\.crewNama/);
+    assert.match(src, /pinnedCrew: mancingConfig\.pinnedCrew/);
+  });
+
+  await t.test("Teman sekapal: auto tambah & terima pertemanan hanya dengan orang di kapal yang sama", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const a = src.indexOf("const FRIEND_RETRY_MS");
+    const b = src.indexOf("// Ringkasan kru untuk panel Pilot", a);
+    assert.ok(a > 0 && b > a);
+    const ctx = vm.createContext({ Math, Number, String, Set, Array, Date });
+    vm.runInContext(src.slice(a, b) + "this.api = { getBoatmateNames, planBoatFriendAction, pickFriendSearchAction, FRIEND_RETRY_MS };", ctx);
+    const { getBoatmateNames, planBoatFriendAction, pickFriendSearchAction, FRIEND_RETRY_MS } = ctx.api;
+
+    // Numpang: kapten + penumpang lain; Pilot: penumpang kapalmu
+    assert.deepEqual([...getBoatmateNames({ kapten: { nama: "Kapten Budi", teman: ["Ani", "ani ", "Cici"] } })], ["Kapten Budi", "Ani", "Cici"]);
+    assert.deepEqual([...getBoatmateNames({ penumpang: [{ id: "p", nama: "Dodi" }], terkirim: [{ id: "t", nama: "Eka" }] })], ["Dodi"], "pending invites are not boatmates");
+    assert.deepEqual([...getBoatmateNames(null)], []);
+
+    const mates = ["Kapten Budi", "Ani", "Cici"];
+    const data = {
+      allowed: true,
+      friends: [{ id: "f1", nickname: "Kapten Budi" }],
+      outgoing: [{ id: "o1", nickname: "Cici" }],
+      incoming: [{ id: "i9", nickname: "Orang Asing" }, { id: "i1", nickname: "ani" }]
+    };
+    assert.deepEqual({ ...planBoatFriendAction(mates, data, {}, 1000) }, { type: "accept", id: "i1", nickname: "ani" }, "accept only boatmates");
+    const noIncoming = { ...data, incoming: [{ id: "i9", nickname: "Orang Asing" }] };
+    assert.deepEqual({ ...planBoatFriendAction(mates, noIncoming, {}, 1000) }, { type: "search", nickname: "Ani" }, "stranger request ignored; add missing boatmate");
+    assert.equal(planBoatFriendAction(mates, noIncoming, { ani: 1000 }, 1000 + FRIEND_RETRY_MS - 1), null, "retry cooldown; Budi friend; Cici already requested");
+    assert.equal(planBoatFriendAction(mates, { ...noIncoming, allowed: false }, {}, 1000), null, "no house -> cannot befriend");
+    assert.equal(planBoatFriendAction([], data, {}, 1000), null);
+
+    // Hasil cari: hanya nama yang persis & unik
+    assert.deepEqual({ ...pickFriendSearchAction([{ plotId: 7, nickname: "Ani", state: "none" }, { plotId: 8, nickname: "Ani Kirana", state: "none" }], "ani") }, { type: "add", plotId: 7, nickname: "Ani" });
+    assert.equal(pickFriendSearchAction([{ plotId: 7, nickname: "Ani", state: "none" }, { plotId: 9, nickname: "ANI", state: "none" }], "Ani"), null, "ambiguous -> skip");
+    assert.deepEqual({ ...pickFriendSearchAction([{ plotId: 7, id: "r1", nickname: "Ani", state: "received" }], "Ani") }, { type: "accept", id: "r1", nickname: "Ani" });
+    assert.equal(pickFriendSearchAction([{ plotId: 7, nickname: "Ani", state: "sent" }], "Ani"), null);
+    assert.equal(pickFriendSearchAction([{ plotId: 7, nickname: "Ani B", state: "none" }], "Ani"), null);
+
+    // Kontrak endpoint (docs/http-gameplay-catalog.md & http-endpoints.md)
+    assert.match(src, /friendApi\(`\/api\/teman\/\$\{encodeURIComponent\(action\.id\)\}`, \{ action: "terima" \}\)/);
+    assert.match(src, /friendApi\("\/api\/teman", \{ plotId: action\.plotId \}\)/);
+    assert.match(src, /friendApi\(`\/api\/teman\/cari\?q=\$\{encodeURIComponent\(action\.nickname\)\}`\)/);
+    assert.doesNotMatch(src, /action: "tolak"|action: "hapus"/, "never rejects or removes friends automatically");
+  });
+
+  await t.test("Numpang: perbaiki kode kapal kapten (cegah auto-turun 12 dtk) & log diagnostik kru", () => {
+    const injectSrc = fs.readFileSync(path.join(extDir, "inject.js"), "utf-8");
+    const a = injectSrc.indexOf("function normKruName(");
+    const b = injectSrc.indexOf("function watchNumpangCaptain(", a);
+    assert.ok(a > 0 && b > a);
+    const ctx = vm.createContext({ Map, Array, String });
+    vm.runInContext(injectSrc.slice(a, b) + "this.fn = repairNumpangCaptainCode;", ctx);
+    const repair = ctx.fn;
+
+    const mk = (entries) => ({ numpang: { kode: "abcd1234", kursi: 1 }, teman: new Map(entries) });
+    // Entri kapten ada (terlihat) tapi kode kosong -> diisi
+    const m1 = mk([["c", { nama: "baelz", x: 0, z: 0 }], ["w", { nama: "Warga", kode: "ffff0000" }]]);
+    assert.ok(repair(m1, "Baelz "));
+    assert.equal(m1.teman.get("c").kode, "abcd1234");
+    // Sudah benar -> tidak diubah
+    assert.equal(repair(m1, "baelz"), null);
+    // Tidak ada entri kapten -> tidak memalsukan kehadiran
+    const m2 = mk([["w", { nama: "Warga" }]]);
+    assert.equal(repair(m2, "baelz"), null);
+    // Nama ganda -> ambigu, lewati
+    assert.equal(repair(mk([["c1", { nama: "baelz" }], ["c2", { nama: "Baelz" }]]), "baelz"), null);
+    // Kode lain (perahu orang lain bernama sama) -> jangan timpa
+    const m3 = mk([["c", { nama: "baelz", kode: "99999999" }]]);
+    assert.equal(repair(m3, "baelz"), null);
+    assert.equal(m3.teman.get("c").kode, "99999999");
+    // Penumpang lain (ikut) bukan kandidat
+    assert.equal(repair(mk([["p", { nama: "baelz", ikut: { kode: "abcd1234", kursi: 2 } }]]), "baelz"), null);
+    // Tidak numpang / tanpa nama kapten -> no-op
+    assert.equal(repair({ numpang: null, teman: new Map() }, "baelz"), null);
+    assert.equal(repair(mk([["c", { nama: "baelz" }]]), ""), null);
+
+    // Wiring: log aksi kru halaman game & extension, nama kapten dikirim ke inject, tombol salin log
+    assert.match(injectSrc, /kruLog\("game-post", \{/);
+    assert.match(injectSrc, /watchNumpangCaptain\(mInst\);/);
+    assert.match(injectSrc, /window\.addEventListener\("ks_kru_log_dump"/);
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    assert.match(src, /new CustomEvent\("ks_kru_kapten", \{ detail: \{ nama: nextKapten \|\| "" \} \}\)/);
+    assert.match(src, /extKruLogPush\("ext-post"/);
+    assert.match(src, /id="ks-crew-log-copy"/);
+  });
+
+  await t.test("Numpang profile only fishes aboard a friend's boat, auto-accepts invites, and never steers", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const tplStart = src.indexOf("    numpang: {");
+    assert.ok(tplStart > 0, "numpang template must exist");
+    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
+    assert.match(tplBlock, /strategiUmpan:\s*"numpang"/);
+    assert.match(tplBlock, /autoNavigasi:\s*false/, "captain steers; autopilot must be off");
+    assert.match(tplBlock, /autoUmpan:\s*false/);
+
+    const a = src.indexOf("function usesIkanCumiBait(");
+    const b = src.indexOf("// Syarat profil Laut Lepas", a);
+    assert.ok(a > 0 && b > a);
+    const ctx = vm.createContext({ String, Boolean, mancingConfig: { strategiUmpan: "numpang" } });
+    vm.runInContext(src.slice(a, b) + "this.api = { usesIkanCumiBait, readNumpangState };", ctx);
+    const { usesIkanCumiBait, readNumpangState } = ctx.api;
+    assert.equal(usesIkanCumiBait(), true);
+    assert.equal(usesIkanCumiBait("laut-lepas"), true);
+    assert.equal(usesIkanCumiBait("cumi"), false);
+
+    const el = (text, children = {}) => ({ textContent: text, querySelector: (sel) => children[sel] || null });
+    const makeRoot = (map) => ({ querySelector: (sel) => map[sel] || null });
+
+    const idle = readNumpangState(makeRoot({}));
+    assert.equal(idle.aboard, false);
+    assert.equal(idle.hasAjakan, false);
+    assert.equal(idle.btnNaik, null);
+
+    const btnNaik = { disabled: false };
+    const invited = readNumpangState(makeRoot({
+      '[data-testid="pancing-ajakan"]': el("x", {
+        p: el(" Budi mengajakmu naik kapalnya"),
+        '[data-testid="pancing-ajakan-naik"]': btnNaik
+      })
+    }));
+    assert.equal(invited.hasAjakan, true);
+    assert.equal(invited.pengajak, "Budi");
+    assert.equal(invited.btnNaik, btnNaik);
+
+    const aboard = readNumpangState(makeRoot({ '[data-testid="pancing-ikut"]': el(" Ikut kapal Budi") }));
+    assert.equal(aboard.aboard, true);
+    assert.equal(aboard.kaptenNama, "Budi");
+
+    // Gate: tidak melempar dari perahu sendiri & autopilot dilewati saat Numpang
+    assert.match(src, /4b-4\. Profil Numpang[\s\S]*?if \(!numpang\.aboard\) \{\s*if \(autoAcceptAjakan\(\)\) return;[\s\S]*?return;/);
+    assert.match(src, /mancingConfig\.autoNavigasi && mancingConfig\.strategiUmpan !== "numpang"/);
+    assert.match(src, /function autoAcceptAjakan\(\) \{\s*if \(mancingConfig\.crewMode !== "numpang"\) return false;[\s\S]*?naturalClick\(st\.btnNaik\)/);
+  });
+
   await t.test("mancing.js uses compact 3-tab HUD, full Jual Semua (except Ternak), Just Go bait/cast options, and always-on Zero-Loss in Auto Gulung", () => {
     const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
 
@@ -1202,7 +1637,13 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /id="ks-justgo-umpan"/);
     assert.match(src, /id="ks-justgo-mode-celup"/);
     assert.match(src, /id="ks-justgo-mode-lempar"/);
-    assert.match(src, /VALID_STRATEGIES\s*=\s*new Set\(\["",\s*"just-go",\s*"cumi",\s*"ternak-ikan"\]\)/);
+    assert.match(src, /VALID_STRATEGIES\s*=\s*new Set\(\["",\s*"just-go",\s*"cumi",\s*"ternak-ikan",\s*"laut-lepas",\s*"numpang"\]\)/);
+    assert.doesNotMatch(src, /id="ks-tpl-numpang"/, "Numpang is chosen via Mode Kapal, not the template grid");
+    assert.match(src, /id="ks-crew-pilot"/);
+    assert.match(src, /id="ks-crew-numpang"/);
+    assert.match(src, /Plan Numpang \(Naik Bareng\)/);
+    assert.match(src, /id="ks-tpl-laut-lepas"/);
+    assert.match(src, /Plan Laut Lepas \(Endgame · \$\{getDesiredRodCount\(\)\} joran\)/);
     assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"history",\s*"settings"\]\)/);
     assert.match(src, /Plan Gas Aja/);
     assert.match(src, />Home<\/button>/);
@@ -1412,6 +1853,12 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
     assert.equal(castStartedEvents.length, 1);
     assert.equal(castStartedEvents[0].umpan, "cacing");
+    assert.equal(castStartedEvents[0].kail, 1, "cast without kail field defaults to 1 rod");
+    fetchHandlers.push(() => ({ lemparan: { id: "L9", status: "TUNGGU" } }));
+    await win.fetch("/api/pancing", { method: "POST", body: JSON.stringify({ aksi: "lempar", umpan: "umpan-ikan", kail: 3 }) });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(castStartedEvents.at(-1).kail, 3, "multi-rod cast forwards kail count for bait accounting");
+    castStartedEvents.pop();
     assert.equal(baitLostEvents.length, 3);
     assert.deepEqual(baitLostEvents.map((e) => e.reason), ["dimakan", "putus", "batal"]);
     assert.equal(baitLostEvents[0].umpan, "cacing", "dimakan must inherit actual cast bait (cacing), not fallback to cumi");
@@ -1817,10 +2264,11 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("autopilot strictly prioritizes 30m+ Ramai over <30m spots and does not stop early en route", () => {
     const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
-    assert.match(mancingSrc, /const isDeep30 = maxDepth === null && d >= 30;/);
+    assert.match(mancingSrc, /const isDeep30 = maxDepth === null && d >= Math\.max\(30, minDepth\);/);
     assert.match(mancingSrc, /\(isDeep30 && isFiveBar\)\s*\?\s*6\s*:\s*\(isDeep30 && isRamai\)\s*\?\s*5/);
     assert.match(mancingSrc, /const wantsDeep30Target = Boolean\(/);
-    assert.match(mancingSrc, /const arrivalDepthOk = wantsDeep30Target \? sonar\.depth >= 30 : inDepthRange;/);
+    assert.match(mancingSrc, /const deepArrivalDepth = Math\.max\(30, target\.minDepth \|\| 0\);/);
+    assert.match(mancingSrc, /const arrivalDepthOk = wantsDeep30Target \? sonar\.depth >= deepArrivalDepth : inDepthRange;/);
 
     // Verify 34m Ramai (kaya 0.60, tier 5) strictly outranks 26m 5/5 (kaya 0.95, tier 4)
     const RAMAI_MIN_KAYA = 0.45;
