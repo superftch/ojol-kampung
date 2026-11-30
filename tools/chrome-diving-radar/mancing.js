@@ -74,6 +74,7 @@
     activeTab: "main",           // Tab HUD aktif: "main" | "history" | "settings"
     justGoUmpan: "umpan-cumi",   // Pilihan umpan untuk template Just Go: cacing | udang | cumi | ikan
     justGoCastMode: "celup",     // Pilihan gaya lempar untuk template Just Go: "celup" | "lempar"
+    ternakMode: "normal",        // Mode Ternak: "normal" (kumpul 5 -> >=25m jual) | "agresif" (fokus umpan-ikan terus, selain itu buang)
     autoJaring: true,            // Otomatis tebar jaring untuk dapat umpan gratis harian
     autoLampu: true,             // Otomatis nyalakan lampu kapal saat malam (18.30 - 04.30) agar ikan lebih ramai
     singleRodProfit: true,       // Selalu ON: jaga jumlah joran sesuai profil (1 joran; Laut Lepas = joran maks kapal, hingga 3)
@@ -99,6 +100,7 @@
   const VALID_STRATEGIES = new Set(["", "just-go", "cumi", "ternak-ikan", "laut-lepas", "numpang"]);
   const VALID_JUSTGO_UMPAN = new Set(["umpan-cacing", "umpan-udang", "umpan-cumi", "umpan-ikan"]);
   const VALID_CAST_MODES = new Set(["celup", "lempar"]);
+  const VALID_TERNAK_MODES = new Set(["normal", "agresif"]);
   const VALID_STOP_RULES = new Set(["all-full", "sell-full", "bait-empty"]);
   const VALID_SELL_METHODS = new Set(["all", "above-min"]);
   const VALID_TABS = new Set(["main", "history", "settings"]);
@@ -775,6 +777,9 @@
       if (typeof saved.justGoCastMode === "string" && VALID_CAST_MODES.has(saved.justGoCastMode)) {
         mancingConfig.justGoCastMode = saved.justGoCastMode;
       }
+      if (typeof saved.ternakMode === "string" && VALID_TERNAK_MODES.has(saved.ternakMode)) {
+        mancingConfig.ternakMode = saved.ternakMode;
+      }
       if (typeof saved.strategiUmpan === "string" && VALID_STRATEGIES.has(saved.strategiUmpan)) {
         mancingConfig.strategiUmpan = saved.strategiUmpan;
         if (saved.strategiUmpan === "ternak-ikan") {
@@ -843,6 +848,7 @@
         pinnedCrew: mancingConfig.pinnedCrew,
         justGoUmpan: mancingConfig.justGoUmpan,
         justGoCastMode: mancingConfig.justGoCastMode,
+        ternakMode: mancingConfig.ternakMode,
         lootMode: "jual-semua",
         sellMethod: mancingConfig.sellMethod,
         sellMinPrice: roundCoin(mancingConfig.sellMinPrice),
@@ -998,6 +1004,9 @@
     } else if (pending.type === "castMode") {
       label = `Mode ${pending.value === "lempar" ? "Lempar" : "Celup"}`;
       targetBait = currentConfig.justGoUmpan || "umpan-cumi";
+    } else if (pending.type === "ternakMode") {
+      label = `Mode Ternak ${pending.value === "agresif" ? "Agresif" : "Normal"}`;
+      targetBait = "umpan-cacing";
     }
     const willResetAutoUmpan = pending.type === "template" && Boolean(currentConfig.autoUmpan);
     const stockNum = typeof ownedStock === "number" ? ownedStock : null;
@@ -1710,6 +1719,14 @@
       return "JADIKAN_UMPAN";
     }
 
+    // Mode Ternak Agresif: selain ikan yang bisa dijadikan umpan, langsung buang/lepas agar tidak pakai kuota jual/tas
+    if (config.strategiUmpan === "ternak-ikan" && config.ternakMode === "agresif") {
+      if (availableButtons.buang) return "BUANG";
+      if (availableButtons.lepas) return "LEPAS";
+      if (availableButtons.makan) return "MAKAN";
+      return "NONE";
+    }
+
     const isAboveMinMode = config.sellMethod === "above-min";
     const minPrice =
       typeof config.sellMinPrice === "number" && Number.isFinite(config.sellMinPrice) && config.sellMinPrice >= 0
@@ -2015,12 +2032,16 @@
         return;
       }
       if (decision === "LEPAS") {
+        const isAgresif = mancingConfig.strategiUmpan === "ternak-ikan" && mancingConfig.ternakMode === "agresif";
         executeLootClick(
           btnLepas,
           "lepas",
-          "💎 Selektif Max Cuan",
-          `Lepas ${fishName} (${sellPrice.toFixed(2)} koin) agar slot diisi ikan mahal`,
-          "#c084fc"
+          isAgresif ? "🗑️ Ternak Agresif" : "💎 Selektif Max Cuan",
+          isAgresif
+            ? `Buang ${fishName} (bukan ikan umpan)`
+            : `Lepas ${fishName} (${sellPrice.toFixed(2)} koin) agar slot diisi ikan mahal`,
+          isAgresif ? "#94a3b8" : "#c084fc",
+          isAgresif ? "Buang" : ""
         );
         return;
       }
@@ -3303,7 +3324,7 @@
         : isLautLepasMode
         ? ["umpan-ikan", "umpan-cumi"]
         : isTernakMode
-        ? (allowBuy ? ["umpan-cacing"] : ["umpan-ikan", "umpan-cacing"])
+        ? (allowBuy || mancingConfig.ternakMode === "agresif" ? ["umpan-cacing"] : ["umpan-ikan", "umpan-cacing"])
         : [selectedBait];
       const checkOrder = [
         ...(preferredBaitId ? [preferredBaitId] : []),
@@ -3670,7 +3691,9 @@
 
       const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
       const sisaTas = Math.max(0, pancingProfile.tasMaks - pancingProfile.tasIkan);
-      const stopReason = evaluateStopRule(mancingConfig.stopRule, pancingProfile);
+      const isTernakAgresif =
+        mancingConfig.strategiUmpan === "ternak-ikan" && mancingConfig.ternakMode === "agresif";
+      const stopReason = isTernakAgresif ? null : evaluateStopRule(mancingConfig.stopRule, pancingProfile);
 
       if (stopReason) {
         stopStatusOverride = { ...stopReason, color: "#f59e0b" };
@@ -4722,6 +4745,14 @@
                   <button type="button" id="ks-justgo-mode-lempar" data-cast-mode="lempar" class="ks-tpl-btn" title="Mode Lempar: lempar kail jauh (ikan kecil–sedang)." style="padding: 5px 8px; font-size: 10px;">Lempar</button>
                 </div>
               </div>
+              <!-- Inline Options untuk Ternak (hanya tampil saat Ternak aktif) -->
+              <div id="ks-ternak-opts" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); gap: 5px; align-items: center; justify-content: space-between;">
+                <span style="font-size: 9.8px; color: #9ca3af; font-weight: 700;">Mode Ternak</span>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
+                  <button type="button" id="ks-ternak-mode-normal" data-ternak-mode="normal" class="ks-tpl-btn" title="Mode Normal: kumpul 5 umpan-ikan lalu Celup di ≥25m &amp; jual ikan." style="padding: 5px 8px; font-size: 10px;">Normal</button>
+                  <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal; selain ikan yang bisa dijadikan umpan, langsung buang/lepas." style="padding: 5px 8px; font-size: 10px;">Agresif</button>
+                </div>
+              </div>
               <div id="ks-tpl-desc" style="font-size: 9.6px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">
                 Pilih template di atas untuk langsung mengisi Settings.
               </div>
@@ -5035,7 +5066,8 @@
       const isNoop =
         (pending.type === "template" && mancingConfig.strategiUmpan === pending.value && !mancingConfig.templateCustom) ||
         (pending.type === "bait" && mancingConfig.justGoUmpan === pending.value) ||
-        (pending.type === "castMode" && mancingConfig.justGoCastMode === pending.value);
+        (pending.type === "castMode" && mancingConfig.justGoCastMode === pending.value) ||
+        (pending.type === "ternakMode" && mancingConfig.ternakMode === pending.value);
       if (isNoop) return;
 
       if (mancingConfig.autoMancing) {
@@ -5063,6 +5095,12 @@
         updateMancingUI();
       } else if (pending.type === "castMode" && VALID_CAST_MODES.has(pending.value)) {
         mancingConfig.justGoCastMode = pending.value;
+        saveMancingSettings();
+        updateMancingUI();
+      } else if (pending.type === "ternakMode" && VALID_TERNAK_MODES.has(pending.value)) {
+        mancingConfig.ternakMode = pending.value;
+        stopStatusOverride = null;
+        syncHudControlsFromConfig();
         saveMancingSettings();
         updateMancingUI();
       }
@@ -5166,6 +5204,20 @@
       btnJustGoLempar.onclick = () => {
         if (!pancingProfile.loaded) return;
         requestPlanChange({ type: "castMode", value: "lempar" });
+      };
+    }
+    const btnTernakNormal = document.getElementById("ks-ternak-mode-normal");
+    if (btnTernakNormal) {
+      btnTernakNormal.onclick = () => {
+        if (!pancingProfile.loaded) return;
+        requestPlanChange({ type: "ternakMode", value: "normal" });
+      };
+    }
+    const btnTernakAgresif = document.getElementById("ks-ternak-mode-agresif");
+    if (btnTernakAgresif) {
+      btnTernakAgresif.onclick = () => {
+        if (!pancingProfile.loaded) return;
+        requestPlanChange({ type: "ternakMode", value: "agresif" });
       };
     }
 
@@ -5389,6 +5441,29 @@
         el.style.color = active ? "#ffffff" : "#9ca3af";
       });
 
+      const ternakOpts = document.getElementById("ks-ternak-opts");
+      if (ternakOpts) {
+        ternakOpts.style.display = mancingConfig.strategiUmpan === "ternak-ikan" ? "flex" : "none";
+      }
+      const ternakModeButtons = [
+        { el: document.getElementById("ks-ternak-mode-normal"), key: "normal" },
+        { el: document.getElementById("ks-ternak-mode-agresif"), key: "agresif" }
+      ];
+      ternakModeButtons.forEach(({ el, key }) => {
+        if (!el) return;
+        const active = mancingConfig.ternakMode === key;
+        el.disabled = !pancingProfile.loaded;
+        el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
+        el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
+        el.style.background = active
+          ? (key === "agresif" ? "rgba(245, 158, 11, 0.22)" : "rgba(45, 212, 191, 0.18)")
+          : "#13161d";
+        el.style.borderColor = active
+          ? (key === "agresif" ? "#f59e0b" : "#2dd4bf")
+          : "rgba(255, 255, 255, 0.1)";
+        el.style.color = active ? "#ffffff" : "#9ca3af";
+      });
+
       const tplButtons = [
         { el: document.getElementById("ks-tpl-just-go"), key: "just-go" },
         { el: document.getElementById("ks-tpl-cumi"), key: "cumi" },
@@ -5424,6 +5499,8 @@
             ? "Laut Lepas"
             : mancingConfig.strategiUmpan === "numpang"
             ? "Numpang"
+            : mancingConfig.ternakMode === "agresif"
+            ? "Ternak Agresif"
             : "Ternak Umpan";
           tplBadge.textContent = mancingConfig.templateCustom ? `${baseName} · Custom` : `${baseName} ✓`;
           tplBadge.style.color = mancingConfig.templateCustom ? "#fbbf24" : "#4ade80";
@@ -5437,7 +5514,9 @@
         } else if (mancingConfig.strategiUmpan === "cumi") {
           tplDesc.textContent = "↳ Langsung pakai Cumi ke ≥25m (Celup · Jual Semua).";
         } else if (mancingConfig.strategiUmpan === "ternak-ikan") {
-          tplDesc.textContent = "↳ Cacing dangkal (2–10m) ➔ kumpul 5 umpan-ikan ➔ ≥25m (2.3×).";
+          tplDesc.textContent = mancingConfig.ternakMode === "agresif"
+            ? "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; selain ikan umpan langsung buang."
+            : "↳ Cacing dangkal (2–10m) ➔ kumpul 5 umpan-ikan ➔ ≥25m (2.3×).";
         } else if (mancingConfig.strategiUmpan === "numpang") {
           const st = readNumpangState();
           tplDesc.textContent = st.aboard
@@ -5754,6 +5833,24 @@
     }
 
     if (mancingConfig.strategiUmpan === "ternak-ikan") {
+      if (mancingConfig.ternakMode === "agresif") {
+        const s1Done = equipped === "umpan-cacing" && stok > 0;
+        const s2Done = s1Done && sonar.depth >= target.minDepth && (target.maxDepth == null || sonar.depth <= target.maxDepth) && sonar.crowd !== "Sepi";
+        const activeStep = !s1Done ? 1 : !s2Done ? 2 : 3;
+        const mark = (n, done) =>
+          done
+            ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+            : activeStep === n
+            ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+            : '<span style="color:#6b7280;">·</span>';
+        const step1Label = mancingConfig.autoUmpan ? "1. Pakai/Beli Cacing" : "1. Pakai Cacing";
+
+        planEl.innerHTML =
+          `<div style="color:#fbbf24;"><b>Plan Ternak Agresif</b></div>` +
+          `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Dangkal 2–10m</div>` +
+          `<div>${mark(3, false)} 3. Lempar · Jadi Umpan (stok ${umpanIkanStok}) / Buang selainnya</div>`;
+        return;
+      }
       const s1Done = (equipped === "umpan-cacing" && stok > 0) || (equipped === "umpan-ikan" && stok > 0);
       const s2Done = (equipped === "umpan-ikan" && stok > 0) || umpanIkanStok >= batchTarget;
       const s3Done = equipped === "umpan-ikan" && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
@@ -6159,7 +6256,9 @@
       }
 
       // 4b-2. Stop Rule Guard: berhenti otomatis sesuai aturan pilihan (40/40, 20/20 Jual, atau lanjut sampai umpan habis)
-      const stopReason = evaluateStopRule(mancingConfig.stopRule, pancingProfile);
+      const isTernakAgresif =
+        mancingConfig.strategiUmpan === "ternak-ikan" && mancingConfig.ternakMode === "agresif";
+      const stopReason = isTernakAgresif ? null : evaluateStopRule(mancingConfig.stopRule, pancingProfile);
       if (stopReason) {
         toggleAutoMancing(false, stopReason);
         return;
@@ -6257,13 +6356,20 @@
             return;
           }
         } else if (mancingConfig.strategiUmpan === "ternak-ikan") {
-          if (umpanIkanStok > 0) {
-            scheduleSwitchOwnedBait("umpan-ikan");
-            return;
-          }
-          if (cacingStok > 0) {
-            scheduleSwitchOwnedBait("umpan-cacing");
-            return;
+          if (mancingConfig.ternakMode === "agresif") {
+            if (cacingStok > 0) {
+              scheduleSwitchOwnedBait("umpan-cacing");
+              return;
+            }
+          } else {
+            if (umpanIkanStok > 0) {
+              scheduleSwitchOwnedBait("umpan-ikan");
+              return;
+            }
+            if (cacingStok > 0) {
+              scheduleSwitchOwnedBait("umpan-cacing");
+              return;
+            }
           }
         } else if (usesIkanCumiBait()) {
           if (umpanIkanStok > 0) {
@@ -6327,31 +6433,51 @@
         const cacingStok = getOwnedBaitStock("umpan-cacing");
         const batchTarget = getTernakBatchTarget();
 
-        if (equippedNow !== "umpan-ikan" && equippedNow !== "umpan-cacing") {
-          stopAutopilot();
-          if (umpanIkanStok >= batchTarget || (cacingStok <= 0 && umpanIkanStok > 0)) {
-            updateStatusMsg("🐟 Mode Ternak Umpan...", `Memasang ${umpanIkanStok} umpan-ikan milikmu...`, "#22c55e");
-            scheduleSwitchOwnedBait("umpan-ikan");
-          } else if (cacingStok > 0) {
-            updateStatusMsg("🪱 Mode Ternak Umpan...", `Memasang Cacing Laut (${cacingStok}) untuk ternak umpan-ikan...`, "#22c55e");
-            scheduleSwitchOwnedBait("umpan-cacing");
-          } else if (mancingConfig.autoUmpan) {
-            updateStatusMsg("🛒 Mode Ternak Umpan...", "Membeli Cacing Laut untuk ternak umpan-ikan...", "#22c55e");
-            scheduleAutoBuyUmpan();
-          } else {
-            toggleAutoMancing(false, {
-              title: "⚠️ Stok Cacing & Umpan Ikan Kosong!",
-              detail: "Aktifkan Auto Beli Umpan atau beli Cacing Laut manual di toko untuk menjalankan mode Ternak Umpan Ikan.",
-              color: "#f59e0b"
-            });
+        if (mancingConfig.ternakMode === "agresif") {
+          if (equippedNow !== "umpan-cacing") {
+            stopAutopilot();
+            if (cacingStok > 0) {
+              updateStatusMsg("🪱 Mode Ternak Agresif...", `Memasang Cacing Laut (${cacingStok}) untuk ternak umpan-ikan...`, "#22c55e");
+              scheduleSwitchOwnedBait("umpan-cacing");
+            } else if (mancingConfig.autoUmpan) {
+              updateStatusMsg("🛒 Mode Ternak Agresif...", "Membeli Cacing Laut untuk ternak umpan-ikan...", "#22c55e");
+              scheduleAutoBuyUmpan("umpan-cacing");
+            } else {
+              toggleAutoMancing(false, {
+                title: "⚠️ Stok Cacing Kosong!",
+                detail: "Mode Ternak Agresif memakai Cacing Laut. Aktifkan Auto Umpan atau beli Cacing manual di toko.",
+                color: "#f59e0b"
+              });
+            }
+            return;
           }
-          return;
-        }
-        if (equippedNow === "umpan-cacing" && umpanIkanStok >= batchTarget) {
-          stopAutopilot();
-          updateStatusMsg("🐟 Batch Umpan Siap!", `${umpanIkanStok} umpan-ikan terkumpul — ganti umpan & berlayar ke ≥25m...`, "#22c55e");
-          scheduleSwitchOwnedBait("umpan-ikan");
-          return;
+        } else {
+          if (equippedNow !== "umpan-ikan" && equippedNow !== "umpan-cacing") {
+            stopAutopilot();
+            if (umpanIkanStok >= batchTarget || (cacingStok <= 0 && umpanIkanStok > 0)) {
+              updateStatusMsg("🐟 Mode Ternak Umpan...", `Memasang ${umpanIkanStok} umpan-ikan milikmu...`, "#22c55e");
+              scheduleSwitchOwnedBait("umpan-ikan");
+            } else if (cacingStok > 0) {
+              updateStatusMsg("🪱 Mode Ternak Umpan...", `Memasang Cacing Laut (${cacingStok}) untuk ternak umpan-ikan...`, "#22c55e");
+              scheduleSwitchOwnedBait("umpan-cacing");
+            } else if (mancingConfig.autoUmpan) {
+              updateStatusMsg("🛒 Mode Ternak Umpan...", "Membeli Cacing Laut untuk ternak umpan-ikan...", "#22c55e");
+              scheduleAutoBuyUmpan();
+            } else {
+              toggleAutoMancing(false, {
+                title: "⚠️ Stok Cacing & Umpan Ikan Kosong!",
+                detail: "Aktifkan Auto Beli Umpan atau beli Cacing Laut manual di toko untuk menjalankan mode Ternak Umpan Ikan.",
+                color: "#f59e0b"
+              });
+            }
+            return;
+          }
+          if (equippedNow === "umpan-cacing" && umpanIkanStok >= batchTarget) {
+            stopAutopilot();
+            updateStatusMsg("🐟 Batch Umpan Siap!", `${umpanIkanStok} umpan-ikan terkumpul — ganti umpan & berlayar ke ≥25m...`, "#22c55e");
+            scheduleSwitchOwnedBait("umpan-ikan");
+            return;
+          }
         }
       }
 

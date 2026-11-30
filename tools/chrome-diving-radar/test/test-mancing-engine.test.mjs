@@ -2592,4 +2592,105 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "JADIKAN_UMPAN"
     );
   });
+
+  await t.test("Ternak Agresif mode keeps bait fish and discards/releases everything else", () => {
+    const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const fnStart = mancingSrc.indexOf("  function decideSmartLootAction(");
+    const fnEnd = mancingSrc.indexOf("  function evaluateStopRule(");
+    assert.ok(fnStart > 0 && fnEnd > fnStart, "decideSmartLootAction must exist in mancing.js");
+
+    const sandbox = {
+      roundCoin: (v) => Math.round((Number(v) || 0) * 100) / 100,
+      Number,
+      Math
+    };
+    vm.runInNewContext(mancingSrc.slice(fnStart, fnEnd), sandbox);
+
+    const agresifCfg = {
+      strategiUmpan: "ternak-ikan",
+      ternakMode: "agresif",
+      autoJualSampah: true,
+      autoUmpanIkan: true,
+      autoSimpan: true,
+      autoJualTasPenuh: true,
+      sellMethod: "all",
+      sellMinPrice: 1.0
+    };
+
+    // 1. Fish that can be converted to umpan-ikan -> JADIKAN_UMPAN
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.35,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: agresifCfg,
+        availableButtons: { buang: false, umpanIkan: true, jual: true, simpan: true, makan: false, lepas: true }
+      }),
+      "JADIKAN_UMPAN"
+    );
+
+    // 2. Non-bait fish (even with jual & simpan available) -> LEPAS (buang ke laut)
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 1.8,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: agresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: true }
+      }),
+      "LEPAS"
+    );
+
+    // 3. Card with explicit buang button -> BUANG
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.2,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: agresifCfg,
+        availableButtons: { buang: true, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: false }
+      }),
+      "BUANG"
+    );
+
+    // 4. Trash catch -> BUANG
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: true,
+        sellPrice: 0,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: agresifCfg,
+        availableButtons: { buang: true, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: false }
+      }),
+      "BUANG"
+    );
+
+    // 5. Normal ternak mode still sells non-bait fish as usual
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 1.8,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: { ...agresifCfg, ternakMode: "normal" },
+        availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: true }
+      }),
+      "JUAL"
+    );
+
+    // 6. UI controls & plan text exist in mancing.js
+    assert.match(mancingSrc, /id="ks-ternak-opts"/);
+    assert.match(mancingSrc, /id="ks-ternak-mode-normal"/);
+    assert.match(mancingSrc, /id="ks-ternak-mode-agresif"/);
+    assert.match(mancingSrc, /Plan Ternak Agresif/);
+  });
 });
