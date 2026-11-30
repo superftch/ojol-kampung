@@ -1239,7 +1239,10 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /jualMaks:\s*30\b/, "default jualMaks must be 30");
     assert.match(src, /Jual \+ Tas Penuh \(50\/50\)/, "all-full default label must reflect 30 sell + 20 bag = 50/50");
     assert.match(src, /Jatah Jual Habis \(30\/30\)/, "sell-full default label must reflect 30/30");
-    assert.match(src, /if \(config\.autoUmpanIkan !== false && !isTrash && availableButtons\.umpanIkan\) \{\s*return "JADIKAN_UMPAN";\s*\}\s*if \(sisaJual > 0 && availableButtons\.jual\) \{\s*return "JUAL";/);
+    assert.match(src, /if \(config\.autoUmpanIkan !== false && !isTrash && availableButtons\.umpanIkan\) \{\s*return "JADIKAN_UMPAN";\s*\}/);
+    assert.match(src, /id="ks-opt-sell-method"/);
+    assert.match(src, /id="ks-opt-sell-min-price"/);
+    assert.match(src, /Metode Jual/);
 
     // 1-Joran Hemat is always ON internally and hidden from HUD
     assert.match(src, /singleRodProfit:\s*true\b/);
@@ -1965,9 +1968,10 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(simpanRow.lineText, "17:36 | 01:35 | Cumi | Tongkol | 2,5 kg | 1.35 | 0.00 | Simpan");
     assert.equal(simpanRow.nameText, "Tongkol");
     assert.equal(simpanRow.weightText, "2,5 kg");
-    assert.match(mancingSrc, /<span class="ks-h-weight">Berat<\/span>/);
+    assert.match(mancingSrc, /<th class="ks-h-weight">Berat<\/th>/);
     assert.match(mancingSrc, /class="ks-hist-scroll ks-scroll"/);
-    assert.match(mancingSrc, /min-width:\s*112px/);
+    assert.match(mancingSrc, /<table class="ks-hist-table">/);
+    assert.match(mancingSrc, /width:\s*max-content/);
     assert.match(mancingSrc, /id="ks-mancing-lastone-btn"/);
     assert.match(mancingSrc, /id="ks-plan-change-alert"/);
     assert.match(mancingSrc, /mainAvgEl\.textContent\s*=\s*avgWaitMmSs/);
@@ -1998,7 +2002,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       sandbox.getHistoryActionColor("Dimakan", true)
     ]);
     assert.equal(actionColors.size, 4, "Simpan, Jual, Umpan, and Dimakan must each have a distinct color");
-    assert.match(mancingSrc, /<span class="ks-h-wait">Durasi<\/span>/);
+    assert.match(mancingSrc, /<th class="ks-h-wait">Durasi<\/th>/);
 
     // 2. Cast timing extraction (start -> bite -> catch)
     const castStart = sampleTs - 150000; // 2.5 min before catch
@@ -2031,7 +2035,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(sandbox.formatWaitMinutes(timeStats.avgDurationMs), "2.0 mnt");
 
     // Verify no thick left accent border and Simpan entries zero out profit
-    assert.doesNotMatch(mancingSrc, /border-left:/, "HUD cards and history rows must not use thick left accent borders");
+    assert.doesNotMatch(mancingSrc, /border-left:\s*[2-9]px/, "HUD cards and history rows must not use thick left accent borders");
     assert.match(mancingSrc, /actionType === "simpan"[\s\S]*?latest\.profit = 0;/, "Simpan action must set profit to 0 instead of counting as positive profit");
     assert.match(mancingSrc, /entry\.action === "Simpan"[\s\S]*?entry\.profit = 0;/, "loadDailyMancingStats must migrate existing Simpan entries to profit 0");
 
@@ -2060,5 +2064,65 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     );
     assert.equal(apSynth.title, "🧭 Go to 30m Air Terbuka");
     assert.match(apSynth.detail, /^92m to go/);
+  });
+
+  await t.test("Metode Jual setting supports 'Jual semua' and 'Jual diatas X, sisanya simpan'", () => {
+    const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const fnStart = mancingSrc.indexOf("  function decideSmartLootAction(");
+    const fnEnd = mancingSrc.indexOf("  function evaluateStopRule(");
+    assert.ok(fnStart > 0 && fnEnd > fnStart, "decideSmartLootAction must exist in mancing.js");
+
+    const sandbox = {
+      roundCoin: (v) => Math.round((Number(v) || 0) * 100) / 100,
+      Number,
+      Math
+    };
+    vm.runInNewContext(mancingSrc.slice(fnStart, fnEnd), sandbox);
+
+    const buttons = { buang: false, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: true };
+    const baseCfg = {
+      autoJualSampah: true,
+      autoUmpanIkan: true,
+      autoSimpan: true,
+      autoJualTasPenuh: true,
+      sellMethod: "above-min",
+      sellMinPrice: 1.0
+    };
+
+    // With minPrice = 1.0: >= 1.00 (above 0.99) is sold; <= 0.99 is saved
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 1.0, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: baseCfg, availableButtons: buttons }),
+      "JUAL"
+    );
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 1.45, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: baseCfg, availableButtons: buttons }),
+      "JUAL"
+    );
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 0.99, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: baseCfg, availableButtons: buttons }),
+      "SIMPAN"
+    );
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 0.65, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: baseCfg, availableButtons: buttons }),
+      "SIMPAN"
+    );
+
+    // If bag is full (sisaTas = 0) and autoJualTasPenuh is ON, cheap fish falls back to sell rather than wasting it
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 0.8, baitCost: 0.2, sisaJual: 10, sisaTas: 0, config: baseCfg, availableButtons: buttons }),
+      "JUAL_TAS_PENUH"
+    );
+
+    // With sellMethod = "all", even 0.80 is sold directly
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 0.8, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: { ...baseCfg, sellMethod: "all" }, availableButtons: buttons }),
+      "JUAL"
+    );
+
+    // Bait fish button still takes priority over sell/save
+    assert.equal(
+      sandbox.decideSmartLootAction({ isTrash: false, sellPrice: 0.4, baitCost: 0.2, sisaJual: 20, sisaTas: 10, config: baseCfg, availableButtons: { ...buttons, umpanIkan: true } }),
+      "JADIKAN_UMPAN"
+    );
   });
 });

@@ -19,7 +19,9 @@
     autoSimpan: true,
     autoJual: false,
     smartProfit: true,           // Dipertahankan untuk kompatibilitas internal
-    lootMode: "jual-semua",      // Jadikan umpan bila tersedia, selain itu Jual Semua
+    lootMode: "jual-semua",      // Jadikan umpan bila tersedia, selain itu mengikuti Metode Jual
+    sellMethod: "all",           // "all" (Jual semua) | "above-min" (Jual >= sellMinPrice, sisanya simpan)
+    sellMinPrice: 1.0,           // Batas minimal harga jual (koin) saat sellMethod === "above-min" (mis. 1.0 -> > 0.99 dijual)
     stopRule: "all-full",        // "all-full" (50/50) | "sell-full" (30/30) | "bait-empty" (sampai umpan habis)
     selectiveRelease: false,     // Selalu OFF (tidak buang/lepas ikan ke laut)
     templateCustom: false,       // True bila pengguna mengubah Settings setelah memilih Template
@@ -50,6 +52,7 @@
   const VALID_JUSTGO_UMPAN = new Set(["umpan-cacing", "umpan-udang", "umpan-cumi", "umpan-ikan"]);
   const VALID_CAST_MODES = new Set(["celup", "lempar"]);
   const VALID_STOP_RULES = new Set(["all-full", "sell-full", "bait-empty"]);
+  const VALID_SELL_METHODS = new Set(["all", "above-min"]);
   const VALID_TABS = new Set(["main", "history", "settings"]);
 
   const MANCING_TEMPLATES = {
@@ -150,6 +153,12 @@
       if (typeof saved.stopRule === "string" && VALID_STOP_RULES.has(saved.stopRule)) {
         mancingConfig.stopRule = saved.stopRule;
       }
+      if (typeof saved.sellMethod === "string" && VALID_SELL_METHODS.has(saved.sellMethod)) {
+        mancingConfig.sellMethod = saved.sellMethod;
+      }
+      if (typeof saved.sellMinPrice === "number" && Number.isFinite(saved.sellMinPrice) && saved.sellMinPrice >= 0) {
+        mancingConfig.sellMinPrice = roundCoin(saved.sellMinPrice);
+      }
       if (typeof saved.activeTab === "string" && VALID_TABS.has(saved.activeTab)) {
         mancingConfig.activeTab = saved.activeTab;
       }
@@ -173,6 +182,8 @@
         justGoUmpan: mancingConfig.justGoUmpan,
         justGoCastMode: mancingConfig.justGoCastMode,
         lootMode: "jual-semua",
+        sellMethod: mancingConfig.sellMethod,
+        sellMinPrice: roundCoin(mancingConfig.sellMinPrice),
         stopRule: mancingConfig.stopRule,
         templateCustom: mancingConfig.templateCustom,
         settingsCollapsed: mancingConfig.settingsCollapsed,
@@ -1008,9 +1019,24 @@
       if (availableButtons.jual) return "JUAL_SAMPAH";
     }
 
-    // Prioritaskan jadikan umpan-ikan (2.3x) bila opsi tersedia di kartu hasil; jika tidak tersedia, langsung jual!
+    // Prioritaskan jadikan umpan-ikan (2.3x) bila opsi tersedia di kartu hasil; jika tidak tersedia, ikuti Metode Jual
     if (config.autoUmpanIkan !== false && !isTrash && availableButtons.umpanIkan) {
       return "JADIKAN_UMPAN";
+    }
+
+    const isAboveMinMode = config.sellMethod === "above-min";
+    const minPrice =
+      typeof config.sellMinPrice === "number" && Number.isFinite(config.sellMinPrice) && config.sellMinPrice >= 0
+        ? config.sellMinPrice
+        : 1.0;
+
+    if (isAboveMinMode && roundCoin(sellPrice) < roundCoin(minPrice)) {
+      if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) {
+        return "SIMPAN";
+      }
+      if (config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) {
+        return "JUAL_TAS_PENUH";
+      }
     }
 
     if (sisaJual > 0 && availableButtons.jual) {
@@ -3522,18 +3548,19 @@
         overflow: auto;
       }
       #ks-mancing-hud .ks-hist-table {
-        min-width: max-content;
-        width: 100%;
+        width: max-content;
+        border-collapse: separate;
+        border-spacing: 0 2px;
+        font-size: 10px;
+        line-height: 1.3;
+        white-space: nowrap;
+        color: #f3f4f6;
       }
-      #ks-mancing-hud .ks-hist-head {
+      #ks-mancing-hud .ks-hist-head th {
         position: sticky;
         top: 0;
         z-index: 2;
-        display: flex;
-        align-items: center;
-        gap: 4px;
         padding: 3px 6px 4px;
-        margin-bottom: 3px;
         background: #191d24;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         font-size: 8.8px;
@@ -3541,96 +3568,79 @@
         text-transform: uppercase;
         letter-spacing: 0.3px;
         color: #6b7280;
-        white-space: nowrap;
         user-select: none;
+        text-align: left;
       }
-      #ks-mancing-hud .ks-hist-item {
-        display: flex;
-        align-items: center;
-        gap: 4px;
+      #ks-mancing-hud .ks-hist-head th:not(:last-child),
+      #ks-mancing-hud .ks-hist-item td:not(:last-child) {
+        border-right: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      #ks-mancing-hud .ks-hist-item td {
         padding: 3px 6px;
-        margin-bottom: 2px;
-        border-radius: 6px;
         background: #13161d;
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        font-size: 10px;
-        line-height: 1.3;
-        white-space: nowrap;
-        color: #f3f4f6;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
       }
-      #ks-mancing-hud .ks-hist-item[data-loss="true"] {
+      #ks-mancing-hud .ks-hist-item td:first-child {
+        border-left: 1px solid rgba(255, 255, 255, 0.06);
+        border-radius: 6px 0 0 6px;
+      }
+      #ks-mancing-hud .ks-hist-item td:last-child {
+        border-right: 1px solid rgba(255, 255, 255, 0.06);
+        border-radius: 0 6px 6px 0;
+      }
+      #ks-mancing-hud .ks-hist-item[data-loss="true"] td {
         background: rgba(248, 113, 113, 0.08);
-        border-color: rgba(248, 113, 113, 0.2);
+        border-top-color: rgba(248, 113, 113, 0.2);
+        border-bottom-color: rgba(248, 113, 113, 0.2);
       }
-      #ks-mancing-hud .ks-h-sep {
-        color: #4b5563;
-        flex-shrink: 0;
-        user-select: none;
+      #ks-mancing-hud .ks-hist-item[data-loss="true"] td:first-child {
+        border-left-color: rgba(248, 113, 113, 0.2);
+      }
+      #ks-mancing-hud .ks-hist-item[data-loss="true"] td:last-child {
+        border-right-color: rgba(248, 113, 113, 0.2);
       }
       #ks-mancing-hud .ks-h-time {
         color: #99f6e4;
         font-weight: 600;
-        flex-shrink: 0;
-        width: 32px;
         text-align: center;
       }
       #ks-mancing-hud .ks-h-wait {
         color: #fde68a;
         font-weight: 600;
-        flex-shrink: 0;
-        width: 38px;
         text-align: center;
       }
       #ks-mancing-hud .ks-h-bait {
         color: #d1d5db;
-        flex-shrink: 0;
-        width: 40px;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
       #ks-mancing-hud .ks-h-name {
         font-weight: 700;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        flex: 1 0 112px;
-        min-width: 112px;
       }
       #ks-mancing-hud .ks-h-weight {
         color: #9ca3af;
-        flex-shrink: 0;
-        width: 42px;
         text-align: right;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
       #ks-mancing-hud .ks-h-sell {
         color: #fbbf24;
-        flex-shrink: 0;
-        width: 32px;
         text-align: right;
       }
       #ks-mancing-hud .ks-h-profit {
-        flex-shrink: 0;
-        width: 36px;
+        font-weight: 700;
         text-align: right;
       }
       #ks-mancing-hud .ks-h-act {
         font-weight: 700;
-        flex-shrink: 0;
-        width: 46px;
         text-align: right;
       }
-      #ks-mancing-hud .ks-hist-head .ks-h-time,
-      #ks-mancing-hud .ks-hist-head .ks-h-wait,
-      #ks-mancing-hud .ks-hist-head .ks-h-bait,
-      #ks-mancing-hud .ks-hist-head .ks-h-name,
-      #ks-mancing-hud .ks-hist-head .ks-h-weight,
-      #ks-mancing-hud .ks-hist-head .ks-h-sell,
-      #ks-mancing-hud .ks-hist-head .ks-h-profit,
-      #ks-mancing-hud .ks-hist-head .ks-h-act {
-        color: inherit;
-        font-weight: inherit;
+      #ks-mancing-hud .ks-hist-head th.ks-h-time,
+      #ks-mancing-hud .ks-hist-head th.ks-h-wait {
+        text-align: center;
+      }
+      #ks-mancing-hud .ks-hist-head th.ks-h-weight,
+      #ks-mancing-hud .ks-hist-head th.ks-h-sell,
+      #ks-mancing-hud .ks-hist-head th.ks-h-profit,
+      #ks-mancing-hud .ks-hist-head th.ks-h-act {
+        text-align: right;
       }
       #ks-mancing-hud .ks-resize-edge {
         position: absolute;
@@ -3887,6 +3897,17 @@
                   <option value="bait-empty">Umpan Habis</option>
                 </select>
               </div>
+              <div class="ks-sec-hd" style="margin-top: 8px;"><span>Metode Jual</span></div>
+              <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px;">
+                <select id="ks-opt-sell-method" class="ks-select" title="Pilih apakah semua ikan langsung dijual atau hanya ikan dengan harga jual >= batas minimum." style="flex: 1; min-width: 0;">
+                  <option value="all" selected>Jual semua</option>
+                  <option value="above-min">Jual diatas X, sisanya simpan</option>
+                </select>
+                <div id="ks-sell-min-wrap" style="display: none; align-items: center; gap: 4px; flex-shrink: 0;">
+                  <input type="number" id="ks-opt-sell-min-price" class="ks-select" min="0" max="100" step="0.05" value="1.00" title="Batas harga jual (koin). Contoh: isi 1.0 agar semua ikan > 0.99 (>= 1.00) dijual, sisanya disimpan." style="width: 68px; text-align: right;">
+                  <span style="font-size: 9.8px; color: #9ca3af;">koin</span>
+                </div>
+              </div>
               <div id="ks-settings-summary" style="font-size: 9.8px; color: #9ca3af; line-height: 1.35;">
                 Jadikan umpan bila ada, selain itu Jual · stop 50/50 penuh.
               </div>
@@ -4068,6 +4089,8 @@
       const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
 
       setVal("ks-opt-stop-rule", mancingConfig.stopRule);
+      setVal("ks-opt-sell-method", mancingConfig.sellMethod);
+      setVal("ks-opt-sell-min-price", roundCoin(mancingConfig.sellMinPrice).toFixed(2));
       setVal("ks-justgo-umpan", mancingConfig.justGoUmpan);
 
       setChk("ks-opt-natural", mancingConfig.modeNatural);
@@ -4223,6 +4246,27 @@
         markSettingsCustomized();
       }
     };
+    const sellMethodSel = document.getElementById("ks-opt-sell-method");
+    if (sellMethodSel) {
+      sellMethodSel.onchange = (e) => {
+        if (VALID_SELL_METHODS.has(e.target.value)) {
+          mancingConfig.sellMethod = e.target.value;
+          markSettingsCustomized();
+        }
+      };
+    }
+    const sellMinInput = document.getElementById("ks-opt-sell-min-price");
+    if (sellMinInput) {
+      const applyMinPrice = (raw) => {
+        const parsed = parseFloat(String(raw ?? "").replace(",", "."));
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          mancingConfig.sellMinPrice = roundCoin(Math.min(100, parsed));
+          markSettingsCustomized();
+        }
+      };
+      sellMinInput.onchange = (e) => applyMinPrice(e.target.value);
+      sellMinInput.oninput = (e) => applyMinPrice(e.target.value);
+    }
     document.getElementById("ks-opt-auto-umpan").onchange = (e) => {
       mancingConfig.autoUmpan = e.target.checked;
       markSettingsCustomized();
@@ -4351,22 +4395,27 @@
         jaringWrap.style.display = noBoatExtras ? "none" : "flex";
       }
 
-      const featureInputs = hud.querySelectorAll('input[type="checkbox"], select');
+      const featureInputs = hud.querySelectorAll('input[type="checkbox"], input[type="number"], select');
       featureInputs.forEach((input) => {
         const noBoatSupport = input.id === "ks-opt-jaring-lampu" && noBoatExtras;
         const locked = !pancingProfile.loaded || noBoatSupport;
         input.disabled = locked;
         if (noBoatSupport) input.checked = false;
         if (input.parentElement) {
-          if (input.tagName === "SELECT") {
+          if (input.tagName === "SELECT" || input.type === "number") {
             input.style.opacity = locked ? "0.55" : "1";
-            input.style.cursor = locked ? "not-allowed" : "pointer";
+            input.style.cursor = locked ? "not-allowed" : (input.type === "number" ? "text" : "pointer");
           } else {
             input.parentElement.style.opacity = locked ? "0.55" : "1";
             input.parentElement.style.cursor = locked ? "not-allowed" : "pointer";
           }
         }
       });
+
+      const sellMinWrap = document.getElementById("ks-sell-min-wrap");
+      if (sellMinWrap) {
+        sellMinWrap.style.display = mancingConfig.sellMethod === "above-min" ? "flex" : "none";
+      }
 
       const justGoOpts = document.getElementById("ks-just-go-opts");
       if (justGoOpts) {
@@ -4448,7 +4497,10 @@
 
       const summaryEl = document.getElementById("ks-settings-summary");
       if (summaryEl) {
-        const lootText = "Jadikan umpan bila ada, selain itu Jual";
+        const minStr = roundCoin(mancingConfig.sellMinPrice).toFixed(2);
+        const lootText = mancingConfig.sellMethod === "above-min"
+          ? `Jual ikan >= ${minStr} koin, sisanya Simpan`
+          : "Jadikan umpan bila ada, selain itu Jual semua";
         const stopText = mancingConfig.stopRule === "sell-full"
           ? `stop ${maxSell}/${maxSell} jual`
           : mancingConfig.stopRule === "bait-empty"
@@ -4615,10 +4667,10 @@
       if (mancingStats.history.length > 0) {
         const itemsHtml = mancingStats.history.map((entry) => {
           if (typeof entry === "string") {
-            return `<li class="ks-hist-item" style="color:#e5e7eb;">${escapeHtml(entry)}</li>`;
+            return `<tr class="ks-hist-item"><td colspan="8" style="color:#e5e7eb;">${escapeHtml(entry)}</td></tr>`;
           }
           if (entry && entry.text) {
-            return `<li class="ks-hist-item" style="color:#e5e7eb;">${escapeHtml(entry.text)}</li>`;
+            return `<tr class="ks-hist-item"><td colspan="8" style="color:#e5e7eb;">${escapeHtml(entry.text)}</td></tr>`;
           }
           const row = formatHistoryRowData(entry);
           const isNeutralZero = row.profitVal === 0 && (entry.action === "Simpan" || !entry.isLoss);
@@ -4634,55 +4686,38 @@
           if (durCompact) tipParts.push(`Total: ${durCompact}`);
           const rowTip = tipParts.join(" · ");
 
-          return `<li class="ks-hist-item" data-loss="${entry.isLoss ? "true" : "false"}" title="${escapeHtml(rowTip)}">` +
-            `<span class="ks-h-time">${escapeHtml(row.timeText)}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-wait">${escapeHtml(row.waitText)}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-bait">${escapeHtml(row.baitText)}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-name">${escapeHtml(row.nameText)}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-weight">${escapeHtml(row.weightText)}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-sell">${row.sellText}</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<b class="ks-h-profit" style="color:${profitColor};">${row.profitText}</b>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-act" style="color:${actionColor};">${escapeHtml(row.actionText)}</span>` +
-          `</li>`;
+          return `<tr class="ks-hist-item" data-loss="${entry.isLoss ? "true" : "false"}" title="${escapeHtml(rowTip)}">` +
+            `<td class="ks-h-time">${escapeHtml(row.timeText)}</td>` +
+            `<td class="ks-h-wait">${escapeHtml(row.waitText)}</td>` +
+            `<td class="ks-h-bait">${escapeHtml(row.baitText)}</td>` +
+            `<td class="ks-h-name">${escapeHtml(row.nameText)}</td>` +
+            `<td class="ks-h-weight">${escapeHtml(row.weightText)}</td>` +
+            `<td class="ks-h-sell">${row.sellText}</td>` +
+            `<td class="ks-h-profit" style="color:${profitColor};">${row.profitText}</td>` +
+            `<td class="ks-h-act" style="color:${actionColor};">${escapeHtml(row.actionText)}</td>` +
+          `</tr>`;
         }).join("");
         const totalBadge = totalTimeLabel
           ? `<span title="Total waktu aktif mancing hari ini (menunggu + adu tarik)" style="color:#fde68a;font-size:9.5px;font-weight:700;">Total aktif ${escapeHtml(totalTimeLabel)}</span>`
           : "";
         const histHeadHtml =
-          `<div class="ks-hist-head">` +
-            `<span class="ks-h-time">Jam</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-wait">Durasi</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-bait">Umpan</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-name">Hasil</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-weight">Berat</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-sell">Jual</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-profit">Laba</span>` +
-            `<span class="ks-h-sep">|</span>` +
-            `<span class="ks-h-act">Aksi</span>` +
-          `</div>`;
+          `<thead class="ks-hist-head"><tr>` +
+            `<th class="ks-h-time">Jam</th>` +
+            `<th class="ks-h-wait">Durasi</th>` +
+            `<th class="ks-h-bait">Umpan</th>` +
+            `<th class="ks-h-name">Hasil</th>` +
+            `<th class="ks-h-weight">Berat</th>` +
+            `<th class="ks-h-sell">Jual</th>` +
+            `<th class="ks-h-profit">Laba</th>` +
+            `<th class="ks-h-act">Aksi</th>` +
+          `</tr></thead>`;
         lastEl.innerHTML =
           `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-shrink:0;">` +
             `<span style="color: #9ca3af; font-weight: 800; font-size: 10px;">Riwayat Hari Ini (${mancingStats.history.length})</span>` +
             totalBadge +
           `</div>` +
           `<div class="ks-hist-scroll ks-scroll">` +
-            `<div class="ks-hist-table">` +
-              histHeadHtml +
-              `<ul style="margin: 0; padding: 0; list-style: none;">${itemsHtml}</ul>` +
-            `</div>` +
+            `<table class="ks-hist-table">${histHeadHtml}<tbody>${itemsHtml}</tbody></table>` +
           `</div>`;
       } else {
         lastEl.innerHTML = `<div style="color: #9ca3af; font-weight: 600; font-size: 10.5px; text-align: center; padding: 14px 0;">Belum ada riwayat tangkapan hari ini</div>`;
@@ -4725,7 +4760,9 @@
     const umpanIkanStok = getOwnedBaitStock("umpan-ikan");
     const batchTarget = getTernakBatchTarget();
 
-    const lootStepLabel = "Jual Semua";
+    const lootStepLabel = mancingConfig.sellMethod === "above-min"
+      ? `Jual >=${roundCoin(mancingConfig.sellMinPrice).toFixed(2)} / Simpan`
+      : "Jual Semua";
 
     if (mancingConfig.strategiUmpan === "just-go") {
       const selectedBait = getActiveSelectedBait();
