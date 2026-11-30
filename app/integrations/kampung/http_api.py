@@ -1008,7 +1008,12 @@ class OjolHttpApi:
 
     async def ayam_action(self, aksi: str, **fields) -> dict:
         """Perform a chicken coop action via POST /api/pekarangan/ayam."""
-        res = await self.request("/api/pekarangan/ayam", {"aksi": aksi, **fields})
+        payload: dict = {"aksi": aksi, **fields}
+        if aksi in {"beli", "jual"} and "requestId" not in payload:
+            from uuid import uuid4
+
+            payload["requestId"] = str(uuid4())
+        res = await self.request("/api/pekarangan/ayam", payload)
         return res if isinstance(res, dict) else {}
 
     async def daily_sell(self, item: str, qty: int, request_id: str) -> dict:

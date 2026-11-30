@@ -951,11 +951,11 @@ __ADMIN_NOTIF_PANEL__
                     </label>
                     <label class="jobs-sniper-field" id="landBlocksField" style="flex: 1.2; min-width: 220px;">
                         <span>Blok Peta (pisahkan koma, kosong = sekitar rumah)</span>
-                        <input type="text" id="landBlocksInput" class="jobs-filter-input" placeholder="Contoh: K39, K40, L39">
+                        <input type="text" id="landBlocksInput" class="jobs-filter-input" placeholder="Contoh: K39, K40, L39" onblur="formatLandBlocksInput()">
                     </label>
                     <label class="jobs-sniper-field" id="landPlotIdField" style="flex: 1.2; min-width: 220px; display: none;">
                         <span>ID Kavling Target (bisa &gt;1 pisahkan koma, termasuk yang terisi/akan tergusur)</span>
-                        <input type="text" id="landPlotIdInput" class="jobs-filter-input" placeholder="Contoh: K39-R08, K39-R09">
+                        <input type="text" id="landPlotIdInput" class="jobs-filter-input" placeholder="Contoh: K39-R08, K39-R09" onblur="formatLandPlotIdInput()">
                     </label>
                     <label class="jobs-sniper-field" id="landWithHouseField" style="flex: 0.8; min-width: 160px;">
                         <span>Jenis Pembelian</span>
@@ -1135,6 +1135,6 @@ __ADMIN_NOTIF_PANEL__
     </dialog>
 
     <script>const currentUser = __USER_JSON__;</script>
-    <script src="/ui/dashboard.js?v=20261128e"></script>
+    <script src="/ui/dashboard.js?v=20261130a"></script>
 </body>
 </html>

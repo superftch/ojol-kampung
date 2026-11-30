@@ -3158,19 +3158,74 @@ function renderLandSniperPanel() {
     }
 }
 
+function parseLandBlocksInput(raw) {
+    const seen = [];
+    for (const part of String(raw || '').split(/[,;\n]+/)) {
+        const token = part.trim().toUpperCase();
+        if (!token) continue;
+        let code = '';
+        if (/^[A-Z][0-9]{2}$/.test(token)) {
+            code = token;
+        } else {
+            const m = token.match(/\bBLOK\s+([A-Z][0-9]{2})\b/) || token.match(/\b([A-Z][0-9]{2})(?:-[A-Z0-9-]+)?\b/);
+            if (m) code = m[1];
+        }
+        if (code && !seen.includes(code)) seen.push(code);
+        if (seen.length >= 24) break;
+    }
+    return seen;
+}
+
+function parseLandPlotIdsInput(raw) {
+    const seen = [];
+    for (const part of String(raw || '').split(/[,;\n]+/)) {
+        const token = part.trim().toUpperCase();
+        if (!token) continue;
+        let plotId = '';
+        if (/^[A-Z][0-9]{2}-[A-Z0-9-]+$/.test(token)) {
+            plotId = token;
+        } else {
+            const m = token.match(/\bBLOK\s+([A-Z][0-9]{2})\s*(?:NO\.?\s*([0-9]{1,3}))\b/)
+                || token.match(/\b([A-Z][0-9]{2})(?:-[0-9]+)?\s+NO\.?\s*([0-9]{1,3})\b/);
+            if (m) plotId = `${m[1]}-R${m[2].padStart(2, '0')}`;
+        }
+        if (plotId && !seen.includes(plotId)) seen.push(plotId);
+        if (seen.length >= 20) break;
+    }
+    return seen;
+}
+
+function formatLandBlocksInput() {
+    const el = document.getElementById('landBlocksInput');
+    if (!el) return [];
+    const parsed = parseLandBlocksInput(el.value);
+    if (parsed.length || !el.value.trim()) {
+        el.value = parsed.join(', ');
+    }
+    return parsed;
+}
+
+function formatLandPlotIdInput() {
+    const el = document.getElementById('landPlotIdInput');
+    if (!el) return '';
+    const parsed = parseLandPlotIdsInput(el.value);
+    if (parsed.length || !el.value.trim()) {
+        el.value = parsed.join(', ');
+    }
+    return el.value.trim().toUpperCase();
+}
+
 function readLandSniperFormConfig(overrideEnabled = null) {
     const curEnabled = Boolean(landSniperData?.config?.enabled);
-    const rawBlocks = (document.getElementById('landBlocksInput')?.value || '')
-        .split(',')
-        .map(s => s.trim().toUpperCase())
-        .filter(Boolean);
+    const rawBlocks = formatLandBlocksInput();
+    const targetPlotId = formatLandPlotIdInput();
     const maxPriceKoin = Math.max(0, parseFloat(document.getElementById('landMaxPriceKoin')?.value || '0') || 0);
     const minBalKoin = Math.max(0, parseFloat(document.getElementById('landMinBalanceKoin')?.value || '0') || 0);
     const intervalSec = Math.max(5, Math.min(3600, parseInt(document.getElementById('landIntervalSec')?.value || '15', 10) || 15));
     return {
         enabled: overrideEnabled === null ? curEnabled : Boolean(overrideEnabled),
         mode: document.getElementById('landSniperMode')?.value || 'scan_blocks',
-        target_plot_id: (document.getElementById('landPlotIdInput')?.value || '').trim().toUpperCase(),
+        target_plot_id: targetPlotId,
         blocks: rawBlocks,
         with_house: document.getElementById('landWithHouse')?.value === 'true',
         preferred_size: parseInt(document.getElementById('landPreferredSize')?.value || '1', 10),

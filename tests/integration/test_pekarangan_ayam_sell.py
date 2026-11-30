@@ -163,9 +163,14 @@ async def test_garden_and_fish_auto_sell_respects_flags(settings):
 @pytest.mark.asyncio
 async def test_http_api_allows_ayam_sell_pancing(settings):
     seen = []
+    bodies = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.raw_path.decode()))
+        if request.method == "POST":
+            import json
+
+            bodies.append((request.url.raw_path.decode(), json.loads(request.content.decode())))
         return httpx.Response(200, json={"ok": True})
 
     async with (
@@ -176,6 +181,8 @@ async def test_http_api_allows_ayam_sell_pancing(settings):
     ):
         await api.ayam_status()
         await api.ayam_action("ambil")
+        await api.ayam_action("beli", barang="kandang")
+        await api.ayam_action("jual", qty=2)
         await api.daily_sell("tomat", 3, "req-1")
         await api.pancing_status()
         await api.pancing_sell_fish("fish-1")
@@ -185,10 +192,19 @@ async def test_http_api_allows_ayam_sell_pancing(settings):
     assert seen == [
         ("GET", "/api/pekarangan/ayam"),
         ("POST", "/api/pekarangan/ayam"),
+        ("POST", "/api/pekarangan/ayam"),
+        ("POST", "/api/pekarangan/ayam"),
         ("POST", "/api/daily/sell"),
         ("GET", "/api/pancing"),
         ("POST", "/api/pancing"),
     ]
+    assert bodies[0][1] == {"aksi": "ambil"}
+    assert bodies[1][1]["aksi"] == "beli"
+    assert bodies[1][1]["barang"] == "kandang"
+    assert isinstance(bodies[1][1].get("requestId"), str) and bodies[1][1]["requestId"]
+    assert bodies[2][1]["aksi"] == "jual"
+    assert bodies[2][1]["qty"] == 2
+    assert isinstance(bodies[2][1].get("requestId"), str) and bodies[2][1]["requestId"]
 
 
 def test_ayam_setup_estimates_recommendations_and_one_click_buy(settings, monkeypatch):

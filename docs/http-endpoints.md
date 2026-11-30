@@ -498,7 +498,7 @@ Komponen daftar memperlakukan `bahan` yang kosong sebagai tidak ada ringkasan ba
 | Endpoint | Pemakaian | Bukti |
 |---|---|---|
 | GET `/api/pekarangan/ayam` | Status kandang ayam: `punya`, `ayam`, `kamar`, `lantai`, `lantaiAktif`, `pakan`, `lapar`, `kotor`, `telur` (`kandang`, `besok`, `segar[]`, `busuk`), `sisaJual`, `harga` (`ayam`, `pakan`, `porsi`, `jualMilli`) | Statis, komponen kandang ayam di bundle `1guphnbxh_18x.js`. |
-| POST `/api/pekarangan/ayam` | Aksi kandang ayam: `{"aksi": "ambil"}`, `{"aksi": "pakan"}`, `{"aksi": "beli", "barang": "pakan"\|"ayam"\|"kandang"\|"lantai", "qty"}`, `{"aksi": "jual", "qty"}`, `{"aksi": "buang"}`, `{"aksi": "lepas"}`, `{"aksi": "giring"}`, `{"aksi": "bersih"}` | Statis, bundle `1guphnbxh_18x.js`. |
+| POST `/api/pekarangan/ayam` | Aksi kandang ayam: `{"aksi": "ambil"}`, `{"aksi": "pakan"}`, `{"aksi": "beli", "barang": "pakan"\|"ayam"\|"kandang"\|"lantai", "qty"?, "requestId": uuid}`, `{"aksi": "jual", "qty", "requestId": uuid}`, `{"aksi": "buang"}`, `{"aksi": "lepas"}`, `{"aksi": "giring"}`, `{"aksi": "bersih"}` | Statis, bundle `1guphnbxh_18x.js` & `14kftr3gt-5o6.js`. |
 | POST `/api/daily/sell` | Jual hasil kebun & kolam ikan di tas: `{"item": str, "qty": int, "requestId": uuid}` | Statis, komponen tas di bundle `1guphnbxh_18x.js`. |
 | GET `/api/pancing` | Status & daftar ikan laut (`ikan[]` dengan `lemparId`, `nama`, `gram`, `hargaMilli`) | Statis, bundle `1guphnbxh_18x.js`. |
 | POST `/api/pancing` | Jual ikan laut ke BUMDes: `{"aksi": "habiskan", "id": lemparId, "pilihan": "jual"}` | Statis, bundle `1guphnbxh_18x.js`. |

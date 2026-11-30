@@ -327,3 +327,31 @@ def test_land_sniper_web_routes_and_dashboard_tab(settings, monkeypatch):
         run_now = client.post("/api/land-sniper/run")
         assert run_now.status_code == 200
         assert run_now.json()["success"] is True
+
+
+def test_land_sniper_auto_formats_address_inputs():
+    from app.modules.land.sniper import normalize_land_sniper_config
+
+    cfg_blocks = normalize_land_sniper_config(
+        {
+            "mode": "scan_blocks",
+            "blocks": [
+                "Gang P13-1 No. 10 · Blok P13 No. 10",
+                "Gang L40-3 No. 5 · Blok L40 No. 5",
+                "k39-r08",
+            ],
+        }
+    )
+    assert cfg_blocks["blocks"] == ["P13", "L40", "K39"]
+
+    cfg_plots = normalize_land_sniper_config(
+        {
+            "mode": "specific_plot",
+            "target_plot_id": (
+                "Gang P13-1 No. 10 · Blok P13 No. 10, "
+                "Gang L40-3 No. 5 · Blok L40 No. 5, "
+                "K22-U07"
+            ),
+        }
+    )
+    assert cfg_plots["target_plot_id"] == "P13-R10, L40-R05, K22-U07"

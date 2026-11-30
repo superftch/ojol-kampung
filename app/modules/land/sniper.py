@@ -28,6 +28,10 @@ LAND_SNIPER_STATE_FILE = "land-sniper-state.json"
 
 BLOCK_RE = re.compile(r"^[A-Z][0-9]{2}$")
 PLOT_ID_RE = re.compile(r"^[A-Z][0-9]{2}-[A-Z0-9-]+$")
+_BLOK_NO_RE = re.compile(r"\bBLOK\s+([A-Z][0-9]{2})\s*(?:NO\.?\s*([0-9]{1,3}))\b")
+_GANG_NO_RE = re.compile(r"\b([A-Z][0-9]{2})(?:-[0-9]+)?\s+NO\.?\s*([0-9]{1,3})\b")
+_BLOK_ONLY_RE = re.compile(r"\bBLOK\s+([A-Z][0-9]{2})\b")
+_ANY_BLOCK_RE = re.compile(r"\b([A-Z][0-9]{2})(?:-[A-Z0-9-]+)?\b")
 
 DEFAULT_LAND_SNIPER_CONFIG: dict[str, Any] = {
     "enabled": False,
@@ -56,11 +60,37 @@ DEFAULT_LAND_SNIPER_STATE: dict[str, Any] = {
 }
 
 
+def _extract_block_token(raw: str) -> str:
+    token = raw.strip().upper()
+    if not token:
+        return ""
+    if BLOCK_RE.fullmatch(token):
+        return token
+    m = _BLOK_ONLY_RE.search(token) or _ANY_BLOCK_RE.search(token)
+    return m.group(1) if m else ""
+
+
+def _extract_plot_token(raw: str) -> str:
+    token = raw.strip().upper()
+    if not token:
+        return ""
+    if PLOT_ID_RE.fullmatch(token):
+        return token
+    m = _BLOK_NO_RE.search(token) or _GANG_NO_RE.search(token)
+    if not m:
+        return ""
+    block, num = m.group(1), m.group(2)
+    return f"{block}-R{num.zfill(2)}"
+
+
 def _normalize_blocks(raw_blocks: Any) -> list[str]:
     if isinstance(raw_blocks, str):
-        tokens = [part.strip().upper() for part in raw_blocks.split(",")]
+        tokens = [
+            _extract_block_token(part)
+            for part in re.split(r"[,;\n]+", raw_blocks)
+        ]
     elif isinstance(raw_blocks, list):
-        tokens = [str(part or "").strip().upper() for part in raw_blocks]
+        tokens = [_extract_block_token(str(part or "")) for part in raw_blocks]
     else:
         tokens = []
     seen: list[str] = []
@@ -73,7 +103,10 @@ def _normalize_blocks(raw_blocks: Any) -> list[str]:
 
 
 def _normalize_target_plots(raw: Any) -> list[str]:
-    tokens = [part.strip().upper() for part in str(raw or "").split(",")]
+    tokens = [
+        _extract_plot_token(part)
+        for part in re.split(r"[,;\n]+", str(raw or ""))
+    ]
     seen: list[str] = []
     for token in tokens:
         if PLOT_ID_RE.fullmatch(token) and token not in seen:
