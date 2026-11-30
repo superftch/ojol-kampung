@@ -8,6 +8,18 @@
     return window.location.pathname.startsWith("/mancing");
   }
 
+  let protectionActive = false;
+
+  function syncMancingProtection(active) {
+    if (active === protectionActive) return;
+    protectionActive = active;
+    chrome.runtime.sendMessage({ type: "ks_mancing_protection", active }).then((applied) => {
+      if (!applied) console.warn("[AutoMancing] Proteksi tab gagal diterapkan");
+    }).catch((error) => console.warn("[AutoMancing] Gagal menghubungi extension:", error));
+  }
+
+  window.addEventListener("pagehide", () => syncMancingProtection(false));
+
   // Konfigurasi & State
   const mancingConfig = {
     autoMancing: false,
@@ -514,7 +526,7 @@
   let lastCastRecoveryAttempt = 0;
   let lastCatchId = null;
   let strikePending = false;
-  let castPending = false;
+  let castPending = null;
   let lootPending = false;
   let autoUmpanPending = false;
   let autoUpgradePending = false;
@@ -541,7 +553,7 @@
   }
 
   // Helper: Klik natural manusia dengan koordinat pointer acak di dalam tombol
-  function naturalClick(element, callback) {
+  function naturalClick(element, callback, canClick) {
     if (!element || element.disabled) {
       if (typeof callback === "function") callback(false);
       return;
@@ -569,8 +581,9 @@
     // Jeda tekan tombol manusiawi (65ms - 135ms)
     setTimeout(() => {
       element.dispatchEvent(new PointerEvent("pointerup", { ...eventInit, buttons: 0, pressure: 0 }));
-      element.dispatchEvent(new MouseEvent("click", eventInit));
-      if (typeof callback === "function") callback(true);
+      const clicked = !canClick || canClick();
+      if (clicked) element.dispatchEvent(new MouseEvent("click", eventInit));
+      if (typeof callback === "function") callback(clicked);
     }, humanJitter(65, 135));
   }
 
@@ -685,9 +698,13 @@
     return !!(btn && !btn.disabled && !btn.getAttribute("aria-busy"));
   }
 
+  function canAutoCast() {
+    return mancingConfig.autoMancing && mancingConfig.autoCelup && isMancingPage() && !document.hidden;
+  }
+
   // Celup / Lempar Kail Alami (jeda 2.2s - 3.8s + jeda aman pasca-tutup kartu ikan)
   function scheduleNaturalCelup(useLempar = false) {
-    if (castPending) return;
+    if (castPending || !canAutoCast()) return;
     const now = performance.now();
     const cooldown = mancingConfig.modeNatural ? humanJitter(2200, 3800) : 1200;
     if (now - lastCelupTime < cooldown) return;
@@ -697,21 +714,29 @@
     const btnCast = useLempar ? findLemparButton() : findCelupButton();
     if (!isCelupButtonReady(btnCast)) return;
 
-    castPending = true;
+    const cast = Symbol();
+    castPending = cast;
     lastCelupTime = now;
+
+    const finish = () => {
+      if (castPending === cast) castPending = null;
+    };
 
     setTimeout(() => {
       const btn = useLempar ? findLemparButton() : findCelupButton();
-      if (isCelupButtonReady(btn)) {
-        lastCelupTime = performance.now();
-        naturalClick(btn, () => {
-          setTimeout(() => {
-            castPending = false;
-          }, 800);
-        });
-      } else {
-        castPending = false;
+      const canClick = () => castPending === cast && canAutoCast() && isCelupButtonReady(btn);
+      if (!canClick()) {
+        finish();
+        return;
       }
+      naturalClick(btn, (clicked) => {
+        if (clicked) {
+          lastCelupTime = performance.now();
+          setTimeout(finish, 800);
+        } else {
+          finish();
+        }
+      }, canClick);
     }, mancingConfig.modeNatural ? humanJitter(160, 360) : 30);
   }
 
@@ -2838,12 +2863,13 @@
       releaseGulung();
       resetReelCycle();
       strikePending = false;
-      castPending = false;
+      castPending = null;
       lootPending = false;
       autoUmpanPending = false;
       autoUpgradePending = false;
     }
     mancingConfig.autoMancing = nextState;
+    syncMancingProtection(nextState && isMancingPage());
     updateMancingUI();
   }
 
@@ -4914,7 +4940,9 @@
 
   // Loop Eksekusi Auto-Mancing (40ms)
   setInterval(() => {
-    if (!isMancingPage()) {
+    const onMancingPage = isMancingPage();
+    syncMancingProtection(onMancingPage && mancingConfig.autoMancing);
+    if (!onMancingPage) {
       const hud = document.getElementById("ks-mancing-hud");
       if (hud) hud.remove();
       return;
@@ -5136,6 +5164,12 @@
       const stopReason = evaluateStopRule(mancingConfig.stopRule, pancingProfile);
       if (stopReason) {
         toggleAutoMancing(false, stopReason);
+        return;
+      }
+
+      if (document.hidden) {
+        stopAutopilot();
+        updateStatusMsg("⏸ Menunggu Tab Mancing", "Buka kembali tab untuk melanjutkan lemparan otomatis.", "#f59e0b");
         return;
       }
 

@@ -1,11 +1,15 @@
 {
   "manifest_version": 3,
   "name": "KampungSebelah - Diving, Mancing, Ojol, TPU, Berburu & Sepak Bola",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Radar & Auto-Pilot Diving Laut, Otomatisasi Mancing Pro, Auto-Ojol, TPU Pusaka Mbah Rukmi, Berburu Sniper, serta Radar & Auto-Play Sepak Bola / Futsal untuk Kampung Sebelah.",
   "permissions": [
-    "storage"
+    "storage",
+    "power"
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://www.kampungsebelah.com/*",
     "https://kampungsebelah.com/*"

@@ -67,8 +67,20 @@ document.getElementById("btn-open-mancing").onclick = () => {
 
 const btnOpenMancingMini = document.getElementById("btn-open-mancing-mini");
 if (btnOpenMancingMini) {
-  btnOpenMancingMini.onclick = () => {
-    chrome.windows.create({
+  btnOpenMancingMini.onclick = async () => {
+    const [existing] = await chrome.tabs.query({
+      windowType: "popup",
+      url: ["https://www.kampungsebelah.com/mancing*", "https://kampungsebelah.com/mancing*"]
+    });
+    if (existing) {
+      const miniWindow = await chrome.windows.get(existing.windowId);
+      await chrome.tabs.update(existing.id, { active: true });
+      await chrome.windows.update(miniWindow.id, miniWindow.state === "minimized"
+        ? { state: "normal", focused: true }
+        : { focused: true });
+      return;
+    }
+    await chrome.windows.create({
       url: "https://www.kampungsebelah.com/mancing",
       type: "popup",
       width: 460,
