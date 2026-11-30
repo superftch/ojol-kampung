@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.core.exceptions import HttpCoreError, StopRequested
 from app.core.models import NEEDS, Resource, Snapshot, Step, now
+from app.modules.gameplay.ayam import run_ayam
 from app.modules.gameplay.garden import run_garden
 from app.modules.gameplay.gym import run_gym
 from app.modules.gameplay.jaga_usaha import SCAN_PAUSE_SECONDS, JagaWorker
@@ -1095,6 +1096,8 @@ class Controller:
             if self.observed_state.phase == "idle" and await run_learning(self):
                 continue
             if self.observed_state.phase == "idle" and await run_garden(self):
+                continue
+            if self.observed_state.phase == "idle" and await run_ayam(self):
                 continue
             if self.observed_state.phase == "idle" and await run_kerja(self):
                 continue

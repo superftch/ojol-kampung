@@ -213,6 +213,7 @@ async def test_garden_cooldown_calculation(settings, state):
 @pytest.mark.asyncio
 async def test_garden_disabled_via_auto_flags(settings, state):
     set_auto_flag(settings.runtime_dir, "kebun", False)
+    set_auto_flag(settings.runtime_dir, "ikan", False)
     ui, _status = garden_ui(state)
     with closing(Journal(settings.runtime_dir)) as journal:
         run = journal.start(settings)

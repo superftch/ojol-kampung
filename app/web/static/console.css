@@ -114,6 +114,7 @@ select.account-select { max-width: 100%; }
     white-space: nowrap;
 }
 .nav-btn:hover { background: var(--raised); color: var(--text); }
+a.nav-btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .nav-btn[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
 .nav-count { background: var(--danger-soft); color: var(--danger); border-radius: 10px; padding: 0 6px; margin-left: 4px; font-size: 12px; }
 .container { min-width: 0; width: 100%; max-width: 1540px; margin-inline: auto; padding: 26px 28px 36px; }

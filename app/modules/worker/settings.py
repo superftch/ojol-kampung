@@ -13,7 +13,12 @@ AUTO_LABELS = {
     "wc": "Buang air",
     "penampilan": "Penampilan",
     "rumah": "Kondisi rumah",
-    "kebun": "Kebun & kolam",
+    "kebun": "Kebun (Garden)",
+    "ikan": "Kolam Ikan",
+    "jual_kebun": "Jual Hasil Kebun",
+    "jual_ikan": "Jual Ikan",
+    "ayam": "Ayam & Telur",
+    "jual_telur": "Jual Telur",
     "kerja": "Auto Kerja",
     "jaga": "Auto Jaga Usaha",
     "kursus": "Auto Kursus",
@@ -38,10 +43,17 @@ def auto_flags(directory):
         for key, enabled in saved.items()
     ):
         raise ValueError("Pengaturan Auto akun tidak valid.")
-    return {
-        key: saved.get(key, key not in STUDY_LABELS and key not in {"kerja", "kursus", "jaga"})
+    flags = {
+        key: saved.get(
+            key,
+            key not in STUDY_LABELS
+            and key not in {"kerja", "kursus", "jaga", "jual_kebun", "jual_ikan", "ayam", "jual_telur"},
+        )
         for key in AUTO_LABELS
     }
+    if "ikan" not in saved and "kebun" in saved:
+        flags["ikan"] = bool(saved["kebun"])
+    return flags
 
 
 def set_auto_flag(directory, key, enabled):

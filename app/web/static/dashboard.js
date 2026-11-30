@@ -16,10 +16,12 @@ function showTab(tabId) {
     }
 
     if (tabId === 'tab-accounts') loadAccounts();
+    if (tabId === 'tab-auto') loadAyamSetup();
     if (tabId === 'tab-notifications') switchNotifTab(currentNotifTab);
     if (tabId === 'tab-admin') loadAdminData();
     if (tabId === 'tab-bank-angka') loadBankAngka();
     if (tabId === 'tab-jobs') loadJobVacancies();
+    if (tabId === 'tab-land') loadLandSniper();
 }
 
 function openModal(id) {
@@ -556,6 +558,11 @@ function renderDashboard(data) {
     if (document.getElementById('autoPenampilan')) document.getElementById('autoPenampilan').checked = !!flags.penampilan;
     if (document.getElementById('autoRumah')) document.getElementById('autoRumah').checked = !!flags.rumah;
     if (document.getElementById('autoGarden')) document.getElementById('autoGarden').checked = !!(flags.kebun || flags.garden);
+    if (document.getElementById('autoIkan')) document.getElementById('autoIkan').checked = !!flags.ikan;
+    if (document.getElementById('autoJualKebun')) document.getElementById('autoJualKebun').checked = !!flags.jual_kebun;
+    if (document.getElementById('autoJualIkan')) document.getElementById('autoJualIkan').checked = !!flags.jual_ikan;
+    if (document.getElementById('autoAyam')) document.getElementById('autoAyam').checked = !!flags.ayam;
+    if (document.getElementById('autoJualTelur')) document.getElementById('autoJualTelur').checked = !!flags.jual_telur;
 
     if (data.study_subject && document.getElementById('studySubjectSelect')) {
         document.getElementById('studySubjectSelect').value = data.study_subject;
@@ -1490,7 +1497,9 @@ async function switchAccount(accountId) {
         const applied = await refreshDashboard();
         if (!applied && dashboardData?.account) selector.value = dashboardData.account.id;
         if (document.getElementById('tab-accounts').classList.contains('active')) await loadAccounts();
+        if (document.getElementById('tab-auto').classList.contains('active')) await loadAyamSetup();
         if (document.getElementById('tab-jobs').classList.contains('active')) await loadJobVacancies();
+        if (document.getElementById('tab-land').classList.contains('active')) await loadLandSniper();
     }
 }
 
@@ -3037,5 +3046,253 @@ async function applyJobVacancy(jobId) {
     } finally {
         applyingJobId = null;
         renderJobVacancies();
+    }
+}
+
+let landSniperData = null;
+
+function onLandSniperModeChange() {
+    const mode = document.getElementById('landSniperMode')?.value || 'scan_blocks';
+    const blocksField = document.getElementById('landBlocksField');
+    const plotField = document.getElementById('landPlotIdField');
+    const houseField = document.getElementById('landWithHouseField');
+    if (blocksField) blocksField.style.display = mode === 'scan_blocks' ? '' : 'none';
+    if (plotField) plotField.style.display = mode === 'specific_plot' ? '' : 'none';
+    if (houseField) houseField.style.display = mode === 'expand_home' ? 'none' : '';
+}
+
+async function loadLandSniper(refreshSisa = false) {
+    const [sniperRes, sisaRes] = await Promise.all([
+        apiFetch('/api/land-sniper', { timeoutMs: 10000 }).catch(() => null),
+        apiFetch('/api/land-sniper/sisa-kavling', { timeoutMs: 12000 }).catch(() => null),
+    ]);
+    if (sniperRes) {
+        landSniperData = sniperRes;
+        renderLandSniperPanel();
+    }
+    if (sisaRes?.sisa_kavling) {
+        renderLandSisaKavling(sisaRes.sisa_kavling);
+    } else if (refreshSisa) {
+        showToast('Gagal memuat sisa kavling dari server game.', 'error');
+    }
+}
+
+function renderLandSisaKavling(data) {
+    const summaryEl = document.getElementById('landSisaSummary');
+    const regionsEl = document.getElementById('landRegionsRow');
+    if (!summaryEl || !regionsEl) return;
+    const free = Number(data.free || 0);
+    const total = Number(data.total || 0);
+    if (data.full) {
+        summaryEl.textContent = `Semua ${total.toLocaleString('id-ID')} kavling hunian yang dibuka saat ini penuh.`;
+    } else {
+        summaryEl.textContent = `Tersedia ${free.toLocaleString('id-ID')} kavling hunian kosong dari ${total.toLocaleString('id-ID')} kavling.`;
+    }
+    const regions = Array.isArray(data.regions) ? data.regions : [];
+    regionsEl.innerHTML = regions.map(r => {
+        const status = !r.open
+            ? `🔒 Belum dibuka (${Number(r.total || 0).toLocaleString('id-ID')})`
+            : Number(r.free || 0) === 0
+                ? 'Penuh'
+                : `${Number(r.free || 0).toLocaleString('id-ID')} kosong`;
+        return `<span class="job-badge ${r.open && r.free > 0 ? '' : 'muted'}">${escapeHtml(r.name || r.id)}: ${escapeHtml(status)}</span>`;
+    }).join(' ');
+}
+
+function renderLandSniperPanel() {
+    if (!landSniperData) return;
+    const cfg = landSniperData.config || {};
+    const st = landSniperData.state || {};
+    const badge = document.getElementById('landSniperBadge');
+    const toggleBtn = document.getElementById('btnLandSniperToggle');
+    const statusText = document.getElementById('landSniperStatusText');
+    const metaRow = document.getElementById('landSniperMetaRow');
+
+    if (badge) {
+        badge.className = `job-badge ${cfg.enabled ? 'active' : 'muted'}`;
+        badge.textContent = cfg.enabled ? 'Aktif' : 'Nonaktif';
+    }
+    if (toggleBtn) {
+        toggleBtn.textContent = cfg.enabled ? 'Matikan Sniper' : 'Aktifkan Sniper';
+    }
+    if (statusText) {
+        statusText.textContent = st.last_error
+            ? `Kendala terakhir: ${st.last_error}`
+            : (st.last_result || 'Otomatis membeli kavling hunian kosong atau memperluas tanah rumah sesuai batas harga & saldo.');
+    }
+
+    const modeEl = document.getElementById('landSniperMode');
+    const blocksEl = document.getElementById('landBlocksInput');
+    const plotEl = document.getElementById('landPlotIdInput');
+    const houseEl = document.getElementById('landWithHouse');
+    const sizeEl = document.getElementById('landPreferredSize');
+    const maxPriceEl = document.getElementById('landMaxPriceKoin');
+    const minBalEl = document.getElementById('landMinBalanceKoin');
+    const intEl = document.getElementById('landIntervalSec');
+    const schedEl = document.getElementById('landScheduleEnabled');
+    const startEl = document.getElementById('landStartTime');
+    const endEl = document.getElementById('landEndTime');
+    const autoStopEl = document.getElementById('landAutoStop');
+
+    if (modeEl) modeEl.value = cfg.mode || 'scan_blocks';
+    if (blocksEl) blocksEl.value = Array.isArray(cfg.blocks) ? cfg.blocks.join(', ') : '';
+    if (plotEl) plotEl.value = cfg.target_plot_id || '';
+    if (houseEl) houseEl.value = cfg.with_house ? 'true' : 'false';
+    if (sizeEl) sizeEl.value = String(cfg.preferred_size ?? 1);
+    if (maxPriceEl) maxPriceEl.value = String(Math.round((Number(cfg.max_price_milli || 0) / 1000) * 100) / 100);
+    if (minBalEl) minBalEl.value = String(Math.round((Number(cfg.min_balance_after_milli || 0) / 1000) * 100) / 100);
+    if (intEl) intEl.value = String(cfg.interval_seconds || 15);
+    if (schedEl) schedEl.checked = Boolean(cfg.schedule_enabled);
+    if (startEl) startEl.value = cfg.start_time || '00:00';
+    if (endEl) endEl.value = cfg.end_time || '23:59';
+    if (autoStopEl) autoStopEl.checked = cfg.auto_stop_on_success !== false;
+
+    onLandSniperModeChange();
+
+    if (metaRow) {
+        const parts = [`Cek: ${Number(st.checks_count || 0)}x`, `Berhasil beli: ${Number(st.snipes_count || 0)}x`];
+        if (st.last_sniped_land?.plot_ids?.length) {
+            parts.push(`Terakhir dibeli: ${st.last_sniped_land.plot_ids.join(', ')}`);
+        }
+        metaRow.innerHTML = parts.map(p => `<span class="job-badge muted">${escapeHtml(p)}</span>`).join(' ');
+    }
+}
+
+function readLandSniperFormConfig(overrideEnabled = null) {
+    const curEnabled = Boolean(landSniperData?.config?.enabled);
+    const rawBlocks = (document.getElementById('landBlocksInput')?.value || '')
+        .split(',')
+        .map(s => s.trim().toUpperCase())
+        .filter(Boolean);
+    const maxPriceKoin = Math.max(0, parseFloat(document.getElementById('landMaxPriceKoin')?.value || '0') || 0);
+    const minBalKoin = Math.max(0, parseFloat(document.getElementById('landMinBalanceKoin')?.value || '0') || 0);
+    const intervalSec = Math.max(5, Math.min(3600, parseInt(document.getElementById('landIntervalSec')?.value || '15', 10) || 15));
+    return {
+        enabled: overrideEnabled === null ? curEnabled : Boolean(overrideEnabled),
+        mode: document.getElementById('landSniperMode')?.value || 'scan_blocks',
+        target_plot_id: (document.getElementById('landPlotIdInput')?.value || '').trim().toUpperCase(),
+        blocks: rawBlocks,
+        with_house: document.getElementById('landWithHouse')?.value === 'true',
+        preferred_size: parseInt(document.getElementById('landPreferredSize')?.value || '1', 10),
+        max_price_milli: Math.round(maxPriceKoin * 1000),
+        min_balance_after_milli: Math.round(minBalKoin * 1000),
+        interval_seconds: intervalSec,
+        schedule_enabled: Boolean(document.getElementById('landScheduleEnabled')?.checked),
+        start_time: document.getElementById('landStartTime')?.value || '00:00',
+        end_time: document.getElementById('landEndTime')?.value || '23:59',
+        auto_stop_on_success: Boolean(document.getElementById('landAutoStop')?.checked),
+    };
+}
+
+async function saveLandSniperConfig(overrideEnabled = null) {
+    const payload = readLandSniperFormConfig(overrideEnabled);
+    try {
+        const res = await apiFetch('/api/land-sniper', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            timeoutMs: 20000,
+        });
+        landSniperData = { config: res.config, state: res.state };
+        renderLandSniperPanel();
+        showToast(res.message || 'Pengaturan Sniper Tanah disimpan.', res.sniped ? 'success' : 'info');
+    } catch (e) {
+        showToast(e.message || 'Gagal menyimpan pengaturan Sniper Tanah.', 'error');
+    }
+}
+
+async function toggleLandSniper() {
+    const nextEnabled = !(landSniperData?.config?.enabled);
+    await saveLandSniperConfig(nextEnabled);
+}
+
+async function runLandSniperNow() {
+    const btn = document.getElementById('btnLandSniperRun');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await apiFetch('/api/land-sniper/run', { method: 'POST', timeoutMs: 20000 });
+        landSniperData = { config: res.config, state: res.state };
+        renderLandSniperPanel();
+        showToast(res.message || 'Pengecekan Sniper Tanah selesai.', res.sniped ? 'success' : 'info');
+    } catch (e) {
+        showToast(e.message || 'Gagal menjalankan Sniper Tanah.', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+let ayamSetupBusy = false;
+
+async function loadAyamSetup() {
+    const statusEl = document.getElementById('ayamSetupStatus');
+    if (statusEl) statusEl.textContent = 'Memuat status kandang & estimasi koin...';
+    try {
+        const data = await apiFetch('/api/ayam/setup', { timeoutMs: 12000 });
+        renderAyamSetup(data);
+    } catch (e) {
+        if (statusEl) statusEl.textContent = e.message || 'Gagal memuat status kandang (pastikan cookie akun aktif).';
+    }
+}
+
+function renderAyamSetup(data) {
+    const statusEl = document.getElementById('ayamSetupStatus');
+    const recEl = document.getElementById('ayamSetupRec');
+    const tiersEl = document.getElementById('ayamSetupTiers');
+    const actionsEl = document.getElementById('ayamSetupActions');
+    if (!statusEl || !recEl || !tiersEl || !actionsEl || !data) return;
+
+    const coop = data.coop || {};
+    const prices = data.prices || {};
+    const rec = data.recommendation || {};
+
+    if (!coop.punya) {
+        statusEl.innerHTML = `Status: <strong>Belum punya kandang</strong> · Saldo: <strong>${Number(data.balance_koin || 0).toLocaleString('id-ID')} koin</strong>`;
+    } else {
+        const buildText = coop.building ? ' (sedang dibangun)' : '';
+        statusEl.innerHTML = `Status: <strong>${coop.ayam}/${coop.kamar} ayam</strong> · ${coop.lantai} lantai${buildText} · Pakan: <strong>${coop.pakan} porsi</strong> · Saldo: <strong>${Number(data.balance_koin || 0).toLocaleString('id-ID')} koin</strong>`;
+    }
+
+    recEl.textContent = rec.summary || '';
+
+    const tiers = Array.isArray(rec.tiers) ? rec.tiers : [];
+    tiersEl.innerHTML = tiers.map(t => {
+        const shortText = t.shortfall_koin > 0
+            ? `kurang ${t.shortfall_koin} koin`
+            : 'saldo cukup';
+        return `<span class="job-badge ${t.shortfall_koin > 0 ? 'muted' : ''}">${escapeHtml(t.name)}: butuh ${t.needed_koin} koin (${shortText}) · +${t.daily_net_koin} koin/hari</span>`;
+    }).join(' ');
+
+    const btns = [];
+    if (!coop.punya) {
+        btns.push(`<button class="btn btn-primary" type="button" ${ayamSetupBusy ? 'disabled' : ''} onclick="buyAyamItem('kandang')">🏠 Beli Kandang (${prices.kandang_koin || 30} koin)</button>`);
+    } else {
+        if (coop.free_rooms > 0) {
+            btns.push(`<button class="btn btn-primary" type="button" ${ayamSetupBusy ? 'disabled' : ''} onclick="buyAyamItem('ayam')">🐔 Beli +1 Ayam (${prices.ayam_koin || 4} koin · sisa ${coop.free_rooms} kamar)</button>`);
+        }
+        if (prices.lantai_berikut_koin != null && !coop.building) {
+            btns.push(`<button class="btn btn-utility" type="button" ${ayamSetupBusy ? 'disabled' : ''} onclick="buyAyamItem('lantai')">⬆️ Tambah Lantai (${prices.lantai_berikut_koin} koin)</button>`);
+        }
+        btns.push(`<button class="btn btn-secondary" type="button" ${ayamSetupBusy ? 'disabled' : ''} onclick="buyAyamItem('pakan')">🌽 Beli +1 Karung Pakan (${prices.porsi_per_karung || 10} porsi · ${prices.pakan_koin || 1} koin)</button>`);
+    }
+    actionsEl.innerHTML = btns.join(' ');
+}
+
+async function buyAyamItem(barang) {
+    if (ayamSetupBusy) return;
+    ayamSetupBusy = true;
+    try {
+        const res = await apiFetch('/api/ayam/buy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ barang }),
+            timeoutMs: 15000,
+        });
+        showToast(res.message || 'Pembelian berhasil!', 'success');
+        renderAyamSetup(res);
+        await refreshDashboard();
+    } catch (e) {
+        showToast(e.message || 'Gagal membeli item kandang.', 'error');
+    } finally {
+        ayamSetupBusy = false;
     }
 }

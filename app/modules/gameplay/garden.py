@@ -3,11 +3,14 @@
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import uuid4
 
 from app.core.models import now
 from app.integrations.kampung.http_api import HttpCoreError, timestamp
 from app.modules.ledger.reconciliation import wait_until_resolved
 from app.modules.worker.settings import auto_flags
+
+FISH_ITEM_IDS = frozenset({"lele", "ikan", "nila", "gurame", "patin", "mas", "udang", "bandeng"})
 
 
 def parse_garden_now(now_value):
@@ -31,11 +34,110 @@ def garden_effective_state(garden, server_now):
     return "tumbuh"
 
 
+def _is_fish_bag_item(item_id: str, kolam_items: set[str]) -> bool:
+    norm = item_id.strip().lower()
+    return norm in kolam_items or norm in FISH_ITEM_IDS or norm.startswith("ikan-")
+
+
+async def _sell_bag_items(c, status: dict, gardens: list, flags: dict) -> bool:
+    """Sell eligible garden or pond fish items from bag via POST /api/daily/sell."""
+    if not hasattr(c.ui, "daily_sell"):
+        return False
+    sell_kebun = bool(flags.get("jual_kebun", False))
+    sell_ikan = bool(flags.get("jual_ikan", False))
+    if not sell_kebun and not sell_ikan:
+        return False
+
+    bag = status.get("tas") if isinstance(status.get("tas"), list) else status.get("bag")
+    if not isinstance(bag, list) or not bag:
+        return False
+
+    kolam_items = {
+        str(g.get("item") or "").strip().lower()
+        for g in gardens
+        if isinstance(g, dict) and str(g.get("kind") or "").startswith("kolam") and g.get("item")
+    }
+
+    for entry in bag:
+        if not isinstance(entry, dict):
+            continue
+        item_id = str(entry.get("item") or "").strip()
+        qty = int(entry.get("qty") or 0)
+        sell_milli = int(entry.get("sellMilli") or 0)
+        if not item_id or qty <= 0 or sell_milli <= 0:
+            continue
+        is_fish = _is_fish_bag_item(item_id, kolam_items)
+        if (is_fish and not sell_ikan) or (not is_fish and not sell_kebun):
+            continue
+        c.check_cancel()
+        try:
+            await c.ui.daily_sell(item_id, qty, str(uuid4()))
+            c.state = await c.read_snapshot()
+        except HttpCoreError as exc:
+            if exc.category == "auth":
+                raise
+            return False
+        c.report(
+            "jual_tas_selesai",
+            item=item_id,
+            qty=qty,
+            jenis="ikan" if is_fish else "kebun",
+            hasil_milli=sell_milli * qty,
+        )
+        return True
+    return False
+
+
+async def _sell_ocean_fish(c, flags: dict) -> bool:
+    """Sell caught ocean fish from GET /api/pancing via POST /api/pancing."""
+    if not flags.get("jual_ikan", False):
+        return False
+    if not hasattr(c.ui, "pancing_status") or not hasattr(c.ui, "pancing_sell_fish"):
+        return False
+    try:
+        pancing = await c.ui.pancing_status()
+    except HttpCoreError as exc:
+        if exc.category == "auth":
+            raise
+        return False
+    except Exception:
+        return False
+
+    fish_list = pancing.get("ikan") if isinstance(pancing, dict) else None
+    if not isinstance(fish_list, list):
+        return False
+    for fish in fish_list:
+        if not isinstance(fish, dict):
+            continue
+        lempar_id = fish.get("lemparId")
+        if not lempar_id:
+            continue
+        c.check_cancel()
+        try:
+            await c.ui.pancing_sell_fish(str(lempar_id))
+            c.state = await c.read_snapshot()
+        except HttpCoreError as exc:
+            if exc.category == "auth":
+                raise
+            return False
+        c.report(
+            "jual_ikan_laut_selesai",
+            nama=fish.get("nama", "Ikan"),
+            hasil_milli=int(fish.get("hargaMilli") or 0),
+        )
+        return True
+    return False
+
+
 async def run_garden(c):
     if not hasattr(c.ui, "garden_status") or not hasattr(c.ui, "garden_action"):
         return False
     flags = auto_flags(c.settings.runtime_dir)
-    if not flags.get("kebun", True):
+    want_kebun = bool(flags.get("kebun", True))
+    want_ikan = bool(flags.get("ikan", True))
+    want_sell_kebun = bool(flags.get("jual_kebun", False))
+    want_sell_ikan = bool(flags.get("jual_ikan", False))
+    if not any((want_kebun, want_ikan, want_sell_kebun, want_sell_ikan)):
         return False
     if time.monotonic() < getattr(c, "garden_retry_at", 0):
         return False
@@ -55,9 +157,25 @@ async def run_garden(c):
         c.garden_retry_at = time.monotonic() + 300
         return False
 
-    gardens = status.get("gardens")
-    if not isinstance(gardens, list) or not gardens:
-        c.garden_retry_at = time.monotonic() + 1800
+    all_gardens = status.get("gardens")
+    if not isinstance(all_gardens, list):
+        all_gardens = []
+    gardens = [
+        g
+        for g in all_gardens
+        if isinstance(g, dict)
+        and (
+            (str(g.get("kind") or "").startswith("kolam") and want_ikan)
+            or (not str(g.get("kind") or "").startswith("kolam") and want_kebun)
+        )
+    ]
+
+    if not gardens:
+        if await _sell_bag_items(c, status, all_gardens, flags):
+            return True
+        if await _sell_ocean_fish(c, flags):
+            return True
+        c.garden_retry_at = time.monotonic() + (300 if (want_sell_kebun or want_sell_ikan) else 1800)
         return False
 
     server_now = parse_garden_now(status.get("now"))
@@ -100,8 +218,12 @@ async def run_garden(c):
                     target_cost = seed_cost
                     break
 
-    # If no immediate action needed, compute cooldown until earliest readyAt
+    # If no immediate garden/pond action needed, try auto-sell first, then compute cooldown
     if target_garden is None:
+        if await _sell_bag_items(c, status, all_gardens, flags):
+            return True
+        if await _sell_ocean_fish(c, flags):
+            return True
         grow_waits = []
         for g in gardens:
             ready_str = g.get("readyAt")

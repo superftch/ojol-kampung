@@ -304,6 +304,9 @@ class OjolHttpApi:
                 "/api/bpjs",
                 "/api/bpjs/bayar",
                 "/api/daily/garden",
+                "/api/daily/sell",
+                "/api/pekarangan/ayam",
+                "/api/pancing",
                 "/api/realtime/token",
                 "/api/rumah/kamar-mandi",
                 "/api/rumah/interior",
@@ -316,15 +319,20 @@ class OjolHttpApi:
                 "/api/chat?toa=0",
                 "/api/jobs/lowongan-usaha",
                 "/api/jobs/start",
+                "/api/world/sisa-kavling",
+                "/api/land",
+                "/api/land/purchase",
+                "/api/houses/land",
             }
             or re.fullmatch(
                 r"/api/world/plots\?v=2&blocks=[A-Z][0-9]{2}(?:,[A-Z][0-9]{2}){0,23}", path
             )
+            or re.fullmatch(r"/api/houses/land\?plotId=[A-Z0-9-]+", path)
             or re.fullmatch(r"/api/shops/[a-f0-9-]{36}(?:/buy)?", path)
             or re.fullmatch(r"/api/daily/house\?plotId=[A-Z][0-9]{2}-[A-Z][0-9]{2}", path)
             or house_view
             or minigame_view
-            or re.fullmatch(r"/api/world/plots/[A-Z][0-9]{2}-U[0-9]{2}\?t=[0-9]{1,15}", path)
+            or re.fullmatch(r"/api/world/plots/[A-Z0-9-]+\?t=[0-9]{1,15}", path)
             or re.fullmatch(r"/api/facilities/[a-f0-9-]{36}(?:/(?:use|kuis|kegiatan))?", path)
             or re.fullmatch(r"/api/jobs/vacancy/[A-Za-z0-9-]+", path)
             or re.fullmatch(r"/api/spbu/[A-Z0-9-]+", path)
@@ -348,6 +356,11 @@ class OjolHttpApi:
                     "/api/kerja-malam",
                     "/api/skills",
                     "/api/jobs/start",
+                    "/api/houses/land",
+                    "/api/land/purchase",
+                    "/api/daily/sell",
+                    "/api/pekarangan/ayam",
+                    "/api/pancing",
                 }
                 and not garden_action
                 and not jaga_action
@@ -403,6 +416,16 @@ class OjolHttpApi:
                         answered = await self._answer_manusia(response, path, payload)
                         if answered is not None:
                             return answered
+                    if (
+                        path in {"/api/houses/land", "/api/land/purchase", "/api/pekarangan/ayam"}
+                        and 400 <= response.status_code < 500
+                    ):
+                        msg = self._extract_error_message(response)
+                        raise HttpCoreError(
+                            msg or f"Pembelian tanah ditolak (HTTP {response.status_code}).",
+                            category="rejected",
+                            path=path,
+                        )
                     raise HttpCoreError(
                         f"Transaksi ditolak HTTP{response.status_code}; tidak diulang",
                         category="uncertain",
@@ -820,6 +843,19 @@ class OjolHttpApi:
         )
 
     @staticmethod
+    def _extract_error_message(response: httpx.Response) -> str:
+        try:
+            body = response.json()
+        except ValueError:
+            return ""
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            error = error.get("message") or error.get("code")
+        elif error is None and isinstance(body, dict):
+            error = body.get("message")
+        return " ".join(error.split())[:240] if isinstance(error, str) else ""
+
+    @staticmethod
     def _jaga_rejection(response: httpx.Response, path: str) -> HttpCoreError:
         status = response.status_code
         if status == 428:
@@ -830,14 +866,7 @@ class OjolHttpApi:
             return HttpCoreError(
                 f"Hasil aksi jaga belum pasti (HTTP {status}).", category="uncertain", path=path
             )
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        error = body.get("error") if isinstance(body, dict) else None
-        if isinstance(error, dict):
-            error = error.get("message") or error.get("code")
-        message = " ".join(error.split())[:240] if isinstance(error, str) else ""
+        message = OjolHttpApi._extract_error_message(response)
         return HttpCoreError(
             message or f"Aksi jaga ditolak (HTTP {status}).", category="rejected", path=path
         )
@@ -924,4 +953,79 @@ class OjolHttpApi:
         """Apply to a business vacancy via POST /api/jobs/vacancy/{vacancy_id}."""
         payload: dict[str, object] = {"switchJob": True} if switch_job else {}
         res = await self.request(f"/api/jobs/vacancy/{vacancy_id}", payload)
+        return res if isinstance(res, dict) else {}
+
+    async def fetch_sisa_kavling(self) -> dict:
+        """Fetch residential plot availability summary from /api/world/sisa-kavling."""
+        res = await self.request("/api/world/sisa-kavling")
+        return res if isinstance(res, dict) else {}
+
+    async def fetch_world_plots(self, blocks: list[str]) -> list[dict]:
+        """Fetch world plots for up to 24 block codes via /api/world/plots?v=2&blocks=..."""
+        cleaned = [b.strip().upper() for b in blocks if isinstance(b, str) and b.strip()]
+        if not cleaned or len(cleaned) > 24:
+            raise ValueError("Gunakan 1 sampai 24 kode blok seperti K39")
+        res = await self.request("/api/world/plots?v=2&blocks=" + ",".join(cleaned))
+        if isinstance(res, dict) and isinstance(res.get("plots"), list):
+            return [p for p in res["plots"] if isinstance(p, dict)]
+        return []
+
+    async def fetch_house_land_options(self, plot_id: str) -> dict:
+        """Fetch purchase options for a residential plot via GET /api/houses/land?plotId=..."""
+        clean_id = plot_id.strip().upper()
+        res = await self.request(f"/api/houses/land?plotId={clean_id}")
+        return res if isinstance(res, dict) else {}
+
+    async def buy_house_land(
+        self, plot_ids: list[str], *, with_house: bool, request_id: str
+    ) -> dict:
+        """Purchase a residential plot (land only or land + house) via POST /api/houses/land."""
+        res = await self.request(
+            "/api/houses/land",
+            {"plotIds": plot_ids, "withHouse": bool(with_house), "requestId": request_id},
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def fetch_land_expansion(self) -> dict:
+        """Fetch residential land expansion options via GET /api/land."""
+        res = await self.request("/api/land")
+        return res if isinstance(res, dict) else {}
+
+    async def purchase_land_expansion(
+        self, plot_ids: list[str], *, idempotency_key: str, kind: str = "RESIDENTIAL"
+    ) -> dict:
+        """Purchase residential land expansion via POST /api/land/purchase."""
+        res = await self.request(
+            "/api/land/purchase",
+            {"kind": kind, "plotIds": plot_ids, "idempotencyKey": idempotency_key},
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def ayam_status(self) -> dict:
+        """Fetch chicken coop and egg status from GET /api/pekarangan/ayam."""
+        res = await self.request("/api/pekarangan/ayam")
+        return res if isinstance(res, dict) else {}
+
+    async def ayam_action(self, aksi: str, **fields) -> dict:
+        """Perform a chicken coop action via POST /api/pekarangan/ayam."""
+        res = await self.request("/api/pekarangan/ayam", {"aksi": aksi, **fields})
+        return res if isinstance(res, dict) else {}
+
+    async def daily_sell(self, item: str, qty: int, request_id: str) -> dict:
+        """Sell garden or pond produce from bag via POST /api/daily/sell."""
+        res = await self.request(
+            "/api/daily/sell", {"item": item, "qty": int(qty), "requestId": request_id}
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def pancing_status(self) -> dict:
+        """Fetch ocean fishing bag status from GET /api/pancing."""
+        res = await self.request("/api/pancing")
+        return res if isinstance(res, dict) else {}
+
+    async def pancing_sell_fish(self, lempar_id: str) -> dict:
+        """Sell caught ocean fish to BUMDes via POST /api/pancing."""
+        res = await self.request(
+            "/api/pancing", {"aksi": "habiskan", "id": lempar_id, "pilihan": "jual"}
+        )
         return res if isinstance(res, dict) else {}

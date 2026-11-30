@@ -15,7 +15,9 @@ from app.modules.admin import router as admin
 from app.modules.auth import import_router as cookie_import
 from app.modules.auth import router as auth
 from app.modules.captcha import router as bank_angka
+from app.modules.gameplay import ayam_router as ayam
 from app.modules.jobs import router as jobs
+from app.modules.land import router as land
 from app.modules.ledger.repository import Journal
 from app.modules.notifications import router as notifications
 from app.modules.worker import router as control
@@ -58,6 +60,8 @@ def register_web_routes(app: FastAPI, settings, manager=None, service=None) -> N
         admin,
         bank_angka,
         jobs,
+        land,
+        ayam,
     ):
         app.include_router(router_module.router)
 

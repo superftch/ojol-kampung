@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard · Kampung Ojol Automation</title>
-    <link rel="stylesheet" href="/ui/console.css?v=20261128c">
+    <link rel="stylesheet" href="/ui/console.css?v=20261130a">
 </head>
 <body class="app-shell">
     <header class="app-header">
@@ -29,10 +29,12 @@
         <button class="nav-btn active" aria-current="page" onclick="showTab('tab-dashboard')">Ringkasan</button>
         <button class="nav-btn" onclick="showTab('tab-auto')"><span class="nav-label-wide">Pengaturan Auto</span><span class="nav-label-short">Auto</span></button>
         <button class="nav-btn" onclick="showTab('tab-jobs')"><span class="nav-label-wide">Lowongan Pekerjaan</span><span class="nav-label-short">Lowongan</span></button>
+        <button class="nav-btn" onclick="showTab('tab-land')"><span class="nav-label-wide">Sniper Tanah</span><span class="nav-label-short">Tanah</span></button>
         <button class="nav-btn" onclick="showTab('tab-accounts')">Akun</button>
         <button class="nav-btn" onclick="showTab('tab-notifications')">Notifikasi <span id="notifBadge" class="nav-count" style="display: none;">0</span></button>
         <button class="nav-btn" onclick="showTab('tab-bank-angka')">Bank Angka <span id="bankReviewBadge" class="nav-count" style="display: none; background: var(--danger, #ef4444); color: white;">0</span></button>
         <button id="adminTabBtn" class="nav-btn" style="display: __ADMIN_TAB_DISPLAY__;" onclick="showTab('tab-admin')">Admin</button>
+        <a class="nav-btn" href="https://teer.id/ftch" target="_blank" rel="noopener noreferrer">Donasi <span aria-hidden="true">↗</span></a>
     </nav>
 
     <main class="container">
@@ -445,12 +447,77 @@
                     </div>
                     <label class="switch"><input type="checkbox" id="autoRumah" aria-label="Auto Kondisi Rumah" onchange="toggleAuto('rumah', this.checked)"><span class="slider"></span></label>
                 </div>
-                <div class="toggle-item">
-                    <div class="toggle-info">
-                        <span class="toggle-title">Auto Kebun (Garden)</span>
-                        <span class="toggle-desc">Siram, pupuk, dan panen tanaman kebun secara otomatis</span>
+            </div>
+
+            <div class="card" style="margin-top: 20px;">
+                <div class="card-header">
+                    <h2 class="card-title">🌾 Pekarangan: Kebun, Kolam Ikan &amp; Ternak Ayam</h2>
+                </div>
+                <div class="grid-2" style="gap: 16px; margin-bottom: 12px;">
+                    <div>
+                        <div style="font-size: 12px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px;">🌱 Kebun &amp; Kolam Ikan</div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Kebun (Garden)</span>
+                                <span class="toggle-desc">Tanam, rawat, dan panen tanaman kebun otomatis</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoGarden" aria-label="Auto Kebun" onchange="toggleAuto('kebun', this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Jual Hasil Kebun</span>
+                                <span class="toggle-desc">Jual otomatis hasil panen kebun dari tas ke koin</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoJualKebun" aria-label="Auto Jual Hasil Kebun" onchange="toggleAuto('jual_kebun', this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Kolam Ikan</span>
+                                <span class="toggle-desc">Tebar bibit, rawat, dan panen ikan kolam otomatis</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoIkan" aria-label="Auto Kolam Ikan" onchange="toggleAuto('ikan', this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Jual Ikan (Kolam &amp; Laut)</span>
+                                <span class="toggle-desc">Jual otomatis ikan hasil kolam &amp; tangkapan laut</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoJualIkan" aria-label="Auto Jual Ikan" onchange="toggleAuto('jual_ikan', this.checked)"><span class="slider"></span></label>
+                        </div>
                     </div>
-                    <label class="switch"><input type="checkbox" id="autoGarden" aria-label="Auto Kebun" onchange="toggleAuto('kebun', this.checked)"><span class="slider"></span></label>
+                    <div>
+                        <div style="font-size: 12px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px;">🐔 Ternak Ayam &amp; Telur</div>
+                        <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 8px; padding: 10px 12px; font-size: 12px; color: var(--text-muted); margin-bottom: 10px; line-height: 1.5;">
+                            <strong>💡 Strategi Cuan Ayam &amp; Telur:</strong><br>
+                            Pakan 0,1 koin/ekor/hari → 1 telur/hari (0,5 koin/butir) = <strong>+0,4 koin bersih/butir/hari</strong>.<br>
+                            Jual ke pengepul maks 12 butir/hari (+4,8 koin/hari). Untuk 13–24 ayam, jual sisanya ke usaha warga tanpa batas harian. Jangan dilepas agar pekarangan tidak kotor.
+                        </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Ayam &amp; Telur</span>
+                                <span class="toggle-desc">Ambil telur, beri pakan (beli pakan jika habis), dan buang telur busuk</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoAyam" aria-label="Auto Ayam & Telur" onchange="toggleAuto('ayam', this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Jual Telur</span>
+                                <span class="toggle-desc">Jual telur segar ke pengepul sesuai kuota harian (0,5 koin/butir)</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoJualTelur" aria-label="Auto Jual Telur" onchange="toggleAuto('jual_telur', this.checked)"><span class="slider"></span></label>
+                        </div>
+
+                        <div id="ayamSetupBox" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                                <span style="font-weight: 700; font-size: 13px;">🛠️ Setup Kandang &amp; Estimasi Koin (1 Klik = 1 Item)</span>
+                                <button id="btnRefreshAyamSetup" class="btn btn-utility" type="button" style="padding: 4px 10px; font-size: 11px;" onclick="loadAyamSetup()">Cek Status &amp; Rekomendasi</button>
+                            </div>
+                            <p id="ayamSetupStatus" style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px;">Klik "Cek Status &amp; Rekomendasi" atau buka tab Auto untuk melihat status kandang, estimasi biaya, dan rekomendasi ayam optimal.</p>
+                            <div id="ayamSetupRec" style="font-size: 12px; color: var(--text); margin-bottom: 10px; line-height: 1.5;"></div>
+                            <div id="ayamSetupTiers" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;"></div>
+                            <div id="ayamSetupActions" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -832,6 +899,113 @@ __ADMIN_NOTIF_PANEL__
                 <div class="card" style="text-align: center; color: var(--text-muted); padding: 32px;">
                     Buka tab ini untuk memuat daftar lowongan terbaru dari server game.
                 </div>
+            </div>
+        </div>
+
+        <!-- TAB: SNIPER TANAH -->
+        <div id="tab-land" class="tab-panel">
+            <div class="page-title">
+                <div>
+                    <h1>Sniper Beli Tanah</h1>
+                    <p>Pantau kavling hunian kosong atau perluasan tanah rumah dan beli otomatis saat tersedia.</p>
+                </div>
+                <div class="page-title-actions">
+                    <button id="btnRefreshLand" class="btn btn-utility" type="button" onclick="loadLandSniper(true)">Segarkan Sisa Kavling</button>
+                </div>
+            </div>
+
+            <div class="card" style="margin-bottom: 18px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                    <div>
+                        <h3 style="margin: 0; font-size: 15px;">🏡 Sisa Kavling Hunian</h3>
+                        <p id="landSisaSummary" style="margin: 4px 0 0; font-size: 13px; color: var(--text-muted);">Buka tab ini untuk melihat ringkasan sisa kavling per wilayah.</p>
+                    </div>
+                </div>
+                <div id="landRegionsRow" class="jobs-sniper-meta" style="margin-top: 10px;"></div>
+            </div>
+
+            <div class="card jobs-sniper-card" style="margin-bottom: 18px;">
+                <div class="jobs-sniper-head">
+                    <div>
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <h3 style="margin: 0; font-size: 15px;">🎯 Sniper Beli Tanah</h3>
+                            <span id="landSniperBadge" class="job-badge muted">Nonaktif</span>
+                        </div>
+                        <p id="landSniperStatusText" style="margin: 4px 0 0; font-size: 12px; color: var(--text-muted);">
+                            Otomatis membeli kavling hunian kosong atau memperluas tanah rumah sesuai batas harga &amp; saldo.
+                        </p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <button id="btnLandSniperRun" class="btn btn-utility" type="button" onclick="runLandSniperNow()">Cek Sekarang</button>
+                        <button id="btnLandSniperToggle" class="btn btn-primary" type="button" onclick="toggleLandSniper()">Aktifkan Sniper</button>
+                    </div>
+                </div>
+                <div class="jobs-sniper-simple-row">
+                    <label class="jobs-sniper-field" style="flex: 1; min-width: 210px;">
+                        <span>Mode Sniper</span>
+                        <select id="landSniperMode" class="jobs-filter-select" onchange="onLandSniperModeChange()">
+                            <option value="scan_blocks">Scan Blok Peta (Kavling Kosong)</option>
+                            <option value="specific_plot">Target Kavling Spesifik</option>
+                            <option value="expand_home">Perluas Tanah Rumah (/api/land)</option>
+                        </select>
+                    </label>
+                    <label class="jobs-sniper-field" id="landBlocksField" style="flex: 1.2; min-width: 220px;">
+                        <span>Blok Peta (pisahkan koma, kosong = sekitar rumah)</span>
+                        <input type="text" id="landBlocksInput" class="jobs-filter-input" placeholder="Contoh: K39, K40, L39">
+                    </label>
+                    <label class="jobs-sniper-field" id="landPlotIdField" style="flex: 1.2; min-width: 220px; display: none;">
+                        <span>ID Kavling Target (bisa &gt;1 pisahkan koma, termasuk yang terisi/akan tergusur)</span>
+                        <input type="text" id="landPlotIdInput" class="jobs-filter-input" placeholder="Contoh: K39-R08, K39-R09">
+                    </label>
+                    <label class="jobs-sniper-field" id="landWithHouseField" style="flex: 0.8; min-width: 160px;">
+                        <span>Jenis Pembelian</span>
+                        <select id="landWithHouse" class="jobs-filter-select">
+                            <option value="false">Tanah saja</option>
+                            <option value="true">Tanah + rumah</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="jobs-sniper-simple-row" style="margin-top: 10px;">
+                    <label class="jobs-sniper-field" style="flex: 0.7; min-width: 140px;">
+                        <span>Ukuran Kavling</span>
+                        <select id="landPreferredSize" class="jobs-filter-select">
+                            <option value="1">1 kavling</option>
+                            <option value="2">2 kavling</option>
+                            <option value="4">4 kavling (2×2)</option>
+                            <option value="0">Bebas (terkecil)</option>
+                        </select>
+                    </label>
+                    <label class="jobs-sniper-field" style="flex: 0.8; min-width: 160px;">
+                        <span>Maks Harga (koin, 0 = bebas)</span>
+                        <input type="number" id="landMaxPriceKoin" class="jobs-filter-input" min="0" step="1" value="0">
+                    </label>
+                    <label class="jobs-sniper-field" style="flex: 0.8; min-width: 160px;">
+                        <span>Saldo Sisa Min (koin)</span>
+                        <input type="number" id="landMinBalanceKoin" class="jobs-filter-input" min="0" step="1" value="0">
+                    </label>
+                    <label class="jobs-sniper-field" style="flex: 0.6; min-width: 130px;">
+                        <span>Interval Cek (detik)</span>
+                        <input type="number" id="landIntervalSec" class="jobs-filter-input" min="5" max="3600" value="15">
+                    </label>
+                </div>
+                <div class="jobs-sniper-simple-row" style="margin-top: 10px; align-items: center;">
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 13px;">
+                        <input type="checkbox" id="landScheduleEnabled"> Jadwal Aktif (WIB)
+                    </label>
+                    <label class="jobs-sniper-field" style="min-width: 110px;">
+                        <span>Mulai</span>
+                        <input type="time" id="landStartTime" class="jobs-filter-input" value="00:00">
+                    </label>
+                    <label class="jobs-sniper-field" style="min-width: 110px;">
+                        <span>Selesai</span>
+                        <input type="time" id="landEndTime" class="jobs-filter-input" value="23:59">
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 6px; font-size: 13px;">
+                        <input type="checkbox" id="landAutoStop" checked> Berhenti otomatis setelah berhasil beli
+                    </label>
+                    <button class="btn btn-utility" type="button" onclick="saveLandSniperConfig()" style="margin-left: auto;">Simpan Pengaturan</button>
+                </div>
+                <div id="landSniperMetaRow" class="jobs-sniper-meta"></div>
             </div>
         </div>
     </main>

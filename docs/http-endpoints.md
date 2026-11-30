@@ -477,3 +477,33 @@ Konfigurasi server `jaga` (bundle yang sama, "angka usulan", disetujui 28 Novemb
 Pemeriksaan ulang atas chunk dan hash yang sama pada 28 November 2026 WIB. Komponen daftar menampilkan `kas7.masukMilli` dan `kas7.keluarMilli` sebagai uang masuk dan keluar tujuh hari. Komponen laporan memisahkan `week.netMilli` sebagai laba bersih tujuh hari, dan menyebut `today.rivals` sebagai pesaing sejenis. Keduanya berbeda dari `customersYesterday` pada detail toko.
 
 Komponen daftar memperlakukan `bahan` yang kosong sebagai tidak ada ringkasan bahan dan `bahan.habis > 0` sebagai jumlah bahan yang habis. Konfigurasi bundle juga menuliskan `kelola_semua_usaha.min_usaha: 2`. Jika daftar tidak tersedia untuk akun, worker menampilkan kendala dan menunggu. Bentuk lengkap respons daftar, toko, laporan, dan konfirmasi `selesai` belum direkam langsung. Sampel pengujian otomatis untuk bentuk ini bersifat sintetis.
+
+## Bukti Beli Tanah & Perluasan Lahan (30 November 2026)
+
+**Status bukti: temuan statis dari bundle client (`1guphnbxh_18x.js` dan `14kftr3gt-5o6.js`), belum ada probe POST live.**
+
+| Endpoint | Pemakaian | Bukti |
+|---|---|---|
+| GET `/api/world/sisa-kavling` | Ringkasan sisa kavling hunian kosong (`total`, `free`, `full`, `low`, `regions[]`, `upcoming[]`) | Statis, bundle `2p8n67a_wffd0.js` / `1guphnbxh_18x.js`. |
+| GET `/api/world/plots?v=2&blocks=...` | Daftar plot pada blok peta (maks 24 blok): `plots[]` dengan `id`, `k` (`"R"` hunian / `"U"` usaha), `s` (`"A"` tersedia / `"O"` dimiliki), `x`, `y`, `e` (gabungan/extension) | Statis + sudah dipakai di `cleanup.py`. |
+| GET `/api/houses/land?plotId={plotId}` | Opsi pembelian kavling hunian (`options[]`: `size`, `plotIds`, `cells`, `landMilli`, `houseMilli`, `perluas`, `alamat`) dan `requirements[]` (`ok`, `label`) | Statis, komponen `T` di bundle `1guphnbxh_18x.js` & `14kftr3gt-5o6.js`. |
+| POST `/api/houses/land` | Beli kavling hunian baru: `{"plotIds": [plotId, ...], "withHouse": bool, "requestId": uuid}`. `withHouse: false` = tanah saja, `true` = tanah + rumah | Statis, komponen `T` di bundle `1guphnbxh_18x.js` & `14kftr3gt-5o6.js`. |
+| GET `/api/land` | Status perluasan tanah rumah (`zones[]` dengan `kind: "RESIDENTIAL"`, `open`, `requirements[]`, `estate.plotCount`, `options[]`, `prices`, `feeMilli`, `quotaLeft`) | Statis, komponen `t8`/`t7` di bundle `1guphnbxh_18x.js` & `14kftr3gt-5o6.js`. |
+| POST `/api/land/purchase` | Eksekusi perluasan tanah rumah: `{"kind": "RESIDENTIAL", "plotIds": [...], "idempotencyKey": uuid}` | Statis, komponen `t7` di bundle `1guphnbxh_18x.js` & `14kftr3gt-5o6.js`. |
+
+## Bukti Pekarangan Ayam, Telur & Penjualan Hasil Kebun/Ikan (30 November 2026)
+
+**Status bukti: temuan statis dari bundle client (`1guphnbxh_18x.js`), belum ada probe POST live.**
+
+| Endpoint | Pemakaian | Bukti |
+|---|---|---|
+| GET `/api/pekarangan/ayam` | Status kandang ayam: `punya`, `ayam`, `kamar`, `lantai`, `lantaiAktif`, `pakan`, `lapar`, `kotor`, `telur` (`kandang`, `besok`, `segar[]`, `busuk`), `sisaJual`, `harga` (`ayam`, `pakan`, `porsi`, `jualMilli`) | Statis, komponen kandang ayam di bundle `1guphnbxh_18x.js`. |
+| POST `/api/pekarangan/ayam` | Aksi kandang ayam: `{"aksi": "ambil"}`, `{"aksi": "pakan"}`, `{"aksi": "beli", "barang": "pakan"\|"ayam"\|"kandang"\|"lantai", "qty"}`, `{"aksi": "jual", "qty"}`, `{"aksi": "buang"}`, `{"aksi": "lepas"}`, `{"aksi": "giring"}`, `{"aksi": "bersih"}` | Statis, bundle `1guphnbxh_18x.js`. |
+| POST `/api/daily/sell` | Jual hasil kebun & kolam ikan di tas: `{"item": str, "qty": int, "requestId": uuid}` | Statis, komponen tas di bundle `1guphnbxh_18x.js`. |
+| GET `/api/pancing` | Status & daftar ikan laut (`ikan[]` dengan `lemparId`, `nama`, `gram`, `hargaMilli`) | Statis, bundle `1guphnbxh_18x.js`. |
+| POST `/api/pancing` | Jual ikan laut ke BUMDes: `{"aksi": "habiskan", "id": lemparId, "pilihan": "jual"}` | Statis, bundle `1guphnbxh_18x.js`. |
+
+Catatan ekonomi ayam/telur dari konfigurasi bundle `1guphnbxh_18x.js`:
+- Harga ayam: `4` koin/ekor; pakan: `1` koin per `10` porsi (`0.1` koin/ekor/hari); bertelur tiap pagi `06.00` WIB jika diberi pakan.
+- Harga jual telur: `500` mili-koin (`0.5` koin/butir) ke pengepul (batas `12` butir/hari) atau ke usaha warga (`jual-usaha`, tanpa batas harian). Laba bersih: `+0.4` koin/butir/hari.
+- Telur membusuk dalam `3` hari di luar kulkas atau `7` hari di kulkas. Melepas ayam (`lepas`) memicu kotoran tiap jam setelah `1` jam aman dan memotong fisik `1.5` saat dibersihkan.
