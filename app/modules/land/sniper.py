@@ -85,10 +85,7 @@ def _extract_plot_token(raw: str) -> str:
 
 def _normalize_blocks(raw_blocks: Any) -> list[str]:
     if isinstance(raw_blocks, str):
-        tokens = [
-            _extract_block_token(part)
-            for part in re.split(r"[,;\n]+", raw_blocks)
-        ]
+        tokens = [_extract_block_token(part) for part in re.split(r"[,;\n]+", raw_blocks)]
     elif isinstance(raw_blocks, list):
         tokens = [_extract_block_token(str(part or "")) for part in raw_blocks]
     else:
@@ -103,10 +100,7 @@ def _normalize_blocks(raw_blocks: Any) -> list[str]:
 
 
 def _normalize_target_plots(raw: Any) -> list[str]:
-    tokens = [
-        _extract_plot_token(part)
-        for part in re.split(r"[,;\n]+", str(raw or ""))
-    ]
+    tokens = [_extract_plot_token(part) for part in re.split(r"[,;\n]+", str(raw or ""))]
     seen: list[str] = []
     for token in tokens:
         if PLOT_ID_RE.fullmatch(token) and token not in seen:

@@ -348,9 +348,7 @@ def test_land_sniper_auto_formats_address_inputs():
         {
             "mode": "specific_plot",
             "target_plot_id": (
-                "Gang P13-1 No. 10 · Blok P13 No. 10, "
-                "Gang L40-3 No. 5 · Blok L40 No. 5, "
-                "K22-U07"
+                "Gang P13-1 No. 10 · Blok P13 No. 10, Gang L40-3 No. 5 · Blok L40 No. 5, K22-U07"
             ),
         }
     )
