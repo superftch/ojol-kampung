@@ -12,10 +12,11 @@
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const SATWA_ECONOMY = {
-    "babi-hutan": { nama: "Babi hutan", icon: "🐗", jualKoin: 8.0, porsi: 3, kategori: "besar", prioritas: 1 },
-    "ayam-hutan": { nama: "Ayam hutan", icon: "🐔", jualKoin: 2.5, porsi: 2, kategori: "sedang", prioritas: 2 },
-    "tupai-kelapa": { nama: "Tupai kelapa", icon: "🐿️", jualKoin: 0.8, porsi: 0, kategori: "hama", prioritas: 3 },
-    "tikus-sawah": { nama: "Tikus sawah", icon: "🐀", jualKoin: 0.6, porsi: 0, kategori: "hama", prioritas: 4 }
+    "celeng": { nama: "Celeng", icon: "🐗", jualKoin: 13.0, porsi: 5, kategori: "besar", prioritas: 1 },
+    "babi-hutan": { nama: "Babi hutan", icon: "🐗", jualKoin: 8.0, porsi: 3, kategori: "besar", prioritas: 2 },
+    "ayam-hutan": { nama: "Ayam hutan", icon: "🐔", jualKoin: 2.5, porsi: 2, kategori: "sedang", prioritas: 3 },
+    "tupai-kelapa": { nama: "Tupai kelapa", icon: "🐿️", jualKoin: 0.8, porsi: 0, kategori: "hama", prioritas: 4 },
+    "tikus-sawah": { nama: "Tikus sawah", icon: "🐀", jualKoin: 0.6, porsi: 0, kategori: "hama", prioritas: 5 }
   };
 
   const BERBURU_ECONOMY = {
@@ -25,15 +26,17 @@
     peluruIsi: 10,
     peluruKoin: 1,
     kuotaHarianWarga: 5,
-    kuotaBabiPerHutan: 3
+    kuotaBabiPerHutan: 5,
+    kuotaCelengPerHutan: 2
   };
 
   const HUNTING_PLAN_PRESETS = {
     "max-cuan": {
       id: "max-cuan",
       label: "🔥 Max Cuan",
+      celeng: 2,
       babi: 3,
-      ayam: 2,
+      ayam: 0,
       tupai: 0,
       tikus: 0,
       pakaiIzin: true,
@@ -42,8 +45,9 @@
     },
     "babi-only": {
       id: "babi-only",
-      label: "🐗 3 Babi",
-      babi: 3,
+      label: "🐗 5 Babi",
+      celeng: 0,
+      babi: 5,
       ayam: 0,
       tupai: 0,
       tikus: 0,
@@ -54,6 +58,7 @@
     "ayam-only": {
       id: "ayam-only",
       label: "🐔 5 Ayam",
+      celeng: 0,
       babi: 0,
       ayam: 5,
       tupai: 0,
@@ -65,8 +70,9 @@
     "latihan": {
       id: "latihan",
       label: "🎯 Latihan",
+      celeng: 2,
       babi: 3,
-      ayam: 2,
+      ayam: 0,
       tupai: 0,
       tikus: 0,
       pakaiIzin: false,
@@ -87,7 +93,7 @@
   function evaluateBagProfit(buruanList = [], peluruDipakai = 0, pakaiIzin = true) {
     let omzetKoin = 0;
     let totalPorsi = 0;
-    const counts = { "babi-hutan": 0, "ayam-hutan": 0, "tupai-kelapa": 0, "tikus-sawah": 0 };
+    const counts = { "celeng": 0, "babi-hutan": 0, "ayam-hutan": 0, "tupai-kelapa": 0, "tikus-sawah": 0 };
 
     for (const item of buruanList) {
       const jenis = typeof item === "string" ? item : item?.jenis;
@@ -114,6 +120,7 @@
   }
 
   function planHunting(planInput = {}) {
+    const celeng = toNonNegInt(planInput.celeng);
     const babi = toNonNegInt(planInput.babi);
     const ayam = toNonNegInt(planInput.ayam);
     const tupai = toNonNegInt(planInput.tupai);
@@ -124,6 +131,7 @@
     const peluruPerSatwa = Number.isFinite(rawPeluruPerSatwa) && rawPeluruPerSatwa > 0 ? rawPeluruPerSatwa : 1;
 
     const buruanList = [
+      ...Array(celeng).fill("celeng"),
       ...Array(babi).fill("babi-hutan"),
       ...Array(ayam).fill("ayam-hutan"),
       ...Array(tupai).fill("tupai-kelapa"),
@@ -145,23 +153,29 @@
     const packPeluru = estimasiPeluru > 0 ? Math.ceil(estimasiPeluru / BERBURU_ECONOMY.peluruIsi) : 0;
 
     let recommendedFilter = "high-roi";
-    if (babi > 0 && ayam === 0 && tupai === 0 && tikus === 0) {
+    if (celeng > 0 && babi === 0 && ayam === 0 && tupai === 0 && tikus === 0) {
+      recommendedFilter = "celeng";
+    } else if (babi > 0 && celeng === 0 && ayam === 0 && tupai === 0 && tikus === 0) {
       recommendedFilter = "babi";
-    } else if (ayam > 0 && babi === 0 && tupai === 0 && tikus === 0) {
+    } else if (ayam > 0 && celeng === 0 && babi === 0 && tupai === 0 && tikus === 0) {
       recommendedFilter = "ayam";
-    } else if ((babi > 0 || ayam > 0) && tupai === 0 && tikus === 0) {
+    } else if ((celeng > 0 || babi > 0 || ayam > 0) && tupai === 0 && tikus === 0) {
       recommendedFilter = "high-roi";
-    } else if ((tupai > 0 || tikus > 0) && babi === 0 && ayam === 0) {
+    } else if ((tupai > 0 || tikus > 0) && celeng === 0 && babi === 0 && ayam === 0) {
       recommendedFilter = "hama";
     } else if (totalTarget > 0) {
       recommendedFilter = "all";
     }
 
     const warnings = [];
+    const melebihiKuotaCeleng = celeng > BERBURU_ECONOMY.kuotaCelengPerHutan;
     const melebihiKuotaBabi = babi > BERBURU_ECONOMY.kuotaBabiPerHutan;
     const melebihiKuotaHarian = totalTarget > BERBURU_ECONOMY.kuotaHarianWarga;
     if (totalTarget === 0) {
       warnings.push("Pilih minimal 1 satwa target.");
+    }
+    if (melebihiKuotaCeleng) {
+      warnings.push(`Maksimal ${BERBURU_ECONOMY.kuotaCelengPerHutan} Celeng per hutan.`);
     }
     if (melebihiKuotaBabi) {
       warnings.push(`Maksimal ${BERBURU_ECONOMY.kuotaBabiPerHutan} Babi per hutan.`);
@@ -170,13 +184,13 @@
       warnings.push(`Total ${totalTarget} melebihi kuota harian (${BERBURU_ECONOMY.kuotaHarianWarga}).`);
     }
     if (totalTarget > 0 && netProfit < 0) {
-      warnings.push("Estimasi rugi! Tambah Babi/Ayam atau matikan izin untuk latihan.");
+      warnings.push("Estimasi rugi! Tambah Celeng/Babi/Ayam atau matikan izin untuk latihan.");
     }
 
     const statusLabel = netProfit > 0 ? "UNTUNG" : netProfit < 0 ? "RUGI" : "IMPAS";
 
     return {
-      targets: { babi, ayam, tupai, tikus },
+      targets: { celeng, babi, ayam, tupai, tikus },
       totalTarget,
       pakaiIzin,
       beliSenapan,
@@ -192,6 +206,7 @@
       roiPersen,
       totalPorsi: bagEval.totalPorsi,
       recommendedFilter,
+      melebihiKuotaCeleng,
       melebihiKuotaBabi,
       melebihiKuotaHarian,
       warnings,
@@ -212,7 +227,8 @@
     return animals.filter((a) => {
       if (!a) return false;
       if (filterMode === "all") return true;
-      if (filterMode === "high-roi") return a.jenis === "babi-hutan" || a.jenis === "ayam-hutan";
+      if (filterMode === "high-roi") return a.jenis === "celeng" || a.jenis === "babi-hutan" || a.jenis === "ayam-hutan";
+      if (filterMode === "celeng") return a.jenis === "celeng";
       if (filterMode === "babi") return a.jenis === "babi-hutan";
       if (filterMode === "ayam") return a.jenis === "ayam-hutan";
       if (filterMode === "hama") return a.jenis === "tupai-kelapa" || a.jenis === "tikus-sawah";
@@ -309,7 +325,7 @@
       return { type: "idle", reason: "🔍 Tidak ada satwa pada filter ini" };
     }
 
-    const maxShootDist = target.jenis === "babi-hutan" ? 32 : 25;
+    const maxShootDist = target.jenis === "celeng" ? 35 : target.jenis === "babi-hutan" ? 32 : 25;
     const notFleeingFar = target.keadaan !== "kabur" || target.dist <= 16;
     const lethalReady = target.los && (target.energiSampai || 0) >= (target.energiKepala || 0.3);
     if (lethalReady && notFleeingFar && target.dist <= maxShootDist) {
@@ -363,8 +379,9 @@
         const raw = JSON.parse(localStorage.getItem(PLAN_STORAGE_KEY) || "null");
         if (raw && typeof raw === "object") {
           return {
+            celeng: toNonNegInt(raw.celeng ?? 2),
             babi: toNonNegInt(raw.babi ?? 3),
-            ayam: toNonNegInt(raw.ayam ?? 2),
+            ayam: toNonNegInt(raw.ayam ?? 0),
             tupai: toNonNegInt(raw.tupai ?? 0),
             tikus: toNonNegInt(raw.tikus ?? 0),
             pakaiIzin: raw.pakaiIzin !== false,
@@ -467,18 +484,22 @@
             </div>
           </div>
           <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:8px;padding:6px 8px;font-size:11px;line-height:1.4;color:#a7f3d0;">
-            <b>💰 Cuan Resmi:</b> Babi <b>8k</b> (3 porsi) · Ayam <b>2.5k</b> (2 porsi) · Tupai <b>0.8k</b> · Tikus <b>0.6k</b>
+            <b>💰 Cuan Resmi:</b> Celeng <b>13k</b> (5p) · Babi <b>8k</b> (3p) · Ayam <b>2.5k</b> (2p) · Tupai <b>0.8k</b> · Tikus <b>0.6k</b>
           </div>
           <div style="background:rgba(15,23,42,0.72);border:1px solid rgba(56,189,248,0.3);border-radius:8px;overflow:hidden;">
             <button id="ks-bb-plan-toggle" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:6px 8px;background:rgba(2,132,199,0.18);border:none;color:#bae6fd;cursor:pointer;font-size:11px;font-weight:700;">
               <span>📋 Rencana &amp; Estimasi Profit</span>
-              <span id="ks-bb-plan-badge" style="color:#4ade80;">+23.5k</span>
+              <span id="ks-bb-plan-badge" style="color:#4ade80;">+44.5k</span>
             </button>
             <div id="ks-bb-plan-body" style="padding:8px;display:flex;flex-direction:column;gap:6px;border-top:1px solid rgba(56,189,248,0.2);">
               <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
                 ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button class="ks-bb-preset" data-preset="${p.id}" style="padding:3px 4px;border-radius:5px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#e2e8f0;cursor:pointer;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.label}</button>`).join("")}
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:11px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;grid-column:span 2;">
+                  <span>🐗 Celeng (13k, max 2)</span>
+                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${uiState.planDraft.celeng}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                </label>
                 <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;">
                   <span>🐗 Babi</span>
                   <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${uiState.planDraft.babi}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
@@ -515,8 +536,9 @@
             </div>
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            <button class="ks-bb-flt" data-flt="babi" style="flex:1;padding:4px 6px;border-radius:6px;border:1px solid rgba(74,222,128,0.5);background:#166534;color:#fff;cursor:pointer;font-size:11px;font-weight:600;">🐗 Babi</button>
-            <button class="ks-bb-flt" data-flt="high-roi" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🔥 Babi+Ayam</button>
+            <button class="ks-bb-flt" data-flt="celeng" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🐗 Celeng</button>
+            <button class="ks-bb-flt" data-flt="babi" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(74,222,128,0.5);background:#166534;color:#fff;cursor:pointer;font-size:11px;font-weight:600;">🐗 Babi</button>
+            <button class="ks-bb-flt" data-flt="high-roi" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🔥 Cuan</button>
             <button class="ks-bb-flt" data-flt="ayam" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🐔 Ayam</button>
             <button class="ks-bb-flt" data-flt="all" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">Semua</button>
           </div>
@@ -598,6 +620,7 @@
 
       function readPlanInputs() {
         uiState.planDraft = {
+          celeng: toNonNegInt(hud.querySelector("#ks-bb-plan-celeng")?.value),
           babi: toNonNegInt(hud.querySelector("#ks-bb-plan-babi")?.value),
           ayam: toNonNegInt(hud.querySelector("#ks-bb-plan-ayam")?.value),
           tupai: toNonNegInt(hud.querySelector("#ks-bb-plan-tupai")?.value),
@@ -645,6 +668,7 @@
           const el = hud.querySelector(sel);
           if (el) el.value = String(val);
         };
+        setVal("#ks-bb-plan-celeng", draft.celeng ?? 0);
         setVal("#ks-bb-plan-babi", draft.babi);
         setVal("#ks-bb-plan-ayam", draft.ayam);
         setVal("#ks-bb-plan-tupai", draft.tupai);
@@ -669,7 +693,7 @@
         });
       });
 
-      ["#ks-bb-plan-babi", "#ks-bb-plan-ayam", "#ks-bb-plan-tupai", "#ks-bb-plan-tikus", "#ks-bb-plan-izin", "#ks-bb-plan-peluru"].forEach((sel) => {
+      ["#ks-bb-plan-celeng", "#ks-bb-plan-babi", "#ks-bb-plan-ayam", "#ks-bb-plan-tupai", "#ks-bb-plan-tikus", "#ks-bb-plan-izin", "#ks-bb-plan-peluru"].forEach((sel) => {
         hud.querySelector(sel)?.addEventListener("input", () => {
           readPlanInputs();
           renderPlanPanel();
@@ -847,12 +871,13 @@
         let color = "#94a3b8";
         if (!a.hidup) color = "#4ade80";
         else if (a.keadaan === "seruduk") color = "#ef4444";
+        else if (a.jenis === "celeng") color = "#f97316";
         else if (a.jenis === "babi-hutan") color = "#c084fc";
         else if (a.jenis === "ayam-hutan") color = "#facc15";
 
         ctx.fillStyle = color;
         ctx.beginPath();
-        ctx.arc(px, py, !a.hidup || a.jenis === "babi-hutan" ? 3.5 : 2.5, 0, Math.PI * 2);
+        ctx.arc(px, py, !a.hidup || a.jenis === "celeng" || a.jenis === "babi-hutan" ? 3.5 : 2.5, 0, Math.PI * 2);
         ctx.fill();
 
         if (uiState.lockedId === a.i) {
@@ -909,7 +934,7 @@
       const chargingBoar = snap.animals.find((a) => a.keadaan === "seruduk");
       if (chargingBoar) {
         alertEl.style.display = "block";
-        alertEl.textContent = `⚠️ BABI MENYERUDUK (${chargingBoar.dist}m)! Menghindar ke samping!`;
+        alertEl.textContent = `⚠️ ${(chargingBoar.nama || "BABI").toUpperCase()} MENYERUDUK (${chargingBoar.dist}m)! Menghindar ke samping!`;
       } else if (st.jatuh) {
         alertEl.style.display = "block";
         alertEl.textContent = "🤕 Terjatuh! Menunggu pulih...";

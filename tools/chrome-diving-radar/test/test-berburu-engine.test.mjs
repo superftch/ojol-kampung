@@ -9,15 +9,17 @@ await import(path.resolve(__dirname, "../berburu.js"));
 const berburu = globalThis.__KS_BERBURU_MODULE;
 
 test("Berburu Radar & Sniper Engine", async (t) => {
-  await t.test("evaluateBagProfit computes 3 babi + 2 ayam net profit accurately", () => {
-    const bag = ["babi-hutan", "babi-hutan", "babi-hutan", "ayam-hutan", "ayam-hutan"];
+  await t.test("evaluateBagProfit computes 2 celeng + 3 babi net profit accurately", () => {
+    const bag = ["celeng", "celeng", "babi-hutan", "babi-hutan", "babi-hutan"];
     const res = berburu.evaluateBagProfit(bag, 5, true);
     assert.equal(res.jumlah, 5);
-    assert.equal(res.omzetKoin, 29);
+    assert.equal(res.omzetKoin, 50);
     assert.equal(res.biayaIzin, 5);
     assert.equal(res.biayaPeluru, 0.5);
-    assert.equal(res.netProfit, 23.5);
-    assert.equal(res.totalPorsi, 13);
+    assert.equal(res.netProfit, 44.5);
+    assert.equal(res.totalPorsi, 19);
+    assert.equal(res.counts.celeng, 2);
+    assert.equal(res.counts["babi-hutan"], 3);
   });
 
   await t.test("evaluateBagProfit shows loss when hunting only hama (tupai/tikus) with izin", () => {
@@ -43,6 +45,14 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     ];
     const urgent = berburu.selectBestTarget(withCharging, "high-roi");
     assert.equal(urgent.i, 4);
+
+    const withCeleng = [
+      ...animals,
+      { i: 5, jenis: "celeng", dist: 33, hidup: true, los: true, energiSampai: 0.6, energiKepala: 0.55, keadaan: "tenang" }
+    ];
+    const bestCeleng = berburu.selectBestTarget(withCeleng, "high-roi");
+    assert.equal(bestCeleng.i, 5);
+    assert.equal(berburu.filterAnimals(withCeleng, "celeng").length, 1);
   });
 
   await t.test("canAutoShoot enforces safety, scope, cocking, ammo, LOS, and lethal energy", () => {
@@ -155,28 +165,34 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(plan.totalTarget, 5);
     assert.equal(plan.estimasiPeluru, 5);
     assert.equal(plan.packPeluru, 1);
-    assert.equal(plan.omzetKoin, 29);
+    assert.equal(plan.omzetKoin, 50);
     assert.equal(plan.biayaIzin, 5);
     assert.equal(plan.biayaPeluru, 0.5);
     assert.equal(plan.totalBiaya, 5.5);
-    assert.equal(plan.netProfit, 23.5);
-    assert.equal(plan.totalPorsi, 13);
+    assert.equal(plan.netProfit, 44.5);
+    assert.equal(plan.totalPorsi, 19);
     assert.equal(plan.recommendedFilter, "high-roi");
     assert.equal(plan.statusLabel, "UNTUNG");
     assert.equal(plan.warnings.length, 0);
   });
 
   await t.test("planHunting flags quota violations, loss plans, and selects targeted filters", () => {
+    const celengOnly = berburu.planHunting({ celeng: 2, babi: 0, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: true, peluruPerSatwa: 2 });
+    assert.equal(celengOnly.recommendedFilter, "celeng");
+    assert.equal(celengOnly.omzetKoin, 26);
+    assert.equal(celengOnly.netProfit, 20.6);
+
     const babiOnly = berburu.planHunting({ babi: 3, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: true, peluruPerSatwa: 2 });
     assert.equal(babiOnly.recommendedFilter, "babi");
     assert.equal(babiOnly.estimasiPeluru, 6);
     assert.equal(babiOnly.biayaPeluru, 0.6);
     assert.equal(babiOnly.netProfit, 18.4);
 
-    const overQuota = berburu.planHunting({ babi: 4, ayam: 3, pakaiIzin: true });
+    const overQuota = berburu.planHunting({ celeng: 3, babi: 6, ayam: 1, pakaiIzin: true });
+    assert.equal(overQuota.melebihiKuotaCeleng, true);
     assert.equal(overQuota.melebihiKuotaBabi, true);
     assert.equal(overQuota.melebihiKuotaHarian, true);
-    assert.ok(overQuota.warnings.length >= 2);
+    assert.ok(overQuota.warnings.length >= 3);
 
     const hamaLoss = berburu.planHunting({ babi: 0, ayam: 0, tupai: 2, tikus: 3, pakaiIzin: true });
     assert.equal(hamaLoss.recommendedFilter, "hama");
@@ -186,7 +202,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
 
     const latihan = berburu.planHunting(berburu.HUNTING_PLAN_PRESETS.latihan);
     assert.equal(latihan.biayaIzin, 0);
-    assert.equal(latihan.netProfit, 28.5);
+    assert.equal(latihan.netProfit, 49.5);
   });
 
   await t.test("HUD includes pre-hunt planning and profit estimation controls", () => {
@@ -194,6 +210,8 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.match(hudSrc, /id="ks-bb-plan-toggle"/);
     assert.match(hudSrc, /id="ks-bb-plan-summary"/);
     assert.match(hudSrc, /id="ks-bb-plan-apply"/);
+    assert.match(hudSrc, /id="ks-bb-plan-celeng"/);
     assert.match(hudSrc, /id="ks-bb-plan-babi"/);
+    assert.match(hudSrc, /data-flt="celeng"/);
   });
 });

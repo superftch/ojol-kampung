@@ -464,7 +464,8 @@
     if (!s || s.keadaan === "diambil" || s.keadaan === "sembunyi") return false;
     if (s.keadaan === "mati") return true; // Always show corpses to loot
     if (filterMode === "all") return true;
-    if (filterMode === "high-roi") return s.jenis === "babi-hutan" || s.jenis === "ayam-hutan";
+    if (filterMode === "high-roi") return s.jenis === "celeng" || s.jenis === "babi-hutan" || s.jenis === "ayam-hutan";
+    if (filterMode === "celeng") return s.jenis === "celeng";
     if (filterMode === "babi") return s.jenis === "babi-hutan";
     if (filterMode === "ayam") return s.jenis === "ayam-hutan";
     if (filterMode === "hama") return s.jenis === "tupai-kelapa" || s.jenis === "tikus-sawah";
@@ -599,6 +600,7 @@
       if (isDead) color = "#4ade80";
       else if (s.keadaan === "seruduk") color = "#ef4444";
       else if (!los) color = "#f59e0b";
+      else if (s.jenis === "celeng") color = "#f97316";
       else if (s.jenis === "babi-hutan") color = "#22d3ee";
       else if (s.jenis === "ayam-hutan") color = "#facc15";
 
