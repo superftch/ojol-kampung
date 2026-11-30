@@ -226,6 +226,217 @@
       .replace(/"/g, "&quot;");
   }
 
+  function formatCatchClock(tsMs) {
+    if (typeof tsMs !== "number" || !Number.isFinite(tsMs) || tsMs <= 0) return "";
+    const wib = new Date(tsMs + 7 * 3600 * 1000);
+    const hh = String(wib.getUTCHours()).padStart(2, "0");
+    const mm = String(wib.getUTCMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function formatCatchClockFull(tsMs) {
+    if (typeof tsMs !== "number" || !Number.isFinite(tsMs) || tsMs <= 0) return "";
+    const wib = new Date(tsMs + 7 * 3600 * 1000);
+    const hh = String(wib.getUTCHours()).padStart(2, "0");
+    const mm = String(wib.getUTCMinutes()).padStart(2, "0");
+    const ss = String(wib.getUTCSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss} WIB`;
+  }
+
+  function formatWaitMinutes(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+    const mins = ms / 60000;
+    return `${(mins < 0.05 ? 0 : mins).toFixed(1)} mnt`;
+  }
+
+  function formatWaitMmSs(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "--:--";
+    const totalSec = Math.round(ms / 1000);
+    const mins = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(mins).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function formatHistoryRowData(entry) {
+    const timeText = formatCatchClock(entry?.caughtAt) || "--:--";
+    const waitText = formatWaitMmSs(entry?.waitMs);
+    const baitText =
+      (entry?.bait && String(entry.bait).trim()) ||
+      (entry?.isLoss && entry?.weight ? String(entry.weight).trim() : "-");
+    const nameText = String(entry?.name || "Ikan");
+    const rawWeight = entry?.weight ? String(entry.weight).trim() : "";
+    const weightText =
+      rawWeight && !(entry?.isLoss && rawWeight === baitText) ? rawWeight : "-";
+    const sellVal = typeof entry?.sellPrice === "number" ? entry.sellPrice : 0;
+    const profitVal = typeof entry?.profit === "number" ? entry.profit : 0;
+    const sellText = sellVal.toFixed(2);
+    const profitText = `${profitVal > 0 ? "+" : ""}${profitVal.toFixed(2)}`;
+    const actionText = entry?.action ? String(entry.action) : "-";
+    const lineText = `${timeText} | ${waitText} | ${baitText} | ${nameText} | ${weightText} | ${sellText} | ${profitText} | ${actionText}`;
+    return {
+      timeText,
+      waitText,
+      baitText,
+      nameText,
+      weightText,
+      subjectText: weightText !== "-" ? `${nameText} (${weightText})` : nameText,
+      sellText,
+      profitVal,
+      profitText,
+      actionText,
+      lineText
+    };
+  }
+
+  function getHistoryActionColor(action, isLoss = false) {
+    const key = String(action || "").toLowerCase().trim();
+    if (key === "jual") return "#4ade80";
+    if (key === "simpan") return "#60a5fa";
+    if (key === "umpan") return "#c084fc";
+    if (key === "makan") return "#fbbf24";
+    if (key === "dimakan" || key === "putus" || key === "lepas" || key === "batal" || key === "buang" || isLoss) {
+      return "#f87171";
+    }
+    return "#9ca3af";
+  }
+
+  function describePendingPlanChange(pending, currentConfig = mancingConfig, ownedStock = null) {
+    if (!pending) return null;
+    const tplNames = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak" };
+    const baitNames = {
+      "umpan-ikan": "Ikan",
+      "umpan-cumi": "Cumi",
+      "umpan-udang": "Udang",
+      "umpan-cacing": "Cacing"
+    };
+    let label = "";
+    let targetBait = "";
+    if (pending.type === "template") {
+      label = `Template ${tplNames[pending.value] || pending.value}`;
+      targetBait =
+        pending.value === "ternak-ikan"
+          ? "umpan-cacing"
+          : pending.value === "cumi"
+          ? "umpan-cumi"
+          : currentConfig.justGoUmpan || "umpan-cumi";
+    } else if (pending.type === "bait") {
+      label = `Umpan ${baitNames[pending.value] || pending.value}`;
+      targetBait = pending.value;
+    } else if (pending.type === "castMode") {
+      label = `Mode ${pending.value === "lempar" ? "Lempar" : "Celup"}`;
+      targetBait = currentConfig.justGoUmpan || "umpan-cumi";
+    }
+    const willResetAutoUmpan = pending.type === "template" && Boolean(currentConfig.autoUmpan);
+    const stockNum = typeof ownedStock === "number" ? ownedStock : null;
+    const baitEmptyRisk = stockNum !== null && stockNum <= 0 && (!currentConfig.autoUmpan || willResetAutoUmpan);
+    const baitLabel = baitNames[targetBait] || targetBait;
+    const detail = baitEmptyRisk
+      ? `Sedang mancing & stok ${baitLabel} 0 — mengganti ke ${label} bisa menghentikan otomatis.`
+      : `Auto-Mancing sedang berjalan. Yakin ganti plan ke ${label}?`;
+    return { label, targetBait, baitEmptyRisk, detail };
+  }
+
+  function formatDurationCompact(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "-";
+    const totalSec = Math.round(ms / 1000);
+    if (totalSec < 60) return `${totalSec}d`;
+    const totalMin = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    if (totalMin < 60) {
+      return sec > 0 ? `${totalMin}m ${sec}d` : `${totalMin}m`;
+    }
+    const hrs = Math.floor(totalMin / 60);
+    const remMin = totalMin % 60;
+    return remMin > 0 ? `${hrs}j ${remMin}m` : `${hrs}j`;
+  }
+
+  function extractCastTiming(castState = activeCastState, nowWall = Date.now()) {
+    const caughtAt =
+      castState && typeof castState.finishedAt === "number" && Number.isFinite(castState.finishedAt)
+        ? castState.finishedAt
+        : nowWall;
+    const startedAt =
+      castState && typeof castState.startedAt === "number" && Number.isFinite(castState.startedAt)
+        ? castState.startedAt
+        : null;
+    if (startedAt === null) {
+      return { caughtAt, waitMs: null, durationMs: null };
+    }
+    const waitEnd =
+      typeof castState.biteAt === "number" && Number.isFinite(castState.biteAt)
+        ? castState.biteAt
+        : caughtAt;
+    const waitMs = Math.max(0, waitEnd - startedAt);
+    const durationMs = Math.max(waitMs, caughtAt - startedAt);
+    return { caughtAt, waitMs, durationMs };
+  }
+
+  function computeMancingTimeStats(historyList = mancingStats.history) {
+    if (!Array.isArray(historyList) || historyList.length === 0) {
+      return {
+        sampleCount: 0,
+        waitSampleCount: 0,
+        avgDurationMs: null,
+        avgWaitMs: null,
+        totalDurationMs: 0
+      };
+    }
+    let durationSum = 0;
+    let durationCount = 0;
+    let waitSum = 0;
+    let waitCount = 0;
+    for (const entry of historyList) {
+      if (!entry || typeof entry !== "object") continue;
+      const dur =
+        typeof entry.durationMs === "number" && Number.isFinite(entry.durationMs) && entry.durationMs >= 0
+          ? entry.durationMs
+          : typeof entry.waitMs === "number" && Number.isFinite(entry.waitMs) && entry.waitMs >= 0
+          ? entry.waitMs
+          : null;
+      if (dur !== null) {
+        durationSum += dur;
+        durationCount++;
+      }
+      if (typeof entry.waitMs === "number" && Number.isFinite(entry.waitMs) && entry.waitMs >= 0) {
+        waitSum += entry.waitMs;
+        waitCount++;
+      }
+    }
+    return {
+      sampleCount: durationCount,
+      waitSampleCount: waitCount,
+      avgDurationMs: durationCount > 0 ? durationSum / durationCount : null,
+      avgWaitMs: waitCount > 0 ? waitSum / waitCount : null,
+      totalDurationMs: durationSum
+    };
+  }
+
+  function formatAutopilotLiveStatus(spot, dist, degOff = 0, { detouringPier = false, avoidingWall = false } = {}) {
+    const depthM = Math.round(spot?.depth || 0);
+    const distM = Math.max(0, Math.round(dist || 0));
+    const bars =
+      typeof spot?.bars === "number"
+        ? spot.bars
+        : spot?.isFiveBar
+        ? 5
+        : Math.max(1, Math.min(5, Math.round((spot?.rame ?? spot?.kaya ?? 0) * 5)));
+    const crowdLabel = spot?.isRamai ? "Ramai" : (spot?.rame || 0) >= 0.4 ? "Lumayan" : "Sepi";
+    const targetSummary = spot?.isSyntheticDepthPoint
+      ? `${depthM}m Air Terbuka`
+      : `${depthM}m ${crowdLabel} ${bars}/5`;
+    const title = detouringPier
+      ? `⚓ Hindari Dermaga · Go to ${targetSummary}`
+      : avoidingWall
+      ? `↩️ Hindari Batas · Go to ${targetSummary}`
+      : `🧭 Go to ${targetSummary}`;
+    const detail = detouringPier
+      ? `${distM}m to go · Memutar utara dermaga · Arah ${degOff}°`
+      : spot?.isSyntheticDepthPoint
+      ? `${distM}m to go · Arah ${degOff}° (aman batas)`
+      : `${distM}m to go · Arah ${degOff}°`;
+    return { title, detail, targetSummary, distM, depthM, bars, crowdLabel };
+  }
+
   function loadDailyMancingStats() {
     try {
       const raw = localStorage.getItem(DAILY_STATS_KEY);
@@ -239,6 +450,22 @@
         if (typeof parsed.lastFish === "string") mancingStats.lastFish = parsed.lastFish;
         if (Array.isArray(parsed.history)) {
           mancingStats.history = parsed.history;
+          let adjustedSimpan = false;
+          for (const entry of mancingStats.history) {
+            if (
+              entry &&
+              typeof entry === "object" &&
+              entry.action === "Simpan" &&
+              typeof entry.profit === "number" &&
+              entry.profit !== 0
+            ) {
+              mancingStats.totalProfit = roundCoin(mancingStats.totalProfit - entry.profit);
+              entry.profit = 0;
+              entry.isLoss = false;
+              adjustedSimpan = true;
+            }
+          }
+          if (adjustedSimpan) saveDailyMancingStats();
         } else if (typeof parsed.lastFish === "string" && parsed.lastFish) {
           mancingStats.history = [{ text: parsed.lastFish }];
         }
@@ -280,6 +507,9 @@
   let lootPending = false;
   let autoUmpanPending = false;
   let autoUpgradePending = false;
+  let stopAfterCatch = false;
+  let stopAfterCatchSawCast = false;
+  let pendingPlanChange = null;
   let lastUpgradeCheckTime = 0;
   let lastJaringTime = 0;
   let lastLampuCheckTime = 0;
@@ -561,7 +791,7 @@
     return "";
   }
 
-  function recordBaitLoss({ id = "", reason = "dimakan", message = "", umpan = "", source = "", berhasil = undefined } = {}) {
+  function recordBaitLoss({ id = "", reason = "dimakan", message = "", umpan = "", source = "", berhasil = undefined, castState = null } = {}) {
     const now = performance.now();
     const dedupKey = id ? `${id}:${reason}` : `${reason}:${Math.floor(now / 2500)}`;
     if (dedupKey === lastRecordedLossKey || (now - lastRecordedLossTime < 2200)) {
@@ -570,8 +800,13 @@
     lastRecordedLossKey = dedupKey;
     lastRecordedLossTime = now;
 
+    const timingCast = castState || activeCastState;
     if (activeCastState) {
       activeCastState.lossRecorded = true;
+    }
+    if (timingCast) {
+      timingCast.lossRecorded = true;
+      if (!timingCast.finishedAt) timingCast.finishedAt = Date.now();
     }
 
     const baitType = normalizeUmpanType(umpan) || activeCastState?.baitType || getEquippedUmpanType();
@@ -611,17 +846,22 @@
     wasHiddenDuringCast = false;
 
     const lossProfit = -baitCost;
+    const timing = extractCastTiming(timingCast);
     mancingStats.losses++;
     mancingStats.totalLoss = roundCoin(mancingStats.totalLoss + baitCost);
     mancingStats.totalProfit = roundCoin(mancingStats.totalProfit + lossProfit);
     mancingStats.lastFish = `${name} (${baitLabel}) ➔ Profit: ${lossProfit.toFixed(2)} koin`;
     mancingStats.history.unshift({
       name,
+      bait: baitLabel,
       weight: baitLabel,
       sellPrice: 0,
       profit: lossProfit,
       action,
-      isLoss: true
+      isLoss: true,
+      caughtAt: timing.caughtAt,
+      waitMs: timing.waitMs,
+      durationMs: timing.durationMs
     });
     saveDailyMancingStats();
     updateMancingUI();
@@ -633,7 +873,8 @@
     if (!norm) return;
     // Simpan jenis umpan lemparan terbaru tanpa membuka activeCastState sebelum DOM masuk fase tunggu/sambar/tarik
     // (mencegah false positive "Umpan Dimakan" bila tick 40ms berjalan sebelum React mengubah data-fase)
-    lastApiCastBait = { baitType: norm, at: performance.now() };
+    const nowWall = Date.now();
+    lastApiCastBait = { baitType: norm, at: performance.now(), wallAt: nowWall };
     if (activeCastState && !activeCastState.closed) {
       activeCastState.baitType = norm;
     }
@@ -875,7 +1116,11 @@
     if (hasilCard.dataset?.ksRecorded !== "1" && lastCatchId !== key) {
       if (hasilCard.dataset) hasilCard.dataset.ksRecorded = "1";
       lastCatchId = key;
-      if (activeCastState) activeCastState.caught = true;
+      if (activeCastState) {
+        activeCastState.caught = true;
+        if (!activeCastState.finishedAt) activeCastState.finishedAt = Date.now();
+      }
+      const timing = extractCastTiming(activeCastState);
       if (!isTrash) {
         mancingStats.catches++;
       } else {
@@ -886,11 +1131,15 @@
       mancingStats.lastFish = `${fishName} (${fishWeight}) ➔ Profit: ${profitText} (Jual: ${sellPrice.toFixed(2)} koin)`;
       mancingStats.history.unshift({
         name: fishName,
+        bait: getUmpanShortName(activeBaitType),
         weight: fishWeight,
         sellPrice,
         profit,
         action: "",
-        isLoss: isTrash || profit < 0
+        isLoss: isTrash || profit < 0,
+        caughtAt: timing.caughtAt,
+        waitMs: timing.waitMs,
+        durationMs: timing.durationMs
       });
       saveDailyMancingStats();
       updateMancingUI();
@@ -915,6 +1164,13 @@
           lastLootClosedTime = performance.now();
           postLootCooldownMs = mancingConfig.modeNatural ? humanJitter(1600, 2600) : 1100;
           lootPending = false;
+          if (stopAfterCatch && mancingConfig.autoMancing) {
+            toggleAutoMancing(false, {
+              title: "Selesai (Last One)",
+              detail: "Tangkapan terakhir selesai diproses. Auto-Mancing berhenti otomatis.",
+              color: "#2dd4bf"
+            });
+          }
           return;
         }
         setTimeout(pollDismiss, 100);
@@ -940,6 +1196,16 @@
             pancingProfile.jualHariIni = Math.min(pancingProfile.jualMaks, pancingProfile.jualHariIni + 1);
           } else if (actionType === "simpan") {
             pancingProfile.tasIkan = Math.min(pancingProfile.tasMaks, pancingProfile.tasIkan + 1);
+            // Ikan disimpan ke tas (belum dijual): tidak dihitung ke laba (+), jadikan 0
+            const prevProfit =
+              latest && typeof latest === "object" && typeof latest.profit === "number"
+                ? latest.profit
+                : profit;
+            mancingStats.totalProfit = roundCoin(mancingStats.totalProfit - prevProfit);
+            if (latest && typeof latest === "object") {
+              latest.profit = 0;
+              latest.isLoss = false;
+            }
           } else if (actionType === "lepas" || actionType === "makan") {
             if (actionType === "lepas") mancingStats.released++;
             // Karena tidak dijual/disimpan (dilepas, dimakan, atau jadi umpan), koreksi laba menjadi -baitCost saja
@@ -1659,7 +1925,7 @@
 
     const spots = cachedTitik.length > 0 ? cachedTitik : liveShipData.titik;
     if (!pancingProfile.loaded && (!spots || spots.length === 0)) {
-      el.innerHTML = `<span style="color: #94a3b8;">🗺️ Spot Ramai: Memuat peta...</span>`;
+      el.innerHTML = `<span style="color: #9ca3af;">Ramai: Memuat peta...</span>`;
       lastRamaiSpotsSig = "";
       return;
     }
@@ -1674,7 +1940,7 @@
     if (el.dataset) el.dataset.ksRendered = "1";
 
     if (displaySpots.length === 0) {
-      el.innerHTML = `<span style="color: #94a3b8;">🗺️ Ramai: <b style="color: #f59e0b;">Tidak ada di jangkauan kapal</b></span>`;
+      el.innerHTML = `<span style="color: #9ca3af;">Ramai: <b style="color: #fbbf24;">Tidak ada di jangkauan kapal</b></span>`;
       return;
     }
 
@@ -1687,27 +1953,27 @@
       const tierTxt = isDeep30 ? "≥30m (Kuwe GT)" : isDeep25 ? "25–29m (Barakuda)" : "<25m";
       const tip = `${s.depthM}m · ${s.bars}/5 bar · ${tierTxt} (${Math.round(s.kaya * 100)}% kaya)${distTxt}`;
       const bg = isDeep30
-        ? "rgba(34, 197, 94, 0.22)"
+        ? "rgba(74, 222, 128, 0.16)"
         : isDeep25
-        ? "rgba(0, 229, 255, 0.16)"
-        : "rgba(148, 163, 184, 0.14)";
+        ? "rgba(45, 212, 191, 0.15)"
+        : "rgba(255, 255, 255, 0.06)";
       const border = isDeep30
-        ? "rgba(74, 222, 128, 0.55)"
+        ? "rgba(74, 222, 128, 0.42)"
         : isDeep25
-        ? "rgba(0, 229, 255, 0.4)"
-        : "rgba(148, 163, 184, 0.28)";
+        ? "rgba(45, 212, 191, 0.38)"
+        : "rgba(255, 255, 255, 0.14)";
       const color = isDeep30
         ? "#86efac"
         : isDeep25
-        ? "#67e8f9"
-        : "#cbd5e1";
-      return `<span title="${escapeHtml(tip)}" style="display:inline-flex;align-items:center;padding:1px 5px;border-radius:4px;background:${bg};border:1px solid ${border};color:${color};font-size:9px;font-weight:700;line-height:1.35;white-space:nowrap;">${s.depthM}m · ${s.bars}/5</span>`;
+        ? "#5eead4"
+        : "#d1d5db";
+      return `<span title="${escapeHtml(tip)}" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;background:${bg};border:1px solid ${border};color:${color};font-size:9.5px;font-weight:700;line-height:1.35;white-space:nowrap;">${s.depthM}m · ${s.bars}/5</span>`;
     }).join("");
 
     el.innerHTML =
-      `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;" title="Hijau: ≥30m (Kuwe GT) · Biru: 25–29m (Barakuda) · Abu: <25m">` +
-        `<span style="color:#94a3b8;font-size:9.2px;font-weight:700;flex-shrink:0;">🗺️ Ramai:</span>` +
-        `<div style="display:flex;flex-wrap:wrap;gap:3px;flex:1;min-width:0;">${chipsHtml}</div>` +
+      `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;" title="Hijau: ≥30m (Kuwe GT) · Teal: 25–29m (Barakuda) · Abu: <25m">` +
+        `<span style="color:#9ca3af;font-size:9.5px;font-weight:700;flex-shrink:0;">Ramai</span>` +
+        `<div style="display:flex;flex-wrap:wrap;gap:4px;flex:1;min-width:0;">${chipsHtml}</div>` +
       `</div>`;
   }
 
@@ -1846,6 +2112,7 @@
       // di 30m+, kepadatan dasar sudah 0.455 sehingga kaya 0.40 pun mencapai rame 0.855 (5/5 Ramai)!
       const isRamai = kaya >= RAMAI_MIN_KAYA || rame >= 0.65;
       const isFiveBar = kaya >= FIVE_BAR_MIN_KAYA || rame >= 0.85;
+      const bars = isFiveBar ? 5 : Math.max(1, Math.min(5, Math.round(rame * 5)));
       // Untuk target laut dalam (tanpa maxDepth), SELALU prioritaskan spot 30m+ Ramai di atas spot <30m
       const isDeep30 = maxDepth === null && d >= 30;
       const tier = (isDeep30 && isFiveBar)
@@ -1865,7 +2132,7 @@
         ? Math.max(0, 60 - Math.abs(d - (activeTarget.optimalDepth || 5)) * 8)
         : (d >= 34 ? 140 : d >= 30 ? 120 : d >= 24 ? 80 : d >= 15 ? 40 : d);
       const score = (tier * 1000) + (rame * 450) + (kaya * 200) + depthBonus - (dist * 0.08);
-      return { ...s, depth: d, rame, dist, tier, isRamai, isFiveBar, isDeep30, meetsDepth, score };
+      return { ...s, depth: d, rame, bars, dist, tier, isRamai, isFiveBar, isDeep30, meetsDepth, score };
     });
 
     ranked.sort((a, b) => b.score - a.score);
@@ -2101,19 +2368,11 @@
     steerShip(gas, belok);
 
     const degOff = Math.round((absDiff * 180) / Math.PI);
-    const label = pierRoute.detouringPier
-      ? "⚓ Menghindari Dermaga..."
-      : (pathPred.willExit || (nearAnyWall && headingOutward))
-      ? "↩️ Menghindari Batas Area..."
-      : spot.isSyntheticDepthPoint
-      ? `🧭 Menuju Kedalaman ${Math.round(spot.depth)}m...`
-      : "🧭 Menuju Spot Ramai...";
-    const detail = pierRoute.detouringPier
-      ? `Memutar aman di utara dermaga · Arah ${degOff}°`
-      : spot.isSyntheticDepthPoint
-      ? `Jarak ${Math.round(dist)}m · Arah ${degOff}° (air terbuka ${Math.round(spot.depth)}m, aman batas)`
-      : `Jarak ${Math.round(dist)}m · Arah ${degOff}° (${(spot.kaya * 100).toFixed(0)}% kaya, ${Math.round(spot.depth)}m)`;
-    updateStatusMsg(label, detail, "#00e5ff");
+    const apLive = formatAutopilotLiveStatus(spot, dist, degOff, {
+      detouringPier: pierRoute.detouringPier,
+      avoidingWall: pathPred.willExit || (nearAnyWall && headingOutward)
+    });
+    updateStatusMsg(apLive.title, apLive.detail, "#2dd4bf");
   }
 
   function stopAutopilot(reasonMsg) {
@@ -2224,7 +2483,7 @@
             autoUmpanPending = false;
             toggleAutoMancing(false, {
               title: "⚠️ Stok Umpan Ikan Habis!",
-              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Just Go atau gunakan template Ternak.",
+              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Gas Aja atau gunakan template Ternak.",
               color: "#f59e0b"
             });
           }, getActionDelay(0));
@@ -2499,6 +2758,9 @@
 
   async function toggleAutoMancing(forceState, customStopStatus = null) {
     const nextState = typeof forceState === "boolean" ? forceState : !mancingConfig.autoMancing;
+    stopAfterCatch = false;
+    stopAfterCatchSawCast = false;
+    pendingPlanChange = null;
     if (nextState) {
       stopStatusOverride = null;
       updateStatusMsg("🔄 Sinkronisasi Data...", "Mengambil data mancing hari ini...", "#38bdf8");
@@ -2728,96 +2990,295 @@
     handle.addEventListener("pointercancel", endDrag);
   }
 
-  // UI HUD Auto-Mancing Pro (Compact Tabbed Dark Cyan Neon)
+  function makeResizable(element, { storageKey = "ks_hud_size_mancing", posStorageKey = "ks_hud_pos_mancing", minWidth = 320, minHeight = 280 } = {}) {
+    if (!element) return;
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (saved && typeof saved.width === "number") {
+        const maxW = Math.max(minWidth, window.innerWidth - 16);
+        element.style.width = `${Math.max(minWidth, Math.min(maxW, Math.round(saved.width)))}px`;
+      }
+      if (saved && typeof saved.height === "number") {
+        const maxH = Math.max(minHeight, window.innerHeight - 16);
+        element.style.height = `${Math.max(minHeight, Math.min(maxH, Math.round(saved.height)))}px`;
+        element.dataset.ksSavedHeight = element.style.height;
+      }
+    } catch (_) {}
+
+    const handles = element.querySelectorAll("[data-ks-resize]");
+    handles.forEach((h) => {
+      const dir = h.getAttribute("data-ks-resize") || "se";
+      let active = false;
+      let startX = 0;
+      let startY = 0;
+      let startW = 0;
+      let startH = 0;
+      let startLeft = 0;
+      let startTop = 0;
+
+      h.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = element.getBoundingClientRect();
+        active = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        startW = rect.width;
+        startH = rect.height;
+        startLeft = rect.left;
+        startTop = rect.top;
+        element.style.left = `${Math.round(startLeft)}px`;
+        element.style.top = `${Math.round(startTop)}px`;
+        element.style.right = "auto";
+        element.style.bottom = "auto";
+        document.body.style.userSelect = "none";
+        try { h.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+
+      h.addEventListener("pointermove", (e) => {
+        if (!active) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const maxW = Math.max(minWidth, window.innerWidth - 16);
+        const maxH = Math.max(minHeight, window.innerHeight - 16);
+
+        if (dir.includes("e")) {
+          const nextW = Math.max(minWidth, Math.min(maxW, Math.round(startW + dx)));
+          element.style.width = `${nextW}px`;
+        }
+        if (dir.includes("w")) {
+          const rawW = startW - dx;
+          const nextW = Math.max(minWidth, Math.min(maxW, Math.round(rawW)));
+          const appliedDx = startW - nextW;
+          const nextLeft = Math.max(8, Math.round(startLeft + appliedDx));
+          element.style.width = `${nextW}px`;
+          element.style.left = `${nextLeft}px`;
+        }
+        if (dir.includes("s")) {
+          const nextH = Math.max(minHeight, Math.min(maxH, Math.round(startH + dy)));
+          element.style.height = `${nextH}px`;
+          element.dataset.ksSavedHeight = `${nextH}px`;
+        }
+      });
+
+      function stopResize(e) {
+        if (!active) return;
+        active = false;
+        document.body.style.userSelect = "";
+        try { h.releasePointerCapture(e.pointerId); } catch (_) {}
+        const rect = element.getBoundingClientRect();
+        try {
+          const payload = { width: Math.round(rect.width) };
+          if (element.style.height && element.style.height !== "auto") {
+            payload.height = Math.round(rect.height);
+          }
+          localStorage.setItem(storageKey, JSON.stringify(payload));
+          if (dir.includes("w") && posStorageKey) {
+            localStorage.setItem(posStorageKey, JSON.stringify({
+              left: Math.round(rect.left),
+              top: Math.round(rect.top)
+            }));
+          }
+        } catch (_) {}
+      }
+
+      h.addEventListener("pointerup", stopResize);
+      h.addEventListener("pointercancel", stopResize);
+    });
+  }
+
+  // UI HUD Auto-Mancing Pro (Slate Carbon + Seafoam Mint)
   function ensureMancingHudStyles() {
     if (document.getElementById("ks-mancing-hud-style")) return;
     const style = document.createElement("style");
     style.id = "ks-mancing-hud-style";
     style.textContent = `
+      @keyframes ks-live-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.45; }
+      }
       #ks-mancing-hud {
         position: fixed;
         top: 10px;
         right: 10px;
-        width: 300px;
-        max-height: calc(100vh - 20px);
+        width: 470px;
+        min-width: 340px;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100vh - 16px);
         display: flex;
         flex-direction: column;
-        background: linear-gradient(180deg, rgba(10, 18, 40, 0.96) 0%, rgba(8, 14, 32, 0.96) 100%);
-        border: 1px solid rgba(0, 229, 255, 0.42);
-        border-radius: 12px;
-        color: #e2e8f0;
+        background: linear-gradient(180deg, rgba(17, 19, 24, 0.96) 0%, rgba(13, 15, 20, 0.97) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 14px;
+        color: #f3f4f6;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 11px;
+        font-size: 11.5px;
         z-index: 999999;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.58), 0 0 18px rgba(0, 229, 255, 0.22);
-        backdrop-filter: blur(12px);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(45, 212, 191, 0.14);
+        backdrop-filter: blur(14px);
         overflow: hidden;
         transition: box-shadow 0.2s ease, border-color 0.2s ease;
         font-variant-numeric: tabular-nums;
       }
       #ks-mancing-hud * { box-sizing: border-box; }
+      #ks-mancing-hud button:focus { outline: none; }
+      #ks-mancing-hud button:focus-visible { outline: 1px solid #2dd4bf; outline-offset: 1px; }
       #ks-mancing-hud .ks-hd {
-        background: linear-gradient(90deg, rgba(0, 229, 255, 0.16), rgba(14, 165, 233, 0.08));
-        padding: 7px 10px;
+        background: rgba(255, 255, 255, 0.03);
+        padding: 9px 12px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        border-bottom: 1px solid rgba(0, 229, 255, 0.22);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         cursor: grab;
         user-select: none;
         flex-shrink: 0;
       }
       #ks-mancing-hud .ks-title {
         font-weight: 800;
-        color: #00e5ff;
+        color: #f3f4f6;
         display: flex;
         align-items: center;
-        gap: 5px;
-        font-size: 11.5px;
+        gap: 6px;
+        font-size: 12.5px;
         letter-spacing: 0.15px;
       }
       #ks-mancing-hud .ks-pill {
-        font-size: 9px;
+        font-size: 9.5px;
         font-weight: 700;
-        padding: 1px 5px;
+        padding: 2px 7px;
         border-radius: 999px;
-        background: rgba(0, 229, 255, 0.16);
-        border: 1px solid rgba(0, 229, 255, 0.35);
-        color: #67e8f9;
+        background: rgba(45, 212, 191, 0.14);
+        border: 1px solid rgba(45, 212, 191, 0.36);
+        color: #5eead4;
       }
       #ks-mancing-hud .ks-icon-btn {
-        background: rgba(15, 23, 42, 0.65);
-        border: 1px solid rgba(56, 189, 248, 0.3);
-        color: #93c5fd;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: #d1d5db;
         cursor: pointer;
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 700;
-        padding: 2px 6px;
-        border-radius: 6px;
+        padding: 3px 7px;
+        border-radius: 7px;
         line-height: 1.2;
-        transition: background 0.15s ease, border-color 0.15s ease;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       }
       #ks-mancing-hud .ks-icon-btn:hover {
-        background: rgba(0, 229, 255, 0.2);
-        border-color: rgba(0, 229, 255, 0.55);
+        background: rgba(45, 212, 191, 0.16);
+        border-color: rgba(45, 212, 191, 0.45);
+        color: #99f6e4;
       }
       #ks-mancing-hud .ks-hero {
-        padding: 8px 9px 7px;
-        background: rgba(15, 23, 42, 0.6);
-        border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+        padding: 8px 10px;
+        background: rgba(255, 255, 255, 0.015);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         flex-shrink: 0;
       }
       #ks-mancing-hud .ks-status-card {
-        background: rgba(8, 15, 34, 0.85);
-        border: 1px solid rgba(56, 189, 248, 0.28);
+        background: #161922;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        padding: 7px 9px;
+      }
+      #ks-mancing-hud .ks-hero-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      #ks-mancing-hud .ks-hero-info {
+        flex: 1;
+        min-width: 0;
+      }
+      #ks-mancing-hud .ks-live-pill {
+        font-size: 9px;
+        font-weight: 800;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(156, 163, 175, 0.14);
+        color: #9ca3af;
+        flex-shrink: 0;
+        letter-spacing: 0.3px;
+      }
+      #ks-mancing-hud .ks-live-pill[data-live="true"] {
+        background: rgba(74, 222, 128, 0.16);
+        color: #4ade80;
+        animation: ks-live-pulse 1.8s ease-in-out infinite;
+      }
+      #ks-mancing-hud .ks-live-pill[data-last-one="true"] {
+        background: rgba(251, 191, 36, 0.18);
+        color: #fbbf24;
+        animation: ks-live-pulse 1.4s ease-in-out infinite;
+      }
+      #ks-mancing-hud .ks-hero-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      #ks-mancing-hud .ks-lastone-btn {
+        display: none;
+        padding: 7px 10px;
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        background: rgba(251, 191, 36, 0.12);
+        color: #fde68a;
         border-radius: 8px;
+        cursor: pointer;
+        font-size: 10.5px;
+        font-weight: 800;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: all 0.15s ease;
+      }
+      #ks-mancing-hud .ks-lastone-btn:hover {
+        background: rgba(251, 191, 36, 0.22);
+        border-color: #fbbf24;
+      }
+      #ks-mancing-hud .ks-lastone-btn[data-armed="true"] {
+        background: #d97706;
+        border-color: #fbbf24;
+        color: #ffffff;
+        box-shadow: 0 3px 10px rgba(217, 119, 6, 0.35);
+      }
+      #ks-mancing-hud .ks-plan-alert {
+        display: none;
+        margin-top: 6px;
         padding: 6px 8px;
-        margin-bottom: 6px;
+        border-radius: 8px;
+        background: rgba(251, 191, 36, 0.12);
+        border: 1px solid rgba(251, 191, 36, 0.4);
+        color: #fde68a;
+        font-size: 9.8px;
+        line-height: 1.35;
+      }
+      #ks-mancing-hud .ks-plan-alert-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 5px;
+        margin-top: 5px;
+      }
+      #ks-mancing-hud .ks-alert-btn {
+        padding: 3px 9px;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #13161d;
+        color: #d1d5db;
+        font-size: 9.8px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #ks-mancing-hud .ks-alert-btn-ok {
+        background: #d97706;
+        border-color: #fbbf24;
+        color: #ffffff;
       }
       #ks-mancing-hud .ks-bar-track {
-        height: 5px;
+        height: 6px;
         border-radius: 999px;
-        background: rgba(148, 163, 184, 0.2);
+        background: rgba(255, 255, 255, 0.1);
         overflow: hidden;
       }
       #ks-mancing-hud .ks-bar-fill {
@@ -2827,147 +3288,387 @@
         transition: width 0.08s linear, background-color 0.12s ease;
       }
       #ks-mancing-hud .ks-start-btn {
-        width: 100%;
-        padding: 7px 10px;
+        padding: 7px 14px;
         border: none;
         color: #ffffff;
         border-radius: 8px;
         cursor: pointer;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 800;
         letter-spacing: 0.2px;
+        white-space: nowrap;
+        flex-shrink: 0;
         transition: filter 0.15s ease, transform 0.08s ease;
       }
       #ks-mancing-hud .ks-start-btn:hover:not(:disabled) { filter: brightness(1.08); }
       #ks-mancing-hud .ks-start-btn:active:not(:disabled) { transform: scale(0.99); }
+      #ks-mancing-hud .ks-tabs-wrap {
+        padding: 7px 11px;
+        background: rgba(17, 19, 24, 0.9);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        flex-shrink: 0;
+      }
       #ks-mancing-hud .ks-tabs {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 4px;
-        padding: 6px 9px;
-        background: rgba(9, 15, 33, 0.72);
-        border-bottom: 1px solid rgba(56, 189, 248, 0.18);
-        flex-shrink: 0;
+        gap: 3px;
+        padding: 3px;
+        border-radius: 9px;
+        background: #161922;
+        border: 1px solid rgba(255, 255, 255, 0.08);
       }
       #ks-mancing-hud .ks-tab-btn {
-        padding: 5px 4px;
-        border-radius: 6px;
-        border: 1px solid rgba(56, 189, 248, 0.18);
-        background: rgba(15, 23, 42, 0.55);
-        color: #94a3b8;
-        font-size: 10px;
+        padding: 6px 5px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #9ca3af;
+        font-size: 10.5px;
         font-weight: 700;
         cursor: pointer;
         white-space: nowrap;
         transition: all 0.15s ease;
       }
       #ks-mancing-hud .ks-tab-btn:hover {
-        color: #e2e8f0;
-        border-color: rgba(0, 229, 255, 0.4);
+        color: #f3f4f6;
+        background: rgba(255, 255, 255, 0.05);
       }
       #ks-mancing-hud .ks-tab-btn[data-active="true"] {
-        background: rgba(0, 229, 255, 0.18);
-        border-color: rgba(0, 229, 255, 0.65);
-        color: #00e5ff;
-        box-shadow: 0 0 10px rgba(0, 229, 255, 0.16);
+        background: rgba(45, 212, 191, 0.16);
+        border-color: rgba(45, 212, 191, 0.45);
+        color: #99f6e4;
       }
       #ks-mancing-hud .ks-body {
-        padding: 8px 9px;
+        padding: 8px 10px;
         overflow-y: auto;
         flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
       }
       #ks-mancing-hud .ks-card {
-        background: rgba(15, 23, 42, 0.76);
-        border: 1px solid rgba(56, 189, 248, 0.22);
-        border-radius: 8px;
+        background: #191d24;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 9px;
         padding: 6px 8px;
         margin-bottom: 6px;
       }
+      #ks-mancing-hud .ks-sec-hd {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 9.8px;
+        font-weight: 800;
+        color: #9ca3af;
+        text-transform: uppercase;
+        letter-spacing: 0.45px;
+        margin-bottom: 5px;
+      }
       #ks-mancing-hud .ks-kpi-grid {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+        margin-bottom: 6px;
+      }
+      #ks-mancing-hud .ks-kpi-grid-2x2 {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
         gap: 5px;
         margin-bottom: 6px;
       }
       #ks-mancing-hud .ks-kpi {
-        background: rgba(15, 23, 42, 0.85);
-        border: 1px solid rgba(56, 189, 248, 0.2);
-        border-radius: 7px;
+        background: #191d24;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 8px;
         padding: 5px 6px;
         text-align: center;
       }
+      #ks-mancing-hud .ks-kpi-clickable {
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      #ks-mancing-hud .ks-kpi-clickable:hover {
+        border-color: rgba(45, 212, 191, 0.45);
+        background: rgba(45, 212, 191, 0.08);
+      }
       #ks-mancing-hud .ks-kpi-lbl {
         font-size: 9px;
-        color: #94a3b8;
+        color: #9ca3af;
         display: block;
         margin-bottom: 1px;
+        font-weight: 600;
       }
       #ks-mancing-hud .ks-kpi-val {
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 800;
+        display: inline;
+        line-height: 1.2;
+      }
+      #ks-mancing-hud .ks-kpi-sub {
+        font-size: 8.8px;
+        color: #9ca3af;
+        font-weight: 600;
+        margin-left: 3px;
       }
       #ks-mancing-hud .ks-kv {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 10.2px;
+        line-height: 1.45;
+      }
+      #ks-mancing-hud .ks-kv + .ks-kv {
+        margin-top: 3px;
+      }
+      #ks-mancing-hud .ks-info-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 3px 12px;
+      }
+      #ks-mancing-hud .ks-info-cell {
         display: flex;
         justify-content: space-between;
         align-items: center;
         gap: 6px;
         font-size: 10px;
         line-height: 1.45;
+        min-width: 0;
       }
-      #ks-mancing-hud .ks-kv + .ks-kv {
-        margin-top: 2px;
+      #ks-mancing-hud .ks-info-lbl {
+        color: #9ca3af;
+        flex-shrink: 0;
+      }
+      #ks-mancing-hud .ks-info-val {
+        color: #f3f4f6;
+        font-weight: 700;
+        text-align: right;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #ks-mancing-hud .ks-today-strip {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        margin-top: 7px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        background: #13161d;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+      #ks-mancing-hud .ks-today-strip:hover {
+        border-color: rgba(45, 212, 191, 0.45);
+        background: rgba(45, 212, 191, 0.08);
       }
       #ks-mancing-hud .ks-tpl-btn {
-        padding: 5px 4px;
-        border-radius: 6px;
-        border: 1px solid rgba(56, 189, 248, 0.28);
-        background: rgba(15, 23, 42, 0.85);
-        color: #cbd5e1;
-        font-size: 10px;
+        padding: 7px 5px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: #13161d;
+        color: #d1d5db;
+        font-size: 10.5px;
         font-weight: 700;
         cursor: pointer;
         white-space: nowrap;
         transition: all 0.14s ease;
       }
       #ks-mancing-hud .ks-tpl-btn:hover:not(:disabled) {
-        border-color: rgba(0, 229, 255, 0.55);
+        border-color: rgba(45, 212, 191, 0.5);
         color: #ffffff;
       }
       #ks-mancing-hud .ks-select {
-        padding: 4px 5px;
-        border-radius: 6px;
-        border: 1px solid rgba(56, 189, 248, 0.36);
-        background: rgba(9, 15, 33, 0.92);
-        color: #e2e8f0;
-        font-size: 10px;
+        padding: 5px 7px;
+        border-radius: 7px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #13161d;
+        color: #f3f4f6;
+        font-size: 10.5px;
         cursor: pointer;
       }
       #ks-mancing-hud .ks-chk-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        gap: 5px 6px;
-        font-size: 10px;
-        color: #cbd5e1;
+        gap: 6px 8px;
+        font-size: 10.5px;
+        color: #e5e7eb;
       }
       #ks-mancing-hud .ks-chk {
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 6px;
         cursor: pointer;
-        padding: 2px 3px;
-        border-radius: 5px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        background: #13161d;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        transition: background 0.14s ease, border-color 0.14s ease;
       }
       #ks-mancing-hud .ks-chk:hover {
-        background: rgba(56, 189, 248, 0.08);
+        background: rgba(45, 212, 191, 0.08);
+        border-color: rgba(45, 212, 191, 0.3);
       }
       #ks-mancing-hud .ks-chk input {
         margin: 0;
-        accent-color: #00e5ff;
+        accent-color: #2dd4bf;
         cursor: pointer;
       }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar { width: 5px; }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.4); }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: rgba(0, 229, 255, 0.32); border-radius: 999px; }
+      #ks-mancing-hud .ks-hist-scroll {
+        flex: 1;
+        min-height: 150px;
+        overflow: auto;
+      }
+      #ks-mancing-hud .ks-hist-table {
+        min-width: max-content;
+        width: 100%;
+      }
+      #ks-mancing-hud .ks-hist-head {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px 4px;
+        margin-bottom: 3px;
+        background: #191d24;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 8.8px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.3px;
+        color: #6b7280;
+        white-space: nowrap;
+        user-select: none;
+      }
+      #ks-mancing-hud .ks-hist-item {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px;
+        margin-bottom: 2px;
+        border-radius: 6px;
+        background: #13161d;
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        font-size: 10px;
+        line-height: 1.3;
+        white-space: nowrap;
+        color: #f3f4f6;
+      }
+      #ks-mancing-hud .ks-hist-item[data-loss="true"] {
+        background: rgba(248, 113, 113, 0.08);
+        border-color: rgba(248, 113, 113, 0.2);
+      }
+      #ks-mancing-hud .ks-h-sep {
+        color: #4b5563;
+        flex-shrink: 0;
+        user-select: none;
+      }
+      #ks-mancing-hud .ks-h-time {
+        color: #99f6e4;
+        font-weight: 600;
+        flex-shrink: 0;
+        width: 32px;
+        text-align: center;
+      }
+      #ks-mancing-hud .ks-h-wait {
+        color: #fde68a;
+        font-weight: 600;
+        flex-shrink: 0;
+        width: 38px;
+        text-align: center;
+      }
+      #ks-mancing-hud .ks-h-bait {
+        color: #d1d5db;
+        flex-shrink: 0;
+        width: 40px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #ks-mancing-hud .ks-h-name {
+        font-weight: 700;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1 0 112px;
+        min-width: 112px;
+      }
+      #ks-mancing-hud .ks-h-weight {
+        color: #9ca3af;
+        flex-shrink: 0;
+        width: 42px;
+        text-align: right;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #ks-mancing-hud .ks-h-sell {
+        color: #fbbf24;
+        flex-shrink: 0;
+        width: 32px;
+        text-align: right;
+      }
+      #ks-mancing-hud .ks-h-profit {
+        flex-shrink: 0;
+        width: 36px;
+        text-align: right;
+      }
+      #ks-mancing-hud .ks-h-act {
+        font-weight: 700;
+        flex-shrink: 0;
+        width: 46px;
+        text-align: right;
+      }
+      #ks-mancing-hud .ks-hist-head .ks-h-time,
+      #ks-mancing-hud .ks-hist-head .ks-h-wait,
+      #ks-mancing-hud .ks-hist-head .ks-h-bait,
+      #ks-mancing-hud .ks-hist-head .ks-h-name,
+      #ks-mancing-hud .ks-hist-head .ks-h-weight,
+      #ks-mancing-hud .ks-hist-head .ks-h-sell,
+      #ks-mancing-hud .ks-hist-head .ks-h-profit,
+      #ks-mancing-hud .ks-hist-head .ks-h-act {
+        color: inherit;
+        font-weight: inherit;
+      }
+      #ks-mancing-hud .ks-resize-edge {
+        position: absolute;
+        z-index: 10;
+      }
+      #ks-mancing-hud .ks-resize-w {
+        top: 12px; bottom: 12px; left: 0; width: 6px; cursor: ew-resize;
+      }
+      #ks-mancing-hud .ks-resize-e {
+        top: 12px; bottom: 12px; right: 0; width: 6px; cursor: ew-resize;
+      }
+      #ks-mancing-hud .ks-resize-s {
+        left: 12px; right: 12px; bottom: 0; height: 6px; cursor: ns-resize;
+      }
+      #ks-mancing-hud .ks-resize-sw {
+        left: 0; bottom: 0; width: 12px; height: 12px; cursor: nesw-resize;
+      }
+      #ks-mancing-hud .ks-resize-se {
+        right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
+      }
+      #ks-mancing-hud .ks-resize-se::after {
+        content: "";
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        width: 7px;
+        height: 7px;
+        border-right: 2px solid rgba(156, 163, 175, 0.45);
+        border-bottom: 2px solid rgba(156, 163, 175, 0.45);
+        border-radius: 0 0 2px 0;
+      }
+      #ks-mancing-hud .ks-resize-se:hover::after {
+        border-color: #2dd4bf;
+      }
+      #ks-mancing-hud .ks-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
+      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: rgba(45, 212, 191, 0.28); border-radius: 999px; }
+      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-corner { background: transparent; }
     `;
     document.head.appendChild(style);
   }
@@ -2982,239 +3683,280 @@
     hud.innerHTML = `
       <div id="ks-mancing-header" class="ks-hd">
         <div class="ks-title">
-          <span style="opacity: 0.7; font-size: 12px;" title="Geser Posisi HUD (Klik &amp; Geser Bebas)">⠿</span>
-          <span>🎣 Auto-Mancing</span>
+          <span style="opacity: 0.55; font-size: 12px;" title="Geser Posisi HUD (Klik &amp; Geser Bebas)">⠿</span>
+          <span>Auto-Mancing</span>
           <span id="ks-mode-pill" class="ks-pill">Natural</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 4px;">
-          <button type="button" id="ks-mancing-mini-win" class="ks-icon-btn" title="Buka di Mini Window (460×680) — jangan diminimize agar tidak putus/lepas" style="color: #5eead4; border-color: rgba(45, 212, 191, 0.45); background: rgba(13, 148, 136, 0.25);">📌</button>
+        <div style="display: flex; align-items: center; gap: 5px;">
+          <button type="button" id="ks-mancing-mini-win" class="ks-icon-btn" title="Buka di Mini Window (460×680) — jangan diminimize agar tidak putus/lepas" style="color: #5eead4; border-color: rgba(45, 212, 191, 0.35); background: rgba(45, 212, 191, 0.12);">📌</button>
           <button type="button" id="ks-mancing-toggle" class="ks-icon-btn" title="Lipat / Buka Panel">_</button>
         </div>
       </div>
 
       <div id="ks-mancing-content" style="display: flex; flex-direction: column; overflow: hidden; flex: 1;">
-        <!-- Pinned Hero: Live Status / Tension & Start/Stop (Selalu Terlihat di Semua Tab) -->
+        <!-- Pinned Hero: Compact Live Status + Inline Start/Stop -->
         <div class="ks-hero">
-          <div class="ks-status-card">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-              <div id="ks-mancing-status" style="font-size: 11.5px; font-weight: 800; color: #38bdf8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                ⚪ Siap Memancing
-              </div>
-              <span id="ks-mancing-live-badge" style="font-size: 9px; font-weight: 700; color: #64748b; flex-shrink: 0;">IDLE</span>
-            </div>
-            <div id="ks-mancing-detail" style="font-size: 9.8px; color: #94a3b8; margin-top: 2px; line-height: 1.3;">
-              Tekan tombol Mulai untuk otomatisasi
-            </div>
-            <div id="ks-mancing-reel-bars" style="display: none; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(56, 189, 248, 0.16);">
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                <div>
-                  <div style="display: flex; justify-content: space-between; font-size: 9px; color: #94a3b8; margin-bottom: 2px;">
-                    <span>Tali</span><b id="ks-reel-tension-val" style="color: #22c55e;">0%</b>
+          <div id="ks-mancing-status-card" class="ks-status-card">
+            <div class="ks-hero-row">
+              <div class="ks-hero-info">
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <div id="ks-mancing-status" style="font-size: 11.5px; font-weight: 800; color: #2dd4bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                    Siap Memancing
                   </div>
-                  <div class="ks-bar-track"><div id="ks-reel-tension-bar" class="ks-bar-fill" style="background: #22c55e;"></div></div>
+                  <span id="ks-mancing-live-badge" class="ks-live-pill" data-live="false">IDLE</span>
+                </div>
+                <div id="ks-mancing-detail" style="font-size: 10px; color: #9ca3af; margin-top: 2px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                  Tekan Mulai untuk otomatisasi
+                </div>
+              </div>
+              <div class="ks-hero-actions">
+                <button type="button" id="ks-mancing-lastone-btn" class="ks-lastone-btn" data-armed="false" title="Selesaikan 1 tangkapan ini sampai Jual/Simpan beres, lalu berhenti otomatis.">
+                  Last One
+                </button>
+                <button type="button" id="ks-mancing-start-btn" class="ks-start-btn" style="background: linear-gradient(90deg, #0d9488, #14b8a6); box-shadow: 0 3px 10px rgba(20, 184, 166, 0.28);">
+                  Mulai
+                </button>
+              </div>
+            </div>
+            <div id="ks-mancing-reel-bars" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <div>
+                  <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: #9ca3af; margin-bottom: 3px;">
+                    <span>Tali</span><b id="ks-reel-tension-val" style="color: #4ade80;">0%</b>
+                  </div>
+                  <div class="ks-bar-track"><div id="ks-reel-tension-bar" class="ks-bar-fill" style="background: #4ade80;"></div></div>
                 </div>
                 <div>
-                  <div style="display: flex; justify-content: space-between; font-size: 9px; color: #94a3b8; margin-bottom: 2px;">
-                    <span>Ikan</span><b id="ks-reel-progress-val" style="color: #00e5ff;">0%</b>
+                  <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: #9ca3af; margin-bottom: 3px;">
+                    <span>Ikan</span><b id="ks-reel-progress-val" style="color: #2dd4bf;">0%</b>
                   </div>
-                  <div class="ks-bar-track"><div id="ks-reel-progress-bar" class="ks-bar-fill" style="background: #00e5ff;"></div></div>
+                  <div class="ks-bar-track"><div id="ks-reel-progress-bar" class="ks-bar-fill" style="background: #2dd4bf;"></div></div>
                 </div>
               </div>
             </div>
           </div>
-
-          <button type="button" id="ks-mancing-start-btn" class="ks-start-btn" style="background: linear-gradient(90deg, #16a34a, #22c55e); box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35);">
-            ▶️ Mulai Auto Mancing Natural
-          </button>
         </div>
 
-        <!-- 3-Tab Switcher: Main | Riwayat | Settings -->
-        <div class="ks-tabs" role="tablist">
-          <button type="button" id="ks-tab-main" data-tab="main" data-active="true" role="tab" class="ks-tab-btn">🎯 Main</button>
-          <button type="button" id="ks-tab-history" data-tab="history" data-active="false" role="tab" class="ks-tab-btn">📜 Riwayat</button>
-          <button type="button" id="ks-tab-settings" data-tab="settings" data-active="false" role="tab" class="ks-tab-btn">⚙️ Settings</button>
+        <!-- 3-Tab Switcher: Home | Riwayat | Settings -->
+        <div class="ks-tabs-wrap">
+          <div class="ks-tabs" role="tablist">
+            <button type="button" id="ks-tab-main" data-tab="main" data-active="true" role="tab" class="ks-tab-btn">Home</button>
+            <button type="button" id="ks-tab-history" data-tab="history" data-active="false" role="tab" class="ks-tab-btn">Riwayat</button>
+            <button type="button" id="ks-tab-settings" data-tab="settings" data-active="false" role="tab" class="ks-tab-btn">Settings</button>
+          </div>
         </div>
 
         <!-- Tab Panels -->
         <div class="ks-body ks-scroll">
-          <!-- PANEL 1: MAIN (Compact, Zero-Scroll) -->
+          <!-- PANEL 1: HOME (Clean Calm) -->
           <div id="ks-panel-main" data-panel="main">
-            <!-- 1. Dashboard: 3 Quick KPIs + Gear & Profit Status -->
+            <!-- 1. Unified 4-Stat Strip: Tas | Jual | Avg | Laba -->
             <div class="ks-kpi-grid">
               <div class="ks-kpi">
-                <span class="ks-kpi-lbl">🎣 Celup</span>
-                <span id="ks-stat-hari-ini" class="ks-kpi-val" style="color: #38bdf8;">...</span>
-              </div>
-              <div class="ks-kpi">
-                <span class="ks-kpi-lbl">🎒 Tas</span>
+                <span class="ks-kpi-lbl">Tas</span>
                 <span id="ks-stat-tas" class="ks-kpi-val" style="color: #4ade80;">...</span>
               </div>
               <div class="ks-kpi">
-                <span class="ks-kpi-lbl">💰 Jual</span>
+                <span class="ks-kpi-lbl">Jual</span>
                 <span id="ks-stat-jual" class="ks-kpi-val" style="color: #fbbf24;">...</span>
               </div>
+              <div class="ks-kpi">
+                <span class="ks-kpi-lbl">Avg</span>
+                <span id="ks-main-avg-time" class="ks-kpi-val" style="color: #fde68a;">-</span>
+              </div>
+              <div id="ks-main-profit-row" class="ks-kpi ks-kpi-clickable" title="Klik untuk buka tab Riwayat &amp; detail waktu mancing">
+                <span class="ks-kpi-lbl">Laba</span>
+                <span id="ks-mancing-profit" class="ks-kpi-val" style="color: #4ade80;">+0.00</span>
+              </div>
             </div>
 
+            <!-- 2. Self-Explanatory Gear & Session Card -->
             <div class="ks-card">
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">🪙 Koin · Joran</span>
-                <span style="text-align: right;"><b id="ks-stat-saldo" style="color: #f1f5f9;">...</b> · <b id="ks-stat-joran" style="color: #c084fc;">...</b></span>
-              </div>
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">🪱 Umpan</span>
-                <b id="ks-stat-umpan" style="color: #fde047;">Memuat...</b>
-              </div>
-              <div class="ks-kv">
-                <span style="color: #94a3b8;">⛵ Kapal</span>
-                <b id="ks-stat-kapal" style="color: #67e8f9; text-align: right;">Memuat...</b>
-              </div>
-              <div id="ks-stat-fitur-row" class="ks-kv" style="display: none;">
-                <span style="color: #94a3b8;">🧰 Fitur</span>
-                <b id="ks-stat-fitur-kapal" style="color: #cbd5e1;">-</b>
-              </div>
-              <div id="ks-main-profit-row" title="Klik untuk buka tab Riwayat" style="display: flex; justify-content: space-between; align-items: center; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.08); cursor: pointer;">
-                <span style="font-size: 10px; color: #cbd5e1;">Hari Ini: <b id="ks-mancing-count" style="color: #4ade80;">0 ekor</b></span>
-                <span id="ks-mancing-profit" style="color: #4ade80; font-weight: 800; font-size: 10.5px;">💰 +0.00 koin</span>
-              </div>
-            </div>
-
-            <!-- 2. Template (1-Click Presets) -->
-            <div class="ks-card" style="background: rgba(14, 165, 233, 0.08); border-color: rgba(0, 229, 255, 0.26);">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
-                <span style="font-weight: 800; color: #67e8f9; font-size: 10px;">🎯 Template</span>
-                <span id="ks-tpl-badge" style="font-size: 9.5px; color: #94a3b8; font-weight: 700;">Pilih preset</span>
-              </div>
-              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;">
-                <button type="button" id="ks-tpl-just-go" data-template="just-go" class="ks-tpl-btn" title="Preset Just Go: pilih umpan &amp; gaya Celup/Lempar sendiri, full Jual Semua.">🚀 Just Go</button>
-                <button type="button" id="ks-tpl-cumi" data-template="cumi" class="ks-tpl-btn" title="Preset Langsung Cumi: langsung ke laut dalam ≥25m (Celup), full Jual Semua.">🦑 Cumi</button>
-                <button type="button" id="ks-tpl-ternak" data-template="ternak-ikan" class="ks-tpl-btn" title="Preset Ternak Umpan: Cacing di dangkal (2–10m) kumpul 5 umpan-ikan (2.3×), lalu Celup di ≥25m &amp; Jual Semua.">🐟 Ternak</button>
-              </div>
-              <!-- Inline Options untuk Just Go (hanya tampil saat Just Go aktif) -->
-              <div id="ks-just-go-opts" style="display: none; margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(0, 229, 255, 0.16); gap: 4px; align-items: center;">
-                <select id="ks-justgo-umpan" class="ks-select" title="Pilih umpan untuk mode Just Go (Auto Umpan juga membeli umpan ini)." style="flex: 1; min-width: 0;">
-                  <option value="umpan-cacing">🪱 Cacing</option>
-                  <option value="umpan-udang">🦐 Udang</option>
-                  <option value="umpan-cumi" selected>🦑 Cumi</option>
-                  <option value="umpan-ikan">🐟 Ikan</option>
-                </select>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 3px; flex-shrink: 0;">
-                  <button type="button" id="ks-justgo-mode-celup" data-cast-mode="celup" class="ks-tpl-btn" title="Mode Celup: turunkan kail lurus ke bawah (ikan besar di laut dalam)." style="padding: 4px 6px; font-size: 9.5px;">⬇️ Celup</button>
-                  <button type="button" id="ks-justgo-mode-lempar" data-cast-mode="lempar" class="ks-tpl-btn" title="Mode Lempar: lempar kail jauh (ikan kecil–sedang)." style="padding: 4px 6px; font-size: 9.5px;">🎣 Lempar</button>
+              <div class="ks-info-grid">
+                <div class="ks-info-cell">
+                  <span class="ks-info-lbl">Saldo</span>
+                  <span id="ks-stat-saldo" class="ks-info-val">...</span>
+                </div>
+                <div class="ks-info-cell">
+                  <span class="ks-info-lbl">Celup</span>
+                  <span class="ks-info-val"><span id="ks-stat-hari-ini">...</span> <span style="color: #9ca3af; font-weight: 600;">(<span id="ks-mancing-count">0 ekor</span>)</span></span>
+                </div>
+                <div class="ks-info-cell">
+                  <span class="ks-info-lbl">Joran</span>
+                  <span id="ks-stat-joran" class="ks-info-val" style="color: #d1d5db;">...</span>
+                </div>
+                <div class="ks-info-cell">
+                  <span class="ks-info-lbl">Umpan</span>
+                  <span id="ks-stat-umpan" class="ks-info-val">Memuat...</span>
                 </div>
               </div>
-              <div id="ks-tpl-desc" style="font-size: 9.3px; color: #94a3b8; margin-top: 4px; line-height: 1.3;">
-                Pilih template di atas untuk langsung mengisi Settings.
+              <div class="ks-kv" style="margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
+                <span class="ks-info-lbl">Kapal</span>
+                <b id="ks-stat-kapal" style="color: #e5e7eb; font-size: 10px; text-align: right;">Memuat...</b>
+              </div>
+              <div id="ks-stat-fitur-row" class="ks-kv" style="display: none;">
+                <span class="ks-info-lbl">Fitur</span>
+                <b id="ks-stat-fitur-kapal" style="color: #d1d5db; font-size: 10px;">-</b>
               </div>
             </div>
 
-            <!-- 3. Sonar & Plan (Bottom) -->
-            <div class="ks-card" style="background: rgba(14, 165, 233, 0.1); border-color: rgba(0, 229, 255, 0.28); margin-bottom: 0;">
+            <!-- 3. Template (1-Click Presets + Umpan + Plan) -->
+            <div class="ks-card">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Template</span>
+                <span id="ks-tpl-badge" style="font-size: 9.8px; color: #9ca3af; font-weight: 700;">Pilih preset</span>
+              </div>
+              <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
+                <button type="button" id="ks-tpl-just-go" data-template="just-go" class="ks-tpl-btn" title="Preset Gas Aja: pilih umpan &amp; gaya Celup/Lempar sendiri, full Jual Semua.">Gas Aja</button>
+                <button type="button" id="ks-tpl-cumi" data-template="cumi" class="ks-tpl-btn" title="Preset Langsung Cumi: langsung ke laut dalam ≥25m (Celup), full Jual Semua.">Cumi</button>
+                <button type="button" id="ks-tpl-ternak" data-template="ternak-ikan" class="ks-tpl-btn" title="Preset Ternak Umpan: Cacing di dangkal (2–10m) kumpul 5 umpan-ikan (2.3×), lalu Celup di ≥25m &amp; Jual Semua.">Ternak</button>
+              </div>
+              <!-- Inline Options untuk Gas Aja (hanya tampil saat Gas Aja aktif) -->
+              <div id="ks-just-go-opts" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); gap: 5px; align-items: center;">
+                <select id="ks-justgo-umpan" class="ks-select" title="Pilih umpan untuk mode Gas Aja (Auto Umpan juga membeli umpan ini)." style="flex: 1; min-width: 0;">
+                  <option value="umpan-cacing">Cacing</option>
+                  <option value="umpan-udang">Udang</option>
+                  <option value="umpan-cumi" selected>Cumi</option>
+                  <option value="umpan-ikan">Ikan</option>
+                </select>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
+                  <button type="button" id="ks-justgo-mode-celup" data-cast-mode="celup" class="ks-tpl-btn" title="Mode Celup: turunkan kail lurus ke bawah (ikan besar di laut dalam)." style="padding: 5px 8px; font-size: 10px;">Celup</button>
+                  <button type="button" id="ks-justgo-mode-lempar" data-cast-mode="lempar" class="ks-tpl-btn" title="Mode Lempar: lempar kail jauh (ikan kecil–sedang)." style="padding: 5px 8px; font-size: 10px;">Lempar</button>
+                </div>
+              </div>
+              <div id="ks-tpl-desc" style="font-size: 9.6px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">
+                Pilih template di atas untuk langsung mengisi Settings.
+              </div>
+              <div id="ks-mancing-plan" style="font-size: 9.6px; color: #9ca3af; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.07); line-height: 1.4;">
+                Plan: Menunggu status...
+              </div>
+              <div id="ks-plan-change-alert" class="ks-plan-alert" role="alert">
+                <div id="ks-plan-alert-msg"></div>
+                <div class="ks-plan-alert-actions">
+                  <button type="button" id="ks-plan-alert-cancel" class="ks-alert-btn">Batal</button>
+                  <button type="button" id="ks-plan-alert-confirm" class="ks-alert-btn ks-alert-btn-ok">Terapkan</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 4. Sonar -->
+            <div class="ks-card" style="margin-bottom: 0;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: #38bdf8; font-weight: 700; font-size: 10px;">📡 Sonar</span>
-                <b id="ks-mancing-sonar-info" style="color: #4ade80; font-size: 10.5px;">Membaca...</b>
+                <span style="color: #5eead4; font-weight: 800; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Sonar</span>
+                <b id="ks-mancing-sonar-info" style="color: #4ade80; font-size: 10.8px;">Membaca...</b>
               </div>
-              <div id="ks-mancing-ramai-spots" style="font-size: 9.3px; color: #cbd5e1; margin-top: 4px;">
-                🗺️ Spot Ramai: Memuat peta...
-              </div>
-              <div id="ks-mancing-plan" style="font-size: 9.5px; color: #cbd5e1; margin-top: 5px; padding-top: 4px; border-top: 1px solid rgba(0, 229, 255, 0.16); line-height: 1.35;">
-                📋 Plan: Menunggu status...
+              <div id="ks-mancing-ramai-spots" style="font-size: 9.8px; color: #d1d5db; margin-top: 5px;">
+                Ramai: Memuat peta...
               </div>
             </div>
           </div>
 
-          <!-- PANEL 2: RIWAYAT (Full Daily Log) -->
-          <div id="ks-panel-history" data-panel="history" style="display: none;">
-            <div class="ks-kpi-grid">
+          <!-- PANEL 2: RIWAYAT (Full Daily Log + Timing Stats) -->
+          <div id="ks-panel-history" data-panel="history" style="display: none; flex-direction: column; flex: 1; min-height: 0;">
+            <div class="ks-kpi-grid-2x2" style="flex-shrink: 0;">
               <div class="ks-kpi">
-                <span class="ks-kpi-lbl">🐟 Dapat</span>
+                <span class="ks-kpi-lbl">Dapat</span>
                 <span id="ks-hist-catches" class="ks-kpi-val" style="color: #4ade80;">0</span>
               </div>
               <div class="ks-kpi">
-                <span class="ks-kpi-lbl">⚠️ Gagal</span>
+                <span class="ks-kpi-lbl">Gagal</span>
                 <span id="ks-hist-losses" class="ks-kpi-val" style="color: #f87171;">0</span>
               </div>
               <div class="ks-kpi">
-                <span class="ks-kpi-lbl">💰 Laba</span>
+                <span class="ks-kpi-lbl">Laba</span>
                 <span id="ks-hist-profit" class="ks-kpi-val" style="color: #4ade80;">+0.00</span>
               </div>
+              <div id="ks-hist-avg-card" class="ks-kpi" title="Rata-rata waktu mancing per lemparan (termasuk menunggu &amp; tarik)">
+                <span class="ks-kpi-lbl">Rata-rata</span>
+                <div><span id="ks-hist-avg-time" class="ks-kpi-val" style="color: #fbbf24;">-</span><span id="ks-hist-avg-wait" class="ks-kpi-sub"></span></div>
+              </div>
             </div>
-            <div id="ks-mancing-last" class="ks-card" style="margin-bottom: 0; padding: 6px 7px;">
-              <div style="color: #94a3b8; font-weight: 600; font-size: 10px;">Riwayat Hari Ini: -</div>
+            <div id="ks-mancing-last" class="ks-card" style="margin-bottom: 0; padding: 6px 7px; flex: 1; min-height: 0; display: flex; flex-direction: column;">
+              <div style="color: #9ca3af; font-weight: 600; font-size: 10.5px;">Riwayat Hari Ini: -</div>
             </div>
           </div>
 
-          <!-- PANEL 3: SETTINGS (Clean & Always Expanded Inside Tab) -->
+          <!-- PANEL 3: SETTINGS (Grouped & Calm) -->
           <div id="ks-panel-settings" data-panel="settings" style="display: none;">
             <div class="ks-card">
-              <div style="display: flex; align-items: center; gap: 5px; margin-bottom: 4px;">
-                <span style="color: #94a3b8; width: 32px; flex-shrink: 0; font-size: 10px;">Stop</span>
+              <div class="ks-sec-hd"><span>Batas Berhenti</span></div>
+              <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px;">
                 <select id="ks-opt-stop-rule" class="ks-select" title="Tentukan kapan Auto-Mancing berhenti otomatis." style="flex: 1;">
-                  <option value="all-full" selected>🏆 Jual + Tas Penuh (50/50)</option>
-                  <option value="sell-full">💰 Jatah Jual Habis (30/30)</option>
-                  <option value="bait-empty">🪱 Umpan Habis</option>
+                  <option value="all-full" selected>Jual + Tas Penuh (50/50)</option>
+                  <option value="sell-full">Jatah Jual Habis (30/30)</option>
+                  <option value="bait-empty">Umpan Habis</option>
                 </select>
               </div>
-              <div id="ks-settings-summary" style="font-size: 9.3px; color: #94a3b8; line-height: 1.3;">
-                ↳ Jadikan umpan bila ada, selain itu Jual · stop 50/50 penuh.
+              <div id="ks-settings-summary" style="font-size: 9.8px; color: #9ca3af; line-height: 1.35;">
+                Jadikan umpan bila ada, selain itu Jual · stop 50/50 penuh.
               </div>
             </div>
 
             <!-- 7 Core Checkboxes (Zero-Loss selalu aktif & digabung ke deskripsi Auto Gulung) -->
             <div class="ks-card">
+              <div class="ks-sec-hd"><span>Otomatisasi Inti</span></div>
               <div class="ks-chk-grid">
                 <label class="ks-chk" title="Berlaku di semua aksi: Celup/Lempar (jeda 2.2–3.8s), Sentak (220–380ms), Gulung (acak 29–45% ⇄ 70–85%), Loot (1.4–2.5s), dan koordinat klik acak.">
                   <input type="checkbox" id="ks-opt-natural" checked>
-                  <span>🌿 Natural</span>
+                  <span>Natural</span>
                 </label>
                 <label class="ks-chk" title="Izinkan menyimpan ikan ke Tas saat tidak langsung dijual (mis. nilai ≤ modal umpan atau setelah kuota jual habis).">
                   <input type="checkbox" id="ks-opt-simpan" checked>
-                  <span>🎒 Auto Simpan</span>
+                  <span>Auto Simpan</span>
                 </label>
-                <label class="ks-chk" title="Otomatis menurunkan/melempar kail (Celup di laut dalam, atau Lempar sesuai pilihan Just Go / Ternak).">
+                <label class="ks-chk" title="Otomatis menurunkan/melempar kail (Celup di laut dalam, atau Lempar sesuai pilihan Gas Aja / Ternak).">
                   <input type="checkbox" id="ks-opt-celup" checked>
-                  <span>⬇️ Auto Celup</span>
+                  <span>Auto Celup</span>
                 </label>
                 <label class="ks-chk" title="Otomatis mengemudikan kapal ke spot Ramai (target 5/5 bar) dengan kedalaman terbaik &amp; anti-batas area.">
                   <input type="checkbox" id="ks-opt-auto-navigasi" checked>
-                  <span>🧭 Autopilot</span>
+                  <span>Autopilot</span>
                 </label>
                 <label class="ks-chk" title="Otomatis menyentak kail begitu ikan menyambar (jauh di bawah batas waktu 10 detik server).">
                   <input type="checkbox" id="ks-opt-sentak" checked>
-                  <span>⚡ Auto Sentak</span>
+                  <span>Auto Sentak</span>
                 </label>
                 <label class="ks-chk" title="Otomatis buang sampah laut (Sandal jepit) dan jual ikan jika tas penuh saat kuota jual masih ada.">
                   <input type="checkbox" id="ks-opt-jual-penuh" checked>
-                  <span>🪙 Jual/Sampah</span>
+                  <span>Jual/Sampah</span>
                 </label>
                 <label class="ks-chk" style="grid-column: 1 / -1;" title="Otomatis menggulung (29–45% ⇄ 70–85% pada Mode Natural) + Zero-Loss aktif permanen: lepas segera di ≥82%/zona merah (anti-putus), anti-kendur ≤15%, dan pulih otomatis bila blur melepas gulungan.">
                   <input type="checkbox" id="ks-opt-gulung" checked>
-                  <span>🔄 Auto Gulung <span style="font-size: 9px; color: #67e8f9; opacity: 0.9;">(Zero-Loss aktif)</span></span>
-                </label>
-              </div>
-
-              <!-- Opt-in Belanja & Fitur Kapal -->
-              <div class="ks-chk-grid" style="margin-top: 6px; padding-top: 5px; border-top: 1px solid rgba(255,255,255,0.08);">
-                <label id="ks-opt-auto-umpan-wrap" class="ks-chk" title="Opt-in (default mati): otomatis membeli umpan yang sedang dipilih saat stok habis (khusus mode Ternak selalu membeli Cacing Laut).">
-                  <input type="checkbox" id="ks-opt-auto-umpan">
-                  <span style="color: #fde68a;">🛒 Auto Umpan</span>
-                </label>
-                <label class="ks-chk" title="Opt-in (default mati): otomatis membeli upgrade Joran terbaik (Samudra → Tonda → Karang) dan Kotak Pendingin (+slot tas) saat koin cukup.">
-                  <input type="checkbox" id="ks-opt-auto-upgrade">
-                  <span style="color: #f3e8ff;">🎣 Auto Upgrade</span>
-                </label>
-                <label id="ks-opt-jaring-lampu-wrap" class="ks-chk" title="Otomatis tebar Jaring untuk umpan gratis harian &amp; nyalakan Lampu Kapal saat malam (18.30–04.30)." style="grid-column: 1 / -1;">
-                  <input type="checkbox" id="ks-opt-jaring-lampu" checked>
-                  <span style="color: #86efac;">🕸️ Auto Jaring &amp; Lampu Malam</span>
+                  <span>Auto Gulung <span style="font-size: 9.2px; color: #5eead4; opacity: 0.9;">(Zero-Loss aktif)</span></span>
                 </label>
               </div>
             </div>
 
-            <div style="font-size: 9.2px; color: #64748b; text-align: center;">
-              Tekan <b>Esc</b> kapan saja untuk berhenti · Biarkan Mini Window tetap terlihat
+            <!-- Opt-in Belanja & Fitur Kapal -->
+            <div class="ks-card">
+              <div class="ks-sec-hd"><span>Belanja &amp; Kapal (Opsional)</span></div>
+              <div class="ks-chk-grid">
+                <label id="ks-opt-auto-umpan-wrap" class="ks-chk" title="Opt-in (default mati): otomatis membeli umpan yang sedang dipilih saat stok habis (khusus mode Ternak selalu membeli Cacing Laut).">
+                  <input type="checkbox" id="ks-opt-auto-umpan">
+                  <span style="color: #fde68a;">Auto Umpan</span>
+                </label>
+                <label class="ks-chk" title="Opt-in (default mati): otomatis membeli upgrade Joran terbaik (Samudra → Tonda → Karang) dan Kotak Pendingin (+slot tas) saat koin cukup.">
+                  <input type="checkbox" id="ks-opt-auto-upgrade">
+                  <span style="color: #e5e7eb;">Auto Upgrade</span>
+                </label>
+                <label id="ks-opt-jaring-lampu-wrap" class="ks-chk" title="Otomatis tebar Jaring untuk umpan gratis harian &amp; nyalakan Lampu Kapal saat malam (18.30–04.30)." style="grid-column: 1 / -1;">
+                  <input type="checkbox" id="ks-opt-jaring-lampu" checked>
+                  <span style="color: #86efac;">Auto Jaring &amp; Lampu Malam</span>
+                </label>
+              </div>
+            </div>
+
+            <div style="font-size: 9.6px; color: #6b7280; text-align: center; padding-top: 2px;">
+              Tekan <b>Esc</b> untuk berhenti · Seret tepi/sudut HUD untuk ubah ukuran
             </div>
           </div>
         </div>
       </div>
+      <div class="ks-resize-edge ks-resize-w" data-ks-resize="w" title="Geser kiri/kanan untuk ubah lebar"></div>
+      <div class="ks-resize-edge ks-resize-e" data-ks-resize="e" title="Geser kiri/kanan untuk ubah lebar"></div>
+      <div class="ks-resize-edge ks-resize-s" data-ks-resize="s" title="Geser atas/bawah untuk ubah tinggi"></div>
+      <div class="ks-resize-edge ks-resize-sw" data-ks-resize="sw" title="Seret sudut untuk ubah ukuran"></div>
+      <div class="ks-resize-edge ks-resize-se" data-ks-resize="se" title="Seret sudut untuk ubah ukuran"></div>
     `;
 
     document.body.appendChild(hud);
@@ -3222,6 +3964,12 @@
     makeDraggable(hud, {
       handle: document.getElementById("ks-mancing-header"),
       storageKey: "ks_hud_pos_mancing"
+    });
+    makeResizable(hud, {
+      storageKey: "ks_hud_size_mancing",
+      posStorageKey: "ks_hud_pos_mancing",
+      minWidth: 320,
+      minHeight: 280
     });
 
     function setActiveHudTab(tabKey, persist = true) {
@@ -3232,7 +3980,7 @@
         const panel = document.getElementById(`ks-panel-${key}`);
         const isActive = key === nextTab;
         if (tabBtn) tabBtn.setAttribute("data-active", isActive ? "true" : "false");
-        if (panel) panel.style.display = isActive ? "block" : "none";
+        if (panel) panel.style.display = isActive ? (key === "history" ? "flex" : "block") : "none";
       });
       if (persist) saveMancingSettings();
     }
@@ -3252,6 +4000,11 @@
       minimized = !minimized;
       document.getElementById("ks-mancing-content").style.display = minimized ? "none" : "flex";
       document.getElementById("ks-mancing-toggle").textContent = minimized ? "□" : "_";
+      if (minimized) {
+        hud.style.height = "auto";
+      } else if (hud.dataset.ksSavedHeight) {
+        hud.style.height = hud.dataset.ksSavedHeight;
+      }
     };
 
     const btnMiniWin = document.getElementById("ks-mancing-mini-win");
@@ -3277,6 +4030,38 @@
       }
       toggleAutoMancing();
     };
+
+    const btnLastOne = document.getElementById("ks-mancing-lastone-btn");
+    if (btnLastOne) {
+      btnLastOne.onclick = () => {
+        if (!mancingConfig.autoMancing) return;
+        stopAfterCatch = !stopAfterCatch;
+        if (stopAfterCatch) {
+          const curFase = document.querySelector('[data-testid="pancing"]')?.getAttribute("data-fase") || "";
+          const hasHasil = Boolean(document.querySelector('[data-testid="pancing-hasil"]'));
+          stopAfterCatchSawCast = Boolean(
+            curFase === "tunggu" ||
+            curFase === "sambar" ||
+            curFase === "tarik" ||
+            curFase === "dapat" ||
+            hasHasil ||
+            lootPending ||
+            castPending ||
+            (activeCastState && !activeCastState.closed)
+          );
+          updateStatusMsg(
+            "Last One Aktif",
+            stopAfterCatchSawCast
+              ? "Menyelesaikan tangkapan ini lalu berhenti otomatis..."
+              : "Menyelesaikan 1 tangkapan lagi lalu berhenti otomatis...",
+            "#fbbf24"
+          );
+        } else {
+          stopAfterCatchSawCast = false;
+        }
+        updateMancingUI();
+      };
+    }
 
     function syncHudControlsFromConfig() {
       const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
@@ -3333,30 +4118,64 @@
       updateMancingUI();
     }
 
+    function requestPlanChange(pending) {
+      if (!pending) return;
+      const isNoop =
+        (pending.type === "template" && mancingConfig.strategiUmpan === pending.value && !mancingConfig.templateCustom) ||
+        (pending.type === "bait" && mancingConfig.justGoUmpan === pending.value) ||
+        (pending.type === "castMode" && mancingConfig.justGoCastMode === pending.value);
+      if (isNoop) return;
+
+      if (mancingConfig.autoMancing) {
+        pendingPlanChange = pending;
+        // Kembalikan dropdown umpan ke nilai aktif sampai dikonfirmasi agar tidak memutus sesi berjalan
+        const sel = document.getElementById("ks-justgo-umpan");
+        if (sel) sel.value = mancingConfig.justGoUmpan;
+        updateMancingUI();
+        return;
+      }
+      commitPlanChange(pending);
+    }
+
+    function commitPlanChange(pending) {
+      if (!pending) return;
+      pendingPlanChange = null;
+      if (pending.type === "template") {
+        applyTemplatePreset(pending.value);
+      } else if (pending.type === "bait" && VALID_JUSTGO_UMPAN.has(pending.value)) {
+        mancingConfig.justGoUmpan = pending.value;
+        mancingConfig.preferredUmpan = pending.value;
+        stopStatusOverride = null;
+        syncHudControlsFromConfig();
+        saveMancingSettings();
+        updateMancingUI();
+      } else if (pending.type === "castMode" && VALID_CAST_MODES.has(pending.value)) {
+        mancingConfig.justGoCastMode = pending.value;
+        saveMancingSettings();
+        updateMancingUI();
+      }
+    }
+
     syncHudControlsFromConfig();
 
     document.getElementById("ks-tpl-just-go").onclick = () => {
       if (!pancingProfile.loaded) return;
-      applyTemplatePreset("just-go");
+      requestPlanChange({ type: "template", value: "just-go" });
     };
     document.getElementById("ks-tpl-cumi").onclick = () => {
       if (!pancingProfile.loaded) return;
-      applyTemplatePreset("cumi");
+      requestPlanChange({ type: "template", value: "cumi" });
     };
     document.getElementById("ks-tpl-ternak").onclick = () => {
       if (!pancingProfile.loaded) return;
-      applyTemplatePreset("ternak-ikan");
+      requestPlanChange({ type: "template", value: "ternak-ikan" });
     };
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
     if (justGoUmpanSel) {
       justGoUmpanSel.onchange = (e) => {
         if (VALID_JUSTGO_UMPAN.has(e.target.value)) {
-          mancingConfig.justGoUmpan = e.target.value;
-          mancingConfig.preferredUmpan = e.target.value;
-          stopStatusOverride = null;
-          saveMancingSettings();
-          updateMancingUI();
+          requestPlanChange({ type: "bait", value: e.target.value });
         }
       };
     }
@@ -3364,18 +4183,32 @@
     if (btnJustGoCelup) {
       btnJustGoCelup.onclick = () => {
         if (!pancingProfile.loaded) return;
-        mancingConfig.justGoCastMode = "celup";
-        saveMancingSettings();
-        updateMancingUI();
+        requestPlanChange({ type: "castMode", value: "celup" });
       };
     }
     const btnJustGoLempar = document.getElementById("ks-justgo-mode-lempar");
     if (btnJustGoLempar) {
       btnJustGoLempar.onclick = () => {
         if (!pancingProfile.loaded) return;
-        mancingConfig.justGoCastMode = "lempar";
-        saveMancingSettings();
+        requestPlanChange({ type: "castMode", value: "lempar" });
+      };
+    }
+
+    const btnPlanCancel = document.getElementById("ks-plan-alert-cancel");
+    if (btnPlanCancel) {
+      btnPlanCancel.onclick = () => {
+        pendingPlanChange = null;
+        syncHudControlsFromConfig();
         updateMancingUI();
+      };
+    }
+    const btnPlanConfirm = document.getElementById("ks-plan-alert-confirm");
+    if (btnPlanConfirm) {
+      btnPlanConfirm.onclick = () => {
+        const next = pendingPlanChange;
+        pendingPlanChange = null;
+        if (next) commitPlanChange(next);
+        else updateMancingUI();
       };
     }
 
@@ -3499,7 +4332,7 @@
         const stok = domStok >= 0 ? domStok : (apiEntry?.stok ?? 0);
         const nama = apiEntry?.nama || labelMap[activeType] || activeType;
         statUmpanEl.textContent = `${nama} (${stok})`;
-        statUmpanEl.style.color = stok <= 0 ? "#ef4444" : "#fde047";
+        statUmpanEl.style.color = stok <= 0 ? "#f87171" : "#f3f4f6";
       }
     }
 
@@ -3549,9 +4382,9 @@
         el.disabled = !pancingProfile.loaded;
         el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
         el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
-        el.style.background = active ? "rgba(0, 229, 255, 0.22)" : "rgba(15, 23, 42, 0.85)";
-        el.style.borderColor = active ? "#00e5ff" : "rgba(56, 189, 248, 0.28)";
-        el.style.color = active ? "#ffffff" : "#94a3b8";
+        el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
+        el.style.borderColor = active ? "#2dd4bf" : "rgba(255, 255, 255, 0.1)";
+        el.style.color = active ? "#ffffff" : "#9ca3af";
       });
 
       const tplButtons = [
@@ -3565,12 +4398,12 @@
         el.disabled = !pancingProfile.loaded;
         el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
         el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
-        el.style.background = active ? "rgba(0, 229, 255, 0.22)" : "rgba(15, 23, 42, 0.85)";
+        el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
         el.style.borderColor = active
-          ? "#00e5ff"
-          : (!mancingConfig.strategiUmpan ? "#f59e0b" : "rgba(56, 189, 248, 0.28)");
-        el.style.color = active ? "#ffffff" : "#cbd5e1";
-        el.style.boxShadow = active ? "0 0 10px rgba(0, 229, 255, 0.18)" : "none";
+          ? "#2dd4bf"
+          : (!mancingConfig.strategiUmpan ? "#f59e0b" : "rgba(255, 255, 255, 0.1)");
+        el.style.color = active ? "#ffffff" : "#d1d5db";
+        el.style.boxShadow = active ? "0 0 10px rgba(45, 212, 191, 0.16)" : "none";
       });
 
       const tplBadge = document.getElementById("ks-tpl-badge");
@@ -3581,7 +4414,7 @@
           tplBadge.style.color = "#f59e0b";
         } else {
           const baseName = mancingConfig.strategiUmpan === "just-go"
-            ? "Just Go"
+            ? "Gas Aja"
             : mancingConfig.strategiUmpan === "cumi"
             ? "Cumi"
             : "Ternak Umpan";
@@ -3609,8 +4442,8 @@
       if (stopRuleSel) {
         const optAll = stopRuleSel.querySelector('option[value="all-full"]');
         const optSell = stopRuleSel.querySelector('option[value="sell-full"]');
-        if (optAll) optAll.textContent = `🏆 Jual + Tas Penuh (${maxTotal}/${maxTotal})`;
-        if (optSell) optSell.textContent = `💰 Jatah Jual Habis (${maxSell}/${maxSell})`;
+        if (optAll) optAll.textContent = `Jual + Tas Penuh (${maxTotal}/${maxTotal})`;
+        if (optSell) optSell.textContent = `Jatah Jual Habis (${maxSell}/${maxSell})`;
       }
 
       const summaryEl = document.getElementById("ks-settings-summary");
@@ -3621,7 +4454,7 @@
           : mancingConfig.stopRule === "bait-empty"
           ? "lanjut sampai umpan habis"
           : `stop ${maxTotal}/${maxTotal} penuh`;
-        summaryEl.textContent = `↳ ${lootText} · ${stopText}.`;
+        summaryEl.textContent = `${lootText} · ${stopText}.`;
       }
 
       const autoUmpanWrap = document.getElementById("ks-opt-auto-umpan-wrap");
@@ -3639,58 +4472,93 @@
       if (!pancingProfile.loaded) {
         if (pancingProfile.loading) {
           btn.disabled = true;
-          btn.textContent = "⏳ Memuat Status Mancing...";
-          btn.style.background = "#475569";
+          btn.textContent = "Memuat...";
+          btn.style.background = "#374151";
           btn.style.boxShadow = "none";
           btn.style.cursor = "not-allowed";
-          updateStatusMsg("🔄 Mengambil Status...", "Membaca data /api/pancing sebelum fitur aktif...", "#38bdf8");
+          updateStatusMsg("Mengambil Status...", "Membaca data /api/pancing sebelum fitur aktif...", "#2dd4bf");
         } else if (pancingProfile.loadError) {
           btn.disabled = false;
-          btn.textContent = "🔄 Muat Ulang Status Mancing";
+          btn.textContent = "Muat Ulang";
           btn.style.background = "#d97706";
-          btn.style.boxShadow = "0 4px 12px rgba(217, 119, 6, 0.35)";
+          btn.style.boxShadow = "0 3px 10px rgba(217, 119, 6, 0.3)";
           btn.style.cursor = "pointer";
-          updateStatusMsg("⚠️ Gagal Memuat Status", pancingProfile.loadError, "#f59e0b");
+          updateStatusMsg("Gagal Memuat Status", pancingProfile.loadError, "#fbbf24");
         } else {
           btn.disabled = true;
-          btn.textContent = "⏳ Menunggu Status...";
-          btn.style.background = "#475569";
+          btn.textContent = "Menunggu...";
+          btn.style.background = "#374151";
           btn.style.boxShadow = "none";
           btn.style.cursor = "not-allowed";
         }
       } else if (!mancingConfig.strategiUmpan && !mancingConfig.autoMancing) {
         btn.disabled = true;
-        btn.textContent = "⚠️ Pilih Template Dulu";
-        btn.style.background = "#475569";
+        btn.textContent = "Pilih Preset";
+        btn.style.background = "#374151";
         btn.style.boxShadow = "none";
         btn.style.cursor = "not-allowed";
-        updateStatusMsg("⚠️ Pilih Template Mancing", "Klik template Just Go, Cumi, atau Ternak sebelum mulai.", "#f59e0b");
+        updateStatusMsg("Pilih Template Mancing", "Klik template Gas Aja, Cumi, atau Ternak sebelum mulai.", "#fbbf24");
       } else if (mancingConfig.autoMancing) {
         btn.disabled = false;
         btn.style.cursor = "pointer";
-        btn.textContent = "⏹ STOP Auto Mancing";
+        btn.textContent = "Stop";
         btn.style.background = "#ef4444";
-        btn.style.boxShadow = "0 4px 12px rgba(239, 68, 68, 0.45)";
-        if (hud) hud.style.boxShadow = "0 8px 32px rgba(0, 0, 0, 0.55), 0 0 24px rgba(34, 197, 94, 0.45)";
+        btn.style.boxShadow = "0 3px 10px rgba(239, 68, 68, 0.38)";
+        if (hud) hud.style.boxShadow = "0 14px 36px rgba(0, 0, 0, 0.65), 0 0 22px rgba(45, 212, 191, 0.28)";
       } else {
         btn.disabled = false;
         btn.style.cursor = "pointer";
-        btn.textContent = "▶️ Mulai Auto Mancing Natural";
-        btn.style.background = "linear-gradient(90deg, #16a34a, #22c55e)";
-        btn.style.boxShadow = "0 4px 12px rgba(22, 163, 74, 0.35)";
-        if (hud) hud.style.boxShadow = "0 8px 32px rgba(0, 0, 0, 0.55), 0 0 16px rgba(0, 229, 255, 0.25)";
+        btn.textContent = "Mulai";
+        btn.style.background = "linear-gradient(90deg, #0d9488, #14b8a6)";
+        btn.style.boxShadow = "0 3px 10px rgba(20, 184, 166, 0.28)";
+        if (hud) hud.style.boxShadow = "0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(45, 212, 191, 0.14)";
         if (stopStatusOverride) {
           updateStatusMsg(stopStatusOverride.title, stopStatusOverride.detail, stopStatusOverride.color);
         } else if (statusEl) {
-          updateStatusMsg("⚪ Siap Memancing", "Status terhubung. Tekan tombol Mulai untuk otomatisasi.", "#38bdf8");
+          updateStatusMsg("Siap Memancing", "Status terhubung. Tekan Mulai untuk otomatisasi.", "#2dd4bf");
         }
+      }
+    }
+
+    const lastOneBtn = document.getElementById("ks-mancing-lastone-btn");
+    if (lastOneBtn) {
+      lastOneBtn.style.display = mancingConfig.autoMancing ? "inline-flex" : "none";
+      lastOneBtn.setAttribute("data-armed", stopAfterCatch ? "true" : "false");
+      lastOneBtn.textContent = stopAfterCatch ? "Last One ✓" : "Last One";
+    }
+
+    const planAlertEl = document.getElementById("ks-plan-change-alert");
+    const planAlertMsgEl = document.getElementById("ks-plan-alert-msg");
+    if (planAlertEl && planAlertMsgEl) {
+      if (pendingPlanChange && mancingConfig.autoMancing) {
+        const preview = describePendingPlanChange(
+          pendingPlanChange,
+          mancingConfig,
+          pendingPlanChange.type === "bait"
+            ? getOwnedBaitStock(pendingPlanChange.value)
+            : pendingPlanChange.type === "template"
+            ? getOwnedBaitStock(
+                pendingPlanChange.value === "ternak-ikan"
+                  ? "umpan-cacing"
+                  : pendingPlanChange.value === "cumi"
+                  ? "umpan-cumi"
+                  : mancingConfig.justGoUmpan
+              )
+            : getOwnedBaitStock(mancingConfig.justGoUmpan)
+        );
+        planAlertMsgEl.textContent = preview ? preview.detail : "";
+        planAlertEl.style.display = preview ? "block" : "none";
+      } else {
+        planAlertEl.style.display = "none";
       }
     }
 
     const liveBadge = document.getElementById("ks-mancing-live-badge");
     if (liveBadge) {
-      liveBadge.textContent = mancingConfig.autoMancing ? "● LIVE" : "IDLE";
-      liveBadge.style.color = mancingConfig.autoMancing ? "#4ade80" : "#64748b";
+      const isLastOne = Boolean(mancingConfig.autoMancing && stopAfterCatch);
+      liveBadge.textContent = isLastOne ? "● LAST ONE" : mancingConfig.autoMancing ? "● LIVE" : "IDLE";
+      liveBadge.setAttribute("data-live", mancingConfig.autoMancing && !isLastOne ? "true" : "false");
+      liveBadge.setAttribute("data-last-one", isLastOne ? "true" : "false");
     }
 
     const modePill = document.getElementById("ks-mode-pill");
@@ -3701,12 +4569,12 @@
     const tabHistBtn = document.getElementById("ks-tab-history");
     if (tabHistBtn) {
       tabHistBtn.textContent = mancingStats.history.length > 0
-        ? `📜 Riwayat (${mancingStats.history.length})`
-        : "📜 Riwayat";
+        ? `Riwayat (${mancingStats.history.length})`
+        : "Riwayat";
     }
     const tabSetBtn = document.getElementById("ks-tab-settings");
     if (tabSetBtn) {
-      tabSetBtn.textContent = mancingConfig.templateCustom ? "⚙️ Settings •" : "⚙️ Settings";
+      tabSetBtn.textContent = mancingConfig.templateCustom ? "Settings •" : "Settings";
     }
 
     const todayCatches = pancingProfile.loaded
@@ -3720,36 +4588,104 @@
     const histLossesEl = document.getElementById("ks-hist-losses");
     if (histLossesEl) histLossesEl.textContent = `${mancingStats.losses}`;
 
+    const timeStats = computeMancingTimeStats(mancingStats.history);
+    const primaryAvgMs = timeStats.avgWaitMs !== null ? timeStats.avgWaitMs : timeStats.avgDurationMs;
+    const avgWaitMmSs = primaryAvgMs !== null ? formatWaitMmSs(primaryAvgMs) : "-";
+    const avgTotalMmSs = timeStats.avgDurationMs !== null ? formatWaitMmSs(timeStats.avgDurationMs) : "-";
+    const totalTimeLabel = timeStats.totalDurationMs > 0 ? formatDurationCompact(timeStats.totalDurationMs) : "";
+    const avgTooltip = timeStats.sampleCount > 0
+      ? `Rata-rata durasi tunggu: ${avgWaitMmSs} · Rata-rata total (+ adu tarik): ${avgTotalMmSs} · Total aktif hari ini: ${totalTimeLabel} (${timeStats.sampleCount} sampel)`
+      : "Rata-rata durasi mancing akan muncul setelah tangkapan tercatat.";
+
+    const mainAvgEl = document.getElementById("ks-main-avg-time");
+    if (mainAvgEl) {
+      mainAvgEl.textContent = avgWaitMmSs;
+      mainAvgEl.title = avgTooltip;
+    }
+    const histAvgEl = document.getElementById("ks-hist-avg-time");
+    if (histAvgEl) histAvgEl.textContent = avgWaitMmSs;
+    const histAvgWaitEl = document.getElementById("ks-hist-avg-wait");
+    if (histAvgWaitEl) {
+      histAvgWaitEl.textContent = "";
+    }
+    const histAvgCard = document.getElementById("ks-hist-avg-card");
+    if (histAvgCard) histAvgCard.title = avgTooltip;
+
     if (lastEl) {
       if (mancingStats.history.length > 0) {
         const itemsHtml = mancingStats.history.map((entry) => {
           if (typeof entry === "string") {
-            return `<li style="margin: 3px 0; color: #e2e8f0;">${escapeHtml(entry)}</li>`;
+            return `<li class="ks-hist-item" style="color:#e5e7eb;">${escapeHtml(entry)}</li>`;
           }
           if (entry && entry.text) {
-            return `<li style="margin: 3px 0; color: #e2e8f0;">${escapeHtml(entry.text)}</li>`;
+            return `<li class="ks-hist-item" style="color:#e5e7eb;">${escapeHtml(entry.text)}</li>`;
           }
-          const profitVal = typeof entry.profit === "number" ? entry.profit : 0;
-          const profitColor = profitVal >= 0 ? "#4ade80" : "#f87171";
-          const profitSign = profitVal >= 0 ? "+" : "";
-          const sellVal = typeof entry.sellPrice === "number" ? entry.sellPrice.toFixed(2) : "0.00";
-          const weightPart = entry.weight ? ` <span style="color:#94a3b8;">(${escapeHtml(entry.weight)})</span>` : "";
-          const badgeStyle = entry.isLoss
-            ? "background:rgba(239,68,68,0.22);color:#fca5a5;"
-            : "background:rgba(0,229,255,0.16);color:#67e8f9;";
-          const actionPart = entry.action
-            ? `<span style="${badgeStyle}padding:1px 5px;border-radius:4px;font-size:8.8px;font-weight:700;flex-shrink:0;">${escapeHtml(entry.action)}</span>`
-            : "";
-          return `<li style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);line-height:1.3;color:#f1f5f9;font-size:9.8px;">` +
-            `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>${escapeHtml(entry.name || "Ikan")}</b>${weightPart}</div>` +
-            `<div style="display:flex;align-items:center;gap:4px;flex-shrink:0;"><span style="color:#fbbf24;">${sellVal}</span><b style="color:${profitColor};">${profitSign}${profitVal.toFixed(2)}</b>${actionPart}</div>` +
+          const row = formatHistoryRowData(entry);
+          const isNeutralZero = row.profitVal === 0 && (entry.action === "Simpan" || !entry.isLoss);
+          const profitColor = isNeutralZero ? "#9ca3af" : row.profitVal > 0 ? "#4ade80" : "#f87171";
+          const actionColor = getHistoryActionColor(row.actionText, entry.isLoss);
+
+          const catchClockFull = formatCatchClockFull(entry.caughtAt);
+          const waitMinText = formatWaitMinutes(entry.waitMs);
+          const durCompact = typeof entry.durationMs === "number" ? formatDurationCompact(entry.durationMs) : "";
+          const tipParts = [row.lineText];
+          if (catchClockFull) tipParts.push(`Waktu: ${catchClockFull}`);
+          if (waitMinText) tipParts.push(`Durasi: ${waitMinText}`);
+          if (durCompact) tipParts.push(`Total: ${durCompact}`);
+          const rowTip = tipParts.join(" · ");
+
+          return `<li class="ks-hist-item" data-loss="${entry.isLoss ? "true" : "false"}" title="${escapeHtml(rowTip)}">` +
+            `<span class="ks-h-time">${escapeHtml(row.timeText)}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-wait">${escapeHtml(row.waitText)}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-bait">${escapeHtml(row.baitText)}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-name">${escapeHtml(row.nameText)}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-weight">${escapeHtml(row.weightText)}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-sell">${row.sellText}</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<b class="ks-h-profit" style="color:${profitColor};">${row.profitText}</b>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-act" style="color:${actionColor};">${escapeHtml(row.actionText)}</span>` +
           `</li>`;
         }).join("");
+        const totalBadge = totalTimeLabel
+          ? `<span title="Total waktu aktif mancing hari ini (menunggu + adu tarik)" style="color:#fde68a;font-size:9.5px;font-weight:700;">Total aktif ${escapeHtml(totalTimeLabel)}</span>`
+          : "";
+        const histHeadHtml =
+          `<div class="ks-hist-head">` +
+            `<span class="ks-h-time">Jam</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-wait">Durasi</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-bait">Umpan</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-name">Hasil</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-weight">Berat</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-sell">Jual</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-profit">Laba</span>` +
+            `<span class="ks-h-sep">|</span>` +
+            `<span class="ks-h-act">Aksi</span>` +
+          `</div>`;
         lastEl.innerHTML =
-          `<div style="color: #94a3b8; font-weight: 700; font-size: 9.8px; margin-bottom: 4px;">🐟 Riwayat Hari Ini (${mancingStats.history.length})</div>` +
-          `<ul class="ks-scroll" style="margin: 0; padding: 0; max-height: 250px; overflow-y: auto; list-style: none;">${itemsHtml}</ul>`;
+          `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-shrink:0;">` +
+            `<span style="color: #9ca3af; font-weight: 800; font-size: 10px;">Riwayat Hari Ini (${mancingStats.history.length})</span>` +
+            totalBadge +
+          `</div>` +
+          `<div class="ks-hist-scroll ks-scroll">` +
+            `<div class="ks-hist-table">` +
+              histHeadHtml +
+              `<ul style="margin: 0; padding: 0; list-style: none;">${itemsHtml}</ul>` +
+            `</div>` +
+          `</div>`;
       } else {
-        lastEl.innerHTML = `<div style="color: #94a3b8; font-weight: 600; font-size: 10px; text-align: center; padding: 14px 0;">Belum ada riwayat tangkapan hari ini</div>`;
+        lastEl.innerHTML = `<div style="color: #9ca3af; font-weight: 600; font-size: 10.5px; text-align: center; padding: 14px 0;">Belum ada riwayat tangkapan hari ini</div>`;
       }
     }
 
@@ -3759,7 +4695,7 @@
     const sign = p >= 0 ? "+" : "";
     const pColor = p >= 0 ? "#4ade80" : "#f87171";
     if (profitEl) {
-      profitEl.textContent = `💰 ${sign}${p.toFixed(2)} koin`;
+      profitEl.textContent = `${sign}${p.toFixed(2)}`;
       profitEl.style.color = pColor;
     }
     if (histProfitEl) {
@@ -3773,12 +4709,12 @@
     if (!planEl) return;
 
     if (!pancingProfile.loaded) {
-      planEl.innerHTML = "📋 <b>Plan:</b> Memuat status `/api/pancing`...";
+      planEl.innerHTML = "<b>Plan:</b> Memuat status `/api/pancing`...";
       return;
     }
 
     if (!mancingConfig.strategiUmpan) {
-      planEl.innerHTML = "📋 <b>Plan:</b> Pilih template (Just Go / Cumi / Ternak) dulu.";
+      planEl.innerHTML = "<b>Plan:</b> Pilih template (Gas Aja / Cumi / Ternak) dulu.";
       return;
     }
 
@@ -3796,13 +4732,18 @@
       const activeName = getUmpanShortName(selectedBait);
       const castLabel = mancingConfig.justGoCastMode === "lempar" ? "Lempar" : "Celup";
       const g1Done = equipped === selectedBait && stok > 0;
-      const g2Done = g1Done && sonar.depth >= target.minDepth && (target.maxDepth == null || sonar.depth <= target.maxDepth) && sonar.crowd !== "Sepi";
+      const g2Done = g1Done && (target.maxDepth == null ? sonar.depth > 30 : (sonar.depth >= target.minDepth && sonar.depth <= target.maxDepth)) && sonar.crowd !== "Sepi";
       const activeJustGo = !g1Done ? 1 : !g2Done ? 2 : 3;
-      const markG = (n, done) => (done ? "✅" : activeJustGo === n ? "▶️" : "⚪");
+      const markG = (n, done) =>
+        done
+          ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+          : activeJustGo === n
+          ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+          : '<span style="color:#6b7280;">·</span>';
 
       planEl.innerHTML =
-        `<div><b>📋 Plan Just Go (${escapeHtml(activeName)} · ${castLabel}):</b></div>` +
-        `<div>${markG(1, g1Done)} 1. ${escapeHtml(activeName)} (${Math.max(0, getOwnedBaitStock(selectedBait))}) · ${markG(2, g2Done)} 2. Ke ≥${target.minDepth}m (5/5) · ${markG(3, false)} 3. ${castLabel} &amp; ${lootStepLabel}</div>`;
+        `<div style="color:#d1d5db;"><b>Plan Gas Aja (${escapeHtml(activeName)} · ${castLabel})</b></div>` +
+        `<div>${markG(1, g1Done)} 1. ${escapeHtml(activeName)} (${Math.max(0, getOwnedBaitStock(selectedBait))}) · ${markG(2, g2Done)} 2. Ke &gt;30m (5/5) · ${markG(3, false)} 3. ${castLabel} &amp; ${lootStepLabel}</div>`;
       return;
     }
 
@@ -3811,11 +4752,16 @@
       const s2Done = (equipped === "umpan-ikan" && stok > 0) || umpanIkanStok >= batchTarget;
       const s3Done = equipped === "umpan-ikan" && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
       const activeStep = !s1Done ? 1 : !s2Done ? 2 : !s3Done ? 3 : 4;
-      const mark = (n, done) => (done ? "✅" : activeStep === n ? "▶️" : "⚪");
+      const mark = (n, done) =>
+        done
+          ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+          : activeStep === n
+          ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+          : '<span style="color:#6b7280;">·</span>';
       const step1Label = mancingConfig.autoUmpan ? "1. Pakai/Beli Cacing" : "1. Pakai Cacing";
 
       planEl.innerHTML =
-        `<div><b>📋 Plan Ternak Umpan:</b></div>` +
+        `<div style="color:#d1d5db;"><b>Plan Ternak Umpan</b></div>` +
         `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Kumpul Ikan (${umpanIkanStok}/${batchTarget})</div>` +
         `<div>${mark(3, s3Done)} 3. Ke ≥25m (5/5) · ${mark(4, false)} 4. Celup 2.3× &amp; ${lootStepLabel}</div>`;
       return;
@@ -3824,10 +4770,15 @@
     const c1Done = stok > 0;
     const c2Done = c1Done && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
     const activeCumi = !c1Done ? 1 : !c2Done ? 2 : 3;
-    const markC = (n, done) => (done ? "✅" : activeCumi === n ? "▶️" : "⚪");
+    const markC = (n, done) =>
+      done
+        ? '<span style="color:#4ade80;font-weight:700;">✓</span>'
+        : activeCumi === n
+        ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
+        : '<span style="color:#6b7280;">·</span>';
 
     planEl.innerHTML =
-      `<div><b>📋 Plan Langsung Cumi:</b></div>` +
+      `<div style="color:#d1d5db;"><b>Plan Langsung Cumi</b></div>` +
       `<div>${markC(1, c1Done)} 1. Siap Cumi · ${markC(2, c2Done)} 2. Ke ≥25m (5/5) · ${markC(3, false)} 3. Celup &amp; ${lootStepLabel}</div>`;
   }
 
@@ -3852,7 +4803,7 @@
     if (pTxt) { pTxt.textContent = `${pVal.toFixed(0)}%`; }
   }
 
-  function updateStatusMsg(title, detail, color = "#38bdf8", reelState = null) {
+  function updateStatusMsg(title, detail, color = "#2dd4bf", reelState = null) {
     const statusEl = document.getElementById("ks-mancing-status");
     const detailEl = document.getElementById("ks-mancing-detail");
     if (statusEl) {
@@ -3942,13 +4893,22 @@
 
     // Passive tracker fase lemparan (fallback bila umpan dimakan / ikan lepas tanpa memunculkan kartu hasil)
     if (fase === "tunggu" || fase === "sambar" || fase === "tarik") {
+      if (stopAfterCatch) stopAfterCatchSawCast = true;
       if (!activeCastState || activeCastState.closed) {
-        const resolvedCastBait =
-          (lastApiCastBait && performance.now() - lastApiCastBait.at < 30000 ? lastApiCastBait.baitType : "") ||
-          getEquippedUmpanType();
+        const nowPerf = performance.now();
+        const nowWall = Date.now();
+        const recentApiCast = lastApiCastBait && nowPerf - lastApiCastBait.at < 30000;
+        const resolvedCastBait = (recentApiCast ? lastApiCastBait.baitType : "") || getEquippedUmpanType();
+        const startedAt =
+          recentApiCast && typeof lastApiCastBait.wallAt === "number"
+            ? Math.min(nowWall, lastApiCastBait.wallAt)
+            : nowWall;
         wasHiddenDuringCast = Boolean(document.hidden);
         activeCastState = {
           baitType: resolvedCastBait,
+          startedAt,
+          biteAt: fase === "sambar" || fase === "tarik" ? nowWall : null,
+          finishedAt: null,
           lastPhase: fase,
           seenInWater: true,
           caught: false,
@@ -3956,18 +4916,24 @@
           closed: false
         };
       } else {
+        if ((fase === "sambar" || fase === "tarik") && !activeCastState.biteAt) {
+          activeCastState.biteAt = Date.now();
+        }
         activeCastState.lastPhase = fase;
         activeCastState.seenInWater = true;
         if (document.hidden) wasHiddenDuringCast = true;
       }
     } else if (hasilCard || fase === "dapat") {
       if (activeCastState) {
+        if (!activeCastState.finishedAt) activeCastState.finishedAt = Date.now();
+        if (!activeCastState.biteAt) activeCastState.biteAt = activeCastState.finishedAt;
         activeCastState.caught = true;
         activeCastState.closed = true;
       }
       wasHiddenDuringCast = false;
     } else if ((fase === "jalan" || fase === "diam") && activeCastState && !activeCastState.closed) {
       const endedCast = activeCastState;
+      if (!endedCast.finishedAt) endedCast.finishedAt = Date.now();
       endedCast.closed = true;
       if (endedCast.seenInWater && !endedCast.caught && !endedCast.lossRecorded) {
         setTimeout(() => {
@@ -3981,7 +4947,7 @@
               : endedCast.lastPhase === "sambar"
               ? "telat_sentak"
               : "dimakan";
-          recordBaitLoss({ reason, umpan: endedCast.baitType });
+          recordBaitLoss({ reason, umpan: endedCast.baitType, castState: endedCast });
         }, 450);
       }
     }
@@ -4119,6 +5085,16 @@
         return;
       }
 
+      // 4b-1. Last One Guard: selesai 1 tangkapan/lemparan terakhir -> berhenti otomatis sebelum celup lagi
+      if (stopAfterCatch && stopAfterCatchSawCast) {
+        toggleAutoMancing(false, {
+          title: "Selesai (Last One)",
+          detail: "Tangkapan terakhir selesai. Auto-Mancing berhenti otomatis.",
+          color: "#2dd4bf"
+        });
+        return;
+      }
+
       // 4b-2. Stop Rule Guard: berhenti otomatis sesuai aturan pilihan (40/40, 20/20 Jual, atau lanjut sampai umpan habis)
       const stopReason = evaluateStopRule(mancingConfig.stopRule, pancingProfile);
       if (stopReason) {
@@ -4159,7 +5135,7 @@
           if (selectedBait === "umpan-ikan") {
             toggleAutoMancing(false, {
               title: "⚠️ Stok Umpan Ikan Habis!",
-              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Just Go atau pakai template Ternak.",
+              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Gas Aja atau pakai template Ternak.",
               color: "#f59e0b"
             });
             return;
@@ -4355,10 +5331,11 @@
               navLastProgressTime = nowNav;
             }
             if (tooCloseToPlayer) {
+              const apLive = formatAutopilotLiveStatus(navSteerSpot, dist, 0);
               updateStatusMsg(
-                "↔️ Geser Sedikit (Ada Pemain)...",
-                `Menjauh dari perahu lain (${Math.round(nearestPlayerDist)}m) sambil tetap 5/5 Ramai...`,
-                "#00e5ff"
+                `↔️ Geser Sedikit (Ada Pemain) · ${apLive.targetSummary}`,
+                `${apLive.distM}m to go · Menjauh dari perahu (${Math.round(nearestPlayerDist)}m)`,
+                "#2dd4bf"
               );
             }
             // Watchdog berbasis progres: jangan potong pelayaran jauh jukung (550m @ 5.57 m/s ≈ 100 dtk) di 60 dtk!
@@ -4455,9 +5432,9 @@
         useLemparForTernak
           ? "Mencari ikan kecil untuk umpan-ikan 2.3×..."
           : useLemparForJustGo
-          ? "Mode Just Go · Lempar kail alami..."
+          ? "Mode Gas Aja · Lempar kail alami..."
           : "Jeda alami mencelupkan kail ke laut dalam...",
-        "#38bdf8"
+        "#2dd4bf"
       );
       if (mancingConfig.autoCelup) {
         scheduleNaturalCelup(useLempar);
@@ -4471,7 +5448,15 @@
       releaseGulung();
       resetReelCycle();
       stopAutopilot();
-      updateStatusMsg("⏳ Menunggu Sambaran...", "Pelampung di air, siap menyentak!", "#06b6d4");
+      const elapsedWaitMs =
+        activeCastState && typeof activeCastState.startedAt === "number"
+          ? Math.max(0, Date.now() - activeCastState.startedAt)
+          : 0;
+      const waitDetail =
+        elapsedWaitMs >= 1000
+          ? `Pelampung di air · Menunggu ${formatWaitMmSs(elapsedWaitMs)}`
+          : "Pelampung di air, siap menyentak!";
+      updateStatusMsg("⏳ Menunggu Sambaran...", waitDetail, "#2dd4bf");
       return;
     }
   }, 40);

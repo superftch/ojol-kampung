@@ -1204,7 +1204,11 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /id="ks-justgo-mode-lempar"/);
     assert.match(src, /VALID_STRATEGIES\s*=\s*new Set\(\["",\s*"just-go",\s*"cumi",\s*"ternak-ikan"\]\)/);
     assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"history",\s*"settings"\]\)/);
-    assert.match(src, /Plan Just Go/);
+    assert.match(src, /Plan Gas Aja/);
+    assert.match(src, />Home<\/button>/);
+    assert.match(src, />Gas Aja<\/button>/);
+    assert.match(src, /2\. Ke &gt;30m \(5\/5\)/);
+    assert.match(src, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
     assert.match(src, /id="ks-tab-main"/);
     assert.match(src, /id="ks-tab-history"/);
     assert.match(src, /id="ks-tab-settings"/);
@@ -1884,5 +1888,177 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.ok(picked.pDist >= 14, `shifted point must keep spacing from other player (dist=${picked.pDist.toFixed(1)}m)`);
     assert.ok(picked.d >= 30, `shifted point must stay ≥30m (depth=${picked.d.toFixed(1)}m)`);
     assert.ok(picked.rame >= 0.85, `shifted point must stay 5/5 Ramai (rame=${picked.rame.toFixed(2)})`);
+  });
+
+  await t.test("riwayat timestamps (catch clock + menunggu minutes), average fishing time, and autopilot live target info", () => {
+    const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+
+    // Verify revamped HUD elements for avg time, compact no-icon history rows, and resizable handles
+    assert.match(mancingSrc, /id="ks-main-avg-time"/);
+    assert.match(mancingSrc, /id="ks-hist-avg-time"/);
+    assert.match(mancingSrc, /id="ks-hist-avg-wait"/);
+    assert.match(mancingSrc, /class="ks-hist-head"/);
+    assert.match(mancingSrc, /class="ks-h-time"/);
+    assert.match(mancingSrc, /class="ks-h-wait"/);
+    assert.match(mancingSrc, /class="ks-h-bait"/);
+    assert.match(mancingSrc, /function makeResizable\(/);
+    assert.match(mancingSrc, /data-ks-resize="se"/);
+    assert.match(mancingSrc, /caughtAt:\s*timing\.caughtAt/);
+    assert.match(mancingSrc, /waitMs:\s*timing\.waitMs/);
+    assert.match(mancingSrc, /durationMs:\s*timing\.durationMs/);
+
+    // Extract and execute the actual pure helper functions from mancing.js in a sandbox
+    const fnStart = mancingSrc.indexOf("  function formatCatchClock(");
+    const fnEnd = mancingSrc.indexOf("  function loadDailyMancingStats(");
+    assert.ok(fnStart > 0 && fnEnd > fnStart, "timing and autopilot helpers must exist in mancing.js");
+
+    const sandbox = {
+      activeCastState: null,
+      mancingStats: { history: [] },
+      Date,
+      Math,
+      Number,
+      String,
+      Array
+    };
+    vm.runInNewContext(mancingSrc.slice(fnStart, fnEnd), sandbox);
+
+    // 1. Catch clock (WIB UTC+7), MM:SS wait formatting, and compact 1-line history row format
+    const sampleTs = Date.UTC(2026, 10, 29, 8, 24, 9); // 15:24:09 WIB
+    assert.equal(sandbox.formatCatchClock(sampleTs), "15:24");
+    assert.equal(sandbox.formatCatchClockFull(sampleTs), "15:24:09 WIB");
+    assert.equal(sandbox.formatWaitMinutes(135000), "2.3 mnt");
+    assert.equal(sandbox.formatWaitMinutes(45000), "0.8 mnt");
+    assert.equal(sandbox.formatWaitMmSs(120000), "02:00");
+    assert.equal(sandbox.formatWaitMmSs(45000), "00:45");
+    assert.equal(sandbox.formatWaitMmSs(null), "--:--");
+    assert.equal(sandbox.formatDurationCompact(135000), "2m 15d");
+    assert.equal(sandbox.formatDurationCompact(45000), "45d");
+
+    const ts1736 = Date.UTC(2026, 10, 29, 10, 36, 0); // 17:36 WIB
+    const lossRow = sandbox.formatHistoryRowData({
+      name: "Umpan Dimakan",
+      bait: "Cacing",
+      weight: "Cacing",
+      sellPrice: 0,
+      profit: -0.2,
+      action: "Dimakan",
+      isLoss: true,
+      caughtAt: ts1736,
+      waitMs: 120000
+    });
+    assert.equal(lossRow.lineText, "17:36 | 02:00 | Cacing | Umpan Dimakan | - | 0.00 | -0.20 | Dimakan");
+    assert.equal(lossRow.nameText, "Umpan Dimakan");
+    assert.equal(lossRow.weightText, "-");
+
+    const simpanRow = sandbox.formatHistoryRowData({
+      name: "Tongkol",
+      bait: "Cumi",
+      weight: "2,5 kg",
+      sellPrice: 1.35,
+      profit: 0,
+      action: "Simpan",
+      isLoss: false,
+      caughtAt: ts1736,
+      waitMs: 95000
+    });
+    assert.equal(simpanRow.lineText, "17:36 | 01:35 | Cumi | Tongkol | 2,5 kg | 1.35 | 0.00 | Simpan");
+    assert.equal(simpanRow.nameText, "Tongkol");
+    assert.equal(simpanRow.weightText, "2,5 kg");
+    assert.match(mancingSrc, /<span class="ks-h-weight">Berat<\/span>/);
+    assert.match(mancingSrc, /class="ks-hist-scroll ks-scroll"/);
+    assert.match(mancingSrc, /min-width:\s*112px/);
+    assert.match(mancingSrc, /id="ks-mancing-lastone-btn"/);
+    assert.match(mancingSrc, /id="ks-plan-change-alert"/);
+    assert.match(mancingSrc, /mainAvgEl\.textContent\s*=\s*avgWaitMmSs/);
+    assert.match(mancingSrc, /histAvgEl\.textContent\s*=\s*avgWaitMmSs/);
+
+    // Plan change alert describes template/bait switches and warns when target bait stock is 0
+    const alertNormal = sandbox.describePendingPlanChange(
+      { type: "template", value: "cumi" },
+      { strategiUmpan: "just-go", justGoUmpan: "umpan-udang", autoUmpan: false },
+      5
+    );
+    assert.equal(alertNormal.baitEmptyRisk, false);
+    assert.match(alertNormal.detail, /Template Cumi/);
+
+    const alertEmptyBait = sandbox.describePendingPlanChange(
+      { type: "bait", value: "umpan-cumi" },
+      { strategiUmpan: "just-go", justGoUmpan: "umpan-udang", autoUmpan: false },
+      0
+    );
+    assert.equal(alertEmptyBait.baitEmptyRisk, true);
+    assert.match(alertEmptyBait.detail, /stok Cumi 0/i);
+
+    // Distinct action colors for Simpan, Jual, Umpan, Dimakan + Durasi header
+    const actionColors = new Set([
+      sandbox.getHistoryActionColor("Simpan", false),
+      sandbox.getHistoryActionColor("Jual", false),
+      sandbox.getHistoryActionColor("Umpan", false),
+      sandbox.getHistoryActionColor("Dimakan", true)
+    ]);
+    assert.equal(actionColors.size, 4, "Simpan, Jual, Umpan, and Dimakan must each have a distinct color");
+    assert.match(mancingSrc, /<span class="ks-h-wait">Durasi<\/span>/);
+
+    // 2. Cast timing extraction (start -> bite -> catch)
+    const castStart = sampleTs - 150000; // 2.5 min before catch
+    const biteAt = sampleTs - 20000;     // waited 130s (2.2 mnt), reeled 20s
+    const timing = sandbox.extractCastTiming(
+      { startedAt: castStart, biteAt, finishedAt: sampleTs },
+      sampleTs
+    );
+    assert.equal(timing.caughtAt, sampleTs);
+    assert.equal(timing.waitMs, 130000);
+    assert.equal(timing.durationMs, 150000);
+
+    // Legacy / unknown cast start degrades gracefully
+    const unknownTiming = sandbox.extractCastTiming(null, sampleTs);
+    assert.equal(unknownTiming.caughtAt, sampleTs);
+    assert.equal(unknownTiming.waitMs, null);
+    assert.equal(unknownTiming.durationMs, null);
+
+    // 3. Average time spent mancing ignores legacy untimed entries
+    const timeStats = sandbox.computeMancingTimeStats([
+      { name: "Kuwe GT", caughtAt: sampleTs, waitMs: 120000, durationMs: 150000 },
+      { name: "Barakuda", caughtAt: sampleTs + 200000, waitMs: 60000, durationMs: 90000 },
+      { name: "Legacy Fish" }
+    ]);
+    assert.equal(timeStats.sampleCount, 2);
+    assert.equal(timeStats.waitSampleCount, 2);
+    assert.equal(timeStats.avgDurationMs, 120000); // 2.0 mnt average
+    assert.equal(timeStats.avgWaitMs, 90000);      // 1.5 mnt average wait
+    assert.equal(timeStats.totalDurationMs, 240000);
+    assert.equal(sandbox.formatWaitMinutes(timeStats.avgDurationMs), "2.0 mnt");
+
+    // Verify no thick left accent border and Simpan entries zero out profit
+    assert.doesNotMatch(mancingSrc, /border-left:/, "HUD cards and history rows must not use thick left accent borders");
+    assert.match(mancingSrc, /actionType === "simpan"[\s\S]*?latest\.profit = 0;/, "Simpan action must set profit to 0 instead of counting as positive profit");
+    assert.match(mancingSrc, /entry\.action === "Simpan"[\s\S]*?entry\.profit = 0;/, "loadDailyMancingStats must migrate existing Simpan entries to profit 0");
+
+    // 4. Autopilot live info shows target depth + crowd + bars AND keeps "Xm to go"
+    const ap = sandbox.formatAutopilotLiveStatus(
+      { depth: 36.2, isRamai: true, isFiveBar: true, bars: 5, rame: 0.94, kaya: 0.88 },
+      235.4,
+      12
+    );
+    assert.equal(ap.title, "🧭 Go to 36m Ramai 5/5");
+    assert.equal(ap.detail, "235m to go · Arah 12°");
+
+    const apDetour = sandbox.formatAutopilotLiveStatus(
+      { depth: 34.8, isRamai: true, bars: 5, rame: 0.9 },
+      180,
+      25,
+      { detouringPier: true }
+    );
+    assert.match(apDetour.title, /Go to 35m Ramai 5\/5/);
+    assert.match(apDetour.detail, /^180m to go/);
+
+    const apSynth = sandbox.formatAutopilotLiveStatus(
+      { depth: 30, isSyntheticDepthPoint: true, isRamai: false, rame: 0.45 },
+      92,
+      4
+    );
+    assert.equal(apSynth.title, "🧭 Go to 30m Air Terbuka");
+    assert.match(apSynth.detail, /^92m to go/);
   });
 });
