@@ -2689,8 +2689,27 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
     // 6. UI controls & plan text exist in mancing.js
     assert.match(mancingSrc, /id="ks-ternak-opts"/);
+    assert.match(mancingSrc, /id="ks-ternak-target"/);
     assert.match(mancingSrc, /id="ks-ternak-mode-normal"/);
     assert.match(mancingSrc, /id="ks-ternak-mode-agresif"/);
     assert.match(mancingSrc, /Plan Ternak Agresif/);
+    assert.match(mancingSrc, /Umpan Ikan Tercapai!/);
+    assert.match(mancingSrc, /function isTernakAgresifMode\(/);
+    assert.match(mancingSrc, /lockAutoUmpan = input\.id === "ks-opt-auto-umpan" && isTernakAgresifMode\(\)/);
+
+    // 7. getTernakBatchTarget respects configurable ternakTarget
+    const batchStart = mancingSrc.indexOf("  function getTernakBatchTarget(");
+    const batchEnd = mancingSrc.indexOf("  let activeCastState =", batchStart);
+    assert.ok(batchStart > 0 && batchEnd > batchStart, "getTernakBatchTarget must exist in mancing.js");
+    const batchSandbox = {
+      mancingConfig: { ternakTarget: 12, stopRule: "all-full" },
+      pancingProfile: { loaded: true, jualMaks: 30, jualHariIni: 10, tasMaks: 20, tasIkan: 5 },
+      Number,
+      Math
+    };
+    vm.runInNewContext(mancingSrc.slice(batchStart, batchEnd), batchSandbox);
+    assert.equal(batchSandbox.getTernakBatchTarget(), 12);
+    batchSandbox.mancingConfig.ternakTarget = 0; // 0 falls back to 5 for Normal batch
+    assert.equal(batchSandbox.getTernakBatchTarget(), 5);
   });
 });
