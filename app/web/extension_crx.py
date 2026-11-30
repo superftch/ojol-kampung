@@ -32,6 +32,7 @@ EXTENSION_FILES = (
     "ojol.js",
     "mancing.js",
     "kebutuhan.js",
+    "minigame.js",
     "tpu.js",
     "berburu.js",
     "berburu-inject.js",

@@ -1,3 +1,29 @@
+const btnToggleMg = document.getElementById("btn-toggle-minigame-hud");
+function renderMgToggle(visible) {
+  if (!btnToggleMg) return;
+  btnToggleMg.textContent = visible
+    ? "🎮 Panel Auto-Farm Minigame: Tampil (Klik untuk Hide)"
+    : "🎮 Panel Auto-Farm Minigame: Tersembunyi (Klik untuk Open)";
+  btnToggleMg.style.background = visible ? "#0284c7" : "#334155";
+}
+
+if (chrome.storage?.local) {
+  chrome.storage.local.get(["ks_minigame_hud_visible"], (res) => {
+    renderMgToggle(Boolean(res?.ks_minigame_hud_visible));
+  });
+}
+
+if (btnToggleMg) {
+  btnToggleMg.onclick = () => {
+    chrome.storage.local.get(["ks_minigame_hud_visible"], (res) => {
+      const next = !res?.ks_minigame_hud_visible;
+      chrome.storage.local.set({ ks_minigame_hud_visible: next }, () => {
+        renderMgToggle(next);
+      });
+    });
+  };
+}
+
 const btnToggleKeb = document.getElementById("btn-toggle-kebutuhan-hud");
 function renderKebToggle(visible) {
   if (!btnToggleKeb) return;
