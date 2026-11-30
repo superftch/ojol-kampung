@@ -1,3 +1,30 @@
+// Tetap Online: presence.js polling GET /api/chat?toa=0 di semua fitur (default aktif; kunci belum ada = aktif).
+const btnTogglePresence = document.getElementById("btn-toggle-presence");
+function renderPresenceToggle(enabled) {
+  if (!btnTogglePresence) return;
+  btnTogglePresence.textContent = enabled
+    ? "🟢 Tetap Online (toa): Aktif (Klik untuk Matikan)"
+    : "⚪ Tetap Online (toa): Mati (Klik untuk Aktifkan)";
+  btnTogglePresence.style.background = enabled ? "#16a34a" : "#334155";
+}
+
+if (chrome.storage?.local) {
+  chrome.storage.local.get(["ks_presence_toa_enabled"], (res) => {
+    renderPresenceToggle(res?.ks_presence_toa_enabled !== false);
+  });
+}
+
+if (btnTogglePresence) {
+  btnTogglePresence.onclick = () => {
+    chrome.storage.local.get(["ks_presence_toa_enabled"], (res) => {
+      const next = res?.ks_presence_toa_enabled === false;
+      chrome.storage.local.set({ ks_presence_toa_enabled: next }, () => {
+        renderPresenceToggle(next);
+      });
+    });
+  };
+}
+
 const btnToggleMg = document.getElementById("btn-toggle-minigame-hud");
 function renderMgToggle(visible) {
   if (!btnToggleMg) return;
@@ -197,5 +224,39 @@ if (btnOpenFutsalLatihan) {
         }
       });
     });
+  };
+}
+
+// Asisten Airsoft: HUD tampil secara default di /airsoft (kunci belum ada = tampil).
+const btnToggleAirsoft = document.getElementById("btn-toggle-airsoft-hud");
+function renderAirsoftToggle(visible) {
+  if (!btnToggleAirsoft) return;
+  btnToggleAirsoft.textContent = visible
+    ? "🥽 Panel Asisten Airsoft: Tampil (Klik untuk Hide)"
+    : "🥽 Panel Asisten Airsoft: Tersembunyi (Klik untuk Open)";
+  btnToggleAirsoft.style.background = visible ? "#b91c1c" : "#334155";
+}
+
+if (chrome.storage?.local) {
+  chrome.storage.local.get(["ks_airsoft_hud_visible"], (res) => {
+    renderAirsoftToggle(res?.ks_airsoft_hud_visible !== false);
+  });
+}
+
+if (btnToggleAirsoft) {
+  btnToggleAirsoft.onclick = () => {
+    chrome.storage.local.get(["ks_airsoft_hud_visible"], (res) => {
+      const next = res?.ks_airsoft_hud_visible === false;
+      chrome.storage.local.set({ ks_airsoft_hud_visible: next }, () => {
+        renderAirsoftToggle(next);
+      });
+    });
+  };
+}
+
+const btnOpenAirsoft = document.getElementById("btn-open-airsoft");
+if (btnOpenAirsoft) {
+  btnOpenAirsoft.onclick = () => {
+    chrome.tabs.create({ url: "https://www.kampungsebelah.com/airsoft" });
   };
 }

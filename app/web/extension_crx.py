@@ -24,6 +24,7 @@ EXTENSION_DIR = ROOT / "tools" / "chrome-diving-radar"
 EXTENSION_FILES = (
     "manifest.json",
     "content.js",
+    "presence.js",
     "diving-avoid.js",
     "diving-human.js",
     "diving-open.js",
@@ -38,6 +39,7 @@ EXTENSION_FILES = (
     "berburu-inject.js",
     "futsal.js",
     "futsal-inject.js",
+    "airsoft.js",
     "inject.js",
     "popup.html",
     "popup.js",

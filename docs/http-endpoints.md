@@ -227,6 +227,7 @@ Verifikasi client bundle `0gw8r7_0xl80t.js`, `2suhvd2g415c_.js` (modul `309513`)
 - **Strategi Pemeliharaan Presence Online**:
   - Verifikasi live 26 November 2026 membuktikan bahwa `GET /api/chat?toa=0` adalah endpoint yang memperbarui timestamp aktivitas online akun di server sehingga akun tercatat online di `/api/teman/online` dan menu Teman, sedangkan `GET /api/game/me`, `GET /api/time`, dan `GET /api/realtime/token` saja tidak memperbarui status online tersebut.
   - Adapter `OjolHttpApi.fetch_online_status()` memanggil `GET /api/chat?toa=0` bersama `GET /api/game/me`, `GET /api/time`, dan `GET /api/realtime/token` secara berkala ($\le 35$ detik) saat Auto Ojol atau Auto Kerja aktif (dan saat Auto Kebutuhan membeli kebutuhan), sehingga status presence tetap online tanpa terputus.
+  - Extension Chrome (`tools/chrome-diving-radar/presence.js`, content script pertama di semua halaman KampungSebelah) secara default memanggil `GET /api/chat?toa=0` tiap ~45–53 detik dari halaman game (same-origin, header browser asli) untuk semua fitur. Ping dibagi antar-tab lewat `chrome.storage.local` (`ks_presence_toa_last`, tab lain skip bila ping < 35 dtk lalu), jeda 5 menit bila 401/403, dan bisa dimatikan dari popup (`ks_presence_toa_enabled=false`). Ini juga menjaga flag `online` di `/api/pancing/kru?teman=1` (mode Numpang) agar kapten Pilot tidak melihat penumpang Offline. Di sisi Pilot, kru di-pin tetap dianggap bisa dijemput/diajak bila perahunya terlihat di realtime atau terakhir online ≤ 5 menit (flag `online` bisa berkedip false).
 
 
 
@@ -514,3 +515,27 @@ Catatan ekonomi ayam/telur dari konfigurasi bundle `1guphnbxh_18x.js`:
 - Harga ayam: `4` koin/ekor; pakan: `1` koin per `10` porsi (`0.1` koin/ekor/hari); bertelur tiap pagi `06.00` WIB jika diberi pakan.
 - Harga jual telur: `500` mili-koin (`0.5` koin/butir) ke pengepul (batas `12` butir/hari) atau ke usaha warga (`jual-usaha`, tanpa batas harian). Laba bersih: `+0.4` koin/butir/hari.
 - Telur membusuk dalam `3` hari di luar kulkas atau `7` hari di kulkas. Melepas ayam (`lepas`) memicu kotoran tiap jam setelah `1` jam aman dan memotong fisik `1.5` saat dibersihkan.
+
+## Bukti Lapangan Airsoft (30 November 2026, statis + GET live)
+
+Sumber: temuan **statis** saja. `GET /airsoft` tanpa cookie/login (header dari `OjolHttpApi.browser_headers`) dijawab HTTP 307 ke `/`, tetapi badan respons memuat payload RSC segmen `airsoft` beserta daftar chunk `/_next/static/chunks/*`. Chunk publik itu diunduh tanpa autentikasi ke `.local/airsoft-chunks-20261130/`. Pengambilan statis ini tidak memanggil endpoint `/api`.
+
+**Observasi live 30 November 2026** (sesi lain, mode baca saja dari tab `/airsoft` milik user lewat browser; tanpa klik, beli, atau main; GET saja; artefak di `.local/airsoft-20261130/`): halaman memuat `GET /api/time`, `GET /api/airsoft`, dan `GET /api/airsoft/hiasan`, semuanya HTTP 200. Chunk `41vz3nrt05-e7.js` dan `0-o_ktygygnmk.js` di tab live identik byte-per-byte dengan unduhan statis.
+
+- Halaman `41vz3nrt05-e7.js` SHA256 `65bc4db905aaca955349ffb7793b93a4f6089e18cdb4305702325973e5e9f39f` (modul `328728`, ekspor `Airsoft`).
+- Aturan `0-o_ktygygnmk.js` SHA256 `799f244d48318e1bdfe30804aa625d98283e0e0c79a0d689d89d8db3506cbdec` (modul `898886`, `id: "airsoft"`, `ruang: "lapangan-1"`).
+
+Mekanik menurut config: laga tim Merah lawan Biru, maksimal 5 lawan 5, dari sudut pandang orang pertama. Kena satu peluru BB langsung OUT sampai ronde berikutnya. Ronde berlangsung `120` detik; tim yang lebih dulu menang `3` ronde menang laga (maksimal `7` ronde). Magasin berisi `30` peluru, jeda tembak `150` ms, isi ulang `2000` ms, dan jangkauan `60` m. Pemain yang diam `45` detik dinyatakan OUT. Tiket `5000` mili-koin berlaku `60` menit dan uangnya masuk kas desa. Pemenang **tidak mendapat koin**, hanya masuk papan juara mingguan. Server realtime menentukan apakah tembakan kena. Mode `latihan` gratis dan berjalan di client saja (8 papan sasaran, tanpa request). Hanya warga yang punya rumah (`bisaBeli`) yang boleh membeli tiket.
+
+| Endpoint | Pemakaian | Bukti |
+|---|---|---|
+| GET `/api/airsoft` | Data loket: `aktif`, `nama`, `di`, `bisaBeli`, `perTim`, `harga: {tiketMilli, menit}`, `tiket: {id, hangus} \| null`, `ruang: {st, ronde, skor[2], merah, biru, tunggu, mulaiMs, saya} \| null`, `papan[]: {n, mg, lg, kn, saya?}` (`mg` = jumlah menang, `lg` = jumlah laga, `kn` = jumlah kena), `hiasan: {senapan, rompi, kacamata}`, `serverTime`. Halaman memanggilnya setiap 8 detik selama tahap `loket`. | Statis `41vz3nrt05-e7.js`; GET live HTTP 200 pada 30 Nov 2026 (`tiket: null`, `harga.tiketMilli: 5000`, `menit: 60`, `perTim: 5`). Field `nama`, `di`, `perTim`, `mulaiMs`, `ruang.saya`, `lg`, dan `serverTime` hanya terlihat di respons live. |
+| POST `/api/airsoft` `{"aksi": "tiket"}` | Membeli tiket (memotong koin) jika belum ada tiket aktif. Respons: `{id, hangus, lanjut}` (`lanjut` = tiket lama masih dipakai). | Statis; **tidak dipakai extension** |
+| POST `/api/airsoft` `{"aksi": "token"}` | Mengembalikan `{url}` WebSocket laga realtime. Galat membawa `error.code` dan `error.habis` (tiket habis). Kode tutup WS: `4000` = dibuka di tab/HP lain, `4001` = lapangan ditutup. | Statis; **tidak dipakai extension** |
+| GET `/api/airsoft/hiasan` | Daftar hiasan: `siap`, `qris`, `barang[]: {id, slot, nama, hargaRp, punya}` (7 barang), `pakai: {senapan, rompi, kacamata}`, `minor`, `sisaBulanIniRp`, `diApp`, `play` | Statis; GET live HTTP 200 pada 30 Nov 2026; tidak dipakai extension |
+| POST `/api/airsoft/hiasan` `{slot, item}` | Memasang hiasan yang sudah dimiliki; respons `{pakai}` | Statis; tidak dipakai extension |
+| POST `/api/airsoft/hiasan/bayar` `{item}` | Membuat tagihan QRIS dalam rupiah (pembayaran uang asli) | Statis; **dilarang dipakai otomasi** |
+
+Pesan WebSocket keluar yang terlihat di client: `{t:"pi", c, r?}` (ping tiap 2 detik), `{t:"p", x, z, h, dg, jk}` (pose tiap `50` ms), `{t:"y", k}` (isyarat), dan `{t:"pindah"}` (pindah tim). Extension **tidak** membuka atau mengirim apa pun lewat WebSocket ini.
+
+`data-testid` UI: `airsoft` (root, atribut `data-tahap` loket/laga/latihan, `data-st`, `data-fase`), `airsoft-tiket`, `airsoft-keadaan`, `airsoft-masuk`, `airsoft-latihan`, `airsoft-papan`, `airsoft-tunggu`, `airsoft-hitung`, `airsoft-menunggu`, `airsoft-skor` / `airsoft-skor-{0,1}` (div tim memakai `data-tim` dan `data-saya`), `airsoft-waktu`, `airsoft-peluru` (`data-tipis` jika peluru ≤5, `data-isi` saat mengisi ulang), `airsoft-sinyal`, `airsoft-akhir`, `airsoft-menonton`, `airsoft-latihan-skor`, `airsoft-latihan-selesai`, `airsoft-kabar`, `airsoft-ke-loket`, dan `airsoft-rak*` (rak hiasan).

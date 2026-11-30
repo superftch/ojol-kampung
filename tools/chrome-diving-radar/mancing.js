@@ -268,6 +268,29 @@
   // Kru harus benar-benar absen >= 15 dtk (>= 2x polling kru) sebelum diajak ulang. Mengirim "ajak" ke teman
   // yang sebenarnya masih duduk di kapal (data kru/teman sesaat tidak sinkron) bisa mengeluarkannya dari kursi.
   const PIN_ABSENT_GRACE_MS = 15000;
+  // Flag `online` dari /api/pancing/kru?teman=1 mengikuti lastOnlineAt (jendela 120 dtk) yang hanya diperbarui
+  // oleh aktivitas tertentu (mis. GET /api/chat?toa=0), jadi penumpang yang sedang di game bisa sesaat "Offline".
+  // Kru di-pin tetap dianggap bisa dijemput bila perahunya terlihat di realtime, atau terakhir online <= 5 menit.
+  const PIN_ONLINE_GRACE_MS = 5 * 60 * 1000;
+
+  // Catat kapan tiap kru di-pin terakhir terlihat aktif (online/diLaut menurut server, atau perahunya terlihat).
+  function notePinnedPresence(teman, pinned, lastSeen, visibleNames = null, now = Date.now()) {
+    const byId = new Map((Array.isArray(teman) ? teman : []).filter(t => t && t.id).map(t => [t.id, t]));
+    for (const pin of Array.isArray(pinned) ? pinned : []) {
+      const t = byId.get(pin.id);
+      if (!t) continue;
+      const seen = visibleNames && visibleNames.has(String(t.nama || "").trim().toLowerCase());
+      if (t.online || t.diLaut || seen) lastSeen[pin.id] = now;
+    }
+    return lastSeen;
+  }
+
+  function isPinnedReachable(t, visibleNames = null, lastSeen = null, now = Date.now()) {
+    if (!t) return false;
+    if (t.online || t.diLaut) return true;
+    if (visibleNames && visibleNames.has(String(t.nama || "").trim().toLowerCase())) return true;
+    return !!(lastSeen && lastSeen[t.id] && now - lastSeen[t.id] <= PIN_ONLINE_GRACE_MS);
+  }
 
   function isPinnedAboard(pin, kru, friend) {
     const crew = [
@@ -289,7 +312,7 @@
     return absentSince;
   }
 
-  function pickPinnedReinvite(kru, teman, pinned, lastInviteAt = {}, now = Date.now(), absentSince = null, visibleNames = null) {
+  function pickPinnedReinvite(kru, teman, pinned, lastInviteAt = {}, now = Date.now(), absentSince = null, visibleNames = null, lastSeen = null) {
     if (!kru || kru.kapten || !Array.isArray(pinned) || pinned.length === 0) return null;
     const sum = summarizeCrew(kru, teman);
     if (sum.full) return null;
@@ -297,7 +320,7 @@
     for (const pin of pinned) {
       const t = byId.get(pin.id);
       if (!t || isPinnedAboard(pin, kru, t)) continue;
-      if (!t.online && !t.diLaut) continue;
+      if (!isPinnedReachable(t, visibleNames, lastSeen, now)) continue;
       if (visibleNames && !visibleNames.has(String(t.nama || "").trim().toLowerCase())) continue;
       if (!absentSince || !absentSince[pin.id] || now - absentSince[pin.id] < PIN_ABSENT_GRACE_MS) continue;
       if (now - (lastInviteAt[pin.id] || 0) < PIN_REINVITE_COOLDOWN_MS) continue;
@@ -307,14 +330,14 @@
   }
 
   // Kru di-pin yang online tapi tidak di kapal & tidak sedang diajak (kandidat dijemput)
-  function getMissingPinnedCrew(kru, teman, pinned) {
+  function getMissingPinnedCrew(kru, teman, pinned, visibleNames = null, lastSeen = null, now = Date.now()) {
     if (!kru || kru.kapten || !Array.isArray(pinned) || pinned.length === 0) return [];
     const sum = summarizeCrew(kru, teman);
     if (sum.full) return [];
     const byId = new Map((Array.isArray(teman) ? teman : []).filter(t => t && t.id).map(t => [t.id, t]));
     return pinned
       .map(pin => ({ pin, t: byId.get(pin.id) }))
-      .filter(({ pin, t }) => t && (t.online || t.diLaut) && !isPinnedAboard(pin, kru, t))
+      .filter(({ pin, t }) => t && isPinnedReachable(t, visibleNames, lastSeen, now) && !isPinnedAboard(pin, kru, t))
       .map(({ t }) => t);
   }
 
@@ -501,12 +524,14 @@
 
   const pinnedInviteAt = {};
   const pinnedAbsentSince = {};
+  const pinnedLastSeen = {};
   function maybeReinvitePinnedCrew() {
     if (mancingConfig.crewMode !== "pilot" || crewState.busyId || crewState.error || crewState.teman == null) return;
     const nowPin = Date.now();
     updatePinnedAbsence(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedAbsentSince, nowPin);
     const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
-    const t = pickPinnedReinvite(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedInviteAt, nowPin, pinnedAbsentSince, visible);
+    notePinnedPresence(crewState.teman, mancingConfig.pinnedCrew, pinnedLastSeen, visible, nowPin);
+    const t = pickPinnedReinvite(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedInviteAt, nowPin, pinnedAbsentSince, visible, pinnedLastSeen);
     if (!t) return;
     pinnedInviteAt[t.id] = Date.now();
     updateStatusMsg("📌 Ajak Ulang Kru", `${t.nama} tidak di kapal · mengirim ajakan lagi...`, "#5eead4");
@@ -3165,7 +3190,9 @@
     if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi || !mancingConfig.pinnedCrew.length) return false;
     const nowP = performance.now();
     if (nowP < pilotPickup.cooldownUntil) return false;
-    const missing = getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew)
+    const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+    notePinnedPresence(crewState.teman, mancingConfig.pinnedCrew, pinnedLastSeen, visibleNow);
+    const missing = getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, visibleNow, pinnedLastSeen)
       .filter(t => pinnedAbsentSince[t.id] && Date.now() - pinnedAbsentSince[t.id] >= PIN_ABSENT_GRACE_MS);
     if (!missing.length) {
       pilotPickup.arrivedAt = 0;
@@ -3178,8 +3205,7 @@
       pilotPickup.logged = true;
       extKruLogPush("jemput-mulai", { kru: names });
     }
-    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
-    const nearCrew = missing.filter(t => visible.has(String(t.nama || "").trim().toLowerCase()));
+    const nearCrew = missing.filter(t => visibleNow.has(String(t.nama || "").trim().toLowerCase()));
     let res = "arrived";
     if (nearCrew.length) {
       // Kru terlihat di dekat: diam di sini & ajak (tidak perlu ke titik jemput)

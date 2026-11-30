@@ -6,6 +6,28 @@ Ekstensi Chrome multi-fitur untuk minigame dan aktivitas di KampungSebelah:
 2. **🚗 Auto-Ojol Pro (Khusus Mode Kendarai)**: Otomatisasi ojol tanpa batas 12 jam harian, auto-pilih order tarif tertinggi (max omzet), solver SVG captcha cek 2-angka instan, proteksi retry 409 penumpang turun, dan loop otomatis.
 3. **🤿 Diving Radar & Full Auto-Pilot**: HUD Live Compass 3D, filter potensi mutiara (300 koin & 100 koin), auto-pilot berenang navigasi 3D, auto-buka kerang, dan auto-chain loop ke kerang berikutnya di `/diving`.
 4. **🎣 Auto-Mancing Pro**: Modul otomatisasi memancing lengkap di `/mancing`: auto celup kail (laut dalam), auto sentak instan (< 100ms), smart tension reel control (gulung pintar anti-putus & anti-kendur), dan auto simpan/jual tangkapan.
+5. **🥽 Asisten Lapangan Airsoft (`/airsoft`)**: HUD informasi untuk laga PvP 5 lawan 5: sisa tiket, keadaan lapangan, ronde/skor/peluru/sinyal, pengingat tiket hampir habis & laga akan mulai, serta riwayat menang/kalah.
+
+---
+
+## 🟢 Tetap Online di Semua Fitur (`presence.js`)
+
+Secara default extension memanggil `GET /api/chat?toa=0` tiap ~45–53 detik di semua halaman KampungSebelah, sehingga akun tetap tercatat **Online** (jendela online server 120 detik) saat Diving, Mancing, Ojol, Berburu, Futsal, Airsoft, dll. Ini juga mencegah penumpang mode Numpang terlihat Offline oleh kapten Pilot. Ping dibagi antar-tab (tidak dobel), jeda otomatis 5 menit bila belum login, dan bisa dimatikan lewat tombol **🟢 Tetap Online (toa)** di popup.
+
+## 🥽 Fitur Baru: Asisten Lapangan Airsoft (`airsoft.js`, v2.9.0)
+
+Lapangan Airsoft (`/airsoft`) adalah laga **PvP lawan warga lain**: tim Merah lawan Biru (maksimal 5 lawan 5), sudut pandang orang pertama, kena 1 peluru langsung OUT, menang 3 ronde duluan (ronde 120 detik, maksimal 7 ronde). Tiket 5 koin berlaku 60 menit dan uangnya masuk kas desa. **Tidak ada hadiah koin**, pemenang hanya masuk papan juara mingguan. Server realtime (WebSocket) yang menentukan tembakan kena atau tidak.
+
+Karena lawannya pemain sungguhan dan tidak ada koin yang bisa di-farm, modul ini **sengaja hanya memberi informasi**. Tidak ada bidik otomatis, tembak otomatis, anti-diam (OUT setelah diam 45 detik), atau pembelian tiket otomatis. Modul juga tidak menyentuh WebSocket laga dan tidak memanggil endpoint pembayaran hiasan (QRIS).
+
+Fitur HUD (bisa digeser, tampil otomatis di `/airsoft`, dan bisa disembunyikan lewat popup):
+- **Tiket**: sisa waktu tiket aktif (mm:ss) atau harga tiket, dari `GET /api/airsoft`. Data diambil sekali saat HUD dibuka, lalu tiap 60 detik bila opsi *Pantau loket* aktif. Halaman game sendiri memanggil endpoint ini tiap 8 detik saat di loket.
+- **Keadaan lapangan**: laga/ruang tunggu/kosong, jumlah pemain Merah/Biru/antre, serta peringkatmu di papan juara.
+- **Laga**: tahap (`loket`/`laga`/`latihan`), hitung mundur mulai, skor Merah–Biru dan timmu, sisa waktu ronde, peluru (peringatan ≤5, tekan R untuk isi ulang), sinyal ms, dan skor latihan. Semua dibaca dari DOM (`data-testid="airsoft-*"`).
+- **Pengingat**: bunyi beep dan judul tab berkedip saat tiket tinggal ≤N menit (bawaan 5 menit) dan saat laga akan mulai (≤10 detik) ketika tab sedang di latar belakang.
+- **Riwayat**: hasil tiap laga (menang/kalah/seri, skor) disimpan di `localStorage` (`ks_airsoft_history_v1`, maksimal 30 laga) beserta win rate.
+
+Setelan disimpan di `localStorage` `ks_airsoft_helper_v1`, dan posisi HUD di `ks_hud_pos_airsoft`. Bukti endpoint dan `data-testid` ada di `docs/http-endpoints.md` bagian *Bukti Lapangan Airsoft*.
 
 ---
 
@@ -221,3 +243,4 @@ Setelah terpasang, buka halaman game untuk memunculkan panel kontrol:
 - Untuk Diving: `https://www.kampungsebelah.com/diving`
 - Untuk Mancing: `https://www.kampungsebelah.com/mancing`
 - Untuk Berburu: `https://www.kampungsebelah.com/berburu`
+- Untuk Airsoft: `https://www.kampungsebelah.com/airsoft`

@@ -1424,6 +1424,25 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + 60000, { a: 1 }, new Set()), null, "Ani far away -> do not invite");
     assert.equal(pickPinnedReinvite(kru, teman, pinned, {}, T0 + 60000, { a: 1 }, new Set(["ani"])).id, "a", "Ani visible -> invite");
     assert.deepEqual(getMissingPinnedCrew(kru, teman, pinned).map(t => t.id), ["a"], "Budi offline, Cici aboard");
+    // Flag online server bisa berkedip false: perahu terlihat / baru online <= 5 menit tetap dijemput & diajak
+    vm.runInContext("this.api3 = { notePinnedPresence, PIN_ONLINE_GRACE_MS };", ctx);
+    const { notePinnedPresence, PIN_ONLINE_GRACE_MS } = ctx.api3;
+    const kru2 = { kursi: 3, penumpang: [], terkirim: [] };
+    const temanOff = [{ id: "b", nama: "Budi", online: false }];
+    const pinB = [{ id: "b", nama: "Budi" }];
+    assert.equal(pickPinnedReinvite(kru2, temanOff, pinB, {}, T0 + 60000, { b: 1 }, new Set(["budi"])).id, "b", "visible boat overrides offline flag");
+    assert.deepEqual(getMissingPinnedCrew(kru2, temanOff, pinB, new Set(["budi"])).map(t => t.id), ["b"]);
+    const seen = {};
+    notePinnedPresence([{ id: "b", nama: "Budi", online: true }], pinB, seen, null, T0);
+    assert.equal(seen.b, T0);
+    assert.deepEqual(getMissingPinnedCrew(kru2, temanOff, pinB, new Set(), seen, T0 + 60000).map(t => t.id), ["b"], "recently online -> still pick up");
+    assert.deepEqual(getMissingPinnedCrew(kru2, temanOff, pinB, new Set(), seen, T0 + PIN_ONLINE_GRACE_MS + 1).map(t => t.id), [], "offline long enough -> skip");
+    assert.equal(pickPinnedReinvite(kru2, temanOff, pinB, {}, T0 + 60000, { b: 1 }, new Set(), seen), null, "still must be visible to invite");
+    const presenceSrc = fs.readFileSync(path.join(extDir, "presence.js"), "utf-8");
+    assert.match(presenceSrc, /fetch\("\/api\/chat\?toa=0"/, "presence.js keeps account online for all features");
+    assert.match(presenceSrc, /\[STORAGE_ENABLED\] !== false/, "presence polling is on by default");
+    const manifestJs = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf-8")).content_scripts[0].js;
+    assert.equal(manifestJs[0], "presence.js", "presence.js loads on every KampungSebelah page");
     assert.match(src, /if \(!visible\.has\(String\(st\.pengajak \|\| ""\)\.trim\(\)\.toLowerCase\(\)\)\) return false;/, "numpang accepts only visible captain");
     assert.match(src, /if \(pilotPickupStep\(\)\) return;/);
     assert.match(src, /const res = sailToPickup\(/);
