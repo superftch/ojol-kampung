@@ -47,7 +47,8 @@ def auto_flags(directory):
         key: saved.get(
             key,
             key not in STUDY_LABELS
-            and key not in {"kerja", "kursus", "jaga", "jual_kebun", "jual_ikan", "ayam", "jual_telur"},
+            and key
+            not in {"kerja", "kursus", "jaga", "jual_kebun", "jual_ikan", "ayam", "jual_telur"},
         )
         for key in AUTO_LABELS
     }

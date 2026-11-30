@@ -42,7 +42,8 @@ def _http_status_for_error(exc: HttpCoreError) -> int:
 
 def build_ayam_setup_payload(status: dict[str, Any], balance_milli: int) -> dict[str, Any]:
     """Compute coop setup state, required coin estimates, and optimal chicken recommendations."""
-    harga = status.get("harga") if isinstance(status.get("harga"), dict) else {}
+    raw_harga = status.get("harga")
+    harga: dict[str, Any] = raw_harga if isinstance(raw_harga, dict) else {}
     kandang_koin = int(harga.get("kandang") or 30)
     ayam_koin = int(harga.get("ayam") or 4)
     pakan_koin = int(harga.get("pakan") or 1)
@@ -69,7 +70,9 @@ def build_ayam_setup_payload(status: dict[str, Any], balance_milli: int) -> dict
 
     # Estimate coins needed to reach 6-chicken (1 floor) and 12-chicken (2 floors, matches daily pengepul cap)
     # Standard floor prices: floor 1 (kandang) = 30, floor 2 = 30, floor 3 = 45, floor 4 = 60
-    floor2_koin = int(lantai_berikut) if (punya and lantai == 1 and lantai_berikut is not None) else 30
+    floor2_koin = (
+        int(lantai_berikut) if (punya and lantai == 1 and lantai_berikut is not None) else 30
+    )
 
     need_for_6 = 0
     if not punya:
@@ -105,7 +108,9 @@ def build_ayam_setup_payload(status: dict[str, Any], balance_milli: int) -> dict
             )
             rec_target_ayam = 6
         else:
-            affordable_chickens = max(0, int((balance_koin - kandang_koin - pakan_koin) // ayam_koin))
+            affordable_chickens = max(
+                0, int((balance_koin - kandang_koin - pakan_koin) // ayam_koin)
+            )
             rec_summary = (
                 f"Belum punya kandang. Butuh minimal {kandang_koin + ayam_koin + pakan_koin} koin "
                 f"(Kandang {kandang_koin} + 1 ayam {ayam_koin} + 1 pakan {pakan_koin}), "
@@ -223,7 +228,11 @@ async def buy_ayam_item(
             async with OjolHttpApi(directory) as client:
                 res = await client.ayam_action("beli", **fields)
                 me = await client.fetch_game_me()
-                ayam_st = res.get("ayam") if isinstance(res, dict) and isinstance(res.get("ayam"), dict) else await client.ayam_status()
+                ayam_st = (
+                    res.get("ayam")
+                    if isinstance(res, dict) and isinstance(res.get("ayam"), dict)
+                    else await client.ayam_status()
+                )
     except HttpCoreError as exc:
         raise HTTPException(_http_status_for_error(exc), str(exc)) from None
     except TimeoutError:

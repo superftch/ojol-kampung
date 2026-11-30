@@ -91,7 +91,11 @@ def normalize_land_sniper_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         mode = "scan_blocks"
 
     target_plots = _normalize_target_plots(data.get("target_plot_id"))
-    target_plot_id = ", ".join(target_plots) if target_plots else str(data.get("target_plot_id") or "").strip().upper()
+    target_plot_id = (
+        ", ".join(target_plots)
+        if target_plots
+        else str(data.get("target_plot_id") or "").strip().upper()
+    )
 
     try:
         preferred_size = int(data.get("preferred_size", 1))
@@ -194,13 +198,22 @@ def _pick_house_land_option(
     min_balance_after_milli: int,
 ) -> tuple[dict[str, Any] | None, int, str | None]:
     """Select an eligible option from GET /api/houses/land response."""
-    reqs = data.get("requirements") if isinstance(data.get("requirements"), list) else []
-    unmet = [str(r.get("label") or "Syarat belum terpenuhi") for r in reqs if isinstance(r, dict) and not r.get("ok")]
+    raw_reqs = data.get("requirements")
+    reqs = raw_reqs if isinstance(raw_reqs, list) else []
+    unmet = [
+        str(r.get("label") or "Syarat belum terpenuhi")
+        for r in reqs
+        if isinstance(r, dict) and not r.get("ok")
+    ]
     if unmet:
         return None, 0, "; ".join(unmet)
 
-    raw_options = data.get("options") if isinstance(data.get("options"), list) else []
-    options = [opt for opt in raw_options if isinstance(opt, dict) and isinstance(opt.get("plotIds"), list)]
+    raw_options = data.get("options")
+    options = [
+        opt
+        for opt in (raw_options if isinstance(raw_options, list) else [])
+        if isinstance(opt, dict) and isinstance(opt.get("plotIds"), list)
+    ]
     if not options:
         return None, 0, "Kavling tidak tersedia untuk dibeli."
 
@@ -214,7 +227,9 @@ def _pick_house_land_option(
 
     last_reason = "Saldo tidak mencukupi."
     for opt in candidates:
-        price = int(opt.get("landMilli") or 0) + (int(opt.get("houseMilli") or 0) if with_house else 0)
+        price = int(opt.get("landMilli") or 0) + (
+            int(opt.get("houseMilli") or 0) if with_house else 0
+        )
         if price <= 0:
             continue
         if max_price_milli > 0 and price > max_price_milli:
@@ -237,19 +252,29 @@ def _pick_expand_option(
     min_balance_after_milli: int,
 ) -> tuple[dict[str, Any] | None, int, str | None]:
     """Select an eligible RESIDENTIAL expansion option from GET /api/land response."""
-    zones = data.get("zones") if isinstance(data.get("zones"), list) else []
+    raw_zones = data.get("zones")
+    zones = raw_zones if isinstance(raw_zones, list) else []
     zone = next((z for z in zones if isinstance(z, dict) and z.get("kind") == "RESIDENTIAL"), None)
     if not zone:
         return None, 0, "Zona perluasan tanah rumah tidak ditemukan."
     if not zone.get("open"):
         return None, 0, str(zone.get("reason") or "Perluasan tanah belum dibuka.")
-    reqs = zone.get("requirements") if isinstance(zone.get("requirements"), list) else []
-    unmet = [str(r.get("label") or "Syarat belum terpenuhi") for r in reqs if isinstance(r, dict) and not r.get("ok")]
+    raw_reqs = zone.get("requirements")
+    reqs = raw_reqs if isinstance(raw_reqs, list) else []
+    unmet = [
+        str(r.get("label") or "Syarat belum terpenuhi")
+        for r in reqs
+        if isinstance(r, dict) and not r.get("ok")
+    ]
     if unmet:
         return None, 0, "; ".join(unmet)
 
-    raw_options = zone.get("options") if isinstance(zone.get("options"), list) else []
-    options = [opt for opt in raw_options if isinstance(opt, dict) and isinstance(opt.get("plotIds"), list)]
+    raw_options = zone.get("options")
+    options = [
+        opt
+        for opt in (raw_options if isinstance(raw_options, list) else [])
+        if isinstance(opt, dict) and isinstance(opt.get("plotIds"), list)
+    ]
     if not options:
         return None, 0, "Belum ada petak kosong di sebelah rumah yang bisa disambung."
 
@@ -285,6 +310,7 @@ async def _record_purchase_success(
     price_milli: int,
     mode: str,
     with_house: bool,
+    settings: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     label = ", ".join(plot_ids)
     if mode == "expand_home":
@@ -315,15 +341,16 @@ async def _record_purchase_success(
             "snipes_count": int(state.get("snipes_count") or 0) + 1,
         },
     )
-    with suppress(Exception):
-        queue_notice(directory, "land_sniper", msg, level="success")
+    if settings is not None:
+        with suppress(Exception):
+            queue_notice(settings, msg, context="land_sniper")
     return cfg, state, msg
 
 
 async def run_land_sniper_once(
     directory: Path,
     *,
-    api: OjolHttpApi | None = None,
+    api: Any = None,
     settings: Any = None,
     force: bool = False,
     current_dt: datetime | None = None,
@@ -365,7 +392,8 @@ async def run_land_sniper_once(
         nonlocal cfg, state
         me = await client.fetch_game_me()
         balance_milli = int(me.get("balanceMilli") or 0)
-        home = me.get("home") if isinstance(me.get("home"), dict) else {}
+        raw_home = me.get("home")
+        home: dict[str, Any] = raw_home if isinstance(raw_home, dict) else {}
         mode = cfg["mode"]
         checks_count = int(state.get("checks_count") or 0) + 1
 
@@ -382,19 +410,35 @@ async def run_land_sniper_once(
                 min_balance_after_milli=cfg["min_balance_after_milli"],
             )
             if opt is None:
-                return _schedule_retry(directory, cfg, state, moment, checks_count, reason or "Belum ada opsi perluasan.")
+                return _schedule_retry(
+                    directory,
+                    cfg,
+                    state,
+                    moment,
+                    checks_count,
+                    reason or "Belum ada opsi perluasan.",
+                )
             plot_ids = [str(p) for p in opt["plotIds"]]
             await client.purchase_land_expansion(plot_ids, idempotency_key=str(uuid4()))
             cfg, state, msg = await _record_purchase_success(
-                directory, cfg, state, moment,
-                plot_ids=plot_ids, price_milli=price, mode=mode, with_house=False,
+                directory,
+                cfg,
+                state,
+                moment,
+                plot_ids=plot_ids,
+                price_milli=price,
+                mode=mode,
+                with_house=False,
+                settings=settings,
             )
             return {"checked": True, "sniped": True, "message": msg, "config": cfg, "state": state}
 
         if mode == "specific_plot":
             target_plots = _normalize_target_plots(cfg["target_plot_id"])
             if not target_plots:
-                reason = "Format ID kavling target tidak valid (contoh: K39-R08 atau K39-R08, K39-R09)."
+                reason = (
+                    "Format ID kavling target tidak valid (contoh: K39-R08 atau K39-R08, K39-R09)."
+                )
                 return _schedule_retry(directory, cfg, state, moment, checks_count, reason)
             last_reason = f"Kavling {', '.join(target_plots)} masih ditempati / belum tersedia; menunggu tergusur."
             for target_plot in target_plots:
@@ -416,12 +460,26 @@ async def run_land_sniper_once(
                     last_reason = reason or last_reason
                     continue
                 plot_ids = [target_plot, *[str(p) for p in opt["plotIds"] if str(p) != target_plot]]
-                await client.buy_house_land(plot_ids, with_house=cfg["with_house"], request_id=str(uuid4()))
-                cfg, state, msg = await _record_purchase_success(
-                    directory, cfg, state, moment,
-                    plot_ids=plot_ids, price_milli=price, mode=mode, with_house=cfg["with_house"],
+                await client.buy_house_land(
+                    plot_ids, with_house=cfg["with_house"], request_id=str(uuid4())
                 )
-                return {"checked": True, "sniped": True, "message": msg, "config": cfg, "state": state}
+                cfg, state, msg = await _record_purchase_success(
+                    directory,
+                    cfg,
+                    state,
+                    moment,
+                    plot_ids=plot_ids,
+                    price_milli=price,
+                    mode=mode,
+                    with_house=cfg["with_house"],
+                )
+                return {
+                    "checked": True,
+                    "sniped": True,
+                    "message": msg,
+                    "config": cfg,
+                    "state": state,
+                }
             return _schedule_retry(directory, cfg, state, moment, checks_count, last_reason)
 
         # mode == "scan_blocks"
@@ -434,9 +492,13 @@ async def run_land_sniper_once(
 
         plots = await client.fetch_world_plots(blocks[:24])
         available = [
-            p for p in plots
-            if p.get("k") == "R" and p.get("s") == "A" and not p.get("e")
-            and isinstance(p.get("id"), str) and PLOT_ID_RE.fullmatch(p["id"])
+            p
+            for p in plots
+            if p.get("k") == "R"
+            and p.get("s") == "A"
+            and not p.get("e")
+            and isinstance(p.get("id"), str)
+            and PLOT_ID_RE.fullmatch(p["id"])
         ]
         occupied_count = sum(
             1 for p in plots if p.get("k") == "R" and p.get("s") == "O" and not p.get("e")
@@ -444,17 +506,38 @@ async def run_land_sniper_once(
         if not available:
             block_preview = ", ".join(blocks[:6]) + ("..." if len(blocks) > 6 else "")
             return _schedule_retry(
-                directory, cfg, state, moment, checks_count,
+                directory,
+                cfg,
+                state,
+                moment,
+                checks_count,
                 f"Memantau {occupied_count} kavling terisi di blok {block_preview}; belum ada yang kosong/tergusur.",
             )
 
         hx = home.get("x")
         hy = home.get("y")
-        has_home_xy = type(hx) in (int, float) and type(hy) in (int, float) and isfinite(hx) and isfinite(hy)
+        has_home_xy = (
+            isinstance(hx, (int, float))
+            and not isinstance(hx, bool)
+            and isinstance(hy, (int, float))
+            and not isinstance(hy, bool)
+            and isfinite(hx)
+            and isfinite(hy)
+        )
 
         def _sort_key(p: dict[str, Any]) -> tuple[float, str]:
-            if has_home_xy and type(p.get("x")) in (int, float) and type(p.get("y")) in (int, float):
-                return (hypot(p["x"] - hx, p["y"] - hy), str(p["id"]))
+            px = p.get("x")
+            py = p.get("y")
+            if (
+                has_home_xy
+                and isinstance(hx, (int, float))
+                and isinstance(hy, (int, float))
+                and isinstance(px, (int, float))
+                and not isinstance(px, bool)
+                and isinstance(py, (int, float))
+                and not isinstance(py, bool)
+            ):
+                return (hypot(px - hx, py - hy), str(p["id"]))
             return (0.0, str(p["id"]))
 
         available.sort(key=_sort_key)
@@ -478,10 +561,19 @@ async def run_land_sniper_once(
                 last_reason = reason or last_reason
                 continue
             plot_ids = [plot_id, *[str(p) for p in opt["plotIds"] if str(p) != plot_id]]
-            await client.buy_house_land(plot_ids, with_house=cfg["with_house"], request_id=str(uuid4()))
+            await client.buy_house_land(
+                plot_ids, with_house=cfg["with_house"], request_id=str(uuid4())
+            )
             cfg, state, msg = await _record_purchase_success(
-                directory, cfg, state, moment,
-                plot_ids=plot_ids, price_milli=price, mode=mode, with_house=cfg["with_house"],
+                directory,
+                cfg,
+                state,
+                moment,
+                plot_ids=plot_ids,
+                price_milli=price,
+                mode=mode,
+                with_house=cfg["with_house"],
+                settings=settings,
             )
             return {"checked": True, "sniped": True, "message": msg, "config": cfg, "state": state}
 
@@ -552,14 +644,16 @@ async def validate_and_configure_land_sniper(
     directory: Path,
     raw_config: dict[str, Any],
     *,
-    api: OjolHttpApi | None = None,
+    api: Any = None,
     settings: Any = None,
 ) -> dict[str, Any]:
     """Validate Land Sniper configuration, persist it, and run an immediate check when enabled."""
     cfg = normalize_land_sniper_config(raw_config)
     if not cfg["enabled"]:
         saved_cfg = save_land_sniper_config(directory, cfg)
-        state = save_land_sniper_state(directory, {**load_land_sniper_state(directory), "next_check_at": None})
+        state = save_land_sniper_state(
+            directory, {**load_land_sniper_state(directory), "next_check_at": None}
+        )
         return {
             "accepted": True,
             "sniped": False,

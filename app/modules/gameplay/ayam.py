@@ -50,7 +50,11 @@ async def run_ayam(c) -> bool:
         c.ayam_retry_at = time.monotonic() + 300
         return False
 
-    if not isinstance(status, dict) or not status.get("punya") or int(status.get("lantaiAktif") or 0) <= 0:
+    if (
+        not isinstance(status, dict)
+        or not status.get("punya")
+        or int(status.get("lantaiAktif") or 0) <= 0
+    ):
         c.ayam_retry_at = time.monotonic() + 1800
         return False
 
@@ -82,7 +86,8 @@ async def run_ayam(c) -> bool:
                 return await _exec_ayam(c, "pakan")
 
     if want_sell:
-        segar = telur.get("segar") if isinstance(telur.get("segar"), list) else []
+        raw_segar = telur.get("segar")
+        segar = raw_segar if isinstance(raw_segar, list) else []
         segar_qty = sum(int(item.get("qty") or 0) for item in segar if isinstance(item, dict))
         sisa_jual = int(status.get("sisaJual") or 0)
         qty_to_sell = min(segar_qty, sisa_jual)

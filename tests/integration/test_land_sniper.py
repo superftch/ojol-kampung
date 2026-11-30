@@ -272,7 +272,9 @@ def test_land_sniper_web_routes_and_dashboard_tab(settings, monkeypatch):
                 "free": 0,
                 "full": True,
                 "low": False,
-                "regions": [{"id": "utara", "name": "Desa Utara", "open": True, "free": 0, "total": 500}],
+                "regions": [
+                    {"id": "utara", "name": "Desa Utara", "open": True, "free": 0, "total": 500}
+                ],
             }
         ),
     )

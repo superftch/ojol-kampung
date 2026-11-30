@@ -175,7 +175,9 @@ async def run_garden(c):
             return True
         if await _sell_ocean_fish(c, flags):
             return True
-        c.garden_retry_at = time.monotonic() + (300 if (want_sell_kebun or want_sell_ikan) else 1800)
+        c.garden_retry_at = time.monotonic() + (
+            300 if (want_sell_kebun or want_sell_ikan) else 1800
+        )
         return False
 
     server_now = parse_garden_now(status.get("now"))

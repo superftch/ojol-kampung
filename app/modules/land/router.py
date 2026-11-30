@@ -74,9 +74,7 @@ async def update_land_sniper(
         raise HTTPException(504, "Permintaan Sniper Tanah ke server game timeout.") from None
 
     if not res.get("accepted"):
-        raise HTTPException(
-            400, res.get("error") or "Pengaturan Sniper Tanah tidak valid."
-        )
+        raise HTTPException(400, res.get("error") or "Pengaturan Sniper Tanah tidak valid.")
 
     supervisor = getattr(getattr(ctx, "manager", None), "supervisor", None)
     if supervisor is not None and hasattr(supervisor, "_land_sniper_next_check_ts"):
