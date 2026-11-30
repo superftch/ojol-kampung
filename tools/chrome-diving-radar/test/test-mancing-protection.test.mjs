@@ -25,6 +25,7 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
       update: async (id, options) => {
         assert.ok(discardable.has(id), "must not try to restore a closed tab");
         discardable.set(id, options.autoDiscardable);
+        return { autoDiscardable: discardable.get(id) };
       },
       onRemoved: event("removed"),
       onReplaced: event("replaced"),
@@ -35,17 +36,19 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
       releaseKeepAwake: () => { wakeLevel = null; }
     }
   };
-  const loadWorker = () => vm.runInNewContext(worker, { chrome, console });
+  const warnings = [];
+  const loadWorker = () => vm.runInNewContext(worker, { chrome, console: { warn: (message) => warnings.push(message) } });
   const setActive = (id, active) => new Promise((resolve) => {
     assert.equal(listeners.message(
       { type: "ks_mancing_protection", active },
       { tab: { id }, frameId: 0, url: "https://www.kampungsebelah.com/mancing" },
-      resolve
+      (status) => resolve(structuredClone(status))
     ), true);
   });
 
   loadWorker();
-  assert.deepEqual(await Promise.all([setActive(1, true), setActive(2, true)]), [true, true]);
+  const active = { antiSleep: true, antiReload: true };
+  assert.deepEqual(await Promise.all([setActive(1, true), setActive(2, true)]), [active, active]);
   assert.equal(wakeLevel, "display");
   assert.equal(discardable.get(1), false);
 
@@ -54,14 +57,62 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
   assert.equal(discardable.get(1), true);
   assert.equal(wakeLevel, "display");
 
-  assert.equal(await setActive(2, false), true);
+  await setActive(2, false);
   assert.equal(discardable.get(2), false);
   assert.equal(wakeLevel, null);
 
-  assert.equal(await setActive(1, true), true);
+  assert.deepEqual(await setActive(1, true), active);
   discardable.delete(1);
   await listeners.removed(1);
   assert.equal(wakeLevel, null);
+
+  const updateTab = chrome.tabs.update;
+  chrome.tabs.update = async () => { throw new Error("Tab update failed"); };
+  assert.deepEqual(await setActive(2, true), { antiSleep: true, antiReload: false });
+  assert.equal(wakeLevel, "display");
+  chrome.tabs.update = updateTab;
+  await setActive(2, false);
+
+  chrome.power.requestKeepAwake = () => { throw new Error("Power API unavailable"); };
+  discardable.set(2, true);
+  assert.deepEqual(await setActive(2, true), { antiSleep: false, antiReload: true });
+  assert.equal(discardable.get(2), false);
+  await setActive(2, false);
+  assert.equal(discardable.get(2), true);
+  assert.equal(warnings.length, 2);
+});
+
+test("HUD displays separate outcomes and ignores a response from a stopped session", async () => {
+  const source = read("mancing.js");
+  const sleep = { dataset: { state: "idle" }, textContent: "Nonaktif" };
+  const reload = { dataset: { state: "idle" }, textContent: "Nonaktif" };
+  const indicators = { "ks-mancing-anti-sleep": sleep, "ks-mancing-anti-reload": reload };
+  const replies = [];
+  const sandbox = {
+    document: { getElementById: (id) => indicators[id] },
+    chrome: { runtime: { sendMessage: () => new Promise((resolve) => replies.push(resolve)) } }
+  };
+  vm.runInNewContext(source.slice(source.indexOf("const PROTECTION_LABELS"),
+    source.indexOf('window.addEventListener("pagehide"')), sandbox);
+
+  const labels = () => [sleep.textContent, reload.textContent];
+  const started = sandbox.syncMancingProtection(true);
+  assert.deepEqual(labels(), ["Memeriksa…", "Memeriksa…"]);
+  replies.shift()({ antiSleep: false, antiReload: true });
+  await started;
+  assert.deepEqual(labels(), ["Gagal", "Aktif"]);
+
+  const stopped = sandbox.syncMancingProtection(false);
+  assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
+  replies.shift()();
+  await stopped;
+
+  const pending = sandbox.syncMancingProtection(true);
+  const stoppedEarly = sandbox.syncMancingProtection(false);
+  replies.shift()({ antiSleep: true, antiReload: true });
+  replies.shift()();
+  await Promise.all([pending, stoppedEarly]);
+  assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
 });
 
 test("Auto Mancing cancels a queued cast when the tab becomes hidden", () => {

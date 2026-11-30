@@ -8,15 +8,32 @@ function setMancingProtection(tabId, active, restoreTab = true) {
     const hasProtection = Object.hasOwn(protectedTabs, tabId);
 
     if (active) {
-      if (!hasProtection) {
-        const tab = await chrome.tabs.get(tabId);
-        protectedTabs[tabId] = tab.autoDiscardable;
+      if (typeof protectedTabs[tabId] !== "boolean") {
+        const tab = await chrome.tabs.get(tabId).catch((error) => {
+          console.warn("[AutoMancing] Gagal membaca pengaturan tab:", error);
+        });
+        protectedTabs[tabId] = tab?.autoDiscardable ?? null;
         await chrome.storage.session.set({ [protectionKey]: protectedTabs });
       }
-      chrome.power.requestKeepAwake("display");
-      await chrome.tabs.update(tabId, { autoDiscardable: false });
+
+      const status = { antiSleep: false, antiReload: false };
+      try {
+        // Chrome exposes no way to confirm the operating system's wake lock.
+        chrome.power.requestKeepAwake("display");
+        status.antiSleep = true;
+      } catch (error) {
+        console.warn("[AutoMancing] Gagal meminta Anti Sleep:", error);
+      }
+
+      if (typeof protectedTabs[tabId] === "boolean") {
+        const tab = await chrome.tabs.update(tabId, { autoDiscardable: false }).catch((error) => {
+          console.warn("[AutoMancing] Gagal mengaktifkan Anti Reload:", error);
+        });
+        status.antiReload = tab?.autoDiscardable === false;
+      }
+      return status;
     } else if (hasProtection) {
-      if (restoreTab) {
+      if (restoreTab && typeof protectedTabs[tabId] === "boolean") {
         await chrome.tabs.update(tabId, { autoDiscardable: protectedTabs[tabId] }).catch((error) => {
           console.warn("[AutoMancing] Tidak bisa memulihkan pengaturan tab:", error);
         });
@@ -36,7 +53,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       !Number.isInteger(tabId) || sender.frameId !== 0) return;
   if (message.active && !/^https:\/\/(?:www\.)?kampungsebelah\.com\/mancing/.test(sender.url || "")) return;
 
-  setMancingProtection(tabId, message.active).then(() => sendResponse(true), () => sendResponse(false));
+  setMancingProtection(tabId, message.active).then(sendResponse, () => sendResponse(null));
   return true;
 });
 

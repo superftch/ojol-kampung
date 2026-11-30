@@ -8,14 +8,47 @@
     return window.location.pathname.startsWith("/mancing");
   }
 
-  let protectionActive = false;
+  const PROTECTION_LABELS = { idle: "Nonaktif", pending: "Memeriksa…", active: "Aktif", failed: "Gagal" };
+  let protectionRequested = false;
+  let protectionRequestId = 0;
+  let protectionStatus = {};
 
-  function syncMancingProtection(active) {
-    if (active === protectionActive) return;
-    protectionActive = active;
-    chrome.runtime.sendMessage({ type: "ks_mancing_protection", active }).then((applied) => {
-      if (!applied) console.warn("[AutoMancing] Proteksi tab gagal diterapkan");
-    }).catch((error) => console.warn("[AutoMancing] Gagal menghubungi extension:", error));
+  function renderMancingProtection() {
+    const indicators = [
+      ["ks-mancing-anti-sleep", protectionStatus.antiSleep],
+      ["ks-mancing-anti-reload", protectionStatus.antiReload]
+    ];
+    for (const [id, applied] of indicators) {
+      const indicator = document.getElementById(id);
+      if (!indicator) continue;
+
+      let state = protectionRequested ? "pending" : "idle";
+      if (applied === true) state = "active";
+      if (applied === false) state = "failed";
+      if (indicator.dataset.state === state) continue;
+
+      indicator.dataset.state = state;
+      indicator.textContent = PROTECTION_LABELS[state];
+    }
+  }
+
+  async function syncMancingProtection(active) {
+    if (active === protectionRequested) return;
+    protectionRequested = active;
+    const requestId = ++protectionRequestId;
+    protectionStatus = {};
+    renderMancingProtection();
+
+    let status;
+    try {
+      status = await chrome.runtime.sendMessage({ type: "ks_mancing_protection", active });
+    } catch (error) {
+      console.warn("[AutoMancing] Gagal menghubungi extension:", error);
+    }
+    if (!active || requestId !== protectionRequestId) return;
+
+    protectionStatus = { antiSleep: status?.antiSleep === true, antiReload: status?.antiReload === true };
+    renderMancingProtection();
   }
 
   window.addEventListener("pagehide", () => syncMancingProtection(false));
@@ -3265,6 +3298,15 @@
         color: #fbbf24;
         animation: ks-live-pulse 1.4s ease-in-out infinite;
       }
+      #ks-mancing-hud .ks-protection-status {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      #ks-mancing-hud .ks-protection-status [data-state="active"] { color: #4ade80; }
+      #ks-mancing-hud .ks-protection-status [data-state="failed"] { color: #fca5a5; }
+      #ks-mancing-hud .ks-protection-status [data-state="pending"] { color: #fde68a; }
       #ks-mancing-hud .ks-hero-actions {
         display: flex;
         align-items: center;
@@ -3754,6 +3796,10 @@
                 </button>
               </div>
             </div>
+            <div class="ks-protection-status" role="status">
+              <span class="ks-live-pill" title="Meminta Chrome menjaga komputer dan layar tetap menyala.">Anti Sleep <b id="ks-mancing-anti-sleep" data-state="idle">Nonaktif</b></span>
+              <span class="ks-live-pill" title="Mencegah Chrome membuang tab ini otomatis dari memori.">Anti Reload <b id="ks-mancing-anti-reload" data-state="idle">Nonaktif</b></span>
+            </div>
             <div id="ks-mancing-reel-bars" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                 <div>
@@ -4007,6 +4053,7 @@
     `;
 
     document.body.appendChild(hud);
+    renderMancingProtection();
 
     makeDraggable(hud, {
       handle: document.getElementById("ks-mancing-header"),
