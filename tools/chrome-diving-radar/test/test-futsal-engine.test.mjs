@@ -432,6 +432,30 @@ test("tackle requires front or front-diagonal cone (rejects pure side and behind
   const cooldownActive = structuredClone(frontDiagonal);
   cooldownActive.pemain[0].jedaRebut = 0.5;
   assert.equal(futsal.computeFutsalDecision(cooldownActive, 1).role, "chase");
+
+  // 4) Stale server-synced lindungT=0.8 unblocks tackle after 650ms pickup protection window
+  const tracker = futsal.createBallProtectionTracker();
+  const staleProtected = structuredClone(frontDiagonal);
+  staleProtected.bola.lindungT = 0.8;
+  const effAtPickup = futsal.updateBallProtectionTracker(tracker, staleProtected, 1000);
+  assert.ok(effAtPickup > 0, "protects ball immediately after opponent pickup");
+  assert.equal(
+    futsal.computeFutsalDecision(staleProtected, 1, { effectiveLindungT: effAtPickup }).role,
+    "chase"
+  );
+
+  const effAfterWindow = futsal.updateBallProtectionTracker(tracker, staleProtected, 1700);
+  assert.equal(effAfterWindow, 0, "stale lindungT expires client-side after 650ms");
+  assert.equal(
+    futsal.computeFutsalDecision(staleProtected, 1, { effectiveLindungT: effAfterWindow }).role,
+    "tackle"
+  );
+
+  // 5) Client-side tackleCooldownSec blocks tackle during cooldown even if me.jedaRebut is 0
+  assert.equal(
+    futsal.computeFutsalDecision(frontDiagonal, 1, { tackleCooldownSec: 0.4 }).role,
+    "chase"
+  );
 });
 
 test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pressure, and never tackles from behind/side", () => {

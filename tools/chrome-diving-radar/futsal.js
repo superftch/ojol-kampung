@@ -529,6 +529,46 @@
     return Math.cos(diff);
   }
 
+  function createBallProtectionTracker() {
+    return {
+      prevPemilik: -1,
+      lastRawLindungT: null,
+      nativeLindungActive: false,
+      protectionUntilMs: 0
+    };
+  }
+
+  /**
+   * Snapshot server di client live tidak selalu menyinkronkan/mendekrementasikan bola.lindungT
+   * sehingga nilainya bisa macet di 0.8 (inisialisasi kickoff). Fungsi ini melacak perubahan
+   * pemilik bola di sisi client dan otomatis beralih ke nilai native jika lindungT berubah.
+   */
+  function updateBallProtectionTracker(tracker, state, nowMs) {
+    const rawLindung = typeof state?.bola?.lindungT === "number" ? state.bola.lindungT : 0;
+    const pemilik = typeof state?.bola?.pemilik === "number" ? state.bola.pemilik : -1;
+    const fase = state?.fase || "main";
+
+    if (tracker.lastRawLindungT !== null && rawLindung !== tracker.lastRawLindungT) {
+      tracker.nativeLindungActive = true;
+    }
+    tracker.lastRawLindungT = rawLindung;
+
+    if (fase !== "main") {
+      tracker.protectionUntilMs = nowMs + 800;
+    } else if (pemilik !== tracker.prevPemilik) {
+      tracker.protectionUntilMs = pemilik >= 0 ? nowMs + 650 : 0;
+    }
+    tracker.prevPemilik = pemilik;
+
+    if (tracker.nativeLindungActive) {
+      return Math.max(0, rawLindung);
+    }
+    if (rawLindung <= 0) {
+      return 0;
+    }
+    return Math.max(0, (tracker.protectionUntilMs - nowMs) / 1000);
+  }
+
   function computeFutsalDecision(state, myId, options = {}) {
     const idle = {
       role: "idle",
@@ -850,14 +890,18 @@
     const dxBall = targetX - me.x;
     const dzBall = targetZ - me.z;
 
+    const effectiveLindungT =
+      typeof options.effectiveLindungT === "number" ? options.effectiveLindungT : bola.lindungT || 0;
+    const effectiveJedaRebut = Math.max(me.jedaRebut || 0, options.tackleCooldownSec || 0);
+
     const canTackle =
       owner &&
       owner.tim !== myTeam &&
       !owner.kiper &&
       distToBall <= 1.15 &&
       isInFrontOrDiagonal &&
-      (bola.lindungT || 0) <= 0 &&
-      (me.jedaRebut || 0) <= 0 &&
+      effectiveLindungT <= 0 &&
+      effectiveJedaRebut <= 0 &&
       (me.rebutT || 0) <= 0 &&
       (me.huyungT || 0) <= 0;
 
@@ -883,7 +927,7 @@
       needsFrontIntercept &&
       distToBall <= 0.75 &&
       cosToOwner < 0.25 &&
-      (bola.lindungT || 0) <= 0;
+      effectiveLindungT <= 0;
     const canSprintChase =
       !inCloseTurn &&
       ((dangerDefense && me.stamina > 0.25) ||
@@ -1254,6 +1298,7 @@
         targetX: null,
         targetZ: null
       };
+      const ballProtectionTracker = createBallProtectionTracker();
 
       function sendCmd(detail) {
         window.dispatchEvent(new CustomEvent("ks_futsal_cmd", { detail }));
@@ -1755,6 +1800,12 @@
           return;
         }
 
+        const now = performance.now();
+        const effectiveLindungT = updateBallProtectionTracker(ballProtectionTracker, state, Date.now());
+        const tackleCooldownSec =
+          kickState.role === "tackle" && now < kickState.cooldownUntil
+            ? (kickState.cooldownUntil - now) / 1000
+            : 0;
         const style = mode === "team" ? "team" : "solo";
         const decision = computeFutsalDecision(state, state.myId, {
           style,
@@ -1765,7 +1816,9 @@
           lastSideSign: smoothState.lastSideSign,
           prevTargetX: smoothState.targetX,
           prevTargetZ: smoothState.targetZ,
-          lagMs: matchStats.lastTickGapMs + matchStats.lastStaleMs
+          lagMs: matchStats.lastTickGapMs + matchStats.lastStaleMs,
+          effectiveLindungT,
+          tackleCooldownSec
         });
         if (!autoEnabled || mode === "radar") {
           statusEl.textContent = `Saran: ${decision.actionLabel}`;
@@ -1773,7 +1826,6 @@
         }
 
         statusEl.textContent = decision.actionLabel;
-        const now = performance.now();
         if (state.fase === "main") {
           matchStats.roleCounts[decision.role] = (matchStats.roleCounts[decision.role] || 0) + 1;
         }
@@ -1999,6 +2051,8 @@
     evaluateDribbleHeading,
     choosePassCutPosition,
     angleCosToFacing,
+    createBallProtectionTracker,
+    updateBallProtectionTracker,
     computeFutsalDecision
   };
 });
