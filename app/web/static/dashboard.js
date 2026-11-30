@@ -3129,9 +3129,6 @@ function renderLandSniperPanel() {
     const maxPriceEl = document.getElementById('landMaxPriceKoin');
     const minBalEl = document.getElementById('landMinBalanceKoin');
     const intEl = document.getElementById('landIntervalSec');
-    const schedEl = document.getElementById('landScheduleEnabled');
-    const startEl = document.getElementById('landStartTime');
-    const endEl = document.getElementById('landEndTime');
     const autoStopEl = document.getElementById('landAutoStop');
 
     if (modeEl) modeEl.value = cfg.mode || 'scan_blocks';
@@ -3142,9 +3139,6 @@ function renderLandSniperPanel() {
     if (maxPriceEl) maxPriceEl.value = String(Math.round((Number(cfg.max_price_milli || 0) / 1000) * 100) / 100);
     if (minBalEl) minBalEl.value = String(Math.round((Number(cfg.min_balance_after_milli || 0) / 1000) * 100) / 100);
     if (intEl) intEl.value = String(cfg.interval_seconds || 15);
-    if (schedEl) schedEl.checked = Boolean(cfg.schedule_enabled);
-    if (startEl) startEl.value = cfg.start_time || '00:00';
-    if (endEl) endEl.value = cfg.end_time || '23:59';
     if (autoStopEl) autoStopEl.checked = cfg.auto_stop_on_success !== false;
 
     onLandSniperModeChange();
@@ -3232,9 +3226,6 @@ function readLandSniperFormConfig(overrideEnabled = null) {
         max_price_milli: Math.round(maxPriceKoin * 1000),
         min_balance_after_milli: Math.round(minBalKoin * 1000),
         interval_seconds: intervalSec,
-        schedule_enabled: Boolean(document.getElementById('landScheduleEnabled')?.checked),
-        start_time: document.getElementById('landStartTime')?.value || '00:00',
-        end_time: document.getElementById('landEndTime')?.value || '23:59',
         auto_stop_on_success: Boolean(document.getElementById('landAutoStop')?.checked),
     };
 }

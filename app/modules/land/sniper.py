@@ -17,7 +17,6 @@ from app.core.exceptions import HttpCoreError
 from app.core.models import now
 from app.core.storage import write_private
 from app.integrations.kampung.http_api import OjolHttpApi
-from app.modules.jobs.sniper import _parse_hhmm, is_within_schedule
 from app.modules.notifications.service import queue_notice
 
 logger = logging.getLogger(__name__)
@@ -43,9 +42,6 @@ DEFAULT_LAND_SNIPER_CONFIG: dict[str, Any] = {
     "max_price_milli": 0,
     "min_balance_after_milli": 0,
     "interval_seconds": 15,
-    "schedule_enabled": False,
-    "start_time": "00:00",
-    "end_time": "23:59",
     "auto_stop_on_success": True,
 }
 
@@ -157,9 +153,6 @@ def normalize_land_sniper_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         "max_price_milli": max_price_milli,
         "min_balance_after_milli": min_balance_after_milli,
         "interval_seconds": interval,
-        "schedule_enabled": bool(data.get("schedule_enabled", False)),
-        "start_time": _parse_hhmm(data.get("start_time"), "00:00"),
-        "end_time": _parse_hhmm(data.get("end_time"), "23:59"),
         "auto_stop_on_success": bool(data.get("auto_stop_on_success", True)),
     }
 
@@ -392,25 +385,6 @@ async def run_land_sniper_once(
             "checked": False,
             "sniped": False,
             "message": "Sniper Tanah tidak aktif.",
-            "config": cfg,
-            "state": state,
-        }
-
-    if not force and not is_within_schedule(cfg, moment):
-        msg = f"Di luar jadwal aktif ({cfg['start_time']}-{cfg['end_time']} WIB)."
-        state = save_land_sniper_state(
-            directory,
-            {
-                **state,
-                "last_check_at": moment.isoformat(),
-                "last_result": msg,
-                "last_error": None,
-            },
-        )
-        return {
-            "checked": False,
-            "sniped": False,
-            "message": msg,
             "config": cfg,
             "state": state,
         }

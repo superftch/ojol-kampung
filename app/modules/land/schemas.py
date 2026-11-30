@@ -17,7 +17,4 @@ class LandSniperConfigRequest(BaseModel):
     max_price_milli: int = Field(default=0, ge=0)
     min_balance_after_milli: int = Field(default=0, ge=0)
     interval_seconds: int = Field(default=15, ge=5, le=3600)
-    schedule_enabled: bool = False
-    start_time: str = Field(default="00:00", pattern=r"^\d{2}:\d{2}$")
-    end_time: str = Field(default="23:59", pattern=r"^\d{2}:\d{2}$")
     auto_stop_on_success: bool = True
