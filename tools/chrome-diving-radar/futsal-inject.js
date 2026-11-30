@@ -200,5 +200,5 @@
       window.__KS_FUTSAL_STATE = snap;
       window.dispatchEvent(new CustomEvent("ks_futsal_state", { detail: snap }));
     }
-  }, 50);
+  }, 16);
 })();

@@ -43,20 +43,26 @@
     };
   }
 
-  function pickBestGoalTarget(state, myTeam) {
+  function pickBestGoalTarget(state, myTeam, me = null) {
     const targetGoalX = myTeam === 0 ? FIELD.halfLength : -FIELD.halfLength;
     const oppGk = (state.pemain || []).find((p) => p.tim !== myTeam && p.kiper);
     if (!oppGk) {
-      return { x: targetGoalX, z: 1.2 };
+      return { x: targetGoalX, z: 0 };
     }
-    // Arahkan tembakan ke sudut tiang gawang (±1.2m) yang paling jauh dari kiper lawan
-    const candidates = [-1.2, 1.2];
-    let bestZ = 1.2;
-    let bestDist = -1;
+    // Evaluasi titik-titik di dalam mulut gawang (bukan kaku mepet tiang ±1.32m),
+    // pilih ruang kosong paling terbuka dari jangkauan & arah gerak kiper serta bebas halangan.
+    const oppGkEffZ = clamp(oppGk.z + (oppGk.vz || 0) * 0.18, -1.35, 1.35);
+    const candidates = [-1.05, -0.75, -0.4, 0, 0.4, 0.75, 1.05];
+    let bestZ = oppGkEffZ >= 0 ? -0.95 : 0.95;
+    let bestScore = -Infinity;
     for (const cz of candidates) {
-      const d = Math.abs(cz - oppGk.z);
-      if (d > bestDist) {
-        bestDist = d;
+      const clear = !me || isShotLaneClear(state, me, targetGoalX, cz);
+      const gkDist = Math.abs(cz - oppGkEffZ);
+      const postPenalty = Math.max(0, Math.abs(cz) - 0.95) * 0.45;
+      const anglePenalty = me ? Math.abs(cz - me.z) * 0.04 : 0;
+      const score = (clear ? 5.0 : -5.0) + gkDist - postPenalty - anglePenalty;
+      if (score > bestScore) {
+        bestScore = score;
         bestZ = cz;
       }
     }
@@ -78,7 +84,7 @@
       const px = ox - ax;
       const pz = oz - az;
       const t = (px * sx + pz * sz) / segLenSq;
-      if (t <= 0.04 || t >= 1.0) continue;
+      if (t <= 0.02 || t >= 1.02) continue;
       const projX = ax + t * sx;
       const projZ = az + t * sz;
       const radius = t < 0.22 ? closeRadius : blockRadius;
@@ -93,9 +99,12 @@
    * Mengecek apakah jalur tembakan dari pemain ke titik gawang (goalX, targetZ) bebas dari halangan
    * pemain lain (baik kawan maupun lawan, kecuali kiper).
    */
-  function isShotLaneClear(state, me, goalX, targetZ, blockRadius = 0.75) {
+  function isShotLaneClear(state, me, goalX, targetZ, blockRadius = 0.85) {
     const obstacles = (state.pemain || []).filter((p) => p.id !== me.id && !p.kiper);
-    return isSegmentClear(obstacles, me.x, me.z, goalX, targetZ, blockRadius, 0);
+    return (
+      isSegmentClear(obstacles, me.x, me.z, goalX, targetZ, blockRadius, 0, 0.95) &&
+      isSegmentClear(obstacles, me.x, me.z, goalX, targetZ, blockRadius, 0.16, 0.95)
+    );
   }
 
   function isPassLaneClear(state, me, targetX, targetZ, blockRadius = 0.78) {
@@ -125,59 +134,78 @@
   }
 
   /**
+   * Menghitung parameter balistik tembakan (tinggi terhadap mistar 2.0m & sebaran melenceng)
+   * agar tembakan selalu on-target masuk gawang (±1.5m lebar, <1.80m tinggi) tanpa terbuang keluar.
+   */
+  function computeBallisticShotParams(distToGoal, stamina, rawChargeMs) {
+    const stam = clamp(stamina ?? 1, 0, 1);
+    const stamFactor = stam < 0.3 ? 0.78 + 0.22 * (stam / 0.3) : 1;
+    let chargeMs = clamp(Math.round(rawChargeMs), 150, 680);
+
+    for (let i = 0; i < 6; i++) {
+      const s = clamp(chargeMs / (FIELD.redRingSeconds * 1000), 0.15, 1);
+      const vHoriz = (12 + 13 * s) * stamFactor;
+      const vy0 = 1.4 + 2.4 * s + 0.6 * (1 - stam) + 0.35; // +0.35 worst-case RNG
+      const tFlight = distToGoal / Math.max(6, vHoriz * 0.96);
+      const yAtGoal = 0.11 + vy0 * tFlight - 0.5 * 9.8 * tFlight * tFlight;
+      if (yAtGoal <= 1.78 || chargeMs <= 180) break;
+      chargeMs = Math.max(180, chargeMs - 55);
+    }
+
+    const sFinal = clamp(chargeMs / (FIELD.redRingSeconds * 1000), 0.15, 1);
+    const melencengDeg = 1.2 + 2.4 * sFinal * sFinal + 4.5 * (1 - stam);
+    const lateralSpread = distToGoal * Math.sin((melencengDeg * Math.PI) / 180);
+    // Lebar bersih gawang = 1.5m - 0.11m (bola) - 0.045m (tiang) = 1.345m; bantu_bidik memetakan 28° -> 1.20m
+    const safeGoalZ = clamp(1.20 - lateralSpread * 0.72, 0.76, 1.15);
+    const aimOffsetDeg = clamp((safeGoalZ / 1.2) * 28, 17.5, 26.8);
+    return { chargeMs, aimOffsetDeg, safeGoalZ, melencengDeg };
+  }
+
+  /**
    * Memilih variasi tembakan berdasarkan jarak, posisi & gerak kiper lawan, serta stamina:
-   * - Jarak dekat (<= 5.5m): Quick Low Driven (cepat sebelum kiper bereaksi)
-   * - Jarak menengah (5.5 - 9.5m): Placed Curve / Wrong-Foot jika kiper bergerak
-   * - Jarak jauh (> 9.5m): Power Top-Corner (tinggi > 1.55m melewati jangkauan terjun kiper)
+   * - Jarak dekat (<= 4.5m): Quick Tap (cepat sebelum kiper bereaksi)
+   * - Jarak menengah (4.5 - 5.5m): Top Shelf terukur ke pojok aman
+   * - Jarak > 5.5m (terdesak): Top Corner / Power Rocket dengan kompensasi sebaran & mistar
    */
   function selectShotVariation(state, me, distToGoal, goalTarget, options = {}) {
     const myTeam = me.tim;
     const oppGk = (state.pemain || []).find((p) => p.tim !== myTeam && p.kiper);
     const rng = typeof options.rng === "function" ? options.rng : Math.random;
-    const jitterDeg = (rng() - 0.5) * 4; // ±2° variasi alami
-    const jitterMs = Math.round((rng() - 0.5) * 60);
+    const jitterDeg = (rng() - 0.5) * 2.4;
+    const jitterMs = Math.round((rng() - 0.5) * 40);
 
     let targetZ = goalTarget.z;
-    // Wrong-foot: jika kiper sedang bergerak cepat ke satu sisi, tembak ke sisi sebaliknya
-    if (oppGk && Math.abs(oppGk.vz || 0) > 0.9) {
-      targetZ = oppGk.vz > 0 ? -1.25 : 1.25;
+    // Wrong-foot hanya jika kiper masih di tengah (|z| < 0.35); tembak ke ruang bersih (-0.95 / +0.95) bukan mepet tiang
+    if (oppGk && Math.abs(oppGk.z || 0) < 0.35 && Math.abs(oppGk.vz || 0) > 0.9) {
+      targetZ = oppGk.vz > 0 ? -0.95 : 0.95;
     }
 
-    if (distToGoal <= 5.5) {
-      if (distToGoal < 3.8) {
-        return {
-          shotType: "Quick Tap",
-          targetZ,
-          aimOffsetDeg: clamp(27 + jitterDeg, 24, 29),
-          chargeMs: clamp(210 + Math.round(distToGoal * 14) + jitterMs, 180, 280)
-        };
-      }
-      // 3.8m - 5.5m: pakai Top-Shelf (speed > 18 m/s & tinggi > 1.55m) agar tidak bisa ditangkap kiper
-      return {
-        shotType: "Top Shelf",
-        targetZ,
-        aimOffsetDeg: clamp(26.5 + jitterDeg, 24, 29),
-        chargeMs: clamp(430 + Math.round((distToGoal - 3.8) * 35) + jitterMs, 390, 520)
-      };
+    let shotType = "Top Corner";
+    let rawChargeMs = 545;
+
+    if (distToGoal <= 3.3) {
+      shotType = "Quick Tap";
+      rawChargeMs = 215 + Math.round(distToGoal * 15) + jitterMs;
+    } else if (distToGoal <= 5.5) {
+      shotType = "Top Shelf";
+      rawChargeMs = 395 + Math.round((distToGoal - 3.3) * 25) + jitterMs;
+    } else if (distToGoal <= 9.5) {
+      const isPower = (me.stamina ?? 1) > 0.42;
+      shotType = isPower ? "Top Corner" : "Placed";
+      rawChargeMs = (isPower ? 455 + Math.round((distToGoal - 5.5) * 20) : 415) + jitterMs;
+    } else {
+      shotType = "Power Rocket";
+      rawChargeMs = Math.round(520 + distToGoal * 12) + jitterMs;
     }
 
-    if (distToGoal <= 9.5) {
-      const isPower = rng() > 0.35 && (me.stamina ?? 1) > 0.45;
-      return {
-        shotType: isPower ? "Top Corner" : "Placed",
-        targetZ,
-        aimOffsetDeg: clamp((isPower ? 26 : 27.5) + jitterDeg, 23, 29),
-        chargeMs: clamp((isPower ? 570 : 440) + jitterMs, 380, 640)
-      };
-    }
-
-    // Jarak jauh: power shot tinggi melewati diving kiper (tinggi_terjun 1.55m), tetap aman < 850ms red ring
-    const maxSafe = (me.stamina ?? 1) > 0.65 ? 710 : 580;
+    const ballistic = computeBallisticShotParams(distToGoal, me.stamina ?? 1, rawChargeMs);
+    const desiredDeg = (Math.abs(targetZ) / 1.2) * 28;
+    const baseDeg = Math.min(desiredDeg, ballistic.aimOffsetDeg);
     return {
-      shotType: "Power Rocket",
+      shotType,
       targetZ,
-      aimOffsetDeg: clamp(25.5 + jitterDeg, 23, 28),
-      chargeMs: clamp(Math.round(520 + distToGoal * 12) + jitterMs, 480, maxSafe)
+      aimOffsetDeg: baseDeg < 1 ? 0 : clamp(baseDeg + jitterDeg, 0, 25.0),
+      chargeMs: ballistic.chargeMs
     };
   }
 
@@ -226,6 +254,13 @@
 
   function evaluateDribbleHeading(state, me, goalTarget, attackDir, options = {}) {
     const isRepositioning = Boolean(options.isRepositioning);
+    const hasPrevMove =
+      typeof options.prevMoveX === "number" &&
+      typeof options.prevMoveZ === "number" &&
+      Math.hypot(options.prevMoveX, options.prevMoveZ) > 0.1;
+    const prevLen = hasPrevMove ? Math.hypot(options.prevMoveX, options.prevMoveZ) : 1;
+    const prevUx = hasPrevMove ? options.prevMoveX / prevLen : 0;
+    const prevUz = hasPrevMove ? options.prevMoveZ / prevLen : 0;
     const dxGoal = goalTarget.x - me.x;
     const dzGoal = goalTarget.z - me.z;
     const distToGoal = Math.hypot(dxGoal, dzGoal) || 1;
@@ -236,10 +271,12 @@
     const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
     const oppGk = opponents.find((p) => p.kiper);
     const fieldOpps = opponents.filter((p) => !p.kiper);
+    const teammates = (state.pemain || []).filter((p) => p.tim === me.tim && p.id !== me.id && !p.kiper);
     const oppGoalX = me.tim === 0 ? FIELD.halfLength : -FIELD.halfLength;
 
     let nearestOppDist = Infinity;
     let hasFrontThreat = false;
+    let frontThreatCount = 0;
     for (const opp of opponents) {
       const toOppX = opp.x - me.x;
       const toOppZ = opp.z - me.z;
@@ -247,10 +284,15 @@
       if (d < nearestOppDist) nearestOppDist = d;
       if (d < 4.4 && ((toOppX / (d || 1)) * goalDirX + (toOppZ / (d || 1)) * goalDirZ) > -0.2) {
         hasFrontThreat = true;
+        if (!opp.kiper) frontThreatCount++;
       }
     }
 
-    const candidateDegs = [0, 22, -22, 44, -44, 68, -68, 95, -95, 125, -125, 155, -155];
+    const multiTrap = frontThreatCount >= 2;
+    const candidateDegs =
+      isRepositioning || multiTrap
+        ? [0, 22, -22, 44, -44, 68, -68, 95, -95, 125, -125, 155, -155]
+        : [0, 22, -22, 44, -44];
     let best = null;
 
     for (const deg of candidateDegs) {
@@ -267,7 +309,7 @@
 
       let score = isRepositioning
         ? (ux * goalDirX + uz * goalDirZ) * 3.4 - ux * attackDir * 0.6
-        : ux * attackDir * 2.6 + (ux * goalDirX + uz * goalDirZ) * 1.8;
+        : ux * attackDir * 3.4 + (ux * goalDirX + uz * goalDirZ) * 3.0;
 
       if (distToGoal < 14) {
         score -= Math.abs(p2z) * 0.08;
@@ -289,30 +331,48 @@
         score -= 10;
       }
 
+      let minOppD0 = Infinity;
+      const d0Lim = multiTrap ? 1.24 : 1.16;
+      const d1Lim = multiTrap ? 1.28 : 1.18;
       for (const opp of fieldOpps) {
-        const ox0 = opp.x + (opp.vx || 0) * 0.14;
-        const oz0 = opp.z + (opp.vz || 0) * 0.14;
-        const ox1 = opp.x + (opp.vx || 0) * 0.26;
-        const oz1 = opp.z + (opp.vz || 0) * 0.26;
-        const ox2 = opp.x + (opp.vx || 0) * 0.48;
-        const oz2 = opp.z + (opp.vz || 0) * 0.48;
+        // Prediksi ketat saat duel 1v1; tambah p2 hanya saat dikepung 2+ lawan
+        const ox0 = opp.x + (opp.vx || 0) * 0.12;
+        const oz0 = opp.z + (opp.vz || 0) * 0.12;
+        const ox1 = opp.x + (opp.vx || 0) * 0.22;
+        const oz1 = opp.z + (opp.vz || 0) * 0.22;
+        const ox2 = opp.x + (opp.vx || 0) * 0.42;
+        const oz2 = opp.z + (opp.vz || 0) * 0.42;
         const d0 = Math.hypot(p0x - ox0, p0z - oz0);
         const d1 = Math.hypot(p1x - ox1, p1z - oz1);
         const d2 = Math.hypot(p2x - ox2, p2z - oz2);
+        if (d0 < minOppD0) minOppD0 = d0;
 
-        if (d0 < 1.35) score -= 28 * (1.35 - d0);
-        else if (d0 < 2.0) score -= 7.0 * (2.0 - d0);
+        // Jika lawan sedang cooldown rebut (jedaRebut > 0.25s), berani terobos duel
+        const riskScale = (opp.jedaRebut || 0) > 0.25 ? 0.3 : 1.0;
 
-        if (d1 < 1.55) score -= 18 * (1.55 - d1);
-        else if (d1 < 2.5) score -= 4.8 * (2.5 - d1);
-
-        if (d2 < 1.85) score -= 6.5 * (1.85 - d2);
-        else if (d2 < 2.9) score -= 1.8 * (2.9 - d2);
+        if (d0 < d0Lim) score -= 26 * riskScale * (d0Lim - d0);
+        if (d1 < d1Lim) score -= 14 * riskScale * (d1Lim - d1);
+        if (multiTrap && d2 < 1.45) score -= 5.0 * riskScale * (1.45 - d2);
 
         if ((opp.rebutT || 0) > 0) {
-          const dLunge = Math.hypot(p0x - (opp.x + (opp.vx || 0) * 0.14), p0z - (opp.z + (opp.vz || 0) * 0.14));
-          if (dLunge < 1.55) score -= 14 * (1.55 - dLunge);
+          const dLunge = Math.hypot(p0x - ox0, p0z - oz0);
+          if (dLunge < 1.48) score -= 18 * (1.48 - dLunge);
         }
+      }
+
+      // Hindari menabrak kawan sendiri di jalur dribble agar tidak terhalang saat mau menembak
+      for (const tm of teammates) {
+        const tx0 = tm.x + (tm.vx || 0) * 0.14;
+        const tz0 = tm.z + (tm.vz || 0) * 0.14;
+        const dt0 = Math.hypot(p0x - tx0, p0z - tz0);
+        if (dt0 < 1.05) score -= 10 * (1.05 - dt0);
+      }
+
+      if (!isRepositioning && nearestOppDist < 3.0 && Math.abs(deg) >= 22 && Math.abs(deg) <= 44 && minOppD0 >= 1.2) {
+        score += 1.6;
+      }
+      if (!isRepositioning && !multiTrap && Math.abs(deg) >= 68) {
+        score -= Math.abs(deg) >= 95 ? 8.5 : 4.2;
       }
 
       if (oppGk) {
@@ -331,10 +391,13 @@
       if (typeof me.arah === "number") {
         score += 0.6 * (Math.cos(me.arah) * ux + Math.sin(me.arah) * uz);
       }
+      if (hasPrevMove) {
+        score += 2.2 * (prevUx * ux + prevUz * uz);
+      }
 
-      // Hindari memutar arah mundur jika ada lawan dekat mengejar dari belakang (kecuali sedang sengaja mundur/tarik ke tengah cari posisi tembak)
-      if (!isRepositioning && Math.abs(deg) > 95 && nearestOppDist < 3.0) {
-        score -= 4.5;
+      // Hindari memutar arah mundur saat duel (kecuali sedang sengaja mundur/tarik ke tengah cari posisi tembak)
+      if (!isRepositioning && Math.abs(deg) > 95 && nearestOppDist < 3.5) {
+        score -= 6.0;
       }
 
       if (!best || score > best.score) {
@@ -356,7 +419,7 @@
     };
   }
 
-  function chooseSupportPosition(state, me, owner, attackDir) {
+  function chooseSupportPosition(state, me, owner, attackDir, options = {}) {
     const primaryX = clamp(owner.x + attackDir * 6.5, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5);
     const primaryZ = owner.z >= 0 ? -4.5 : 4.5;
     const candidates = [
@@ -370,6 +433,7 @@
     const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && (p.huyungT || 0) <= 0);
     let bestSpot = candidates[0];
     let bestScore = -Infinity;
+    const hasPrevTarget = typeof options.prevTargetX === "number" && typeof options.prevTargetZ === "number";
 
     for (const c of candidates) {
       let minOpp = Infinity;
@@ -382,13 +446,78 @@
         return c;
       }
       const distFromMe = Math.hypot(c.x - me.x, c.z - me.z);
-      const score = Math.min(minOpp, 6.5) * 1.8 + (laneClear ? 3.0 : -4.0) - distFromMe * 0.15 + c.bonus;
+      const prevBonus =
+        hasPrevTarget && Math.hypot(c.x - options.prevTargetX, c.z - options.prevTargetZ) < 1.6 ? 1.2 : 0;
+      const score = Math.min(minOpp, 6.5) * 1.8 + (laneClear ? 3.0 : -4.0) - distFromMe * 0.15 + c.bonus + prevBonus;
       if (score > bestScore) {
         bestScore = score;
         bestSpot = c;
       }
     }
     return bestSpot;
+  }
+
+  function choosePassCutPosition(state, me, owner, bola, attackDir) {
+    const srcX = bola.x;
+    const srcZ = bola.z;
+    const ownGoalX = me.tim === 0 ? -FIELD.halfLength : FIELD.halfLength;
+    const receivers = (state.pemain || []).filter(
+      (p) =>
+        p.tim !== me.tim &&
+        !p.kiper &&
+        (!owner || p.id !== owner.id) &&
+        (p.huyungT || 0) <= 0
+    );
+    const otherTeammates = (state.pemain || []).filter(
+      (p) => p.tim === me.tim && p.id !== me.id && !p.kiper && (p.huyungT || 0) <= 0
+    );
+
+    let bestTarget = null;
+    let bestScore = -Infinity;
+
+    for (const r of receivers) {
+      const distToOwnGoal = Math.hypot(r.x - ownGoalX, r.z);
+      let nearestTmDist = Infinity;
+      for (const tm of otherTeammates) {
+        const d = Math.hypot(tm.x - r.x, tm.z - r.z);
+        if (d < nearestTmDist) nearestTmDist = d;
+      }
+      const laneOpen = isSegmentClear(otherTeammates, srcX, srcZ, r.x, r.z, 0.85, 0);
+      const forwardThreat = Math.max(0, (ownGoalX - r.x) * -attackDir);
+      const score =
+        (laneOpen ? 4.5 : 0) -
+        distToOwnGoal * 0.65 +
+        Math.min(nearestTmDist, 6.0) * 0.7 +
+        forwardThreat * 0.12;
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = r;
+      }
+    }
+
+    if (bestTarget) {
+      const vx = bestTarget.x - srcX;
+      const vz = bestTarget.z - srcZ;
+      const segLenSq = vx * vx + vz * vz;
+      let t = 0.44;
+      if (segLenSq > 0.25) {
+        const proj = ((me.x - srcX) * vx + (me.z - srcZ) * vz) / segLenSq;
+        t = clamp(proj, 0.3, 0.65);
+      }
+      const goalNudgeX = ownGoalX > srcX ? 0.35 : -0.35;
+      return {
+        x: clamp(srcX + vx * t + goalNudgeX, -FIELD.halfLength + 1.8, FIELD.halfLength - 1.8),
+        z: clamp(srcZ + vz * t, -FIELD.halfWidth + 1.2, FIELD.halfWidth - 1.2),
+        targetOppId: bestTarget.id
+      };
+    }
+
+    // Fallback bila hanya ada 1 lawan lapangan: tutup koridor tengah menuju gawang sendiri
+    return {
+      x: clamp(srcX * 0.6 + ownGoalX * 0.4, -FIELD.halfLength + 2.5, FIELD.halfLength - 2.5),
+      z: clamp(srcZ * 0.55, -4.5, 4.5),
+      targetOppId: null
+    };
   }
 
   function angleCosToFacing(owner, me) {
@@ -460,30 +589,31 @@
     }
 
     const style = options.style ?? "solo"; // "solo" | "team"
+    const lagCompSec = clamp(((options.lagMs ?? 16) - 16) / 1000, 0, 0.14);
 
     // 1. Saya sedang memegang bola
     if (bola.pemilik === me.id) {
-      const goalTarget = pickBestGoalTarget(state, myTeam);
+      const goalTarget = pickBestGoalTarget(state, myTeam, me);
       const dxGoal = goalTarget.x - me.x;
       const dzGoal = goalTarget.z - me.z;
       const distToGoal = Math.hypot(dxGoal, dzGoal);
       const dxFromGoalLine = (goalTarget.x - me.x) * attackDir;
       const shotAngleRad = Math.atan2(Math.abs(me.z), Math.max(0.4, dxFromGoalLine));
-      const goodShotAngle = dxFromGoalLine >= 1.8 && shotAngleRad <= (54 * Math.PI) / 180;
+      const maxAngleDeg = distToGoal > 4.2 ? 50 : 62;
+      const goodShotAngle = dxFromGoalLine >= 1.4 && shotAngleRad <= (maxAngleDeg * Math.PI) / 180;
 
       const frontThreats = opponents.filter(
-        (opp) => !opp.kiper && (opp.huyungT || 0) <= 0 && Math.hypot(opp.x - me.x, opp.z - me.z) < 3.4
+        (opp) => !opp.kiper && (opp.huyungT || 0) <= 0 && Math.hypot(opp.x - me.x, opp.z - me.z) < 2.6
       ).length;
       const isTrapped =
-        nearestOppDist < 1.35 ||
-        (frontThreats >= 2 && nearestOppDist < 2.2) ||
-        (dxFromGoalLine < 1.8 && nearestOppDist < 2.2);
+        (frontThreats >= 2 && nearestOppDist < 1.65) ||
+        (dxFromGoalLine < 1.8 && nearestOppDist < 1.35);
 
-      // Cek peluang tembak ke gawang: tembak jika sudut bagus & jalur bersih; bila sudah mentok tetap tembak peluang sekecil apapun
-      const closeShootRange = options.shootRange ?? 7.5;
-      const pressureShootRange = options.pressureShootRange ?? 9.0;
+      // Cek peluang tembak ke gawang: jika bebas, giring masuk ke <=5.2m (zona tap-in mematikan); tembak dari <=6.8m saat ditekan rapat
+      const closeShootRange = options.shootRange ?? 5.2;
+      const pressureShootRange = options.pressureShootRange ?? 6.8;
       const inShootDist =
-        distToGoal <= closeShootRange || (distToGoal <= pressureShootRange && nearestOppDist < 1.35);
+        distToGoal <= closeShootRange || (distToGoal <= pressureShootRange && nearestOppDist < 1.95);
       const shot = selectShotVariation(state, me, distToGoal, goalTarget, options);
       let chosenZ = shot.targetZ;
       let laneClear = isShotLaneClear(state, me, goalTarget.x, chosenZ);
@@ -495,8 +625,12 @@
         }
       }
 
-      const canCleanShot = goodShotAngle && inShootDist && laneClear;
-      const canMentokShot = isTrapped && dxFromGoalLine >= 0.7 && shotAngleRad <= (72 * Math.PI) / 180 && distToGoal <= 9.0;
+      const oppGk = (state.pemain || []).find((p) => p.tim !== myTeam && p.kiper);
+      const oppGkPredZ = oppGk ? clamp(oppGk.z + (oppGk.vz || 0) * 0.25, -1.35, 1.35) : 0;
+      const gkCoversTarget = Boolean(oppGk && distToGoal > 3.2 && Math.abs(chosenZ - oppGkPredZ) < 0.55);
+
+      const canCleanShot = goodShotAngle && inShootDist && laneClear && !gkCoversTarget;
+      const canMentokShot = isTrapped && dxFromGoalLine >= 0.5 && shotAngleRad <= (72 * Math.PI) / 180 && distToGoal <= 5.5;
       if (canCleanShot || canMentokShot) {
         const cornerAim = computeCornerAimDir(bola.x, bola.z, goalTarget.x, chosenZ, shot.aimOffsetDeg);
         return {
@@ -509,6 +643,7 @@
           kencang: false,
           kick: "tembak",
           chargeMs: shot.chargeMs,
+          aimOffsetDeg: shot.aimOffsetDeg,
           targetX: goalTarget.x,
           targetZ: chosenZ
         };
@@ -541,18 +676,23 @@
         }
       }
 
-      // Jika sudah di depan gawang tapi sudut sempit / terlalu mepet garis / jalur tembak tertutup -> tarik mundur/ke tengah cari posisi pas
-      const needsReposition = dxFromGoalLine < 8.5 && (!goodShotAngle || !laneClear);
+      // Jika sudah terlalu mepet ke garis gawang dan sudut sempit / jalur tertutup -> potong cepat ke tengah untuk tembak (jangan muter jauh ke belakang)
+      const rawReposition = dxFromGoalLine < 5.5 && (!goodShotAngle || !laneClear);
+      const keepReposition =
+        Boolean(options.repositionActive) && dxFromGoalLine < 4.2 && (!goodShotAngle || !laneClear);
+      const needsReposition = rawReposition || keepReposition;
       const dribbleTarget = needsReposition
         ? {
-            x: goalTarget.x - attackDir * 5.8,
-            z: clamp(me.z * 0.25, -1.6, 1.6)
+            x: goalTarget.x - attackDir * 5.2,
+            z: clamp(me.z * 0.2, -1.2, 1.2)
           }
         : goalTarget;
 
       // Giring & gocek multi-lawan dengan sprint di ruang terbuka / saat menghindari tekanan
       const dribblePlan = evaluateDribbleHeading(state, me, dribbleTarget, attackDir, {
-        isRepositioning: needsReposition
+        isRepositioning: needsReposition,
+        prevMoveX: options.prevMoveX,
+        prevMoveZ: options.prevMoveZ
       });
       const isJuking = dribblePlan.isJuking;
       const actionLabel = needsReposition
@@ -566,12 +706,13 @@
       const oppClosing = dribblePlan.nearestOppDist < 4.5;
       const openRunway = dribblePlan.nearestOppDist > 2.8;
       const canSprintAttack =
-        me.stamina > 0.22 &&
-        (isJuking || oppClosing || (openRunway && me.stamina > 0.34));
+        me.stamina > 0.18 &&
+        (isJuking || oppClosing || (openRunway && me.stamina > 0.32));
 
       return {
         role: isJuking ? "juke" : "dribble",
         actionLabel,
+        repositionActive: needsReposition,
         moveX: dribblePlan.moveX,
         moveZ: dribblePlan.moveZ,
         kencang: canSprintAttack,
@@ -589,15 +730,18 @@
         : null;
 
     if (owner && owner.tim === myTeam) {
-      const supportSpot = chooseSupportPosition(state, me, owner, attackDir);
+      const supportSpot = chooseSupportPosition(state, me, owner, attackDir, {
+        prevTargetX: options.prevTargetX,
+        prevTargetZ: options.prevTargetZ
+      });
       const dx = supportSpot.x - me.x;
       const dz = supportSpot.z - me.z;
       const dist = Math.hypot(dx, dz);
       return {
         role: "support",
-        actionLabel: "📍 Cari ruang kosong",
-        moveX: dist > 0.8 ? dx : attackDir,
-        moveZ: dist > 0.8 ? dz : 0,
+        actionLabel: dist > 0.65 ? "📍 Cari ruang kosong" : "📍 Siap terima operan",
+        moveX: dist > 0.65 ? dx : 0,
+        moveZ: dist > 0.65 ? dz : 0,
         kencang: dist > 4.5 && me.stamina > 0.4,
         kick: null,
         chargeMs: 0,
@@ -626,26 +770,79 @@
       };
     }
 
-    // 4. Bola bebas atau dikuasai pemain lapangan lawan -> potong ke depan/serong depan, rebut hanya dari kerucut depan
-    let targetX = clamp(bola.x + (bola.vx || 0) * 0.22, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
-    let targetZ = clamp(bola.z + (bola.vz || 0) * 0.22, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
+    // 4. Bola bebas atau dikuasai pemain lapangan lawan
     const distToBall = Math.hypot(bola.x - me.x, bola.z - me.z);
+    const ownGoalX = myTeam === 0 ? -FIELD.halfLength : FIELD.halfLength;
+    const inOwnBoxDanger = Math.abs(bola.x - ownGoalX) < 7.5 && distToBall < 4.5;
+    const activeTeammates = state.pemain.filter(
+      (p) => p.tim === myTeam && p.id !== me.id && !p.kiper && (p.huyungT || 0) <= 0
+    );
+    const wasIntercept = options.prevRole === "intercept";
+    const oppHasBall = Boolean(owner && owner.tim !== myTeam);
+    const teammateChasing =
+      !inOwnBoxDanger &&
+      oppHasBall &&
+      activeTeammates.some((tm) => {
+        if ((tm.stamina ?? 1) <= 0.15) return false;
+        const tmDist = Math.hypot(bola.x - tm.x, bola.z - tm.z);
+        const distMargin = wasIntercept ? 0.2 : 1.1;
+        if (tmDist >= distToBall - distMargin || tmDist > 6.2) return false;
+        const tmSpeed = Math.hypot(tm.vx || 0, tm.vz || 0);
+        if ((tm.rebutT || 0) > 0) return true;
+        const minSpeed = wasIntercept ? 0.75 : tmDist <= 1.25 ? 0.5 : 1.5;
+        if (tmSpeed <= minSpeed) return false;
+        const toBallX = (bola.x - tm.x) / (tmDist || 1);
+        const toBallZ = (bola.z - tm.z) / (tmDist || 1);
+        const approachCos = ((tm.vx || 0) / tmSpeed) * toBallX + ((tm.vz || 0) / tmSpeed) * toBallZ;
+        return approachCos > (wasIntercept ? 0.3 : tmDist <= 1.25 ? 0.35 : 0.55);
+      });
+
+    if (teammateChasing && distToBall > 1.35) {
+      const cutSpot = choosePassCutPosition(state, me, owner, bola, attackDir);
+      const dxCut = cutSpot.x - me.x;
+      const dzCut = cutSpot.z - me.z;
+      const distCut = Math.hypot(dxCut, dzCut);
+      return {
+        role: "intercept",
+        actionLabel: "✂️ Potong jalur operan",
+        moveX: distCut > 0.55 ? dxCut : 0,
+        moveZ: distCut > 0.55 ? dzCut : 0,
+        kencang: distCut > 2.8 && me.stamina > 0.3,
+        kick: null,
+        chargeMs: 0,
+        targetX: cutSpot.x,
+        targetZ: cutSpot.z
+      };
+    }
+
+    // Potong ke depan/serong depan, rebut hanya dari kerucut depan
+    const chaseLeadSec = 0.22 + lagCompSec;
+    let targetX = clamp(bola.x + (bola.vx || 0) * chaseLeadSec, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
+    let targetZ = clamp(bola.z + (bola.vz || 0) * chaseLeadSec, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
 
     const cosToOwner = owner && owner.tim !== myTeam ? angleCosToFacing(owner, me) : 1;
     // Wajib sedikit dari depan atau serong depan (cos >= 0.35, ~69.5°), tolak belakang (<0) & pure samping (~0)
     const isInFrontOrDiagonal = cosToOwner >= 0.35;
     const needsFrontIntercept = Boolean(owner && owner.tim !== myTeam && !isInFrontOrDiagonal);
+    let usedSideSign = options.lastSideSign || 1;
 
     if (needsFrontIntercept) {
       const ownerSpeed = Math.hypot(owner.vx || 0, owner.vz || 0);
       const ownerDirX = ownerSpeed > 0.8 ? owner.vx / ownerSpeed : Math.cos(owner.arah || 0);
       const ownerDirZ = ownerSpeed > 0.8 ? owner.vz / ownerSpeed : Math.sin(owner.arah || 0);
-      const sideSign = me.z - owner.z >= 0 ? 1 : -1;
-      const perpX = -ownerDirZ * sideSign;
-      const perpZ = ownerDirX * sideSign;
-      // Jika masih di belakang/samping jauh, kejar titik jauh di depan jalur gerak lawan; saat hampir masuk kerucut serong depan, potong masuk ke depan bola
-      const leadForward = cosToOwner < 0.05 ? 2.5 : 1.05;
-      const sideOffset = cosToOwner < 0.05 ? 0.75 : 0.0;
+      const latOffset = (me.x - owner.x) * -ownerDirZ + (me.z - owner.z) * ownerDirX;
+      usedSideSign =
+        Math.abs(latOffset) < 0.65
+          ? options.lastSideSign || 1
+          : latOffset >= 0
+            ? 1
+            : -1;
+      const perpX = -ownerDirZ * usedSideSign;
+      const perpZ = ownerDirX * usedSideSign;
+      const backFactor = clamp((0.35 - cosToOwner) / 0.55, 0, 1);
+      const tightIntercept = distToBall < 2.2 && cosToOwner >= 0.0;
+      const leadForward = (tightIntercept ? 0.45 + backFactor * 0.55 : 1.0 + backFactor * 1.4) + lagCompSec * 2.5;
+      const sideOffset = tightIntercept ? backFactor * 0.45 : backFactor * 0.7;
       targetX = clamp(bola.x + ownerDirX * leadForward + perpX * sideOffset, -FIELD.halfLength + 0.5, FIELD.halfLength - 0.5);
       targetZ = clamp(bola.z + ownerDirZ * leadForward + perpZ * sideOffset, -FIELD.halfWidth + 0.5, FIELD.halfWidth - 0.5);
     }
@@ -665,8 +862,9 @@
       (me.huyungT || 0) <= 0;
 
     if (canTackle) {
-      const leadBallX = bola.x + (owner.vx || 0) * 0.16;
-      const leadBallZ = bola.z + (owner.vz || 0) * 0.16;
+      const tackleLeadSec = 0.16 + lagCompSec;
+      const leadBallX = bola.x + (owner.vx || 0) * tackleLeadSec;
+      const leadBallZ = bola.z + (owner.vz || 0) * tackleLeadSec;
       return {
         role: "tackle",
         actionLabel: "🦶 Rebut bola!",
@@ -680,16 +878,22 @@
       };
     }
 
-    const ownGoalX = myTeam === 0 ? -FIELD.halfLength : FIELD.halfLength;
     const dangerDefense = Math.abs(bola.x - ownGoalX) < 13.5;
+    const inCloseTurn =
+      needsFrontIntercept &&
+      distToBall <= 0.75 &&
+      cosToOwner < 0.25 &&
+      (bola.lindungT || 0) <= 0;
     const canSprintChase =
-      (dangerDefense && me.stamina > 0.25) ||
-      (needsFrontIntercept && me.stamina > 0.28) ||
-      (!owner && distToBall > 2.0 && me.stamina > 0.36);
+      !inCloseTurn &&
+      ((dangerDefense && me.stamina > 0.25) ||
+        (needsFrontIntercept && me.stamina > 0.28) ||
+        (!owner && distToBall > 2.0 && me.stamina > 0.36));
 
     return {
       role: "chase",
       actionLabel: owner ? (needsFrontIntercept ? "🏃 Potong ke depan lawan" : "🛡️ Tekan dari depan") : "⚽ Kejar bola",
+      sideSign: usedSideSign,
       moveX: dxBall,
       moveZ: dzBall,
       kencang: canSprintChase,
@@ -730,12 +934,115 @@
       let autoEnabled = false;
       let mode = localStorage.getItem("ks_futsal_mode") || "solo"; // "solo" | "team" | "radar"
       if (!["solo", "team", "radar"].includes(mode)) mode = "solo";
+      let futsalSettings = { mode, perTim: 4, tingkat: "sulit", autoStart: true };
+      let wasMatchActive = false;
       let lastState = null;
 
-      const MAX_DEBUG_LOGS = 250;
+      function applySyncedSettings(s) {
+        if (!s || typeof s !== "object") return;
+        futsalSettings = { ...futsalSettings, ...s };
+        if (["solo", "team", "radar"].includes(s.mode) && s.mode !== mode) {
+          mode = s.mode;
+          try {
+            localStorage.setItem("ks_futsal_mode", mode);
+          } catch (_) {}
+          if (modeSelect) modeSelect.value = mode;
+          if (mode === "radar" && autoEnabled) setAutoEnabled(false);
+        }
+      }
+
+      if (chrome.storage?.local) {
+        chrome.storage.local.get(["ks_futsal_settings"], (res) => {
+          if (res?.ks_futsal_settings) applySyncedSettings(res.ks_futsal_settings);
+        });
+        chrome.storage.onChanged?.addListener((changes, area) => {
+          if (area === "local" && changes.ks_futsal_settings?.newValue) {
+            applySyncedSettings(changes.ks_futsal_settings.newValue);
+          }
+        });
+      }
+
+      let latihanTimer = null;
+      function triggerOpenLatihanBot() {
+        if (latihanTimer) {
+          window.clearInterval(latihanTimer);
+          latihanTimer = null;
+        }
+        let tries = 0;
+        let launched = false;
+        latihanTimer = window.setInterval(() => {
+          tries++;
+          if (tries > 30) {
+            window.clearInterval(latihanTimer);
+            latihanTimer = null;
+            return;
+          }
+          const cara = document.querySelector('[data-testid="futsal-cara"]');
+          if (cara) {
+            if (futsalSettings.autoStart) {
+              const startBtn = [...cara.querySelectorAll("button")].find((b) =>
+                (b.textContent || "").toLowerCase().includes("mulai")
+              );
+              if (startBtn) startBtn.click();
+            }
+            window.clearInterval(latihanTimer);
+            latihanTimer = null;
+            return;
+          }
+          if (document.querySelector('[data-testid="futsal-layar"]')) {
+            window.clearInterval(latihanTimer);
+            latihanTimer = null;
+            return;
+          }
+          const kartu = document.querySelector('[data-testid="futsal-latihan-kartu"]');
+          if (kartu) {
+            const sizeBtn = kartu.querySelector(`[data-testid="futsal-ukuran-${futsalSettings.perTim || 4}"]`);
+            if (sizeBtn && sizeBtn.getAttribute("aria-checked") !== "true") {
+              sizeBtn.click();
+              return;
+            }
+            const diffBtn = kartu.querySelector(`[data-testid="futsal-tingkat-${futsalSettings.tingkat || "sulit"}"]`);
+            if (diffBtn && diffBtn.getAttribute("aria-checked") !== "true") {
+              diffBtn.click();
+              return;
+            }
+            const mainBtn = kartu.querySelector('[data-testid="futsal-main"]');
+            if (mainBtn && !mainBtn.disabled && !launched) {
+              launched = true;
+              mainBtn.click();
+            }
+            return;
+          }
+          const menuKlub = document.querySelector('[data-testid="menu-klub"]');
+          if (menuKlub && !document.querySelector('[data-testid="klub-bola"]')) {
+            menuKlub.click();
+          }
+        }, 350);
+      }
+
+      chrome.runtime.onMessage?.addListener((msg) => {
+        if (msg?.type === "KS_OPEN_FUTSAL_LATIHAN") {
+          if (msg.settings) applySyncedSettings(msg.settings);
+          triggerOpenLatihanBot();
+        }
+      });
+
+      if (new URLSearchParams(window.location.search).get("futsal_latihan") === "1") {
+        triggerOpenLatihanBot();
+      }
+
+      const MAX_DEBUG_LOGS = 1200;
       const debugLogs = [];
       let lastLogRole = null;
       let lastLogAt = 0;
+
+      function round1(v) {
+        return Math.round((Number(v) || 0) * 10) / 10;
+      }
+
+      function round2(v) {
+        return Math.round((Number(v) || 0) * 100) / 100;
+      }
 
       function syncDebugToMainWorld() {
         window.dispatchEvent(
@@ -756,10 +1063,51 @@
         syncDebugToMainWorld();
       }
 
+      function buildTelemetryPayload() {
+        const snap = lastState
+          ? {
+              fase: lastState.fase,
+              sisa: lastState.sisa != null ? round1(lastState.sisa) : null,
+              skor: lastState.skor,
+              myId: lastState.myId,
+              bola: lastState.bola
+                ? {
+                    x: round2(lastState.bola.x),
+                    z: round2(lastState.bola.z),
+                    vx: round2(lastState.bola.vx),
+                    vz: round2(lastState.bola.vz),
+                    pemilik: lastState.bola.pemilik,
+                    lindungT: round2(lastState.bola.lindungT)
+                  }
+                : null,
+              pemain: (lastState.pemain || []).map((p) => ({
+                id: p.id,
+                tim: p.tim,
+                kiper: Boolean(p.kiper),
+                x: round2(p.x),
+                z: round2(p.z),
+                vx: round2(p.vx),
+                vz: round2(p.vz),
+                stamina: round2(p.stamina),
+                huyungT: round2(p.huyungT)
+              }))
+            }
+          : null;
+        return {
+          mode,
+          summary: formatDebugSummary(matchStats),
+          shotsDetail: matchStats.shotsDetail.slice(-60),
+          teammateShotsDetail: matchStats.teammateShotsDetail.slice(-60),
+          recentLogs: debugLogs.slice(-600),
+          latestState: snap
+        };
+      }
+
       window.__KS_FUTSAL_LOGS = debugLogs;
       window.__KS_FUTSAL_DEBUG = {
         getSummary: () => formatDebugSummary(matchStats),
-        getLogs: () => debugLogs.slice()
+        getLogs: () => debugLogs.slice(),
+        getTelemetry: () => buildTelemetryPayload()
       };
 
       function createMatchStats() {
@@ -770,10 +1118,21 @@
           shots: 0,
           goals: 0,
           gkSaves: 0,
+          passes: 0,
           shotDistSum: 0,
           shotMinDist: null,
           shotMaxDist: null,
           shotTypes: {},
+          shotsDetail: [],
+          teammateShots: 0,
+          teammateGoals: 0,
+          teammateGkSaves: 0,
+          teammateShotsDetail: [],
+          pendingShot: null,
+          roleCounts: {},
+          jitterFlips: 0,
+          prevJoyX: null,
+          prevJoyY: null,
           tackles: 0,
           tacklesWon: 0,
           stuns: 0,
@@ -786,7 +1145,26 @@
           prevSkor: [0, 0],
           prevGkHold: false,
           prevPemilik: -1,
-          shownAfterMatch: false
+          shownAfterMatch: false,
+          prevTickAt: null,
+          tickGapSumMs: 0,
+          tickGapCount: 0,
+          tickGapMaxMs: 0,
+          tickGapSamples: [],
+          lagSpikes: 0,
+          severeLagSpikes: 0,
+          staleTicks: 0,
+          staleStreakMs: 0,
+          maxStaleMs: 0,
+          prevMeX: null,
+          prevMeZ: null,
+          prevBolaX: null,
+          prevBolaZ: null,
+          mainWallMs: 0,
+          mainStartSisa: null,
+          lastSisaDriftMs: 0,
+          lastTickGapMs: 0,
+          lastStaleMs: 0
         };
       }
 
@@ -796,13 +1174,26 @@
         const avgDist = s.shots > 0 ? (s.shotDistSum / s.shots).toFixed(1) : "-";
         const possPct = s.totalTicks > 0 ? Math.round((s.possessionTicks / s.totalTicks) * 100) : 0;
         const convPct = s.shots > 0 ? Math.round((s.goals / s.shots) * 100) : 0;
+        const tmConvPct = s.teammateShots > 0 ? Math.round((s.teammateGoals / s.teammateShots) * 100) : 0;
         const tacklePct = s.tackles > 0 ? Math.round((s.tacklesWon / s.tackles) * 100) : 0;
+        const tickSamples = Array.isArray(s.tickGapSamples) ? s.tickGapSamples : [];
+        let p95GapMs = 0;
+        if (tickSamples.length > 0) {
+          const sorted = tickSamples.slice().sort((a, b) => a - b);
+          p95GapMs = Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]);
+        }
+        const avgGapMs = s.tickGapCount > 0 ? Math.round((s.tickGapSumMs / s.tickGapCount) * 10) / 10 : 0;
         return {
           skor: `${s.skor[0]}-${s.skor[1]}`,
           shots: s.shots,
           goals: s.goals,
           conversionPct: convPct,
           gkSaves: s.gkSaves,
+          teammateShots: s.teammateShots,
+          teammateGoals: s.teammateGoals,
+          teammateConversionPct: tmConvPct,
+          teammateGkSaves: s.teammateGkSaves,
+          passes: s.passes,
           avgShotDistM: avgDist === "-" ? null : Number(avgDist),
           shotRangeM: s.shots > 0 ? `${s.shotMinDist}..${s.shotMaxDist}` : null,
           shotTypes: s.shotTypes,
@@ -811,7 +1202,19 @@
           tackleWinPct: tacklePct,
           stuns: s.stuns,
           jukes: s.jukes,
-          possessionPct: possPct
+          jitterFlips: s.jitterFlips,
+          roleCounts: s.roleCounts,
+          possessionPct: possPct,
+          serverLag: {
+            avgTickMs: avgGapMs,
+            p95TickMs: p95GapMs,
+            maxTickMs: Math.round(s.tickGapMaxMs),
+            lagSpikes75ms: s.lagSpikes,
+            severeSpikes150ms: s.severeLagSpikes,
+            staleTicks: s.staleTicks,
+            maxStaleMs: Math.round(s.maxStaleMs),
+            clockDriftMs: Math.round(s.lastSisaDriftMs)
+          }
         };
       }
 
@@ -826,16 +1229,30 @@
           `Skor: ${sum.skor} | Penguasaan: ${sum.possessionPct}%`,
           `Shoot: ${sum.shots} (Gol: ${sum.goals} / ${sum.conversionPct}%, Tepis: ${sum.gkSaves})`,
           `Jarak Shoot: rata2 ${sum.avgShotDistM ?? "-"}m (${sum.shotRangeM ?? "-"})`,
-          `Tekel: ${sum.tacklesWon}/${sum.tackles} (${sum.tackleWinPct}%) | Stun: ${sum.stuns} | Gocek: ${sum.jukes}`
+          `Tekel: ${sum.tacklesWon}/${sum.tackles} (${sum.tackleWinPct}%) | Stun: ${sum.stuns} | Gocek: ${sum.jukes}`,
+          `Lag: avg ${sum.serverLag.avgTickMs}ms (p95 ${sum.serverLag.p95TickMs}ms, max ${sum.serverLag.maxTickMs}ms) | Spike: ${sum.serverLag.lagSpikes75ms} | Stale: ${sum.serverLag.staleTicks}`
         ].join("\n");
         debugBoxEl.style.display = "block";
       }
 
       let kickState = {
         active: false,
+        role: null,
         kind: null,
         releaseAt: 0,
-        cooldownUntil: 0
+        cooldownUntil: 0,
+        jx: 0,
+        jy: 0
+      };
+
+      let smoothState = {
+        role: null,
+        moveX: 0,
+        moveZ: 0,
+        repositionActive: false,
+        lastSideSign: 1,
+        targetX: null,
+        targetZ: null
       };
 
       function sendCmd(detail) {
@@ -846,6 +1263,12 @@
         autoEnabled = Boolean(next);
         if (!autoEnabled) {
           kickState.active = false;
+          smoothState.role = null;
+          smoothState.moveX = 0;
+          smoothState.moveZ = 0;
+          smoothState.repositionActive = false;
+          smoothState.targetX = null;
+          smoothState.targetZ = null;
           sendCmd({ action: "release" });
         }
         if (btnToggle) {
@@ -955,9 +1378,13 @@
         modeSelect.value = mode;
         modeSelect.onchange = () => {
           mode = modeSelect.value;
+          futsalSettings.mode = mode;
           try {
             localStorage.setItem("ks_futsal_mode", mode);
           } catch (_) {}
+          if (chrome.storage?.local) {
+            chrome.storage.local.set({ ks_futsal_settings: futsalSettings });
+          }
           if (mode === "radar" && autoEnabled) setAutoEnabled(false);
         };
         hud.appendChild(modeSelect);
@@ -978,26 +1405,31 @@
         };
         hud.appendChild(btnToggle);
 
+        const downloadTelemetryJson = (btnEl, defaultLabel) => {
+          const payload = JSON.stringify(buildTelemetryPayload(), null, 2);
+          const blob = new Blob([payload], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `futsal-telemetry-${ts}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          if (btnEl) {
+            btnEl.textContent = "✅ File Terunduh!";
+            setTimeout(() => {
+              btnEl.textContent = defaultLabel;
+            }, 1500);
+          }
+        };
+
         const btnCopyLiveLog = document.createElement("button");
         btnCopyLiveLog.type = "button";
         btnCopyLiveLog.style.cssText = "width:100%;margin-top:6px;padding:4px 6px;border:1px solid rgba(148,163,184,0.3);border-radius:6px;background:rgba(30,41,59,0.85);color:#cbd5e1;cursor:pointer;font-size:10.5px;font-weight:600;";
-        btnCopyLiveLog.textContent = "📋 Salin Log Debug";
-        btnCopyLiveLog.onclick = () => {
-          const payload = JSON.stringify(
-            {
-              mode,
-              summary: formatDebugSummary(matchStats),
-              recentLogs: debugLogs.slice(-60)
-            },
-            null,
-            2
-          );
-          navigator.clipboard?.writeText(payload).catch(() => {});
-          btnCopyLiveLog.textContent = "✅ Log Tersalin!";
-          setTimeout(() => {
-            btnCopyLiveLog.textContent = "📋 Salin Log Debug";
-          }, 1500);
-        };
+        btnCopyLiveLog.textContent = "💾 Download Log Debug";
+        btnCopyLiveLog.onclick = () => downloadTelemetryJson(btnCopyLiveLog, "💾 Download Log Debug");
         hud.appendChild(btnCopyLiveLog);
 
         debugBoxEl = document.createElement("div");
@@ -1007,23 +1439,8 @@
         btnCopyDebug = document.createElement("button");
         btnCopyDebug.type = "button";
         btnCopyDebug.style.cssText = "width:100%;padding:5px;border:none;border-radius:5px;background:#334155;color:#f8fafc;cursor:pointer;font-size:10.5px;font-weight:600;";
-        btnCopyDebug.textContent = "📋 Salin Debug Statistik";
-        btnCopyDebug.onclick = () => {
-          const payload = JSON.stringify(
-            {
-              mode,
-              summary: formatDebugSummary(matchStats),
-              recentLogs: debugLogs.slice(-40)
-            },
-            null,
-            2
-          );
-          navigator.clipboard?.writeText(payload).catch(() => {});
-          btnCopyDebug.textContent = "✅ Tersalin!";
-          setTimeout(() => {
-            if (btnCopyDebug) btnCopyDebug.textContent = "📋 Salin Debug Statistik";
-          }, 1500);
-        };
+        btnCopyDebug.textContent = "💾 Download Telemetry JSON";
+        btnCopyDebug.onclick = () => downloadTelemetryJson(btnCopyDebug, "💾 Download Telemetry JSON");
         debugBoxEl.appendChild(debugTextEl);
         debugBoxEl.appendChild(btnCopyDebug);
         hud.appendChild(debugBoxEl);
@@ -1120,9 +1537,17 @@
         const el = ensureHud();
 
         if (!state || !state.active) {
+          wasMatchActive = false;
           el.style.display = "none";
           if (autoEnabled) setAutoEnabled(false);
           return;
+        }
+
+        if (!wasMatchActive) {
+          wasMatchActive = true;
+          if (futsalSettings.autoStart && mode !== "radar" && !autoEnabled) {
+            setAutoEnabled(true);
+          }
         }
 
         el.style.display = "block";
@@ -1151,6 +1576,58 @@
           if (state.fase === "main") {
             matchStats.totalTicks++;
             if (state.bola.pemilik === me.id) matchStats.possessionTicks++;
+
+            const tickPerfNow = performance.now();
+            if (matchStats.prevTickAt !== null) {
+              const dtMs = tickPerfNow - matchStats.prevTickAt;
+              matchStats.lastTickGapMs = Math.round(dtMs);
+              matchStats.tickGapSumMs += dtMs;
+              matchStats.tickGapCount++;
+              if (dtMs > matchStats.tickGapMaxMs) matchStats.tickGapMaxMs = dtMs;
+              matchStats.tickGapSamples.push(dtMs);
+              if (matchStats.tickGapSamples.length > 600) matchStats.tickGapSamples.shift();
+              if (dtMs > 75) matchStats.lagSpikes++;
+              if (dtMs > 150) matchStats.severeLagSpikes++;
+              if (dtMs < 500) matchStats.mainWallMs += dtMs;
+
+              const moving =
+                Math.hypot(me.vx || 0, me.vz || 0) > 0.5 ||
+                Math.hypot(state.bola.vx || 0, state.bola.vz || 0) > 0.5;
+              const samePos =
+                matchStats.prevMeX !== null &&
+                Math.abs(me.x - matchStats.prevMeX) < 1e-4 &&
+                Math.abs(me.z - matchStats.prevMeZ) < 1e-4 &&
+                Math.abs(state.bola.x - matchStats.prevBolaX) < 1e-4 &&
+                Math.abs(state.bola.z - matchStats.prevBolaZ) < 1e-4;
+              if (moving && samePos) {
+                matchStats.staleTicks++;
+                matchStats.staleStreakMs += dtMs;
+                if (matchStats.staleStreakMs > matchStats.maxStaleMs) {
+                  matchStats.maxStaleMs = matchStats.staleStreakMs;
+                }
+                matchStats.lastStaleMs = Math.round(matchStats.staleStreakMs);
+              } else {
+                matchStats.staleStreakMs = 0;
+                matchStats.lastStaleMs = 0;
+              }
+            }
+            matchStats.prevTickAt = tickPerfNow;
+            matchStats.prevMeX = me.x;
+            matchStats.prevMeZ = me.z;
+            matchStats.prevBolaX = state.bola.x;
+            matchStats.prevBolaZ = state.bola.z;
+
+            if (typeof state.sisa === "number") {
+              if (matchStats.mainStartSisa === null) {
+                matchStats.mainStartSisa = state.sisa;
+              } else {
+                const gameElapsedMs = (matchStats.mainStartSisa - state.sisa) * 1000;
+                matchStats.lastSisaDriftMs = matchStats.mainWallMs - gameElapsedMs;
+              }
+            }
+          } else {
+            matchStats.prevTickAt = null;
+            matchStats.staleStreakMs = 0;
           }
 
           if ((me.huyungT || 0) > 0 && matchStats.prevHuyung <= 0) {
@@ -1159,15 +1636,35 @@
           }
           matchStats.prevHuyung = me.huyungT || 0;
 
-          if ((matchStats.skor[me.tim] || 0) > (matchStats.prevSkor[me.tim] || 0) && nowMs - matchStats.lastShotAt < 4500) {
-            matchStats.goals++;
+          if ((matchStats.skor[me.tim] || 0) > (matchStats.prevSkor[me.tim] || 0)) {
+            if (nowMs - matchStats.lastShotAt < 4500) {
+              matchStats.goals++;
+            }
+            if (matchStats.pendingShot) {
+              const pEntry = matchStats[matchStats.pendingShot.list]?.[matchStats.pendingShot.index];
+              if (pEntry) pEntry.outcome = "goal";
+              if (matchStats.pendingShot.shooter === "teammate" && nowMs - matchStats.pendingShot.firedAtMs < 4500) {
+                matchStats.teammateGoals++;
+              }
+              matchStats.pendingShot = null;
+            }
           }
           matchStats.prevSkor = [...matchStats.skor];
 
           const owner = state.bola.pemilik >= 0 ? (state.pemain || []).find((p) => p.id === state.bola.pemilik) : null;
           const gkHold = Boolean(owner && owner.kiper && owner.tim !== me.tim);
-          if (gkHold && !matchStats.prevGkHold && nowMs - matchStats.lastShotAt < 3500) {
-            matchStats.gkSaves++;
+          if (gkHold && !matchStats.prevGkHold) {
+            if (nowMs - matchStats.lastShotAt < 3500) {
+              matchStats.gkSaves++;
+            }
+            if (matchStats.pendingShot) {
+              const pEntry = matchStats[matchStats.pendingShot.list]?.[matchStats.pendingShot.index];
+              if (pEntry) pEntry.outcome = "gk_save";
+              if (matchStats.pendingShot.shooter === "teammate" && nowMs - matchStats.pendingShot.firedAtMs < 3500) {
+                matchStats.teammateGkSaves++;
+              }
+              matchStats.pendingShot = null;
+            }
           }
           matchStats.prevGkHold = gkHold;
 
@@ -1176,6 +1673,62 @@
           if (wasOppOwner && (state.bola.pemilik === -1 || state.bola.pemilik === me.id) && nowMs - matchStats.lastTackleAt < 700) {
             matchStats.tacklesWon++;
           }
+
+          // Deteksi tembakan rekan setim & resolve outcome shot yang sedang terbang
+          if (
+            state.fase === "main" &&
+            prevOwnerObj &&
+            prevOwnerObj.tim === me.tim &&
+            prevOwnerObj.id !== me.id &&
+            !prevOwnerObj.kiper &&
+            state.bola.pemilik === -1
+          ) {
+            const oppGoalX = me.tim === 0 ? FIELD.halfLength : -FIELD.halfLength;
+            const bVx = state.bola.vx || 0;
+            const bVz = state.bola.vz || 0;
+            const ballSpeed = Math.hypot(bVx, bVz);
+            const towardsGoal = (oppGoalX - state.bola.x) * bVx > 0;
+            const distGoalTm = Math.hypot(oppGoalX - prevOwnerObj.x, 0 - prevOwnerObj.z);
+            const projZ = Math.abs(bVx) > 0.5 ? state.bola.z + ((oppGoalX - state.bola.x) / bVx) * bVz : 99;
+            if (towardsGoal && ballSpeed >= 9.5 && distGoalTm <= 14.5 && Math.abs(projZ) <= 3.2) {
+              const oppGkTm = (state.pemain || []).find((p) => p.tim !== me.tim && p.kiper);
+              matchStats.teammateShots++;
+              matchStats.teammateShotsDetail.push({
+                sisa: state.sisa != null ? round1(state.sisa) : null,
+                shooterId: prevOwnerObj.id,
+                x: round2(prevOwnerObj.x),
+                z: round2(prevOwnerObj.z),
+                distToGoal: round1(distGoalTm),
+                ballSpeed: round1(ballSpeed),
+                projGoalZ: round2(projZ),
+                oppGkZ: oppGkTm ? round2(oppGkTm.z) : null,
+                oppGkVz: oppGkTm ? round2(oppGkTm.vz) : null,
+                outcome: "pending",
+                tickMs: matchStats.lastTickGapMs,
+                staleMs: matchStats.lastStaleMs
+              });
+              if (matchStats.teammateShotsDetail.length > 60) matchStats.teammateShotsDetail.shift();
+              matchStats.pendingShot = {
+                list: "teammateShotsDetail",
+                index: matchStats.teammateShotsDetail.length - 1,
+                shooter: "teammate",
+                firedAtMs: nowMs
+              };
+            }
+          }
+
+          if (matchStats.pendingShot) {
+            const pEntry = matchStats[matchStats.pendingShot.list]?.[matchStats.pendingShot.index];
+            const elapsedShot = nowMs - matchStats.pendingShot.firedAtMs;
+            if (owner && owner.tim !== me.tim && !owner.kiper && elapsedShot > 180) {
+              if (pEntry) pEntry.outcome = "blocked";
+              matchStats.pendingShot = null;
+            } else if (elapsedShot > 3200 || state.fase !== "main") {
+              if (pEntry && pEntry.outcome === "pending") pEntry.outcome = "miss";
+              matchStats.pendingShot = null;
+            }
+          }
+
           matchStats.prevPemilik = state.bola.pemilik;
         }
 
@@ -1203,7 +1756,17 @@
         }
 
         const style = mode === "team" ? "team" : "solo";
-        const decision = computeFutsalDecision(state, state.myId, { style });
+        const decision = computeFutsalDecision(state, state.myId, {
+          style,
+          prevRole: smoothState.role,
+          prevMoveX: smoothState.moveX,
+          prevMoveZ: smoothState.moveZ,
+          repositionActive: smoothState.repositionActive,
+          lastSideSign: smoothState.lastSideSign,
+          prevTargetX: smoothState.targetX,
+          prevTargetZ: smoothState.targetZ,
+          lagMs: matchStats.lastTickGapMs + matchStats.lastStaleMs
+        });
         if (!autoEnabled || mode === "radar") {
           statusEl.textContent = `Saran: ${decision.actionLabel}`;
           return;
@@ -1211,35 +1774,144 @@
 
         statusEl.textContent = decision.actionLabel;
         const now = performance.now();
-        if (decision.role !== lastLogRole || now - lastLogAt > 500 || decision.kick) {
-          lastLogRole = decision.role;
-          lastLogAt = now;
-          pushDebugLog(decision.role, {
-            kencang: Boolean(decision.kencang),
-            kick: decision.kick,
-            speed: me ? Math.round(Math.hypot(me.vx || 0, me.vz || 0) * 100) / 100 : 0,
-            stam: me ? Math.round((me.stamina ?? 1) * 100) : 0,
-            x: me ? Math.round(me.x * 10) / 10 : 0,
-            z: me ? Math.round(me.z * 10) / 10 : 0
-          });
+        if (state.fase === "main") {
+          matchStats.roleCounts[decision.role] = (matchStats.roleCounts[decision.role] || 0) + 1;
         }
+
         if (decision.role === "idle") {
           if (kickState.active) kickState.active = false;
+          smoothState.role = "idle";
+          smoothState.moveX = 0;
+          smoothState.moveZ = 0;
+          smoothState.repositionActive = false;
+          matchStats.prevJoyX = null;
+          matchStats.prevJoyY = null;
+          if (decision.role !== lastLogRole || now - lastLogAt > 500) {
+            lastLogRole = decision.role;
+            lastLogAt = now;
+            pushDebugLog(decision.role, { sisa: state.sisa != null ? round1(state.sisa) : null });
+          }
           sendCmd({ action: "release" });
           return;
         }
-        const joyMag = decision.kencang ? 1.0 : 0.91;
-        const joy = worldDirToJoystick(decision.moveX, decision.moveZ, state.arahLayar, joyMag);
 
-        // Kelola fase tahan & lepas tendangan/operan
+        const rawMoveLen = Math.hypot(decision.moveX, decision.moveZ);
+        let smoothMoveX = decision.moveX;
+        let smoothMoveZ = decision.moveZ;
+        const canSmooth =
+          !decision.kick &&
+          rawMoveLen > 1e-4 &&
+          Math.hypot(smoothState.moveX, smoothState.moveZ) > 1e-4 &&
+          (smoothState.role === decision.role ||
+            ((smoothState.role === "dribble" || smoothState.role === "juke") &&
+              (decision.role === "dribble" || decision.role === "juke")));
+        if (canSmooth) {
+          const rUx = decision.moveX / rawMoveLen;
+          const rUz = decision.moveZ / rawMoveLen;
+          const pLen = Math.hypot(smoothState.moveX, smoothState.moveZ);
+          const pUx = smoothState.moveX / pLen;
+          const pUz = smoothState.moveZ / pLen;
+          if (rUx * pUx + rUz * pUz > -0.25) {
+            smoothMoveX = rUx * 0.7 + pUx * 0.3;
+            smoothMoveZ = rUz * 0.7 + pUz * 0.3;
+          }
+        }
+        smoothState.role = decision.role;
+        smoothState.moveX = rawMoveLen > 1e-4 ? smoothMoveX : 0;
+        smoothState.moveZ = rawMoveLen > 1e-4 ? smoothMoveZ : 0;
+        smoothState.repositionActive = Boolean(decision.repositionActive);
+        if (typeof decision.sideSign === "number") {
+          smoothState.lastSideSign = decision.sideSign;
+        }
+        if (decision.role === "support") {
+          smoothState.targetX = decision.targetX;
+          smoothState.targetZ = decision.targetZ;
+        } else {
+          smoothState.targetX = null;
+          smoothState.targetZ = null;
+        }
+
+        const joyMag = decision.kencang ? 1.0 : 0.91;
+        const joy = worldDirToJoystick(smoothMoveX, smoothMoveZ, state.arahLayar, joyMag);
+
+        if (state.fase === "main" && !kickState.active && !decision.kick && Math.hypot(joy.jx, joy.jy) > 0.2) {
+          if (matchStats.prevJoyX !== null && matchStats.prevJoyY !== null) {
+            const pMag = Math.hypot(matchStats.prevJoyX, matchStats.prevJoyY);
+            const cMag = Math.hypot(joy.jx, joy.jy);
+            if (pMag > 0.2 && cMag > 0.2) {
+              const dot = (matchStats.prevJoyX * joy.jx + matchStats.prevJoyY * joy.jy) / (pMag * cMag);
+              if (dot < -0.15) matchStats.jitterFlips++;
+            }
+          }
+          matchStats.prevJoyX = joy.jx;
+          matchStats.prevJoyY = joy.jy;
+        }
+
+        if (
+          decision.role !== lastLogRole ||
+          now - lastLogAt > 250 ||
+          (decision.kick && !kickState.active && now >= kickState.cooldownUntil)
+        ) {
+          lastLogRole = decision.role;
+          lastLogAt = now;
+          pushDebugLog(decision.role, {
+            sisa: state.sisa != null ? round1(state.sisa) : null,
+            tickMs: matchStats.lastTickGapMs,
+            staleMs: matchStats.lastStaleMs,
+            kencang: Boolean(decision.kencang),
+            kick: decision.kick,
+            chargeMs: decision.chargeMs || 0,
+            shotType: decision.shotType || null,
+            distToGoal: decision.distToGoal ?? null,
+            me: me
+              ? {
+                  x: round2(me.x),
+                  z: round2(me.z),
+                  vx: round2(me.vx),
+                  vz: round2(me.vz),
+                  speed: round2(Math.hypot(me.vx || 0, me.vz || 0)),
+                  stam: Math.round((me.stamina ?? 1) * 100),
+                  huyungT: round2(me.huyungT),
+                  jedaRebut: round2(me.jedaRebut)
+                }
+              : null,
+            bola: state.bola
+              ? {
+                  x: round2(state.bola.x),
+                  z: round2(state.bola.z),
+                  vx: round2(state.bola.vx),
+                  vz: round2(state.bola.vz),
+                  pemilik: state.bola.pemilik,
+                  lindungT: round2(state.bola.lindungT)
+                }
+              : null,
+            target: { x: round2(decision.targetX), z: round2(decision.targetZ) },
+            joy: { jx: joy.jx, jy: joy.jy }
+          });
+        }
+
+        // Kelola fase tahan & lepas tendangan/operan (kunci arah bidikan selama charge)
         if (kickState.active) {
+          if (kickState.role === "shoot" && state.bola && typeof kickState.targetX === "number") {
+            const liveAim = computeCornerAimDir(
+              state.bola.x,
+              state.bola.z,
+              kickState.targetX,
+              kickState.targetZ,
+              kickState.aimOffsetDeg ?? 22
+            );
+            const liveJoy = worldDirToJoystick(liveAim.dx, liveAim.dz, state.arahLayar, 0.91);
+            kickState.jx = liveJoy.jx;
+            kickState.jy = liveJoy.jy;
+          }
           if (now >= kickState.releaseAt) {
             const wasTackle = kickState.role === "tackle";
+            const releaseKind = kickState.kind;
             kickState.active = false;
             kickState.cooldownUntil = now + (wasTackle ? 950 : 240);
-            sendCmd({ action: "input", jx: joy.jx, jy: joy.jy, kencang: false, tendang: false, jenis: null });
+            sendCmd({ action: "input", jx: kickState.jx, jy: kickState.jy, kencang: false, tendang: false, jenis: releaseKind });
           } else {
-            sendCmd({ action: "input", jx: joy.jx, jy: joy.jy, kencang: false, tendang: true, jenis: kickState.kind });
+            sendCmd({ action: "input", jx: kickState.jx, jy: kickState.jy, kencang: false, tendang: true, jenis: kickState.kind });
           }
           return;
         }
@@ -1255,6 +1927,31 @@
             matchStats.shotMaxDist = matchStats.shotMaxDist === null ? d : Math.max(matchStats.shotMaxDist, d);
             const st = decision.shotType || "Unknown";
             matchStats.shotTypes[st] = (matchStats.shotTypes[st] || 0) + 1;
+            const oppGk = me ? (state.pemain || []).find((p) => p.tim !== me.tim && p.kiper) : null;
+            matchStats.shotsDetail.push({
+              sisa: state.sisa != null ? round1(state.sisa) : null,
+              x: me ? round2(me.x) : null,
+              z: me ? round2(me.z) : null,
+              distToGoal: d,
+              shotType: st,
+              chargeMs: decision.chargeMs || 0,
+              targetZ: round2(decision.targetZ),
+              oppGkZ: oppGk ? round2(oppGk.z) : null,
+              jx: joy.jx,
+              jy: joy.jy,
+              outcome: "pending",
+              tickMs: matchStats.lastTickGapMs,
+              staleMs: matchStats.lastStaleMs
+            });
+            if (matchStats.shotsDetail.length > 60) matchStats.shotsDetail.shift();
+            matchStats.pendingShot = {
+              list: "shotsDetail",
+              index: matchStats.shotsDetail.length - 1,
+              shooter: "me",
+              firedAtMs: nowMs
+            };
+          } else if (decision.role === "pass") {
+            matchStats.passes++;
           } else if (decision.role === "tackle") {
             matchStats.tackles++;
             matchStats.lastTackleAt = nowMs;
@@ -1263,7 +1960,12 @@
           kickState.role = decision.role;
           kickState.kind = decision.kick;
           kickState.releaseAt = now + (decision.chargeMs || 140);
-          sendCmd({ action: "input", jx: joy.jx, jy: joy.jy, kencang: false, tendang: true, jenis: decision.kick });
+          kickState.targetX = decision.targetX;
+          kickState.targetZ = decision.targetZ;
+          kickState.aimOffsetDeg = decision.aimOffsetDeg ?? 22;
+          kickState.jx = joy.jx;
+          kickState.jy = joy.jy;
+          sendCmd({ action: "input", jx: kickState.jx, jy: kickState.jy, kencang: false, tendang: true, jenis: decision.kick });
           return;
         }
 
@@ -1290,10 +1992,12 @@
     isShotLaneClear,
     isPassLaneClear,
     computeCornerAimDir,
+    computeBallisticShotParams,
     selectShotVariation,
     evaluateTeammates,
     findOpenTeammate,
     evaluateDribbleHeading,
+    choosePassCutPosition,
     angleCosToFacing,
     computeFutsalDecision
   };

@@ -86,9 +86,78 @@ document.getElementById("btn-open-berburu").onclick = () => {
   chrome.tabs.create({ url: "https://www.kampungsebelah.com/berburu" });
 };
 
+const DEFAULT_FUTSAL_SETTINGS = {
+  mode: "solo",
+  perTim: 4,
+  tingkat: "sulit",
+  autoStart: true
+};
+
+const futsalModeEl = document.getElementById("futsal-mode");
+const futsalPerTimEl = document.getElementById("futsal-pertim");
+const futsalTingkatEl = document.getElementById("futsal-tingkat");
+const futsalAutoStartEl = document.getElementById("futsal-autostart");
+
+function readFutsalSettingsFromUi() {
+  return {
+    mode: futsalModeEl?.value || DEFAULT_FUTSAL_SETTINGS.mode,
+    perTim: Number(futsalPerTimEl?.value || DEFAULT_FUTSAL_SETTINGS.perTim),
+    tingkat: futsalTingkatEl?.value || DEFAULT_FUTSAL_SETTINGS.tingkat,
+    autoStart: futsalAutoStartEl ? Boolean(futsalAutoStartEl.checked) : DEFAULT_FUTSAL_SETTINGS.autoStart
+  };
+}
+
+function saveFutsalSettings(cb) {
+  const next = readFutsalSettingsFromUi();
+  if (chrome.storage?.local) {
+    chrome.storage.local.set({ ks_futsal_settings: next }, () => cb && cb(next));
+  } else if (cb) {
+    cb(next);
+  }
+}
+
+if (chrome.storage?.local) {
+  chrome.storage.local.get(["ks_futsal_settings"], (res) => {
+    const s = { ...DEFAULT_FUTSAL_SETTINGS, ...(res?.ks_futsal_settings || {}) };
+    if (futsalModeEl) futsalModeEl.value = s.mode;
+    if (futsalPerTimEl) futsalPerTimEl.value = String(s.perTim);
+    if (futsalTingkatEl) futsalTingkatEl.value = s.tingkat;
+    if (futsalAutoStartEl) futsalAutoStartEl.checked = Boolean(s.autoStart);
+  });
+}
+
+[futsalModeEl, futsalPerTimEl, futsalTingkatEl, futsalAutoStartEl].forEach((el) => {
+  if (el) el.addEventListener("change", () => saveFutsalSettings());
+});
+
 const btnOpenFutsal = document.getElementById("btn-open-futsal");
 if (btnOpenFutsal) {
   btnOpenFutsal.onclick = () => {
-    chrome.tabs.create({ url: "https://www.kampungsebelah.com/" });
+    saveFutsalSettings(() => {
+      chrome.tabs.create({ url: "https://www.kampungsebelah.com/" });
+    });
+  };
+}
+
+const btnOpenFutsalLatihan = document.getElementById("btn-open-futsal-latihan");
+if (btnOpenFutsalLatihan) {
+  btnOpenFutsalLatihan.onclick = () => {
+    saveFutsalSettings((settings) => {
+      const patterns = ["https://www.kampungsebelah.com/*", "https://kampungsebelah.com/*"];
+      chrome.tabs.query({ url: patterns }, (tabs) => {
+        const list = Array.isArray(tabs) ? tabs : [];
+        const target = list.find((t) => t.active) || list[0];
+        if (target && target.id != null) {
+          chrome.tabs.update(target.id, { active: true }, () => {
+            chrome.tabs.sendMessage(target.id, { type: "KS_OPEN_FUTSAL_LATIHAN", settings }, () => {
+              void chrome.runtime?.lastError;
+              window.close();
+            });
+          });
+        } else {
+          chrome.tabs.create({ url: "https://www.kampungsebelah.com/?futsal_latihan=1" });
+        }
+      });
+    });
   };
 }

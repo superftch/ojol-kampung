@@ -110,11 +110,41 @@
 
   <div class="card">
     <div style="font-weight: bold; margin-bottom: 6px; color: #facc15;">⚽ Sepak Bola / Futsal Pro:</div>
-    <div style="font-size: 12px; line-height: 1.4; color: #94a3b8;">
+    <div style="font-size: 12px; line-height: 1.4; color: #94a3b8; margin-bottom: 8px;">
       • Radar lapangan 2D live (Latihan & Liga)<br>
       • Auto-Dribble, Auto-Oper, & Auto-Rebut<br>
       • Auto-Tembak sudut gawang (anti-melambung)<br>
       • Tekan <b>[F]</b> di stadion untuk Start/Stop
+    </div>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px;">
+      <label style="color: #cbd5e1;">
+        Mode Main
+        <select id="futsal-mode" style="width: 100%; margin-top: 2px; padding: 4px; border-radius: 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155;">
+          <option value="solo">⚡ Solo Gocek</option>
+          <option value="team">🤝 Tim (Oper)</option>
+          <option value="radar">👁️ Radar Saja</option>
+        </select>
+      </label>
+      <label style="color: #cbd5e1;">
+        Ukuran Latihan
+        <select id="futsal-pertim" style="width: 100%; margin-top: 2px; padding: 4px; border-radius: 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155;">
+          <option value="4">5 vs 5 (4+GK)</option>
+          <option value="2">2 vs 2</option>
+          <option value="1">1 vs 1</option>
+        </select>
+      </label>
+      <label style="color: #cbd5e1;">
+        Tingkat Bot
+        <select id="futsal-tingkat" style="width: 100%; margin-top: 2px; padding: 4px; border-radius: 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155;">
+          <option value="sulit">🔥 Sulit</option>
+          <option value="sedang">⚖️ Sedang</option>
+          <option value="mudah">🌱 Mudah</option>
+        </select>
+      </label>
+      <label style="display: flex; align-items: center; gap: 6px; color: #cbd5e1; padding-top: 14px; cursor: pointer;">
+        <input type="checkbox" id="futsal-autostart" checked>
+        Auto-Main [F]
+      </label>
     </div>
   </div>
 
@@ -136,7 +166,8 @@
   <button class="btn" id="btn-open-mancing-mini" style="background: #0d9488; margin-bottom: 8px; font-size: 12px;">📌 Mancing Mini Window (460×680)</button>
   <button class="btn" id="btn-open-tpu" style="background: #7c3aed; margin-bottom: 8px;">👻 Jelajah TPU Kampung</button>
   <button class="btn" id="btn-open-berburu" style="background: #15803d; margin-bottom: 8px;">🎯 Buka Halaman Berburu</button>
-  <button class="btn" id="btn-open-futsal" style="background: #ca8a04;">⚽ Buka Game (Sepak Bola / Futsal)</button>
+  <button class="btn" id="btn-open-futsal" style="background: #ca8a04; margin-bottom: 6px;">⚽ Buka Game (Sepak Bola / Futsal)</button>
+  <button class="btn" id="btn-open-futsal-latihan" style="background: #b45309;">🤖 Buka Latihan Bot Futsal</button>
 
   <script src="popup.js"></script>
 </body>

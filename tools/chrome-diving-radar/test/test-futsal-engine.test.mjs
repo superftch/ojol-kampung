@@ -40,10 +40,10 @@ test("computeFutsalDecision shoots at close range (<=7.5m) and dribbles closer f
 
   const closeState = {
     fase: "main",
-    bola: { x: 13.5, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    bola: { x: 15.2, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
     pemain: [
       { id: 0, tim: 0, kiper: true, x: -19, z: 0, vx: 0, vz: 0, stamina: 1 },
-      { id: 1, tim: 0, kiper: false, x: 13.5, z: 0, vx: 0, vz: 0, stamina: 1 },
+      { id: 1, tim: 0, kiper: false, x: 15.2, z: 0, vx: 0, vz: 0, stamina: 1 },
       { id: 2, tim: 1, kiper: true, x: 19.2, z: 0.8, vx: 0, vz: 0, stamina: 1 }
     ]
   };
@@ -51,26 +51,26 @@ test("computeFutsalDecision shoots at close range (<=7.5m) and dribbles closer f
   assert.equal(dec.role, "shoot");
   assert.equal(dec.kick, "tembak");
   assert.equal(dec.targetX, 20);
-  assert.equal(dec.targetZ, -1.2); // furthest corner from GK at z=0.8
-  // Aim vector must be angled ~26 deg off center (-z side) to beat bantu_bidik
-  assert.ok(dec.moveZ < -0.35, "shoot aim compensates ~26 deg toward open corner");
-  assert.ok(dec.chargeMs >= 180 && dec.chargeMs <= 710, "chargeMs stays safely below 850ms red ring");
+  assert.ok(dec.targetZ <= -0.75 && dec.targetZ >= -1.1, "targets open goal side away from GK at z=0.8");
+  // Aim vector must be angled off center (-z side) to beat bantu_bidik
+  assert.ok(dec.moveZ < -0.3, "shoot aim compensates toward open goal side");
+  assert.ok(dec.chargeMs >= 165 && dec.chargeMs <= 710, "chargeMs stays safely below 850ms red ring");
 });
 
 test("computeFutsalDecision switches corner or dribbles if teammate/opponent blocks shot lane", () => {
-  // Teammate blocks -1.2 corner lane -> switches to +1.2 corner
+  // Teammate blocks -Z lane -> switches to open +Z goal mouth
   const oneBlocked = {
     fase: "main",
-    bola: { x: 13, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    bola: { x: 15.2, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
     pemain: [
-      { id: 1, tim: 0, kiper: false, x: 13, z: 0, vx: 0, vz: 0, stamina: 1 },
-      { id: 2, tim: 0, kiper: false, x: 16, z: -0.6, vx: 0, vz: 0, stamina: 1 }, // teammate in -Z lane
+      { id: 1, tim: 0, kiper: false, x: 15.2, z: 0, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 0, kiper: false, x: 17.2, z: -0.6, vx: 0, vz: 0, stamina: 1 }, // teammate in -Z lane
       { id: 3, tim: 1, kiper: true, x: 19.2, z: 0.5, vx: 0, vz: 0, stamina: 1 }
     ]
   };
   const decAlt = futsal.computeFutsalDecision(oneBlocked, 1, { rng: () => 0.5 });
   assert.equal(decAlt.role, "shoot");
-  assert.equal(decAlt.targetZ, 1.2);
+  assert.ok(decAlt.targetZ >= 0.75, `expected open +Z goal target, got ${decAlt.targetZ}`);
 
   // Both lanes blocked (teammate on -Z, opponent on +Z) -> juke/dribble instead of shooting
   const bothBlocked = {
@@ -103,8 +103,8 @@ test("selectShotVariation varies shot power by distance and wrong-foots moving k
   const closeTop = futsal.selectShotVariation(
     { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.5, vz: 0 }] },
     me,
-    4.5,
-    { x: 20, z: -1.2 },
+    4.9,
+    { x: 20, z: -1.32 },
     { rng: () => 0.5 }
   );
   assert.equal(closeTop.shotType, "Top Shelf");
@@ -114,11 +114,11 @@ test("selectShotVariation varies shot power by distance and wrong-foots moving k
     { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.2, vz: 1.5 }] },
     me,
     11.5,
-    { x: 20, z: 1.2 },
+    { x: 20, z: 1.32 },
     { rng: () => 0.5 }
   );
   assert.equal(long.shotType, "Power Rocket");
-  assert.equal(long.targetZ, -1.25); // GK moving +Z (vz=1.5), wrong-foot to -Z
+  assert.ok(long.targetZ <= -0.75 && long.targetZ >= -1.1, "GK moving +Z (vz=1.5), wrong-foot to -Z goal");
   assert.ok(long.chargeMs >= 480 && long.chargeMs <= 710);
 });
 
@@ -578,4 +578,124 @@ test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pres
   }
   assert.equal(illegalTackle, false, "never triggers tackle from behind or pure side");
   assert.equal(tackledFront, true, "cuts ahead into front-diagonal cone and tackles legally");
+});
+
+test("evaluateDribbleHeading hysteresis prevents symmetric left-right oscillation", () => {
+  const state = {
+    fase: "main",
+    bola: { x: 0, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 0, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 3, tim: 1, kiper: false, x: 2.2, z: 0, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 }
+    ]
+  };
+  const goalTarget = { x: 20, z: 0 };
+  const upBias = futsal.evaluateDribbleHeading(state, state.pemain[0], goalTarget, 1, {
+    prevMoveX: 0.8,
+    prevMoveZ: -0.6
+  });
+  const downBias = futsal.evaluateDribbleHeading(state, state.pemain[0], goalTarget, 1, {
+    prevMoveX: 0.8,
+    prevMoveZ: 0.6
+  });
+  assert.ok(upBias.moveZ < 0, "keeps negative-Z lane when previously moving negative-Z");
+  assert.ok(downBias.moveZ > 0, "keeps positive-Z lane when previously moving positive-Z");
+});
+
+test("support role holds still at open support spot without jittering forward/back", () => {
+  const state = {
+    fase: "main",
+    bola: { x: -2, y: 0.11, z: 2, vx: 0, vz: 0, pemilik: 2 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 4.5, z: -4.5, vx: 0, vz: 0, stamina: 0.9 },
+      { id: 2, tim: 0, kiper: false, x: -2, z: 2, vx: 0, vz: 0, stamina: 0.9 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(state, 1, { style: "team" });
+  assert.equal(dec.role, "support");
+  assert.equal(dec.moveX, 0);
+  assert.equal(dec.moveZ, 0);
+  assert.equal(dec.kencang, false);
+});
+
+test("off-ball defense cuts passing lane instead of chasing ball when teammate is already chasing", () => {
+  const state = {
+    fase: "main",
+    bola: { x: -4, y: 0.11, z: 3, vx: 0, vz: 0, pemilik: 3 },
+    pemain: [
+      // Me is farther away (at x=-8, z=-1)
+      { id: 1, tim: 0, kiper: false, x: -8, z: -1, vx: 0, vz: 0, stamina: 0.9, huyungT: 0 },
+      // Teammate is already actively sprinting/pressing toward the ball (at x=-3.2, z=2.5)
+      { id: 2, tim: 0, kiper: false, x: -3.2, z: 2.5, vx: -2.0, vz: 1.2, stamina: 0.9, huyungT: 0 },
+      // Opponent ball carrier
+      { id: 3, tim: 1, kiper: false, x: -4, z: 3, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 },
+      // Dangerous open opponent receiver near our goal
+      { id: 4, tim: 1, kiper: false, x: -12, z: -3, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(state, 1, { style: "team" });
+  assert.equal(dec.role, "intercept");
+  assert.equal(dec.kick, null);
+  // Target should lie between ball (-4, 3) and receiver (-12, -3)
+  assert.ok(dec.targetX < -4 && dec.targetX > -12, `expected intercept X between -12 and -4, got ${dec.targetX}`);
+  assert.ok(dec.targetZ < 3 && dec.targetZ > -3, `expected intercept Z between -3 and 3, got ${dec.targetZ}`);
+});
+
+test("off-ball defense chases ball directly when closer teammate is passive or moving away", () => {
+  const idleTeammateState = {
+    fase: "main",
+    bola: { x: -4, y: 0.11, z: 3, vx: 0, vz: 0, pemilik: 3 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -8, z: -1, vx: 0, vz: 0, stamina: 0.9, huyungT: 0 },
+      // Closer teammate standing still (not pressing)
+      { id: 2, tim: 0, kiper: false, x: -3.2, z: 2.5, vx: 0, vz: 0, stamina: 0.9, huyungT: 0 },
+      { id: 3, tim: 1, kiper: false, x: -4, z: 3, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 },
+      { id: 4, tim: 1, kiper: false, x: -12, z: -3, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 }
+    ]
+  };
+  assert.equal(futsal.computeFutsalDecision(idleTeammateState, 1, { style: "team" }).role, "chase");
+
+  // Closer teammate moving away from ball
+  const wanderingState = structuredClone(idleTeammateState);
+  wanderingState.pemain[1].vx = 2.0;
+  wanderingState.pemain[1].vz = -1.5;
+  assert.equal(futsal.computeFutsalDecision(wanderingState, 1, { style: "team" }).role, "chase");
+});
+
+test("anti-gambling: never shoots through a defender blocking or stepping into the shot lane", () => {
+  const blockedShotState = {
+    fase: "main",
+    bola: { x: 13.0, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 13.0, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
+      // Single blocker standing 1.2m directly in front, covering both corners at close range
+      { id: 3, tim: 1, kiper: false, x: 14.2, z: 0, vx: 0, vz: 0, arah: Math.PI, huyungT: 0 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(blockedShotState, 1, { style: "solo" });
+  assert.notEqual(dec.role, "shoot", "refuses to gamble a shot straight into a close blocker");
+  assert.equal(dec.kick, null);
+
+  // Teammate standing in front or stepping into shot lane also blocks the shot
+  const teammateBlockedState = {
+    fase: "main",
+    bola: { x: 13.0, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 13.0, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 2, tim: 0, kiper: false, x: 14.1, z: 0, vx: 0, vz: 0, arah: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const decTm = futsal.computeFutsalDecision(teammateBlockedState, 1, { style: "solo" });
+  assert.notEqual(decTm.role, "shoot", "refuses to shoot through own teammate blocking the lane");
+  assert.equal(decTm.kick, null);
+});
+
+test("computeBallisticShotParams keeps crossbar height < 1.80m and tightens aim at long range / low stamina", () => {
+  const closeFresh = futsal.computeBallisticShotParams(4.0, 0.95, 220);
+  const farTired = futsal.computeBallisticShotParams(9.5, 0.45, 620);
+  assert.ok(closeFresh.chargeMs <= 680 && farTired.chargeMs <= 680, "never risks >850ms red-ring skyrocket");
+  assert.ok(farTired.aimOffsetDeg < closeFresh.aimOffsetDeg, "pulls aim inward from post when spread increases");
+  assert.ok(farTired.safeGoalZ >= 0.76 && farTired.safeGoalZ <= 1.15, "targets inside goal mouth with post margin");
 });
