@@ -108,7 +108,7 @@ test("selectShotVariation varies shot power by distance and wrong-foots moving k
     { rng: () => 0.5 }
   );
   assert.equal(closeTop.shotType, "Top Shelf");
-  assert.ok(closeTop.chargeMs >= 390 && closeTop.chargeMs <= 520);
+  assert.ok(closeTop.chargeMs >= 200 && closeTop.chargeMs <= 340);
 
   const long = futsal.selectShotVariation(
     { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.2, vz: 1.5 }] },
@@ -722,4 +722,221 @@ test("computeBallisticShotParams keeps crossbar height < 1.80m and tightens aim 
   assert.ok(closeFresh.chargeMs <= 680 && farTired.chargeMs <= 680, "never risks >850ms red-ring skyrocket");
   assert.ok(farTired.aimOffsetDeg < closeFresh.aimOffsetDeg, "pulls aim inward from post when spread increases");
   assert.ok(farTired.safeGoalZ >= 0.76 && farTired.safeGoalZ <= 1.15, "targets inside goal mouth with post margin");
+});
+
+test("4 players using same bot spread into distinct support positions without clumping", () => {
+  const state = {
+    fase: "main",
+    bola: { x: -2, y: 0.11, z: 1, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -2, z: 1, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 0, kiper: false, x: -4, z: 0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 3, tim: 0, kiper: false, x: -4.2, z: -0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 4, tim: 0, kiper: false, x: -3.8, z: 0.0, vx: 0, vz: 0, stamina: 1 },
+      { id: 10, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+
+  const dec2 = futsal.computeFutsalDecision(state, 2, { style: "team" });
+  const dec3 = futsal.computeFutsalDecision(state, 3, { style: "team" });
+  const dec4 = futsal.computeFutsalDecision(state, 4, { style: "team" });
+
+  assert.equal(dec2.role, "support");
+  assert.equal(dec3.role, "support");
+  assert.equal(dec4.role, "support");
+
+  const d23 = Math.hypot(dec2.targetX - dec3.targetX, dec2.targetZ - dec3.targetZ);
+  const d24 = Math.hypot(dec2.targetX - dec4.targetX, dec2.targetZ - dec4.targetZ);
+  const d34 = Math.hypot(dec3.targetX - dec4.targetX, dec3.targetZ - dec4.targetZ);
+  assert.ok(d23 >= 3.0, `support targets for p2 & p3 too close: ${d23.toFixed(2)}m`);
+  assert.ok(d24 >= 3.0, `support targets for p2 & p4 too close: ${d24.toFixed(2)}m`);
+  assert.ok(d34 >= 3.0, `support targets for p3 & p4 too close: ${d34.toFixed(2)}m`);
+});
+
+test("4 players using same bot spread across contain zones and loose-ball defense", () => {
+  const gkHoldState = {
+    fase: "main",
+    bola: { x: 19.0, y: 0.8, z: 0.4, vx: 0, vz: 0, pemilik: 10 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 10, z: 0, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 0, kiper: false, x: 10, z: 0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 3, tim: 0, kiper: false, x: 10, z: -0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 4, tim: 0, kiper: false, x: 10, z: 0.4, vx: 0, vz: 0, stamina: 1 },
+      { id: 10, tim: 1, kiper: true, x: 19.2, z: 0.4, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+
+  const containDecs = [1, 2, 3, 4].map((id) => futsal.computeFutsalDecision(gkHoldState, id));
+  for (let i = 0; i < containDecs.length; i++) {
+    assert.equal(containDecs[i].role, "contain");
+    for (let j = i + 1; j < containDecs.length; j++) {
+      const dist = Math.hypot(
+        containDecs[i].targetX - containDecs[j].targetX,
+        containDecs[i].targetZ - containDecs[j].targetZ
+      );
+      assert.ok(dist >= 3.0, `contain zones for p${i + 1} & p${j + 1} overlapped: ${dist.toFixed(2)}m`);
+    }
+  }
+
+  // Free ball: only primary chaser chases, teammates actively approaching behind switch to intercept
+  const freeBallState = {
+    fase: "main",
+    bola: { x: 0, y: 0.11, z: 0, vx: 0, vz: 0, pemilik: -1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -3.0, z: 0.1, vx: 3.5, vz: 0, stamina: 1, huyungT: 0 },
+      { id: 2, tim: 0, kiper: false, x: -4.2, z: -0.5, vx: 3.0, vz: 0.3, stamina: 1, huyungT: 0 },
+      { id: 3, tim: 0, kiper: false, x: -5.5, z: 2.0, vx: 2.5, vz: -0.8, stamina: 1, huyungT: 0 },
+      { id: 4, tim: 0, kiper: false, x: -6.0, z: -3.0, vx: 2.5, vz: 1.0, stamina: 1, huyungT: 0 },
+      { id: 11, tim: 1, kiper: false, x: 5.0, z: 3.0, vx: 0, vz: 0, stamina: 1, huyungT: 0 },
+      { id: 12, tim: 1, kiper: false, x: 4.0, z: -4.0, vx: 0, vz: 0, stamina: 1, huyungT: 0 }
+    ]
+  };
+  const d1 = futsal.computeFutsalDecision(freeBallState, 1, { style: "team" });
+  const d2 = futsal.computeFutsalDecision(freeBallState, 2, { style: "team" });
+  const d3 = futsal.computeFutsalDecision(freeBallState, 3, { style: "team" });
+  const d4 = futsal.computeFutsalDecision(freeBallState, 4, { style: "team" });
+  assert.equal(d1.role, "chase");
+  assert.equal(d2.role, "intercept");
+  assert.equal(d3.role, "intercept");
+  assert.equal(d4.role, "intercept");
+});
+
+test("teammate proximity separation pushes overlapping teammates apart even when idle at spot", () => {
+  const clumpedState = {
+    fase: "main",
+    bola: { x: -2, y: 0.11, z: 2, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: -2, z: 2, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 0, kiper: false, x: 4.5, z: -4.5, vx: 0, vz: 0, stamina: 1 },
+      { id: 3, tim: 0, kiper: false, x: 4.7, z: -4.6, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec2 = futsal.computeFutsalDecision(clumpedState, 2, { style: "team" });
+  const dec3 = futsal.computeFutsalDecision(clumpedState, 3, { style: "team" });
+  const speed2 = Math.hypot(dec2.moveX, dec2.moveZ);
+  const speed3 = Math.hypot(dec3.moveX, dec3.moveZ);
+  assert.ok(speed2 > 0.1, "p2 moves away instead of sticking to p3");
+  assert.ok(speed3 > 0.1, "p3 moves away instead of sticking to p2");
+  // They should push in opposite directions (negative dot product)
+  const dot = dec2.moveX * dec3.moveX + dec2.moveZ * dec3.moveZ;
+  assert.ok(dot < 0, `expected opposite separation vectors, got dot=${dot.toFixed(3)}`);
+});
+
+test("4-player multi-tick simulation maintains teammate spacing and avoids identical paths", () => {
+  const players = [
+    { id: 1, tim: 0, kiper: false, x: -6.0, z: 0.0, vx: 0, vz: 0, arah: 0, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 2, tim: 0, kiper: false, x: -6.1, z: 0.3, vx: 0, vz: 0, arah: 0, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 3, tim: 0, kiper: false, x: -6.2, z: -0.3, vx: 0, vz: 0, arah: 0, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 4, tim: 0, kiper: false, x: -5.9, z: 0.1, vx: 0, vz: 0, arah: 0, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 11, tim: 1, kiper: false, x: 2.0, z: 0.5, vx: 0, vz: 0, arah: Math.PI, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 12, tim: 1, kiper: false, x: 5.0, z: -3.5, vx: 0, vz: 0, arah: Math.PI, stamina: 1, huyungT: 0, rebutT: 0 },
+    { id: 13, tim: 1, kiper: true, x: 19.2, z: 0, vx: 0, vz: 0, arah: Math.PI, stamina: 1, huyungT: 0, rebutT: 0 }
+  ];
+  const state = {
+    fase: "main",
+    bola: { x: 2.0, y: 0.11, z: 0.5, vx: 0, vz: 0, pemilik: 11, lindungT: 0 },
+    pemain: players
+  };
+
+  const dt = 0.05;
+  for (let tick = 0; tick < 50; tick++) {
+    for (let idx = 0; idx < 4; idx++) {
+      const p = players[idx];
+      const dec = futsal.computeFutsalDecision(state, p.id, { style: "team" });
+      const len = Math.hypot(dec.moveX, dec.moveZ);
+      const speed = len > 0.05 ? (dec.kencang ? 5.6 : 4.2) : 0;
+      p.vx = len > 0.05 ? (dec.moveX / len) * speed : 0;
+      p.vz = len > 0.05 ? (dec.moveZ / len) * speed : 0;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+    }
+  }
+
+  let minPairDist = Infinity;
+  for (let i = 0; i < 4; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      const d = Math.hypot(players[i].x - players[j].x, players[i].z - players[j].z);
+      if (d < minPairDist) minPairDist = d;
+    }
+  }
+  assert.ok(minPairDist >= 1.5, `expected 4 teammates to spread out >= 1.5m, got minPairDist=${minPairDist.toFixed(2)}m`);
+});
+
+test("loose ball always sprints (kencang=true) instead of walking, even within 2m or moderate stamina", () => {
+  const closeLooseBall = {
+    fase: "main",
+    bola: { x: 2.0, y: 0.11, z: 0.5, vx: 0, vz: 0, pemilik: -1 },
+    pemain: [{ id: 1, tim: 0, kiper: false, x: 0.6, z: 0.5, vx: 0, vz: 0, stamina: 0.22 }]
+  };
+  const dec = futsal.computeFutsalDecision(closeLooseBall, 1);
+  assert.equal(dec.role, "chase");
+  assert.equal(dec.kencang, true, "sprints for loose ball within 2m and stamina 0.22");
+});
+
+test("shoots from 7.0m when open with snappy reflex and wide-angle aim stays inside goal mouth", () => {
+  const midRangeOpen = {
+    fase: "main",
+    bola: { x: 13.0, y: 0.11, z: 0.2, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 13.0, z: 0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 1, kiper: true, x: 19.2, z: 0.3, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(midRangeOpen, 1, { rng: () => 0.5 });
+  assert.equal(dec.role, "shoot", "shoots cleanly from 7.0m instead of dribbling too close");
+  assert.ok(dec.chargeMs <= 330, `expected fast shoot reflex <=330ms, got ${dec.chargeMs}ms`);
+
+  // Telemetry miss regression: shooting from (-16.78, -3.01) toward (-20, +0.95) must cross goal line inside ±1.5m
+  const aim = futsal.computeCornerAimDir(-16.78, -3.01, -20, 0.95, 7);
+  const dx = -20 - -16.78;
+  const zAtGoal = -3.01 + dx * (aim.dz / aim.dx);
+  assert.ok(Math.abs(zAtGoal) <= 1.5, `expected wide-angle shot on target (|z|<=1.5), got z=${zAtGoal.toFixed(2)}m`);
+});
+
+test("snaps instant shot (<=175ms) when close to keeper so keeper cannot steal during charge", () => {
+  const closeToGkState = {
+    fase: "main",
+    bola: { x: 16.9, y: 0.11, z: 0.5, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 16.9, z: 0.5, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 1, kiper: true, x: 19.1, z: 0.3, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(closeToGkState, 1, { rng: () => 0.5 });
+  assert.equal(dec.role, "shoot");
+  assert.ok(dec.chargeMs <= 175, `expected instant snap charge <=175ms near GK, got ${dec.chargeMs}ms`);
+});
+
+test("jukes to open high-potential side when shot lane is blocked by defenders/GK", () => {
+  const blockedRightWing = {
+    fase: "main",
+    bola: { x: 15.5, y: 0.11, z: 2.2, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 15.5, z: 2.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 3, tim: 1, kiper: false, x: 17.5, z: 0.9, vx: 0, vz: 0, stamina: 1 },
+      { id: 4, tim: 1, kiper: false, x: 17.2, z: 1.8, vx: 0, vz: 0, stamina: 1 },
+      { id: 5, tim: 1, kiper: true, x: 19.2, z: 0.8, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(blockedRightWing, 1, { style: "solo" });
+  assert.equal(dec.role, "juke");
+  assert.ok(dec.targetZ < 0, `expected juke toward open -Z side away from GK/defenders, got targetZ=${dec.targetZ}`);
+  assert.ok(dec.moveZ < -0.2, `expected negative-Z juke movement, got moveZ=${dec.moveZ}`);
+});
+
+test("never shoots diagonally through an off-line keeper blocking the cross-goal lane", () => {
+  const crossGkState = {
+    fase: "main",
+    bola: { x: 14.71, y: 0.11, z: 4.02, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 14.71, z: 4.02, vx: 0, vz: 0, stamina: 1 },
+      { id: 5, tim: 1, kiper: true, x: 18.3, z: 0.88, vx: 0, vz: 0, stamina: 1 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(crossGkState, 1, { style: "solo", rng: () => 0.5 });
+  if (dec.role === "shoot") {
+    assert.ok(dec.targetZ > 0, `must not shoot diagonally through GK at (18.3, 0.88) toward -0.95, got targetZ=${dec.targetZ}`);
+  } else {
+    assert.equal(dec.role, "juke", "jukes to create a clean angle when GK blocks cross-goal lane");
+  }
 });
