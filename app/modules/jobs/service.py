@@ -89,10 +89,38 @@ def _as_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+DEFAULT_MAX_SKILL_LEVEL = 10
+
+
+def _compute_skill_bonus_bps_for_level(per_level_bps: int, level: int) -> int:
+    """Compute track bonusBps at a given level (levels 1-5 full rate, 6+ half rate)."""
+    if per_level_bps <= 0 or level <= 0:
+        return 0
+    base_levels = min(level, 5)
+    extra_levels = max(0, level - 5)
+    return base_levels * per_level_bps + extra_levels * (per_level_bps // 2)
+
+
+def _infer_bonus_per_level_bps(track: dict[str, Any], level: int, bonus_bps: int) -> int:
+    """Return explicit bonusPerLevelBps or infer it from an existing level and bonusBps."""
+    per_level = _as_int(track.get("bonusPerLevelBps"), 0)
+    if per_level > 0:
+        return per_level
+    if level <= 0 or bonus_bps <= 0:
+        return 0
+    if level <= 5:
+        return bonus_bps // level
+    return round(bonus_bps / (5 + 0.5 * (level - 5)))
+
+
 def _resolve_skill_for_profession(skill_state: dict[str, Any], profession: str) -> dict[str, Any]:
-    """Match a profession to the account's skill track and effective bonusBps."""
+    """Match a profession to the account's skill track, effective bonusBps, and max-level bonusBps."""
     global_level = _as_int(skill_state.get("level"), 0)
     global_bonus_bps = _as_int(skill_state.get("bonusBps"), 0)
+    max_level = _as_int(skill_state.get("max"), DEFAULT_MAX_SKILL_LEVEL)
+    if max_level <= 0:
+        max_level = DEFAULT_MAX_SKILL_LEVEL
+
     tracks = skill_state.get("tracks")
     if isinstance(tracks, list):
         for track in tracks:
@@ -100,13 +128,22 @@ def _resolve_skill_for_profession(skill_state: dict[str, Any], profession: str) 
                 continue
             profs = track.get("professions")
             if isinstance(profs, list) and profession in profs:
+                track_level = _as_int(track.get("level"), 0)
                 track_bonus_bps = _as_int(track.get("bonusBps"), 0)
+                per_level_bps = _infer_bonus_per_level_bps(track, track_level, track_bonus_bps)
+                max_track_bonus_bps = (
+                    _compute_skill_bonus_bps_for_level(per_level_bps, max_level)
+                    if per_level_bps > 0
+                    else track_bonus_bps
+                )
                 return {
                     "track_id": track.get("id") or "",
                     "track_name": track.get("name") or "",
                     "track_icon": track.get("icon") or "",
-                    "level": _as_int(track.get("level"), 0),
+                    "level": track_level,
                     "bonus_bps": max(global_bonus_bps, track_bonus_bps),
+                    "max_level": max_level,
+                    "max_bonus_bps": max(global_bonus_bps, track_bonus_bps, max_track_bonus_bps),
                 }
     return {
         "track_id": "",
@@ -114,6 +151,8 @@ def _resolve_skill_for_profession(skill_state: dict[str, Any], profession: str) 
         "track_icon": "",
         "level": global_level,
         "bonus_bps": global_bonus_bps,
+        "max_level": max_level,
+        "max_bonus_bps": global_bonus_bps,
     }
 
 
@@ -256,6 +295,43 @@ def build_job_vacancies_payload(
             "diff_pct": diff_pct,
         }
 
+    def _compute_facility_salary(
+        base_milli: int,
+        skill_bonus_bps: int,
+        fee_milli: int,
+        job_desa: Any,
+    ) -> dict[str, Any]:
+        after_skill = (base_milli * (10000 + skill_bonus_bps)) // 10000
+        skill_bonus_milli = after_skill - base_milli
+
+        transport_deduct, transport_note = _compute_transport_deduction(
+            transport, home_desa, job_desa, after_skill
+        )
+        after_transport = max(0, after_skill - transport_deduct)
+
+        if fee_milli > 0:
+            applied_ekonomi_bps = 0
+            ekonomi_bonus_milli = 0
+            net_milli = after_transport
+        else:
+            applied_ekonomi_bps = ekonomi_bonus_bps
+            ekonomi_bonus_milli = (after_transport * applied_ekonomi_bps) // 10000
+            net_milli = after_transport + ekonomi_bonus_milli
+
+        return {
+            "base_milli": base_milli,
+            "skill_bonus_bps": skill_bonus_bps,
+            "skill_bonus_milli": skill_bonus_milli,
+            "transport_deduct_milli": transport_deduct,
+            "transport_note": transport_note,
+            "ekonomi_bonus_bps": applied_ekonomi_bps,
+            "ekonomi_bonus_milli": ekonomi_bonus_milli,
+            "subsidi_bps": 0,
+            "subsidi_milli": 0,
+            "net_milli": net_milli,
+            "comparison": _salary_comparison(net_milli),
+        }
+
     normalized: list[dict[str, Any]] = []
 
     for v in fac_vacancies:
@@ -274,23 +350,15 @@ def build_job_vacancies_payload(
         min_skill = _as_int(v.get("minSkillLevel"), 0)
 
         skill_info = _resolve_skill_for_profession(skill_state, profession)
-        skill_bonus_bps = skill_info["bonus_bps"]
-        after_skill = (base_milli * (10000 + skill_bonus_bps)) // 10000
-        skill_bonus_milli = after_skill - base_milli
-
-        transport_deduct, transport_note = _compute_transport_deduction(
-            transport, home_desa, v.get("desa"), after_skill
+        salary = _compute_facility_salary(
+            base_milli, skill_info["bonus_bps"], fee_milli, v.get("desa")
         )
-        after_transport = max(0, after_skill - transport_deduct)
-
-        if fee_milli > 0:
-            applied_ekonomi_bps = 0
-            ekonomi_bonus_milli = 0
-            net_milli = after_transport
-        else:
-            applied_ekonomi_bps = ekonomi_bonus_bps
-            ekonomi_bonus_milli = (after_transport * applied_ekonomi_bps) // 10000
-            net_milli = after_transport + ekonomi_bonus_milli
+        max_skill_salary = {
+            **_compute_facility_salary(
+                base_milli, skill_info["max_bonus_bps"], fee_milli, v.get("desa")
+            ),
+            "skill_level": skill_info["max_level"],
+        }
 
         is_current = bool(
             current_job
@@ -331,19 +399,8 @@ def build_job_vacancies_payload(
                 "min_age": _as_int(v.get("minAge"), 0) or None,
                 "fee_milli": fee_milli,
                 "contract_days": contract_days_default,
-                "salary": {
-                    "base_milli": base_milli,
-                    "skill_bonus_bps": skill_bonus_bps,
-                    "skill_bonus_milli": skill_bonus_milli,
-                    "transport_deduct_milli": transport_deduct,
-                    "transport_note": transport_note,
-                    "ekonomi_bonus_bps": applied_ekonomi_bps,
-                    "ekonomi_bonus_milli": ekonomi_bonus_milli,
-                    "subsidi_bps": 0,
-                    "subsidi_milli": 0,
-                    "net_milli": net_milli,
-                    "comparison": _salary_comparison(net_milli),
-                },
+                "salary": salary,
+                "max_skill_salary": max_skill_salary,
                 "is_current_job": is_current,
                 "can_apply": blocked_reason is None,
                 "blocked_reason": blocked_reason,
@@ -374,6 +431,19 @@ def build_job_vacancies_payload(
 
         is_current = bool(current_job and current_job.get("employerId") == v.get("businessId"))
         blocked_reason = _business_blocked_reason(me, v, is_current, is_full)
+        biz_salary = {
+            "base_milli": base_milli,
+            "skill_bonus_bps": 0,
+            "skill_bonus_milli": 0,
+            "transport_deduct_milli": transport_deduct,
+            "transport_note": transport_note,
+            "ekonomi_bonus_bps": ekonomi_bonus_bps,
+            "ekonomi_bonus_milli": ekonomi_bonus_milli,
+            "subsidi_bps": ekonomi_rem_bps,
+            "subsidi_milli": subsidi_milli,
+            "net_milli": net_milli,
+            "comparison": _salary_comparison(net_milli),
+        }
 
         normalized.append(
             {
@@ -406,19 +476,8 @@ def build_job_vacancies_payload(
                 "min_age": None,
                 "fee_milli": 0,
                 "contract_days": _as_int(v.get("days"), contract_days_default),
-                "salary": {
-                    "base_milli": base_milli,
-                    "skill_bonus_bps": 0,
-                    "skill_bonus_milli": 0,
-                    "transport_deduct_milli": transport_deduct,
-                    "transport_note": transport_note,
-                    "ekonomi_bonus_bps": ekonomi_bonus_bps,
-                    "ekonomi_bonus_milli": ekonomi_bonus_milli,
-                    "subsidi_bps": ekonomi_rem_bps,
-                    "subsidi_milli": subsidi_milli,
-                    "net_milli": net_milli,
-                    "comparison": _salary_comparison(net_milli),
-                },
+                "salary": biz_salary,
+                "max_skill_salary": {**biz_salary, "skill_level": None},
                 "is_current_job": is_current,
                 "can_apply": blocked_reason is None,
                 "blocked_reason": blocked_reason,

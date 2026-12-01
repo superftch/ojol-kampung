@@ -352,3 +352,92 @@ def test_pick_best_sniper_candidate_specific_target():
     assert best_open is not None
     assert best_open["profession"] == "Dokter"
     assert next_open is None
+
+
+def test_build_job_vacancies_computes_max_skill_salary_independent_of_account_level():
+    me = {
+        "balanceMilli": 10000,
+        "home": {"plotId": "K40-R04", "desa": "desa-utara", "desaName": "Desa Utara"},
+        "profile": {"nickname": "tester", "age": 25, "gender": "laki-laki"},
+        "ekonomi": {"bonusBps": 10000, "remBps": 0},
+        "skill": {
+            "level": 0,
+            "max": 10,
+            "bonusBps": 0,
+            "tracks": [
+                {
+                    "id": "mengajar",
+                    "name": "Mengajar",
+                    "icon": "📖",
+                    "level": 6,
+                    "bonusBps": 6600,
+                    "bonusPerLevelBps": 1200,
+                    "professions": ["Profesor"],
+                },
+                {
+                    "id": "kesehatan",
+                    "name": "Kesehatan",
+                    "icon": "🩺",
+                    "level": 0,
+                    "bonusBps": 0,
+                    "bonusPerLevelBps": 1500,
+                    "professions": ["Dokter spesialis"],
+                },
+            ],
+        },
+        "catalog": {
+            "contractDays": 7,
+            "vacancies": [
+                {
+                    "facilityId": "fac-univ",
+                    "facility": "Universitas",
+                    "item": "univ",
+                    "profession": "Profesor",
+                    "slots": 3,
+                    "filled": 3,
+                    "wageMilliDay": 9000,
+                    "minSkillLevel": 10,
+                    "feeMilli": 0,
+                    "bumdes": True,
+                    "desa": "desa-utara",
+                    "desaName": "Desa Utara",
+                },
+                {
+                    "facilityId": "fac-rs",
+                    "facility": "Rumah Sakit",
+                    "item": "rs",
+                    "profession": "Dokter spesialis",
+                    "slots": 2,
+                    "filled": 1,
+                    "wageMilliDay": 8500,
+                    "minSkillLevel": 8,
+                    "feeMilli": 0,
+                    "bumdes": False,
+                    "desa": "desa-utara",
+                    "desaName": "Desa Utara",
+                },
+            ],
+            "bizVacancies": [],
+        },
+    }
+
+    payload = build_job_vacancies_payload(me, biz_items=[])
+    prof = next(v for v in payload["vacancies"] if v["profession"] == "Profesor")
+    doc = next(v for v in payload["vacancies"] if v["profession"] == "Dokter spesialis")
+
+    # Account salary uses current level 6 (+66%): 9000 * 1.66 = 14940, ekonomi +100% -> 29880
+    assert prof["salary"]["skill_bonus_bps"] == 6600
+    assert prof["salary"]["net_milli"] == 29880
+    # Max skill salary uses level 10 (+90%): 9000 * 1.90 = 17100, ekonomi +100% -> 34200
+    assert prof["max_skill_salary"]["skill_level"] == 10
+    assert prof["max_skill_salary"]["skill_bonus_bps"] == 9000
+    assert prof["max_skill_salary"]["net_milli"] == 34200
+
+    # Account has level 0 Kesehatan (+0%) -> 17000, but max level 10 (+112.5%) -> 36124
+    assert doc["salary"]["skill_bonus_bps"] == 0
+    assert doc["salary"]["net_milli"] == 17000
+    assert doc["max_skill_salary"]["skill_level"] == 10
+    assert doc["max_skill_salary"]["skill_bonus_bps"] == 11250
+    assert doc["max_skill_salary"]["net_milli"] == 36124
+    # At max skill, Dokter spesialis (36124) outranks Profesor (34200) even though account is level 0
+    assert doc["max_skill_salary"]["net_milli"] > prof["max_skill_salary"]["net_milli"]

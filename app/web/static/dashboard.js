@@ -2897,7 +2897,12 @@ function renderJobVacancies() {
         return true;
     });
 
-    items = [...items].sort((a, b) => (b.salary?.net_milli || 0) - (a.salary?.net_milli || 0));
+    const useMaxSkill = currentJobsTab === 'highest';
+    items = [...items].sort((a, b) => {
+        const aNet = useMaxSkill ? (a.max_skill_salary?.net_milli ?? a.salary?.net_milli ?? 0) : (a.salary?.net_milli || 0);
+        const bNet = useMaxSkill ? (b.max_skill_salary?.net_milli ?? b.salary?.net_milli ?? 0) : (b.salary?.net_milli || 0);
+        return bNet - aNet;
+    });
 
     if (items.length === 0) {
         listEl.innerHTML = '<div class="card" style="text-align: center; color: var(--text-muted); padding: 28px;">Tidak ada lowongan yang cocok dengan filter ini.</div>';
@@ -2906,7 +2911,7 @@ function renderJobVacancies() {
 
     const hasCurrentJob = Boolean(jobsPayload.current_job);
     const rendered = items.slice(0, 150).map(v => {
-        const s = v.salary || {};
+        const s = (useMaxSkill && v.max_skill_salary) ? v.max_skill_salary : (v.salary || {});
         const statusBadge = v.is_current_job
             ? '<span class="job-badge ok">✅ Tempatmu</span>'
             : v.is_full
@@ -2916,7 +2921,10 @@ function renderJobVacancies() {
 
         const parts = [`<span>Pokok: <strong>${formatKoinMilli(s.base_milli)}</strong> koin</span>`];
         if (s.skill_bonus_bps > 0) {
-            parts.push(`<span>Skill (+${formatBpsPct(s.skill_bonus_bps)}%): <strong>+${formatKoinMilli(s.skill_bonus_milli)}</strong> koin</span>`);
+            const skillLabel = useMaxSkill && s.skill_level
+                ? `Skill Maks ⭐${s.skill_level} (+${formatBpsPct(s.skill_bonus_bps)}%)`
+                : `Skill (+${formatBpsPct(s.skill_bonus_bps)}%)`;
+            parts.push(`<span>${skillLabel}: <strong>+${formatKoinMilli(s.skill_bonus_milli)}</strong> koin</span>`);
         }
         if (s.ekonomi_bonus_bps > 0) {
             parts.push(`<span>Ekonomi (+${formatBpsPct(s.ekonomi_bonus_bps)}%): <strong>+${formatKoinMilli(s.ekonomi_bonus_milli)}</strong> koin</span>`);
@@ -2979,7 +2987,7 @@ function renderJobVacancies() {
                         <div class="job-card-place">${escapeHtml(placeMeta)}</div>
                     </div>
                     <div style="text-align: right;">
-                        <div style="font-size: 11px; color: var(--text-muted);">Gaji Bersih / Hari</div>
+                        <div style="font-size: 11px; color: var(--text-muted);">${useMaxSkill ? 'Gaji Bersih / Hari (Skill Maks)' : 'Gaji Bersih / Hari'}</div>
                         <div style="font-size: 18px; font-weight: 800; color: #10b981;">${formatKoinMilli(s.net_milli)} koin</div>
                         ${compareHtml}
                     </div>
