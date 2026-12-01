@@ -2729,7 +2729,10 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /id="ks-opt-auto-kulkas"/);
     assert.match(mancingSrc, /\/api\/rumah\/kulkas/);
     assert.match(mancingSrc, /aksi:\s*"masuk",\s*sumber:\s*"laut",\s*bahan:\s*"ikan"/);
-    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*item\.lemparId,\s*pilihan/);
+    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*targetId,\s*pilihan/);
+    assert.match(mancingSrc, /function getTasFishItems\(/);
+    assert.match(mancingSrc, /function extractApiError\(/);
+    assert.match(mancingSrc, /\/api\/daily/);
     assert.match(mancingSrc, /autoPindahKulkas/);
   });
 
