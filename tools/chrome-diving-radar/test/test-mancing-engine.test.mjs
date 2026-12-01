@@ -1663,13 +1663,14 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /Plan Numpang \(Naik Bareng\)/);
     assert.match(src, /id="ks-tpl-laut-lepas"/);
     assert.match(src, /Plan Laut Lepas \(Endgame · \$\{getDesiredRodCount\(\)\} joran\)/);
-    assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"history",\s*"settings"\]\)/);
+    assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"ikan",\s*"history",\s*"settings"\]\)/);
     assert.match(src, /Plan Gas Aja/);
     assert.match(src, />Home<\/button>/);
     assert.match(src, />Gas Aja<\/button>/);
     assert.match(src, /2\. Ke &gt;30m \(5\/5\)/);
     assert.match(src, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
     assert.match(src, /id="ks-tab-main"/);
+    assert.match(src, /id="ks-tab-ikan"/);
     assert.match(src, /id="ks-tab-history"/);
     assert.match(src, /id="ks-tab-settings"/);
     assert.match(src, /id="ks-mancing-reel-bars"/);
@@ -2711,5 +2712,24 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(batchSandbox.getTernakBatchTarget(), 12);
     batchSandbox.mancingConfig.ternakTarget = 0; // 0 falls back to 5 for Normal batch
     assert.equal(batchSandbox.getTernakBatchTarget(), 5);
+  });
+
+  await t.test("Tab Ikan & Auto Pindah Kulkas UI, API payloads, and batch actions", () => {
+    const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    assert.match(mancingSrc, /id="ks-panel-ikan"/);
+    assert.match(mancingSrc, /id="ks-tas-list"/);
+    assert.match(mancingSrc, /id="ks-kulkas-list"/);
+    assert.match(mancingSrc, /id="ks-tas-sell-sel"/);
+    assert.match(mancingSrc, /id="ks-tas-sell-all"/);
+    assert.match(mancingSrc, /id="ks-tas-eat-sel"/);
+    assert.match(mancingSrc, /id="ks-tas-eat-all"/);
+    assert.match(mancingSrc, /id="ks-tas-to-kulkas"/);
+    assert.match(mancingSrc, /id="ks-kulkas-take-sel"/);
+    assert.match(mancingSrc, /id="ks-kulkas-take-all"/);
+    assert.match(mancingSrc, /id="ks-opt-auto-kulkas"/);
+    assert.match(mancingSrc, /\/api\/rumah\/kulkas/);
+    assert.match(mancingSrc, /aksi:\s*"masuk",\s*sumber:\s*"laut",\s*bahan:\s*"ikan"/);
+    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*item\.lemparId,\s*pilihan/);
+    assert.match(mancingSrc, /autoPindahKulkas/);
   });
 });

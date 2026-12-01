@@ -84,6 +84,7 @@
     autoUmpan: false,            // Opt-in (OFF default): otomatis beli umpan terpilih saat stok 0 (kecuali Ternak selalu Cacing)
     autoUmpanIkan: true,         // Selalu jadikan umpan-ikan (2.3x) bila tombol tersedia, selain itu jual
     autoUpgrade: false,          // Opt-in (OFF default): otomatis beli upgrade joran & pendingin bernilai tinggi
+    autoPindahKulkas: false,     // Opt-in (OFF default): otomatis pindah ikan laut dari Tas ke Kulkas rumah
     autoNavigasi: true,          // Otomatis arahkan & kemudikan kapal ke kedalaman paling worth it sesuai umpan & joran
     preferredUmpan: "umpan-cumi", // "umpan-cumi" / "umpan-udang" / "umpan-cacing" / "umpan-ikan"
     strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan" | "laut-lepas" | "numpang"
@@ -104,7 +105,7 @@
   const VALID_TERNAK_MODES = new Set(["normal", "agresif"]);
   const VALID_STOP_RULES = new Set(["all-full", "sell-full", "bait-empty"]);
   const VALID_SELL_METHODS = new Set(["all", "above-min"]);
-  const VALID_TABS = new Set(["main", "history", "settings"]);
+  const VALID_TABS = new Set(["main", "ikan", "history", "settings"]);
   const VALID_CREW_MODES = new Set(["pilot", "numpang"]);
 
   const MANCING_TEMPLATES = {
@@ -838,7 +839,7 @@
       const boolKeys = [
         "modeNatural", "autoCelup", "autoSentak", "autoGulung",
         "autoSimpan", "autoJualTasPenuh", "autoJualSampah",
-        "autoJaring", "autoLampu", "autoNavigasi", "autoUmpan", "autoUpgrade",
+        "autoJaring", "autoLampu", "autoNavigasi", "autoUmpan", "autoUpgrade", "autoPindahKulkas",
         "templateCustom", "settingsCollapsed"
       ];
       for (const key of boolKeys) {
@@ -880,7 +881,8 @@
         autoLampu: mancingConfig.autoLampu,
         autoNavigasi: mancingConfig.autoNavigasi,
         autoUmpan: mancingConfig.autoUmpan,
-        autoUpgrade: mancingConfig.autoUpgrade
+        autoUpgrade: mancingConfig.autoUpgrade,
+        autoPindahKulkas: mancingConfig.autoPindahKulkas
       }));
     } catch (_) {}
   }
@@ -1946,6 +1948,7 @@
             pancingProfile.jualHariIni = Math.min(pancingProfile.jualMaks, pancingProfile.jualHariIni + 1);
           } else if (actionType === "simpan") {
             pancingProfile.tasIkan = Math.min(pancingProfile.tasMaks, pancingProfile.tasIkan + 1);
+            lastAutoKulkasAttempt = 0;
             // Ikan disimpan ke tas (belum dijual): tidak dihitung ke laba (+), jadikan 0
             const prevProfit =
               latest && typeof latest === "object" && typeof latest.profit === "number"
@@ -2367,6 +2370,7 @@
     dapat: 0,
     tasIkan: 0,
     tasMaks: 20,
+    tasIsi: [],
     jualHariIni: 0,
     jualMaks: 30,
     saldoKoin: 0,
@@ -2412,6 +2416,7 @@
         if (data.tas) {
           pancingProfile.tasIkan = data.tas.ikan ?? 0;
           pancingProfile.tasMaks = data.tas.maks ?? 20;
+          pancingProfile.tasIsi = Array.isArray(data.tas.isi) ? data.tas.isi : [];
         }
         if (typeof data.saldoMilli === "number") {
           pancingProfile.saldoKoin = data.saldoMilli / 1000;
@@ -2477,6 +2482,294 @@
       updateMancingUI();
     }
     return pancingProfile;
+  }
+
+  // Inventory Kulkas & Aksi Tas/Kulkas (GET/POST /api/rumah/kulkas, POST /api/pancing, GET /api/daily)
+  const kulkasState = {
+    loaded: false,
+    loading: false,
+    error: null,
+    kulkas: null,
+    awetHari: 7,
+    isi: [],
+    sumberLaut: 0,
+    sumberTasIkan: 0,
+    bagIkan: null,
+    lastSync: 0,
+    busy: false,
+    statusText: "",
+    statusColor: "#9ca3af",
+    selectedTasIds: new Set(),
+    selectedKulkasBahans: new Set()
+  };
+  let autoKulkasPending = false;
+  let lastAutoKulkasAttempt = 0;
+  let kulkasNoFridge = false;
+  let renderIkanPanel = null;
+
+  function applyKulkasPayload(data) {
+    if (!data || typeof data !== "object") return;
+    kulkasState.kulkas = data.kulkas || null;
+    kulkasState.awetHari = typeof data.awetHari === "number" ? data.awetHari : 7;
+    kulkasState.isi = Array.isArray(data.isi) ? data.isi : [];
+    kulkasState.sumberLaut = Number(data.sumber?.laut ?? 0) || 0;
+    kulkasState.sumberTasIkan = Number(data.sumber?.tas?.ikan ?? 0) || 0;
+    kulkasState.loaded = true;
+    kulkasState.error = null;
+    kulkasState.lastSync = performance.now();
+    if (kulkasState.kulkas) kulkasNoFridge = false;
+  }
+
+  async function fetchKulkasData(force = false, includeDaily = false) {
+    if (!force && kulkasState.loaded && performance.now() - kulkasState.lastSync < 15000) {
+      return kulkasState;
+    }
+    kulkasState.loading = true;
+    kulkasState.error = null;
+    if (typeof renderIkanPanel === "function") renderIkanPanel();
+    try {
+      const reqs = [
+        fetch("/api/rumah/kulkas", { credentials: "same-origin", cache: "no-store" })
+      ];
+      if (includeDaily) {
+        reqs.push(fetch("/api/daily", { credentials: "same-origin", cache: "no-store" }).catch(() => null));
+      }
+      const [kRes, dRes] = await Promise.all(reqs);
+      if (!kRes.ok) {
+        const errBody = await kRes.json().catch(() => null);
+        throw new Error(errBody?.message || `HTTP ${kRes.status}`);
+      }
+      const kData = await kRes.json();
+      applyKulkasPayload(kData);
+      if (dRes && dRes.ok) {
+        const dData = await dRes.json().catch(() => null);
+        const bagList = Array.isArray(dData?.bag) ? dData.bag : [];
+        kulkasState.bagIkan = bagList.find(b => b && b.item === "ikan" && b.qty > 0) || null;
+      }
+    } catch (e) {
+      kulkasState.error = e?.message || "Gagal memuat kulkas";
+    } finally {
+      kulkasState.loading = false;
+      if (typeof renderIkanPanel === "function") renderIkanPanel();
+    }
+    return kulkasState;
+  }
+
+  async function moveTasToKulkas(qtyOverride = null) {
+    if (kulkasState.busy) return { ok: false, error: "Sedang memproses aksi lain" };
+    kulkasState.busy = true;
+    kulkasState.statusText = "Memindahkan ikan ke Kulkas...";
+    kulkasState.statusColor = "#67e8f9";
+    if (typeof renderIkanPanel === "function") renderIkanPanel();
+    try {
+      const kData = await fetchKulkasData(true, false);
+      if (!kData.kulkas) {
+        kulkasNoFridge = true;
+        throw new Error("Kulkas belum terpasang di rumah.");
+      }
+      const availableLaut = kData.sumberLaut;
+      if (availableLaut <= 0) {
+        kulkasState.statusText = "Tidak ada ikan laut di Tas untuk dipindah.";
+        kulkasState.statusColor = "#9ca3af";
+        return { ok: true, moved: 0 };
+      }
+      const moveQty = qtyOverride != null ? Math.min(availableLaut, Math.max(1, qtyOverride)) : availableLaut;
+      const res = await fetch("/api/rumah/kulkas", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aksi: "masuk", sumber: "laut", bahan: "ikan", qty: moveQty })
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(body?.message || `HTTP ${res.status}`);
+      }
+      if (body?.kulkas) applyKulkasPayload(body.kulkas);
+      kulkasState.selectedTasIds.clear();
+      kulkasState.statusText = `✅ ${moveQty} ikan laut dipindah ke Kulkas (awet ${kulkasState.awetHari} hari).`;
+      kulkasState.statusColor = "#4ade80";
+      await fetchPancingData(true);
+      return { ok: true, moved: moveQty };
+    } catch (e) {
+      kulkasState.statusText = `⚠️ ${e?.message || "Gagal pindah ke kulkas"}`;
+      kulkasState.statusColor = "#f87171";
+      return { ok: false, error: e?.message };
+    } finally {
+      kulkasState.busy = false;
+      if (typeof renderIkanPanel === "function") renderIkanPanel();
+    }
+  }
+
+  async function maybeAutoMoveTasToKulkas() {
+    if (
+      !mancingConfig.autoPindahKulkas ||
+      autoKulkasPending ||
+      kulkasState.busy ||
+      kulkasNoFridge ||
+      pancingProfile.tasIkan <= 0
+    ) {
+      return;
+    }
+    const now = performance.now();
+    if (now - lastAutoKulkasAttempt < 12000) return;
+    lastAutoKulkasAttempt = now;
+    autoKulkasPending = true;
+    try {
+      const r = await moveTasToKulkas();
+      if (r.ok && r.moved > 0) {
+        updateStatusMsg(
+          "🧊 Pindah ke Kulkas",
+          `${r.moved} ikan laut dipindah otomatis ke Kulkas (Tas kosong kembali).`,
+          "#67e8f9"
+        );
+      } else if (!r.ok && kulkasNoFridge) {
+        updateStatusMsg("⚠️ Kulkas Belum Ada", "Pasang kulkas di rumah agar Auto Pindah Kulkas bekerja.", "#f59e0b");
+      }
+    } finally {
+      autoKulkasPending = false;
+    }
+  }
+
+  async function runTasBatchAction(pilihan, items) {
+    if (kulkasState.busy || !Array.isArray(items) || items.length === 0) return;
+    kulkasState.busy = true;
+    const isSell = pilihan === "jual";
+    let doneCount = 0;
+    let totalKoin = 0;
+    let totalMakan = 0;
+    let stoppedReason = "";
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item?.lemparId) continue;
+        if (isSell && pancingProfile.jualHariIni >= pancingProfile.jualMaks) {
+          stoppedReason = `Jatah jual harian penuh (${pancingProfile.jualMaks}/${pancingProfile.jualMaks})`;
+          break;
+        }
+        kulkasState.statusText = `${isSell ? "Menjual" : "Memakan"} ${i + 1}/${items.length}: ${item.nama}...`;
+        kulkasState.statusColor = "#38bdf8";
+        if (typeof renderIkanPanel === "function") renderIkanPanel();
+
+        const res = await fetch("/api/pancing", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aksi: "habiskan", id: item.lemparId, pilihan })
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          stoppedReason = body?.message || `HTTP ${res.status}`;
+          break;
+        }
+        doneCount++;
+        kulkasState.selectedTasIds.delete(item.lemparId);
+        if (isSell) {
+          pancingProfile.jualHariIni = Math.min(pancingProfile.jualMaks, pancingProfile.jualHariIni + 1);
+          totalKoin += Number(body?.hargaMilli ?? item.hargaMilli ?? 0) / 1000;
+        } else {
+          totalMakan += Number(body?.makan ?? 0) || 0;
+        }
+        if (i + 1 < items.length) {
+          await new Promise(r => setTimeout(r, 260));
+        }
+      }
+      await fetchPancingData(true);
+      if (doneCount > 0) {
+        const detail = isSell
+          ? `+${totalKoin.toFixed(2)} koin`
+          : (totalMakan > 0 ? `Makan +${totalMakan}` : "selesai");
+        kulkasState.statusText = `✅ ${doneCount} ikan ${isSell ? "terjual" : "dimakan"} (${detail})${stoppedReason ? ` · ${stoppedReason}` : ""}`;
+        kulkasState.statusColor = "#4ade80";
+      } else if (stoppedReason) {
+        kulkasState.statusText = `⚠️ ${stoppedReason}`;
+        kulkasState.statusColor = "#f59e0b";
+      }
+    } catch (e) {
+      kulkasState.statusText = `⚠️ ${e?.message || "Gagal memproses ikan"}`;
+      kulkasState.statusColor = "#f87171";
+    } finally {
+      kulkasState.busy = false;
+      if (typeof renderIkanPanel === "function") renderIkanPanel();
+    }
+  }
+
+  async function runKulkasAction(aksi, bahanList = []) {
+    if (kulkasState.busy) return;
+    kulkasState.busy = true;
+    kulkasState.statusText = aksi === "buang" ? "Membuang bahan basi..." : "Mengambil dari Kulkas ke Tas Harian...";
+    kulkasState.statusColor = "#38bdf8";
+    if (typeof renderIkanPanel === "function") renderIkanPanel();
+    try {
+      if (aksi === "buang") {
+        const res = await fetch("/api/rumah/kulkas", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aksi: "buang" })
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.message || `HTTP ${res.status}`);
+        if (body?.kulkas) applyKulkasPayload(body.kulkas);
+        kulkasState.statusText = `✅ ${body?.dibuang || 0} bahan basi dibuang.`;
+        kulkasState.statusColor = "#4ade80";
+      } else if (aksi === "ambil") {
+        let totalTaken = 0;
+        for (const entry of bahanList) {
+          if (!entry?.bahan || entry.qty <= 0) continue;
+          const res = await fetch("/api/rumah/kulkas", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ aksi: "ambil", bahan: entry.bahan, qty: entry.qty })
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(body?.message || `HTTP ${res.status}`);
+          if (body?.kulkas) applyKulkasPayload(body.kulkas);
+          totalTaken += Number(body?.qty ?? entry.qty) || 0;
+          kulkasState.selectedKulkasBahans.delete(entry.bahan);
+        }
+        await fetchKulkasData(true, true);
+        kulkasState.statusText = `✅ ${totalTaken} item diambil ke Tas Harian.`;
+        kulkasState.statusColor = "#4ade80";
+      }
+    } catch (e) {
+      kulkasState.statusText = `⚠️ ${e?.message || "Aksi kulkas gagal"}`;
+      kulkasState.statusColor = "#f87171";
+    } finally {
+      kulkasState.busy = false;
+      if (typeof renderIkanPanel === "function") renderIkanPanel();
+    }
+  }
+
+  async function sellDailyBagIkan(qty) {
+    if (kulkasState.busy || !qty || qty <= 0) return;
+    kulkasState.busy = true;
+    kulkasState.statusText = `Menjual ${qty} ikan dari Tas Harian...`;
+    kulkasState.statusColor = "#38bdf8";
+    if (typeof renderIkanPanel === "function") renderIkanPanel();
+    try {
+      const reqId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const res = await fetch("/api/daily/sell", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item: "ikan", qty, requestId: reqId })
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.message || `HTTP ${res.status}`);
+      await fetchKulkasData(true, true);
+      await fetchPancingData(true);
+      kulkasState.statusText = `✅ ${qty} ikan di Tas Harian terjual.`;
+      kulkasState.statusColor = "#4ade80";
+    } catch (e) {
+      kulkasState.statusText = `⚠️ ${e?.message || "Gagal jual ikan harian"}`;
+      kulkasState.statusColor = "#f87171";
+    } finally {
+      kulkasState.busy = false;
+      if (typeof renderIkanPanel === "function") renderIkanPanel();
+    }
   }
 
   async function fetchSpots(forceRefresh = false) {
@@ -4252,12 +4545,59 @@
       }
       #ks-mancing-hud .ks-tabs {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(4, 1fr);
         gap: 3px;
         padding: 3px;
         border-radius: 9px;
         background: #161922;
         border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      #ks-mancing-hud .ks-ikan-list {
+        max-height: 145px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        margin: 6px 0;
+      }
+      #ks-mancing-hud .ks-ikan-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        background: #13161d;
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        font-size: 10px;
+        cursor: pointer;
+      }
+      #ks-mancing-hud .ks-ikan-row:hover {
+        border-color: rgba(45, 212, 191, 0.3);
+      }
+      #ks-mancing-hud .ks-ikan-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+      }
+      #ks-mancing-hud .ks-ikan-btn {
+        padding: 5px 6px;
+        border-radius: 7px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #1b202c;
+        color: #e5e7eb;
+        font-size: 10px;
+        font-weight: 700;
+        cursor: pointer;
+        text-align: center;
+      }
+      #ks-mancing-hud .ks-ikan-btn:hover:not(:disabled) {
+        border-color: #2dd4bf;
+        color: #ffffff;
+      }
+      #ks-mancing-hud .ks-ikan-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
       }
       #ks-mancing-hud .ks-tab-btn {
         padding: 6px 5px;
@@ -4667,10 +5007,11 @@
           </div>
         </div>
 
-        <!-- 3-Tab Switcher: Home | Riwayat | Settings -->
+        <!-- 4-Tab Switcher: Home | Ikan | Riwayat | Settings -->
         <div class="ks-tabs-wrap">
           <div class="ks-tabs" role="tablist">
             <button type="button" id="ks-tab-main" data-tab="main" data-active="true" role="tab" class="ks-tab-btn">Home</button>
+            <button type="button" id="ks-tab-ikan" data-tab="ikan" data-active="false" role="tab" class="ks-tab-btn">Ikan</button>
             <button type="button" id="ks-tab-history" data-tab="history" data-active="false" role="tab" class="ks-tab-btn">Riwayat</button>
             <button type="button" id="ks-tab-settings" data-tab="settings" data-active="false" role="tab" class="ks-tab-btn">Settings</button>
           </div>
@@ -4813,6 +5154,53 @@
             </div>
           </div>
 
+          <!-- PANEL 2: IKAN (Inventory Tas & Kulkas) -->
+          <div id="ks-panel-ikan" data-panel="ikan" style="display: none;">
+            <div class="ks-card" style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+              <span id="ks-ikan-summary" style="font-size: 10px; color: #d1d5db; font-weight: 700;">Tas: 0/20 · Kulkas: -</span>
+              <button type="button" id="ks-ikan-refresh" class="ks-ikan-btn" style="padding: 3px 8px; font-size: 9.8px;">🔄 Refresh</button>
+            </div>
+            <div id="ks-ikan-action-status" style="display: none; font-size: 10px; font-weight: 700; margin-bottom: 6px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);"></div>
+
+            <!-- Inventory Tas -->
+            <div class="ks-card">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span id="ks-tas-title" style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase;">🎒 Inventory Tas</span>
+                <button type="button" id="ks-tas-select-all" class="ks-ikan-btn" style="padding: 2px 7px; font-size: 9.4px;">Pilih Semua</button>
+              </div>
+              <div id="ks-tas-list" class="ks-ikan-list ks-scroll">
+                <div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Tas kosong</div>
+              </div>
+              <div class="ks-ikan-actions">
+                <button type="button" id="ks-tas-sell-sel" class="ks-ikan-btn" style="color: #86efac;">💰 Jual Dipilih</button>
+                <button type="button" id="ks-tas-sell-all" class="ks-ikan-btn" style="color: #4ade80;">💰 Jual Semua</button>
+                <button type="button" id="ks-tas-eat-sel" class="ks-ikan-btn" style="color: #fde68a;">🔥 Makan Dipilih</button>
+                <button type="button" id="ks-tas-eat-all" class="ks-ikan-btn" style="color: #fbbf24;">🔥 Makan Semua</button>
+                <button type="button" id="ks-tas-to-kulkas" class="ks-ikan-btn" style="grid-column: 1 / -1; color: #67e8f9;">🧊 Pindah Semua ke Kulkas</button>
+              </div>
+            </div>
+
+            <!-- Inventory Kulkas -->
+            <div class="ks-card" style="margin-bottom: 0;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-weight: 800; color: #67e8f9; font-size: 10px; text-transform: uppercase;">🧊 Inventory Kulkas</span>
+                <span id="ks-kulkas-badge" style="font-size: 9.5px; color: #9ca3af; font-weight: 700;">Belum dimuat</span>
+              </div>
+              <div id="ks-kulkas-list" class="ks-ikan-list ks-scroll">
+                <div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Klik Refresh atau buka tab ini</div>
+              </div>
+              <div class="ks-ikan-actions">
+                <button type="button" id="ks-kulkas-take-sel" class="ks-ikan-btn" style="color: #93c5fd;">🎒 Ambil Dipilih</button>
+                <button type="button" id="ks-kulkas-take-all" class="ks-ikan-btn" style="color: #60a5fa;">🎒 Ambil Semua Ikan</button>
+                <button type="button" id="ks-kulkas-trash" class="ks-ikan-btn" style="grid-column: 1 / -1; display: none; color: #fca5a5;">🗑️ Buang Bahan Basi</button>
+              </div>
+              <div id="ks-bag-ikan-row" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08); align-items: center; justify-content: space-between; gap: 6px;">
+                <span id="ks-bag-ikan-label" style="font-size: 10px; color: #d1d5db;"></span>
+                <button type="button" id="ks-bag-sell-ikan" class="ks-ikan-btn" style="color: #4ade80; padding: 3px 8px;">💰 Jual</button>
+              </div>
+            </div>
+          </div>
+
           <!-- PANEL 2: RIWAYAT (Full Daily Log + Timing Stats) -->
           <div id="ks-panel-history" data-panel="history" style="display: none; flex-direction: column; flex: 1; min-height: 0;">
             <div class="ks-kpi-grid-2x2" style="flex-shrink: 0;">
@@ -4916,6 +5304,10 @@
                   <input type="checkbox" id="ks-opt-jaring-lampu" checked>
                   <span style="color: #86efac;">Auto Jaring &amp; Lampu Malam</span>
                 </label>
+                <label class="ks-chk" title="Opt-in (default mati): otomatis memindahkan ikan laut dari Tas ke Kulkas rumah saat ada ikan di Tas." style="grid-column: 1 / -1;">
+                  <input type="checkbox" id="ks-opt-auto-kulkas">
+                  <span style="color: #67e8f9;">Auto Pindah Kulkas</span>
+                </label>
               </div>
             </div>
 
@@ -4949,17 +5341,21 @@
     function setActiveHudTab(tabKey, persist = true) {
       const nextTab = VALID_TABS.has(tabKey) ? tabKey : "main";
       mancingConfig.activeTab = nextTab;
-      ["main", "history", "settings"].forEach((key) => {
+      ["main", "ikan", "history", "settings"].forEach((key) => {
         const tabBtn = document.getElementById(`ks-tab-${key}`);
         const panel = document.getElementById(`ks-panel-${key}`);
         const isActive = key === nextTab;
         if (tabBtn) tabBtn.setAttribute("data-active", isActive ? "true" : "false");
         if (panel) panel.style.display = isActive ? (key === "history" ? "flex" : "block") : "none";
       });
+      if (nextTab === "ikan") {
+        renderIkanPanel();
+        fetchKulkasData(false, true);
+      }
       if (persist) saveMancingSettings();
     }
 
-    ["main", "history", "settings"].forEach((key) => {
+    ["main", "ikan", "history", "settings"].forEach((key) => {
       const tabBtn = document.getElementById(`ks-tab-${key}`);
       if (tabBtn) tabBtn.onclick = () => setActiveHudTab(key, true);
     });
@@ -5051,6 +5447,7 @@
       setChk("ks-opt-auto-umpan", mancingConfig.autoUmpan);
       setChk("ks-opt-auto-upgrade", mancingConfig.autoUpgrade);
       setChk("ks-opt-jaring-lampu", mancingConfig.autoJaring || mancingConfig.autoLampu);
+      setChk("ks-opt-auto-kulkas", mancingConfig.autoPindahKulkas);
       setChk("ks-opt-auto-navigasi", mancingConfig.autoNavigasi);
       setChk("ks-opt-celup", mancingConfig.autoCelup);
       setChk("ks-opt-sentak", mancingConfig.autoSentak);
@@ -5340,6 +5737,255 @@
       mancingConfig.autoLampu = e.target.checked;
       markSettingsCustomized();
     };
+    const autoKulkasChk = document.getElementById("ks-opt-auto-kulkas");
+    if (autoKulkasChk) {
+      autoKulkasChk.onchange = (e) => {
+        mancingConfig.autoPindahKulkas = e.target.checked;
+        if (mancingConfig.autoPindahKulkas) {
+          kulkasNoFridge = false;
+          lastAutoKulkasAttempt = 0;
+        }
+        saveMancingSettings();
+        updateMancingUI();
+      };
+    }
+
+    renderIkanPanel = function () {
+      const summaryEl = document.getElementById("ks-ikan-summary");
+      const statusEl = document.getElementById("ks-ikan-action-status");
+      const tasTitleEl = document.getElementById("ks-tas-title");
+      const tasListEl = document.getElementById("ks-tas-list");
+      const selAllBtn = document.getElementById("ks-tas-select-all");
+      const btnSellSel = document.getElementById("ks-tas-sell-sel");
+      const btnSellAll = document.getElementById("ks-tas-sell-all");
+      const btnEatSel = document.getElementById("ks-tas-eat-sel");
+      const btnEatAll = document.getElementById("ks-tas-eat-all");
+      const btnToKulkas = document.getElementById("ks-tas-to-kulkas");
+      const kulkasBadge = document.getElementById("ks-kulkas-badge");
+      const kulkasListEl = document.getElementById("ks-kulkas-list");
+      const btnTakeSel = document.getElementById("ks-kulkas-take-sel");
+      const btnTakeAll = document.getElementById("ks-kulkas-take-all");
+      const btnTrash = document.getElementById("ks-kulkas-trash");
+      const bagRow = document.getElementById("ks-bag-ikan-row");
+      const bagLabel = document.getElementById("ks-bag-ikan-label");
+      const btnBagSell = document.getElementById("ks-bag-sell-ikan");
+      if (!tasListEl || !kulkasListEl) return;
+
+      const tasIsi = Array.isArray(pancingProfile.tasIsi) ? pancingProfile.tasIsi : [];
+      const validIds = new Set(tasIsi.map(i => i.lemparId));
+      for (const id of Array.from(kulkasState.selectedTasIds)) {
+        if (!validIds.has(id)) kulkasState.selectedTasIds.delete(id);
+      }
+
+      const freshItems = kulkasState.isi.filter(i => i && !i.basi && i.qty > 0);
+      const basiCount = kulkasState.isi.filter(i => i && i.basi).reduce((s, i) => s + (i.qty || 0), 0);
+      const kulkasIkanQty = freshItems.filter(i => i.bahan === "ikan").reduce((s, i) => s + (i.qty || 0), 0);
+      const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
+
+      if (summaryEl) {
+        summaryEl.textContent = `Tas: ${pancingProfile.tasIkan}/${pancingProfile.tasMaks} · Jual: ${pancingProfile.jualHariIni}/${pancingProfile.jualMaks} · Kulkas: ${kulkasState.loaded ? `${kulkasIkanQty} ikan` : "-"}`;
+      }
+      if (statusEl) {
+        if (kulkasState.statusText) {
+          statusEl.style.display = "block";
+          statusEl.textContent = kulkasState.statusText;
+          statusEl.style.color = kulkasState.statusColor || "#d1d5db";
+        } else {
+          statusEl.style.display = "none";
+        }
+      }
+
+      if (tasTitleEl) tasTitleEl.textContent = `🎒 Inventory Tas (${tasIsi.length}/${pancingProfile.tasMaks})`;
+      if (selAllBtn) {
+        const allSelected = tasIsi.length > 0 && tasIsi.every(i => kulkasState.selectedTasIds.has(i.lemparId));
+        selAllBtn.textContent = allSelected ? "Batal Pilih" : "Pilih Semua";
+        selAllBtn.disabled = tasIsi.length === 0 || kulkasState.busy;
+      }
+
+      if (tasIsi.length === 0) {
+        tasListEl.innerHTML = `<div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Tas ikan kosong</div>`;
+      } else {
+        tasListEl.innerHTML = tasIsi.map((item) => {
+          const checked = kulkasState.selectedTasIds.has(item.lemparId) ? "checked" : "";
+          const koinStr = (Number(item.hargaMilli || 0) / 1000).toFixed(2);
+          const gramStr = typeof formatGram === "function" ? formatGram(item.gram) : `${item.gram || 0}g`;
+          return `<label class="ks-ikan-row">` +
+            `<span style="display:flex;align-items:center;gap:6px;min-width:0;">` +
+              `<input type="checkbox" class="ks-tas-chk" data-lempar-id="${escapeHtml(item.lemparId)}" ${checked} ${kulkasState.busy ? "disabled" : ""}>` +
+              `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f3f4f6;">${escapeHtml(item.nama)} <span style="color:#9ca3af;">(${escapeHtml(gramStr)})</span></span>` +
+            `</span>` +
+            `<b style="color:#4ade80;flex-shrink:0;">+${koinStr}</b>` +
+          `</label>`;
+        }).join("");
+      }
+
+      const selCount = kulkasState.selectedTasIds.size;
+      if (btnSellSel) {
+        btnSellSel.disabled = kulkasState.busy || selCount === 0 || sisaJual <= 0;
+        btnSellSel.textContent = selCount > 0 ? `💰 Jual Dipilih (${selCount})` : "💰 Jual Dipilih";
+      }
+      if (btnSellAll) btnSellAll.disabled = kulkasState.busy || tasIsi.length === 0 || sisaJual <= 0;
+      if (btnEatSel) {
+        btnEatSel.disabled = kulkasState.busy || selCount === 0;
+        btnEatSel.textContent = selCount > 0 ? `🔥 Makan Dipilih (${selCount})` : "🔥 Makan Dipilih";
+      }
+      if (btnEatAll) btnEatAll.disabled = kulkasState.busy || tasIsi.length === 0;
+      if (btnToKulkas) btnToKulkas.disabled = kulkasState.busy || tasIsi.length === 0 || (kulkasState.loaded && !kulkasState.kulkas);
+
+      if (kulkasBadge) {
+        if (kulkasState.loading) {
+          kulkasBadge.textContent = "Memuat...";
+          kulkasBadge.style.color = "#2dd4bf";
+        } else if (kulkasState.error) {
+          kulkasBadge.textContent = "Error";
+          kulkasBadge.style.color = "#f87171";
+        } else if (!kulkasState.loaded) {
+          kulkasBadge.textContent = "Belum dimuat";
+          kulkasBadge.style.color = "#9ca3af";
+        } else if (!kulkasState.kulkas) {
+          kulkasBadge.textContent = "Belum ada kulkas";
+          kulkasBadge.style.color = "#f59e0b";
+        } else {
+          kulkasBadge.textContent = `Awet ${kulkasState.awetHari} hari`;
+          kulkasBadge.style.color = "#67e8f9";
+        }
+      }
+
+      const groupedKulkas = new Map();
+      for (const item of freshItems) {
+        const cur = groupedKulkas.get(item.bahan) || { bahan: item.bahan, qty: 0, sisaHari: 99 };
+        cur.qty += Number(item.qty || 0);
+        cur.sisaHari = Math.min(cur.sisaHari, Number(item.sisaHari ?? 99));
+        groupedKulkas.set(item.bahan, cur);
+      }
+
+      if (kulkasState.error) {
+        kulkasListEl.innerHTML = `<div style="color:#f87171;font-size:10px;text-align:center;padding:8px 0;">${escapeHtml(kulkasState.error)}</div>`;
+      } else if (!kulkasState.loaded) {
+        kulkasListEl.innerHTML = `<div style="color:#9ca3af;font-size:10px;text-align:center;padding:8px 0;">Klik Refresh untuk memuat kulkas</div>`;
+      } else if (!kulkasState.kulkas) {
+        kulkasListEl.innerHTML = `<div style="color:#f59e0b;font-size:10px;text-align:center;padding:8px 0;">Kulkas belum terpasang di rumah. Pasang lewat Tata Rumah.</div>`;
+      } else if (groupedKulkas.size === 0 && basiCount === 0) {
+        kulkasListEl.innerHTML = `<div style="color:#9ca3af;font-size:10px;text-align:center;padding:8px 0;">Kulkas masih kosong</div>`;
+      } else {
+        const rows = Array.from(groupedKulkas.values()).map((g) => {
+          const checked = kulkasState.selectedKulkasBahans.has(g.bahan) ? "checked" : "";
+          const label = g.bahan === "ikan" ? "🐟 Ikan" : escapeHtml(g.bahan);
+          const awetText = g.sisaHari <= 1 ? "Basi besok" : `${g.sisaHari}h lagi`;
+          return `<label class="ks-ikan-row">` +
+            `<span style="display:flex;align-items:center;gap:6px;">` +
+              `<input type="checkbox" class="ks-kulkas-chk" data-bahan="${escapeHtml(g.bahan)}" ${checked} ${kulkasState.busy ? "disabled" : ""}>` +
+              `<span style="color:#f3f4f6;font-weight:700;">${label} × ${g.qty}</span>` +
+            `</span>` +
+            `<span style="color:${g.sisaHari <= 1 ? "#fbbf24" : "#9ca3af"};">${awetText}</span>` +
+          `</label>`;
+        });
+        if (basiCount > 0) {
+          rows.push(`<div style="color:#f87171;font-size:9.8px;padding:3px 6px;">⚠️ ${basiCount} bahan basi di kulkas</div>`);
+        }
+        kulkasListEl.innerHTML = rows.join("");
+      }
+
+      const kulkasSelCount = Array.from(kulkasState.selectedKulkasBahans).filter(b => groupedKulkas.has(b)).length;
+      if (btnTakeSel) btnTakeSel.disabled = kulkasState.busy || kulkasSelCount === 0;
+      if (btnTakeAll) btnTakeAll.disabled = kulkasState.busy || kulkasIkanQty <= 0;
+      if (btnTrash) {
+        btnTrash.style.display = basiCount > 0 ? "block" : "none";
+        btnTrash.disabled = kulkasState.busy || basiCount === 0;
+      }
+      if (bagRow && bagLabel && btnBagSell) {
+        if (kulkasState.bagIkan && kulkasState.bagIkan.qty > 0) {
+          bagRow.style.display = "flex";
+          const perUnit = (Number(kulkasState.bagIkan.sellMilli || 0) / 1000).toFixed(2);
+          bagLabel.textContent = `🧺 Tas Harian: ${kulkasState.bagIkan.qty} ikan (+${perUnit}/ekor)`;
+          btnBagSell.disabled = kulkasState.busy;
+        } else {
+          bagRow.style.display = "none";
+        }
+      }
+    }
+    window.__KS_RENDER_IKAN_PANEL = renderIkanPanel;
+
+    const btnIkanRefresh = document.getElementById("ks-ikan-refresh");
+    if (btnIkanRefresh) {
+      btnIkanRefresh.onclick = () => {
+        fetchPancingData(true);
+        fetchKulkasData(true, true);
+      };
+    }
+    const btnTasSelectAll = document.getElementById("ks-tas-select-all");
+    if (btnTasSelectAll) {
+      btnTasSelectAll.onclick = () => {
+        const tasIsi = Array.isArray(pancingProfile.tasIsi) ? pancingProfile.tasIsi : [];
+        const allSelected = tasIsi.length > 0 && tasIsi.every(i => kulkasState.selectedTasIds.has(i.lemparId));
+        kulkasState.selectedTasIds.clear();
+        if (!allSelected) tasIsi.forEach(i => kulkasState.selectedTasIds.add(i.lemparId));
+        renderIkanPanel();
+      };
+    }
+    const panelIkan = document.getElementById("ks-panel-ikan");
+    if (panelIkan) {
+      panelIkan.addEventListener("change", (e) => {
+        const tasChk = e.target.closest(".ks-tas-chk");
+        if (tasChk) {
+          const id = tasChk.dataset.lemparId;
+          if (id) {
+            if (tasChk.checked) kulkasState.selectedTasIds.add(id);
+            else kulkasState.selectedTasIds.delete(id);
+            renderIkanPanel();
+          }
+          return;
+        }
+        const kulkasChk = e.target.closest(".ks-kulkas-chk");
+        if (kulkasChk) {
+          const bahan = kulkasChk.dataset.bahan;
+          if (bahan) {
+            if (kulkasChk.checked) kulkasState.selectedKulkasBahans.add(bahan);
+            else kulkasState.selectedKulkasBahans.delete(bahan);
+            renderIkanPanel();
+          }
+        }
+      });
+    }
+    const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+    bindClick("ks-tas-sell-sel", () => {
+      const items = (pancingProfile.tasIsi || []).filter(i => kulkasState.selectedTasIds.has(i.lemparId));
+      runTasBatchAction("jual", items);
+    });
+    bindClick("ks-tas-sell-all", () => {
+      runTasBatchAction("jual", [...(pancingProfile.tasIsi || [])]);
+    });
+    bindClick("ks-tas-eat-sel", () => {
+      const items = (pancingProfile.tasIsi || []).filter(i => kulkasState.selectedTasIds.has(i.lemparId));
+      runTasBatchAction("makan", items);
+    });
+    bindClick("ks-tas-eat-all", () => {
+      runTasBatchAction("makan", [...(pancingProfile.tasIsi || [])]);
+    });
+    bindClick("ks-tas-to-kulkas", () => {
+      moveTasToKulkas();
+    });
+    bindClick("ks-kulkas-take-sel", () => {
+      const grouped = new Map();
+      for (const item of kulkasState.isi) {
+        if (!item || item.basi || item.qty <= 0) continue;
+        if (kulkasState.selectedKulkasBahans.has(item.bahan)) {
+          grouped.set(item.bahan, (grouped.get(item.bahan) || 0) + item.qty);
+        }
+      }
+      const list = Array.from(grouped.entries()).map(([bahan, qty]) => ({ bahan, qty }));
+      if (list.length > 0) runKulkasAction("ambil", list);
+    });
+    bindClick("ks-kulkas-take-all", () => {
+      const qty = kulkasState.isi
+        .filter(i => i && !i.basi && i.bahan === "ikan" && i.qty > 0)
+        .reduce((s, i) => s + i.qty, 0);
+      if (qty > 0) runKulkasAction("ambil", [{ bahan: "ikan", qty }]);
+    });
+    bindClick("ks-kulkas-trash", () => runKulkasAction("buang"));
+    bindClick("ks-bag-sell-ikan", () => {
+      if (kulkasState.bagIkan?.qty > 0) sellDailyBagIkan(kulkasState.bagIkan.qty);
+    });
     document.getElementById("ks-opt-auto-navigasi").onchange = (e) => {
       mancingConfig.autoNavigasi = e.target.checked;
       markSettingsCustomized();
@@ -5737,6 +6383,15 @@
       tabHistBtn.textContent = mancingStats.history.length > 0
         ? `Riwayat (${mancingStats.history.length})`
         : "Riwayat";
+    }
+    const tabIkanBtn = document.getElementById("ks-tab-ikan");
+    if (tabIkanBtn) {
+      tabIkanBtn.textContent = pancingProfile.tasIkan > 0
+        ? `Ikan (${pancingProfile.tasIkan})`
+        : "Ikan";
+    }
+    if (mancingConfig.activeTab === "ikan" && typeof renderIkanPanel === "function") {
+      renderIkanPanel();
     }
     const tabSetBtn = document.getElementById("ks-tab-settings");
     if (tabSetBtn) {
@@ -6307,10 +6962,14 @@
         return;
       }
 
-      // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, atau upgrade sedang berlangsung
-      if (lootPending || castPending || autoUmpanPending || autoUpgradePending) {
+      // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, upgrade, atau pindah kulkas sedang berlangsung
+      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending) {
         stopAutopilot();
         return;
+      }
+
+      if (mancingConfig.autoPindahKulkas && pancingProfile.tasIkan > 0 && !kulkasNoFridge) {
+        maybeAutoMoveTasToKulkas();
       }
 
       // 4b-1. Last One Guard: selesai 1 tangkapan/lemparan terakhir -> berhenti otomatis sebelum celup lagi
