@@ -758,6 +758,35 @@
     return Number.isFinite(n) && n >= 1 ? Math.min(3, n) : 1;
   }
 
+  function readActiveRodCount(btnKail) {
+    if (!btnKail) return null;
+    const aria = typeof btnKail.getAttribute === "function" ? (btnKail.getAttribute("aria-label") || "") : "";
+    const ariaMatch = aria.match(/(\d+)\s+dari\s+(\d+)/i);
+    if (ariaMatch) {
+      const n = Number(ariaMatch[1]);
+      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
+    }
+    const bEl = typeof btnKail.querySelector === "function" ? btnKail.querySelector("b") : null;
+    const raw = String(bEl?.textContent || btnKail.textContent || "").trim();
+    const numMatch = raw.match(/(\d+)/);
+    if (numMatch) {
+      const n = Number(numMatch[1]);
+      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
+    }
+    return null;
+  }
+
+  function readBoatMaxRodCount(btnKail, fallback = pancingProfile.joranMaks) {
+    const aria = typeof btnKail?.getAttribute === "function" ? (btnKail.getAttribute("aria-label") || "") : "";
+    const ariaMax = aria.match(/dari\s+(\d+)/i);
+    if (ariaMax) {
+      const n = Number(ariaMax[1]);
+      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
+    }
+    const fb = Math.round(Number(fallback));
+    return Number.isFinite(fb) && fb >= 1 ? Math.min(3, fb) : 1;
+  }
+
   function getActiveSelectedBait() {
     if (mancingConfig.strategiUmpan === "ternak-ikan") return "umpan-cacing";
     if (mancingConfig.strategiUmpan === "cumi") return "umpan-cumi";
@@ -1213,6 +1242,7 @@
   let lastJaringTime = 0;
   let lastLampuCheckTime = 0;
   let lastKailCheckTime = 0;
+  let kailAdjustStartedAt = 0;
   const upgradeFailedMap = {};
 
   // Helper: Bilangan acak natural dalam rentang [min, max]
@@ -1465,6 +1495,12 @@
     return "Umpan";
   }
 
+  function formatBaitWithRods(active, rods = 1) {
+    const base = getUmpanShortName(active);
+    const n = Math.round(Number(rods));
+    return Number.isFinite(n) && n > 1 ? `${base} ×${Math.min(3, n)}` : base;
+  }
+
   function getActiveUmpanCost() {
     return getUmpanCostByType(getEquippedUmpanType());
   }
@@ -1532,9 +1568,12 @@
       if (!timingCast.finishedAt) timingCast.finishedAt = Date.now();
     }
 
-    const baitType = normalizeUmpanType(umpan) || activeCastState?.baitType || getEquippedUmpanType();
-    const baitCost = roundCoin(getUmpanCostByType(baitType) * getCastRodCount(activeCastState || timingCast));
-    const baitLabel = getUmpanShortName(baitType);
+    const castSource = castState || activeCastState;
+    const baitType = normalizeUmpanType(umpan) || castSource?.baitType || getEquippedUmpanType();
+    const castRods = getCastRodCount(castSource);
+    const baitCost = roundCoin(getUmpanCostByType(baitType) * castRods);
+    const baitLabel = formatBaitWithRods(baitType, castRods);
+    if (lastApiCastBait) lastApiCastBait.consumed = true;
     const noticeHint = readGameNoticeText();
     const reasonKey = String(reason || "dimakan").toLowerCase();
     const hiddenHint = wasHiddenDuringCast || document.hidden;
@@ -1598,8 +1637,9 @@
     // (mencegah false positive "Umpan Dimakan" bila tick 40ms berjalan sebelum React mengubah data-fase)
     const nowWall = Date.now();
     const kail = getCastRodCount(e.detail);
-    lastApiCastBait = { baitType: norm, kail, at: performance.now(), wallAt: nowWall };
-    if (activeCastState && !activeCastState.closed) {
+    const consumed = Boolean(activeCastState && !activeCastState.closed);
+    lastApiCastBait = { baitType: norm, kail, at: performance.now(), wallAt: nowWall, consumed };
+    if (consumed) {
       activeCastState.baitType = norm;
       activeCastState.kail = kail;
     }
@@ -1823,14 +1863,16 @@
 
     const isTrash = isTrashCatch(hasilCard, fishName, fishClass);
     const sellPrice = isTrash ? 0 : calcFishPrice(hasilCard, fishName, fishClass, fishWeight);
+    const unconsumedApiCast =
+      lastApiCastBait && !lastApiCastBait.consumed && performance.now() - lastApiCastBait.at < 180000
+        ? lastApiCastBait
+        : null;
     const activeBaitType =
       activeCastState?.baitType ||
-      (lastApiCastBait && performance.now() - lastApiCastBait.at < 180000 ? lastApiCastBait.baitType : "") ||
+      unconsumedApiCast?.baitType ||
       getEquippedUmpanType();
-    const castRods = getCastRodCount(
-      activeCastState ||
-      (lastApiCastBait && performance.now() - lastApiCastBait.at < 180000 ? lastApiCastBait : null)
-    );
+    const castRods = getCastRodCount(activeCastState || unconsumedApiCast);
+    if (unconsumedApiCast) unconsumedApiCast.consumed = true;
     const baitCost = roundCoin(getUmpanCostByType(activeBaitType) * castRods);
     const profit = roundCoin(sellPrice - baitCost);
     const profitSign = profit >= 0 ? "+" : "";
@@ -1860,7 +1902,8 @@
         hasilCard.appendChild(profitBadge);
       }
     }
-    profitBadge.innerHTML = `💰 Jual: <b>${sellPrice.toFixed(2)} koin</b> | Umpan: <b>${baitCost.toFixed(2)}</b> ➔ Laba: <b style="color: ${profit >= 0 ? '#86efac' : '#fca5a5'};">${profitText}</b>`;
+    const baitRodSuffix = castRods > 1 ? ` (${castRods}×)` : "";
+    profitBadge.innerHTML = `💰 Jual: <b>${sellPrice.toFixed(2)} koin</b> | Umpan: <b>${baitCost.toFixed(2)}</b>${baitRodSuffix} ➔ Laba: <b style="color: ${profit >= 0 ? '#86efac' : '#fca5a5'};">${profitText}</b>`;
 
     // Tandai kartu DOM ini agar tidak pernah tercatat 2x saat POST /api/pancing { aksi: "habiskan" } sedang in-flight
     if (hasilCard.dataset) hasilCard.dataset.ksHandled = "1";
@@ -1883,7 +1926,7 @@
       mancingStats.lastFish = `${fishName} (${fishWeight}) ➔ Profit: ${profitText} (Jual: ${sellPrice.toFixed(2)} koin)`;
       mancingStats.history.unshift({
         name: fishName,
-        bait: getUmpanShortName(activeBaitType),
+        bait: formatBaitWithRods(activeBaitType, castRods),
         weight: fishWeight,
         sellPrice,
         profit,
@@ -3954,6 +3997,7 @@
     stopAfterCatch = false;
     stopAfterCatchSawCast = false;
     pendingPlanChange = null;
+    kailAdjustStartedAt = 0;
     if (nextState) {
       stopStatusOverride = null;
       updateStatusMsg("🔄 Sinkronisasi Data...", "Mengambil data mancing hari ini...", "#38bdf8");
@@ -6730,19 +6774,35 @@
 
     // 3. Guard Jumlah Joran: profil biasa 1 joran (hemat umpan), Laut Lepas pakai joran maks kapal (hingga 3).
     // Tombol game berputar 1 -> 2 -> 3 -> 1; aria-label: "Joran dipasang: X dari Y".
-    if (mancingConfig.singleRodProfit && now - lastKailCheckTime > 2000) {
+    if (mancingConfig.singleRodProfit) {
       const btnKail = document.querySelector('[data-testid="pancing-kail"]');
       if (btnKail) {
-        const bEl = btnKail.querySelector("b");
-        const activeRods = bEl ? parseInt(bEl.textContent.trim(), 10) : 1;
-        const ariaMax = (btnKail.getAttribute("aria-label") || "").match(/dari\s+(\d+)/i);
-        const boatMax = ariaMax ? parseInt(ariaMax[1], 10) : pancingProfile.joranMaks;
-        const desiredRods = Math.min(getDesiredRodCount(), Math.max(1, boatMax || 1));
-        if (!isNaN(activeRods) && activeRods !== desiredRods) {
-          lastKailCheckTime = now;
-          naturalClick(btnKail);
-          return true;
+        const activeRods = readActiveRodCount(btnKail);
+        const boatMax = readBoatMaxRodCount(btnKail, pancingProfile.joranMaks);
+        const desiredRods = Math.min(getDesiredRodCount(), boatMax);
+        if (activeRods !== null && activeRods !== desiredRods) {
+          if (!btnKail.disabled && !btnKail.getAttribute("aria-busy")) {
+            if (kailAdjustStartedAt === 0) kailAdjustStartedAt = now;
+            // Hindari deadlock selamanya bila tombol joran tidak berubah > 6 detik
+            if (now - kailAdjustStartedAt <= 6000) {
+              if (now - lastKailCheckTime > 450) {
+                lastKailCheckTime = now;
+                updateStatusMsg(
+                  "🎣 Atur Joran...",
+                  `Mengubah joran ${activeRods} ➔ ${desiredRods} sebelum lempar...`,
+                  "#38bdf8"
+                );
+                naturalClick(btnKail);
+              }
+              // Tetap blokir lemparan selama jumlah joran belum sesuai target (termasuk transisi 2 -> 3 -> 1)
+              return true;
+            }
+          }
+        } else {
+          kailAdjustStartedAt = 0;
         }
+      } else {
+        kailAdjustStartedAt = 0;
       }
     }
 
@@ -6779,16 +6839,20 @@
       if (!activeCastState || activeCastState.closed) {
         const nowPerf = performance.now();
         const nowWall = Date.now();
-        const recentApiCast = lastApiCastBait && nowPerf - lastApiCastBait.at < 30000;
+        const recentApiCast = lastApiCastBait && !lastApiCastBait.consumed && nowPerf - lastApiCastBait.at < 30000;
         const resolvedCastBait = (recentApiCast ? lastApiCastBait.baitType : "") || getEquippedUmpanType();
+        const domRods = readActiveRodCount(document.querySelector('[data-testid="pancing-kail"]'));
+        const resolvedCastRods = recentApiCast ? getCastRodCount(lastApiCastBait) : (domRods || 1);
         const startedAt =
           recentApiCast && typeof lastApiCastBait.wallAt === "number"
             ? Math.min(nowWall, lastApiCastBait.wallAt)
             : nowWall;
+        if (recentApiCast) lastApiCastBait.consumed = true;
+        kailAdjustStartedAt = 0;
         wasHiddenDuringCast = Boolean(document.hidden);
         activeCastState = {
           baitType: resolvedCastBait,
-          kail: recentApiCast ? getCastRodCount(lastApiCastBait) : 1,
+          kail: resolvedCastRods,
           startedAt,
           biteAt: fase === "sambar" || fase === "tarik" ? nowWall : null,
           finishedAt: null,

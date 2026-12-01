@@ -2732,4 +2732,133 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*item\.lemparId,\s*pilihan/);
     assert.match(mancingSrc, /autoPindahKulkas/);
   });
+
+  await t.test("Rod guard parses ×3/aria-label, blocks casts until target rods reached, and formats multi-rod bait labels", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const pick = (startToken, endToken) => {
+      const a = src.indexOf(startToken);
+      const b = src.indexOf(endToken, a);
+      assert.ok(a > 0 && b > a, `${startToken}..${endToken} must exist`);
+      return src.slice(a, b);
+    };
+
+    // 1. readActiveRodCount & readBoatMaxRodCount handle aria-label, ×3 prefix, and missing <b>
+    const rodCtx = vm.createContext({
+      Math,
+      Number,
+      String,
+      mancingConfig: { strategiUmpan: "laut-lepas" },
+      pancingProfile: { joranMaks: 3 }
+    });
+    vm.runInContext(
+      pick("function getDesiredRodCount(", "function getActiveSelectedBait") +
+        "this.api = { getDesiredRodCount, getCastRodCount, readActiveRodCount, readBoatMaxRodCount };",
+      rodCtx
+    );
+    const { readActiveRodCount, readBoatMaxRodCount } = rodCtx.api;
+
+    const makeKailBtn = ({ aria = "", bText = null, text = "", disabled = false } = {}) => ({
+      disabled,
+      textContent: text,
+      getAttribute: (name) => (name === "aria-label" ? aria : null),
+      querySelector: (sel) => (sel === "b" && bText !== null ? { textContent: bText } : null)
+    });
+
+    assert.equal(readActiveRodCount(makeKailBtn({ aria: "Joran dipasang: 3 dari 3", bText: "×3" })), 3);
+    assert.equal(readActiveRodCount(makeKailBtn({ bText: "×3" })), 3, "parses ×3 prefix instead of NaN");
+    assert.equal(readActiveRodCount(makeKailBtn({ bText: "3" })), 3);
+    assert.equal(readActiveRodCount(makeKailBtn({ text: "Joran 2" })), 2, "falls back to button text without <b>");
+    assert.equal(readActiveRodCount(makeKailBtn({ aria: "Joran dipasang: 1 dari 3" })), 1);
+    assert.equal(readActiveRodCount(null), null);
+    assert.equal(readBoatMaxRodCount(makeKailBtn({ aria: "Joran dipasang: 2 dari 3" }), 1), 3);
+    assert.equal(readBoatMaxRodCount(makeKailBtn({ bText: "×2" }), 3), 3);
+
+    // 2. checkBoatProfitTools keeps blocking casts during 3 -> 1 and 2 -> 3 -> 1 transitions
+    let nowMs = 1000;
+    let rodsState = 3;
+    let clicks = 0;
+    const kailBtn = {
+      disabled: false,
+      get textContent() { return `×${rodsState}`; },
+      getAttribute: (name) => (name === "aria-label" ? `Joran dipasang: ${rodsState} dari 3` : null),
+      querySelector: (sel) => (sel === "b" ? { textContent: `×${rodsState}` } : null)
+    };
+    const guardCtx = vm.createContext({
+      Math,
+      Number,
+      String,
+      performance: { now: () => nowMs },
+      document: { querySelector: (sel) => (sel === '[data-testid="pancing-kail"]' ? kailBtn : null) },
+      mancingConfig: {
+        autoJaring: false,
+        autoLampu: false,
+        singleRodProfit: true,
+        strategiUmpan: "laut-lepas"
+      },
+      pancingProfile: { hasJaring: false, hasLampu: false, joranMaks: 3 },
+      mancingStats: { jaringUsed: 0 },
+      lastJaringTime: 0,
+      lastLampuCheckTime: 0,
+      lastKailCheckTime: 0,
+      kailAdjustStartedAt: 0,
+      getDesiredRodCount: () => 1,
+      readActiveRodCount,
+      readBoatMaxRodCount,
+      isNightHourFromChip: () => false,
+      updateStatusMsg: () => {},
+      naturalClick: () => { clicks++; }
+    });
+    vm.runInContext(
+      pick("function checkBoatProfitTools()", "// Loop Eksekusi Auto-Mancing") +
+        "this.checkBoatProfitTools = checkBoatProfitTools;",
+      guardCtx
+    );
+
+    // 3 -> 1: tick 1 clicks & blocks; tick 2 (40ms later, before async click lands) still blocks without double-clicking
+    assert.equal(guardCtx.checkBoatProfitTools(), true);
+    assert.equal(clicks, 1);
+    nowMs += 40;
+    assert.equal(guardCtx.checkBoatProfitTools(), true, "must keep blocking casts while async click is pending");
+    assert.equal(clicks, 1, "must not double-click during cooldown");
+    rodsState = 1; // click lands -> 1 rod
+    nowMs += 80;
+    assert.equal(guardCtx.checkBoatProfitTools(), false, "unblocks once activeRods === desiredRods");
+
+    // 2 -> 3 -> 1: never casts while passing through 3 rods
+    rodsState = 2;
+    nowMs = 3000;
+    assert.equal(guardCtx.checkBoatProfitTools(), true);
+    assert.equal(clicks, 2);
+    rodsState = 3; // first click cycled 2 -> 3
+    nowMs = 3120;
+    assert.equal(guardCtx.checkBoatProfitTools(), true, "must still block at intermediate 3-rod state");
+    assert.equal(clicks, 2);
+    nowMs = 3500; // cooldown > 450ms elapsed -> second click 3 -> 1
+    assert.equal(guardCtx.checkBoatProfitTools(), true);
+    assert.equal(clicks, 3);
+    rodsState = 1;
+    nowMs = 3620;
+    assert.equal(guardCtx.checkBoatProfitTools(), false);
+
+    // Anti-deadlock cap: if button refuses to change for >6s, stop blocking permanently
+    rodsState = 3;
+    nowMs = 10000;
+    assert.equal(guardCtx.checkBoatProfitTools(), true);
+    nowMs = 16500;
+    assert.equal(guardCtx.checkBoatProfitTools(), false, "releases block after 6s deadlock timeout");
+
+    // 3. formatBaitWithRods shows ×N only when rods > 1, and stale lastApiCastBait is consumed
+    const fmtCtx = vm.createContext({ String, Number, Math });
+    vm.runInContext(
+      pick("function normalizeUmpanType(", "function getEquippedUmpanType(") +
+        pick("function getUmpanShortName(", "function getActiveUmpanCost(") +
+        "this.formatBaitWithRods = formatBaitWithRods;",
+      fmtCtx
+    );
+    assert.equal(fmtCtx.formatBaitWithRods("umpan-cumi", 1), "Cumi");
+    assert.equal(fmtCtx.formatBaitWithRods("umpan-cumi", 3), "Cumi ×3");
+    assert.equal(fmtCtx.formatBaitWithRods("umpan-ikan", 3), "Ikan ×3");
+    assert.match(src, /!lastApiCastBait\.consumed/);
+    assert.match(src, /baitRodSuffix = castRods > 1/);
+  });
 });
