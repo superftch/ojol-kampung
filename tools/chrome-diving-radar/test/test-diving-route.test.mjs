@@ -107,20 +107,35 @@ test("diving-route: planPath3D dan buildRoutePoints3D memutari batuBesar", () =>
   assert.ok(pts3D.length >= 3, "buildRoutePoints3D harus menyertakan waypoint pemutar batu");
 });
 
-test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 dengan benar", () => {
+test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 dengan jadwal spawn WIB", () => {
+  // 22:30 WIB (15:30 UTC) -> semua jendela spawn hari ini sudah lewat (2 langka, 5 biasa)
+  const nightMs = Date.UTC(2026, 11, 2, 15, 30, 0);
   const est = R.computePearlProbabilities({
     langkaAvailable: 20,
     biasaAvailable: 37,
-    mutiara: null
+    mutiara: null,
+    nowMs: nightMs
   });
   assert.equal(est.prob300Pct, 10);
   assert.equal(est.prob100Pct, 13.5);
   assert.equal(est.serverRemaining, null);
 
+  // 05:00 WIB (22:00 UTC sehari sebelumnya) -> belum ada jendela spawn yang mulai -> 0%
+  const earlyMs = Date.UTC(2026, 11, 1, 22, 0, 0);
+  const early = R.computePearlProbabilities({
+    langkaAvailable: 20,
+    biasaAvailable: 37,
+    mutiara: { perHari: 7, ketemu: 0, langka: { perHari: 2 } },
+    nowMs: earlyMs
+  });
+  assert.equal(early.prob300Pct, 0);
+  assert.equal(early.prob100Pct, 0);
+
   const liveEmpty = R.computePearlProbabilities({
     langkaAvailable: 19,
     biasaAvailable: 37,
-    mutiara: { perHari: 7, ketemu: 7, langka: { perHari: 2 } }
+    mutiara: { perHari: 7, ketemu: 7, langka: { perHari: 2 } },
+    nowMs: nightMs
   });
   assert.equal(liveEmpty.serverRemaining, 0);
   assert.equal(liveEmpty.prob300Pct, 0);
@@ -129,11 +144,25 @@ test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 den
   const livePartial = R.computePearlProbabilities({
     langkaAvailable: 10,
     biasaAvailable: 20,
-    mutiara: { perHari: 7, ketemu: 6, langka: { perHari: 2 } }
+    mutiara: { perHari: 7, ketemu: 6, langka: { perHari: 2 } },
+    nowMs: nightMs
   });
   assert.equal(livePartial.serverRemaining, 1);
   assert.equal(livePartial.prob300Pct, 10);
   assert.equal(livePartial.prob100Pct, 5);
+
+  // Tracker mencatat 2 mutiara 300 sudah ditemukan oleh user -> peluang 300 menjadi 0%
+  const withTracker = R.computePearlProbabilities({
+    langkaAvailable: 10,
+    biasaAvailable: 20,
+    mutiara: { perHari: 7, ketemu: 3, langka: { perHari: 2 } },
+    trackerStats: { langkaFound: 2, biasaFound: 1 },
+    nowMs: nightMs
+  });
+  assert.equal(withTracker.estLangka, 0);
+  assert.equal(withTracker.prob300Pct, 0);
+  assert.equal(withTracker.estBiasa, 4);
+  assert.equal(withTracker.prob100Pct, 20);
 });
 
 test("diving-route: estimateRouteEtaSeconds menghitung estimasi selesai dinamis sesuai kecepatan", () => {

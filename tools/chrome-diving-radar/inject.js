@@ -421,7 +421,11 @@
       lastShellDay = sc.opts?.hari;
       window.__KS_REAL_KERANG = realList;
       window.dispatchEvent(new CustomEvent("ks_real_kerang_loaded", {
-        detail: { hari: lastShellDay, kerang: realList }
+        detail: {
+          hari: lastShellDay,
+          kerang: realList,
+          pearlShellIndex: typeof sc.mutiara?.i === "number" ? sc.mutiara.i : null
+        }
       }));
       console.log("[DivingRadar] Broadcasted", realList.length, "real 3D shells (opened sig:", lastOpenedSignature.replace(/0/g, "").length, ")");
     } catch (e) {
@@ -1867,10 +1871,18 @@
     if (!ROUTE || typeof ROUTE.planPath3D !== "function" || !Array.isArray(rocks) || rocks.length === 0) {
       return goal;
     }
+    const ptsExisting = divePathCache.points;
+    let offPath = false;
+    if (Array.isArray(ptsExisting) && ptsExisting.length >= 2) {
+      const wpCur = ptsExisting[Math.min(divePathCache.idx, ptsExisting.length - 1)];
+      if (Math.hypot(wpCur.x - sc.p.x, wpCur.z - sc.p.z) > 16 && (now - divePathCache.computedAt > 2500)) {
+        offPath = true;
+      }
+    }
     const goalChanged =
-      !divePathCache.points ||
-      Math.hypot(goal.x - divePathCache.goalX, goal.z - divePathCache.goalZ) > 2.5 ||
-      now - divePathCache.computedAt > 750;
+      !ptsExisting ||
+      Math.hypot(goal.x - divePathCache.goalX, goal.z - divePathCache.goalZ) > 3.5 ||
+      offPath;
     if (goalChanged) {
       const floorFn = sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null;
       const res = ROUTE.planPath3D({
@@ -1887,11 +1899,18 @@
     }
     const pts = divePathCache.points;
     if (!Array.isArray(pts) || pts.length < 2) return goal;
-    while (
-      divePathCache.idx < pts.length - 1 &&
-      Math.hypot(pts[divePathCache.idx].x - sc.p.x, pts[divePathCache.idx].z - sc.p.z) < 3.5
-    ) {
-      divePathCache.idx++;
+    while (divePathCache.idx < pts.length - 1) {
+      const wp = pts[divePathCache.idx];
+      const nextWp = pts[divePathCache.idx + 1];
+      const distXZ = Math.hypot(wp.x - sc.p.x, wp.z - sc.p.z);
+      const passedWaypoint =
+        (nextWp.x - wp.x) * (sc.p.x - wp.x) + (nextWp.z - wp.z) * (sc.p.z - wp.z) > 0 &&
+        distXZ < 8;
+      if (distXZ < 3.5 || passedWaypoint) {
+        divePathCache.idx++;
+      } else {
+        break;
+      }
     }
     if (divePathCache.idx >= pts.length - 1) return goal;
     const wp = pts[divePathCache.idx];
@@ -1926,6 +1945,8 @@
   function resetNav() {
     if (navigator) navigator.reset();
     motion = null;
+    divePathCache.points = null;
+    divePathCache.idx = 1;
   }
 
   function findShellItem(sc, target) {

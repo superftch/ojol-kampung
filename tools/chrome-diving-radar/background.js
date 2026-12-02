@@ -3,6 +3,8 @@ let pendingUpdate = Promise.resolve();
 
 const DIVING_CONFIG_KEY = "ks_diving_ota_config";
 const DIVING_CONFIG_URL = "https://ojol.jnck.pl/api/extension/config/diving";
+const DIVING_TRACK_OPEN_URL = "https://ojol.jnck.pl/api/extension/diving/shell-open";
+const DIVING_TRACK_STATS_URL = "https://ojol.jnck.pl/api/extension/diving/stats";
 const DIVING_CONFIG_TTL = 5 * 60 * 1000;
 let divingConfigRequest = null;
 
@@ -106,6 +108,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       divingConfigRequest = refreshDivingConfig().finally(() => { divingConfigRequest = null; });
     }
     divingConfigRequest.then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+
+  if (message?.type === "ks_diving_track_open") {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+        !/^https:\/\/(?:www\.)?kampungsebelah\.com\/diving\/?(?:[?#]|$)/.test(sender.url || "")) return;
+    fetch(DIVING_TRACK_OPEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "omit",
+      cache: "no-store",
+      body: JSON.stringify(message.payload || {}),
+      signal: AbortSignal.timeout(4000)
+    })
+      .then(async (res) => sendResponse(res.ok ? await res.json().catch(() => null) : null))
+      .catch(() => sendResponse(null));
+    return true;
+  }
+
+  if (message?.type === "ks_diving_get_stats") {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+        !/^https:\/\/(?:www\.)?kampungsebelah\.com\/diving\/?(?:[?#]|$)/.test(sender.url || "")) return;
+    const hari = typeof message.hari === "string" && /^\d{4}-\d{2}-\d{2}$/.test(message.hari)
+      ? `?hari=${encodeURIComponent(message.hari)}`
+      : "";
+    fetch(`${DIVING_TRACK_STATS_URL}${hari}`, {
+      cache: "no-store",
+      credentials: "omit",
+      signal: AbortSignal.timeout(4000)
+    })
+      .then(async (res) => sendResponse(res.ok ? await res.json().catch(() => null) : null))
+      .catch(() => sendResponse(null));
     return true;
   }
 

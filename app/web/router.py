@@ -9,6 +9,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from app.web.dashboard_queries import build_dashboard_payload
 from app.web.deps import WebContext, get_ctx, get_current_user, require_user
+from app.web.diving_tracker import DivingTrackerStore
 from app.web.extension_crx import (
     EXTENSION_DIR,
     build_extension_crx3,
@@ -41,6 +42,34 @@ async def diving_extension_config() -> dict[str, object]:
         "shellCount": 72,
         "skipShells": [{"hari": "2026-12-02", "i": 36, "x": 207.2, "z": -451.1, "d": 46.6}],
     }
+
+
+@router.get("/api/extension/diving/stats")
+async def get_diving_tracker_stats(
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+    hari: str | None = None,
+) -> dict[str, object]:
+    store = DivingTrackerStore(ctx.settings.runtime_dir)
+    return await asyncio.to_thread(store.get_stats, hari)
+
+
+@router.post("/api/extension/diving/shell-open")
+async def record_diving_shell_open(
+    request: Request,
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+) -> dict[str, object]:
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "Payload JSON tidak valid") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Payload harus berupa objek JSON")
+    store = DivingTrackerStore(ctx.settings.runtime_dir)
+    try:
+        stats = await asyncio.to_thread(store.record_shell_open, payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "stats": stats}
 
 
 @router.get("/api/extension/download")

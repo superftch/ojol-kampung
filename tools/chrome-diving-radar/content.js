@@ -308,18 +308,28 @@
       chainFailures.clear();
       today = hari;
       openedSet = loadOpened();
+      hasInitialShellLayout = false;
     }
+    const prevOpened = new Set(openedSet);
     allKerang = shells;
     let openedChanged = false;
+    const newlyOpened = [];
     for (const k of allKerang) {
       if (k.dibuka && !openedSet.has(k.i)) {
         openedSet.add(k.i);
         openedChanged = true;
+        if (hasInitialShellLayout && !prevOpened.has(k.i)) {
+          newlyOpened.push(k);
+        }
       }
     }
+    hasInitialShellLayout = true;
     if (openedChanged) {
       saveOpened();
       refreshMutiaraStatus();
+      for (const k of newlyOpened) {
+        reportShellOpenedToTracker(k);
+      }
     }
     loadDailySkipped();
     refreshShellRoute();
@@ -346,6 +356,7 @@
     }
     if (!shells.size) return;
     hasSceneLayout = true;
+    lastPearlShellIndex = typeof e.detail?.pearlShellIndex === "number" ? e.detail.pearlShellIndex : null;
     replaceShellLayout(/^\d{4}-\d{2}-\d{2}$/.test(hari) ? hari : getTodayWIB(), [...shells.values()]);
   });
 
@@ -1889,10 +1900,51 @@
   }
 
   let liveMutiara = null;
+  let playerUsername = "";
+  let liveTrackerStats = null;
+  let hasInitialShellLayout = false;
+  let lastPearlShellIndex = null;
   let lastMutiaraFetchAt = 0;
   let measuredSwimSpeedMps = null;
   let lastSpeedSample = null;
   let lastEtaUiUpdateAt = 0;
+
+  async function refreshTrackerStats() {
+    try {
+      if (!chrome?.runtime?.sendMessage) return;
+      const stats = await chrome.runtime.sendMessage({ type: "ks_diving_get_stats", hari: today });
+      if (stats && typeof stats === "object") {
+        liveTrackerStats = stats;
+        updatePotensiStatsUI();
+      }
+    } catch (_) {}
+  }
+
+  function reportShellOpenedToTracker(k) {
+    try {
+      if (!chrome?.runtime?.sendMessage || !k) return;
+      const pearlEl = document.querySelector('[data-testid="diving-mutiara"]');
+      const pearlText = pearlEl?.textContent || "";
+      const hasPearl = lastPearlShellIndex === k.i || Boolean(pearlEl);
+      const isLangka = hasPearl && (pearlText.toLowerCase().includes("langka") || k.kategori === "langka");
+      chrome.runtime.sendMessage({
+        type: "ks_diving_track_open",
+        payload: {
+          username: playerUsername || "Anonim",
+          hari: today,
+          shellIndex: k.i,
+          kategori: k.kategori || "kosong",
+          isi: hasPearl ? "mutiara" : "kosong",
+          langka: isLangka
+        }
+      }).then((res) => {
+        if (res && res.stats) {
+          liveTrackerStats = res.stats;
+          updatePotensiStatsUI();
+        }
+      }).catch(() => {});
+    } catch (_) {}
+  }
 
   async function refreshMutiaraStatus(force = false) {
     const now = Date.now();
@@ -1902,6 +1954,9 @@
       const res = await fetch("/api/diving", { credentials: "same-origin", cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
+      if (data && typeof data.nama === "string" && data.nama.trim()) {
+        playerUsername = data.nama.trim();
+      }
       if (data && data.mutiara) {
         liveMutiara = data.mutiara;
         updatePotensiStatsUI();
@@ -1927,7 +1982,8 @@
       ? routeApi.computePearlProbabilities({
           langkaAvailable: stats.langkaAvailable,
           biasaAvailable: stats.biasaAvailable,
-          mutiara: liveMutiara
+          mutiara: liveMutiara,
+          trackerStats: liveTrackerStats
         })
       : null;
     if (prob) {
@@ -1943,10 +1999,18 @@
       }
       const elServer = document.getElementById("ks-stat-mutiara-server");
       if (elServer) {
+        const pearlsList = Array.isArray(liveTrackerStats?.pearlsFound) ? liveTrackerStats.pearlsFound : [];
+        const trackerSummary = pearlsList.length > 0
+          ? ` · Tracker: ${pearlsList.map((p) => `${p.langka ? "💎" : "🟡"}${p.username} (${String(p.jamWib || "").slice(0, 5)})`).join(", ")}`
+          : (liveTrackerStats?.totalOpened > 0 ? ` · Tracker: ${liveTrackerStats.totalOpened} kerang dibuka` : "");
         if (prob.serverRemaining !== null) {
           elServer.hidden = false;
-          elServer.textContent = `💎 Mutiara hari ini: ${prob.serverRemaining} / ${prob.serverTotal} tersisa di laut`;
+          elServer.textContent = `💎 Mutiara hari ini: ${prob.serverRemaining} / ${prob.serverTotal} tersisa${trackerSummary}`;
           elServer.style.color = prob.serverRemaining > 0 ? "#4ade80" : "#ef4444";
+        } else if (trackerSummary) {
+          elServer.hidden = false;
+          elServer.textContent = `📊 ${trackerSummary.replace(/^ · /, "")}`;
+          elServer.style.color = "var(--hud-muted)";
         } else {
           elServer.hidden = true;
         }
@@ -2137,6 +2201,7 @@
     startCompassLoop();
     loadDivingConfig();
     refreshMutiaraStatus(true);
+    refreshTrackerStats();
   }
 
   // Pantau perpindahan rute SPA (Next.js client-side navigation)

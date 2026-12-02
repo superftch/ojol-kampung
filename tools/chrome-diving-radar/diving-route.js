@@ -395,6 +395,16 @@
       anchor = far;
     }
 
+    if (smooth.length >= 3) {
+      const a = smooth[0];
+      const b = smooth[1];
+      const c = smooth[2];
+      const dot = (c.x - a.x) * (b.x - a.x) + (c.z - a.z) * (b.z - a.z);
+      if (dot < 0 && Math.hypot(b.x - a.x, b.z - a.z) < 6) {
+        smooth.splice(1, 1);
+      }
+    }
+
     return { points: smooth, reachable: true, cellSize: effStep };
   }
 
@@ -507,14 +517,32 @@
     return segCount * 12;
   }
 
+  const LANGKA_SPAWN_WINDOWS = [[7, 14], [15, 22]];
+  const BIASA_SPAWN_WINDOWS = [[6, 10], [9, 13], [12, 16], [15, 19], [18, 22]];
+
+  function expectedSpawnedInWindows(windows, wibHour) {
+    let sum = 0;
+    for (let i = 0; i < windows.length; i++) {
+      const [startH, endH] = windows[i];
+      if (wibHour >= endH) sum += 1;
+      else if (wibHour > startH) sum += (wibHour - startH) / Math.max(1, endH - startH);
+    }
+    return sum;
+  }
+
   /**
-   * Hitung estimasi probabilitas per kerang untuk mutiara langka (300) dan biasa (100).
+   * Hitung estimasi probabilitas per kerang untuk mutiara langka (300) dan biasa (100)
+   * berdasarkan sisa kerang, kuota mutiara, tracker user, dan jadwal jam spawn WIB.
    */
   function computePearlProbabilities(opts) {
     const o = opts || {};
     const langkaAvail = Math.max(0, Number(o.langkaAvailable) || 0);
     const biasaAvail = Math.max(0, Number(o.biasaAvailable) || 0);
     const m = o.mutiara && typeof o.mutiara === "object" ? o.mutiara : null;
+    const tr = o.trackerStats && typeof o.trackerStats === "object" ? o.trackerStats : null;
+    const nowMs = Number.isFinite(Number(o.nowMs)) ? Number(o.nowMs) : Date.now();
+    const wibDate = new Date(nowMs + 7 * 3600 * 1000);
+    const wibHour = wibDate.getUTCHours() + wibDate.getUTCMinutes() / 60;
 
     const serverTotal = m && Number.isFinite(Number(m.perHari)) ? Math.max(0, Number(m.perHari)) : 7;
     const ketemu = m && Number.isFinite(Number(m.ketemu)) ? Math.max(0, Number(m.ketemu)) : 0;
@@ -523,15 +551,19 @@
     const langkaMax = m && Number.isFinite(Number(m.langka?.perHari)) ? Math.max(0, Number(m.langka.perHari)) : 2;
     const biasaMax = Math.max(0, serverTotal - langkaMax);
 
-    let estLangka = langkaMax;
-    let estBiasa = biasaMax;
+    const trackerLangkaFound = tr && Number.isFinite(Number(tr.langkaFound)) ? Math.max(0, Number(tr.langkaFound)) : 0;
+    const trackerBiasaFound = tr && Number.isFinite(Number(tr.biasaFound)) ? Math.max(0, Number(tr.biasaFound)) : 0;
+    const apiLangkaFound = m && Number.isFinite(Number(m.langka?.ketemu)) ? Math.max(0, Number(m.langka.ketemu)) : 0;
+    const langkaFound = Math.max(trackerLangkaFound, apiLangkaFound);
+
+    const spawnedLangka = Math.min(langkaMax, expectedSpawnedInWindows(LANGKA_SPAWN_WINDOWS, wibHour));
+    const spawnedBiasa = Math.min(biasaMax, expectedSpawnedInWindows(BIASA_SPAWN_WINDOWS, wibHour));
+
+    let estLangka = Math.max(0, Math.min(langkaMax - langkaFound, spawnedLangka - langkaFound));
+    let estBiasa = Math.max(0, Math.min(biasaMax - trackerBiasaFound, spawnedBiasa - trackerBiasaFound));
     if (serverRemaining !== null) {
-      if (m && Number.isFinite(Number(m.langka?.ketemu))) {
-        estLangka = Math.max(0, langkaMax - Number(m.langka.ketemu));
-      } else {
-        estLangka = Math.min(langkaMax, serverRemaining);
-      }
-      estBiasa = Math.min(biasaMax, serverRemaining);
+      estLangka = Math.min(estLangka, serverRemaining);
+      estBiasa = Math.min(estBiasa, serverRemaining);
     }
 
     const prob300Pct = langkaAvail > 0 ? Math.min(100, Math.round((estLangka / langkaAvail) * 1000) / 10) : 0;
@@ -540,10 +572,11 @@
     return {
       prob300Pct,
       prob100Pct,
-      estLangka,
-      estBiasa,
+      estLangka: Math.round(estLangka * 100) / 100,
+      estBiasa: Math.round(estBiasa * 100) / 100,
       serverRemaining,
-      serverTotal
+      serverTotal,
+      wibHour: Math.round(wibHour * 100) / 100
     };
   }
 

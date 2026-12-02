@@ -527,7 +527,17 @@
     raw[0] = { x: startX, z: startZ };
     raw[raw.length - 1] = { x: goalX, z: goalZ };
 
-    return { points: smoothPathPoints(nav, raw, isPassableFn), reachable: true };
+    const smooth = smoothPathPoints(nav, raw, isPassableFn);
+    if (smooth.length >= 3) {
+      const a = smooth[0];
+      const b = smooth[1];
+      const c = smooth[2];
+      const dot = (c.x - a.x) * (b.x - a.x) + (c.z - a.z) * (b.z - a.z);
+      if (dot < 0 && Math.hypot(b.x - a.x, b.z - a.z) < 5) {
+        smooth.splice(1, 1);
+      }
+    }
+    return { points: smooth, reachable: true };
   }
 
   function stopWalk() {
@@ -577,10 +587,17 @@
     const inst = window.__KS_BERBURU_INSTANCE;
     if (!inst) return;
     autoWalkTarget = { x: targetX, z: targetZ, stopRadius, crouch, run };
+    let offPath = false;
+    if (activeWalkPath && Array.isArray(activeWalkPath.points) && activeWalkPath.points.length >= 2) {
+      const wpCur = activeWalkPath.points[Math.min(activeWalkPath.idx, activeWalkPath.points.length - 1)];
+      if (Math.hypot(wpCur.x - inst.me.x, wpCur.z - inst.me.z) > 12 && (Date.now() - activeWalkPath.computedAt > 2500)) {
+        offPath = true;
+      }
+    }
     const needRecompute =
       !activeWalkPath ||
-      Math.hypot(targetX - activeWalkPath.goalX, targetZ - activeWalkPath.goalZ) > 2.5 ||
-      Date.now() - activeWalkPath.computedAt > 700;
+      Math.hypot(targetX - activeWalkPath.goalX, targetZ - activeWalkPath.goalZ) > 3.5 ||
+      offPath;
     if (needRecompute) {
       refreshWalkPath(inst, targetX, targetZ);
     }
@@ -613,14 +630,18 @@
       let steerX = autoWalkTarget.x;
       let steerZ = autoWalkTarget.z;
       if (activeWalkPath && Array.isArray(activeWalkPath.points) && activeWalkPath.points.length >= 2) {
-        while (
-          activeWalkPath.idx < activeWalkPath.points.length - 1 &&
-          Math.hypot(
-            activeWalkPath.points[activeWalkPath.idx].x - cur.me.x,
-            activeWalkPath.points[activeWalkPath.idx].z - cur.me.z
-          ) < 2.2
-        ) {
-          activeWalkPath.idx++;
+        while (activeWalkPath.idx < activeWalkPath.points.length - 1) {
+          const wpCur = activeWalkPath.points[activeWalkPath.idx];
+          const wpNext = activeWalkPath.points[activeWalkPath.idx + 1];
+          const distWp = Math.hypot(wpCur.x - cur.me.x, wpCur.z - cur.me.z);
+          const passed =
+            (wpNext.x - wpCur.x) * (cur.me.x - wpCur.x) + (wpNext.z - wpCur.z) * (cur.me.z - wpCur.z) > 0 &&
+            distWp < 6;
+          if (distWp < 2.2 || passed) {
+            activeWalkPath.idx++;
+          } else {
+            break;
+          }
         }
         const wp = activeWalkPath.points[Math.min(activeWalkPath.idx, activeWalkPath.points.length - 1)];
         steerX = wp.x;
