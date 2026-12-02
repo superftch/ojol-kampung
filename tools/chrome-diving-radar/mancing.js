@@ -708,6 +708,40 @@
     error: null,
     timer: null
   };
+  const LOBBY_SESSION_KEY = "ks_mancing_lobby_session";
+
+  function saveLobbySession() {
+    try {
+      if (lobbyState.active && lobbyState.role && lobbyState.code) {
+        localStorage.setItem(LOBBY_SESSION_KEY, JSON.stringify({
+          active: true,
+          role: lobbyState.role,
+          code: lobbyState.code
+        }));
+      } else {
+        localStorage.removeItem(LOBBY_SESSION_KEY);
+      }
+    } catch (_) {}
+  }
+
+  async function restoreLobbySession() {
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(LOBBY_SESSION_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch (_) {}
+    if (!saved || !saved.active || !saved.code || (saved.role !== "host" && saved.role !== "guest")) return;
+    if (!crewState.kru) await fetchCrewState(true);
+    lobbyState.active = true;
+    lobbyState.role = saved.role;
+    lobbyState.code = String(saved.code).trim().toUpperCase();
+    lobbyState.error = null;
+    if (lobbyState.timer) clearInterval(lobbyState.timer);
+    await heartbeatLobby();
+    if (lobbyState.active) lobbyState.timer = setInterval(heartbeatLobby, 4000);
+    renderCrewPanel();
+    renderLobbyPanel();
+  }
 
   function getLobbyBaseUrl() {
     return String(lobbyState.serverUrl || DEFAULT_LOBBY_SERVER).trim().replace(/\/+$/, "");
@@ -801,6 +835,7 @@
         lobbyState.code = res.data.code || res.data.lobby.code;
         lobbyState.lobby = res.data.lobby;
         lobbyState.error = null;
+        saveLobbySession();
         autoInviteLobbyGuests(res.data.lobby);
       } else {
         lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
@@ -817,10 +852,14 @@
       if (res.ok && res.data?.lobby) {
         lobbyState.lobby = res.data.lobby;
         lobbyState.error = null;
+        saveLobbySession();
       } else {
         lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
         if (res.status === 404) {
           lobbyState.active = false;
+          lobbyState.role = null;
+          lobbyState.code = "";
+          saveLobbySession();
           clearInterval(lobbyState.timer);
           lobbyState.timer = null;
         }
@@ -887,6 +926,7 @@
       });
     }
     if (prevRole === "host") lobbyState.code = "";
+    saveLobbySession();
     renderLobbyPanel();
     renderCrewPanel();
   }
@@ -6109,6 +6149,7 @@
     const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
     if (lobbyGuestInfo) lobbyGuestInfo.addEventListener("click", handleGuestLobbyClick);
     renderLobbyPanel();
+    restoreLobbySession();
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
     if (justGoUmpanSel) {

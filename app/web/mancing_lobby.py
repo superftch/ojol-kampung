@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/mancing-lobby", tags=["mancing-lobby"])
 
-LOBBY_TTL_SEC = 120.0
+LOBBY_TTL_SEC = 10.0
 MEMBER_TTL_SEC = 45.0
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _LOBBIES: dict[str, dict[str, Any]] = {}
@@ -119,16 +119,11 @@ async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
     _prune_expired(now)
 
     raw_code = (payload.code or "").strip().upper()
-    if raw_code and raw_code in _LOBBIES:
-        lob = _LOBBIES[raw_code]
+    if raw_code and (raw_code in _LOBBIES or (len(raw_code) == 5 and raw_code.isalnum())):
         code = raw_code
     else:
         code = _generate_code()
-        lob = {
-            "code": code,
-            "members": {},
-        }
-        _LOBBIES[code] = lob
+    lob = _LOBBIES.setdefault(code, {"code": code, "members": {}})
 
     lob["hostName"] = payload.hostName.strip()
     lob["shipName"] = (payload.shipName or "").strip() or None

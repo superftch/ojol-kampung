@@ -107,3 +107,17 @@ def test_host_join_list_and_leave_lobby():
     assert res_leave_host.status_code == 200
     assert res_leave_host.json()["closed"] is True
     assert client.get(f"/api/mancing-lobby/{code}").status_code == 404
+
+
+def test_lobby_without_host_heartbeat_expires_in_10_seconds():
+    assert mancing_lobby.LOBBY_TTL_SEC == 10.0
+    client = _client()
+    res_host = client.post(
+        "/api/mancing-lobby/host",
+        json={"hostName": "KaptenOrphan", "maxSeats": 4},
+    )
+    code = res_host.json()["code"]
+    # Simulate > 10s elapsed without host heartbeat
+    mancing_lobby._LOBBIES[code]["updated_mono"] -= 10.5
+    assert client.get(f"/api/mancing-lobby/{code}").status_code == 404
+    assert client.get("/api/mancing-lobby").json()["lobbies"] == []
