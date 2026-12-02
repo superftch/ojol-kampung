@@ -57,10 +57,11 @@
     const cfg = Object.assign({}, CFG, o.cfg || {});
     let s = null;
 
-    function begin(now, index) {
+    function begin(now, index, minReadyAt) {
+      const baseSettle = now + range(rng, cfg.settle);
       s = {
         index, state: "settle", enteredAt: now,
-        settleUntil: now + range(rng, cfg.settle),
+        settleUntil: typeof minReadyAt === "number" ? Math.max(baseSettle, minReadyAt) : baseSettle,
         attempts: 0, reapproach: 0,
         clickedAt: 0, sawBusy: false, notBusySince: 0,
         done: false

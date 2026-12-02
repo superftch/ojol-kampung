@@ -126,8 +126,24 @@ test("diving-hunt: wiring HUD checklist dan manifest lengkap", () => {
   assert.ok(content.includes("ks-fish-hunt-check"));
   assert.ok(content.includes("ks-fish-mode-near"));
   assert.ok(content.includes("ks-fish-mode-all"));
+  assert.ok(content.includes("ks-fish-force-check"));
   assert.ok(content.includes("ks-fish-spawn-list"));
   assert.ok(content.includes("ks-route-3d-check"));
+  assert.ok(content.includes("data-ks-swim-speed"));
+  assert.ok(content.includes("ks_swim_speed_config"));
+  assert.ok(content.includes("ks-teleport-check"));
+  assert.ok(content.includes("ks_teleport_config"));
+  assert.ok(content.includes("ks-diving-live-action"));
+  const inject = fs.readFileSync(path.resolve(__dirname, "../inject.js"), "utf8");
+  assert.ok(inject.includes("patchFastSwim"));
+  assert.ok(inject.includes("ks_swim_speed_config"));
+  assert.ok(inject.includes("teleportTo"));
+  assert.ok(inject.includes("ks_teleport_config"));
+  assert.ok(inject.includes("computeLiveAction"));
+  assert.ok(inject.includes("pickSafeDetourShell"));
+  assert.ok(inject.includes("isPointInsideRock"));
+  assert.ok(inject.includes("teleportTo"));
+  assert.ok(inject.includes("ks_teleport_config"));
   assert.ok(content.includes("diving-hunt.js"));
   assert.ok(content.includes("diving-route.js"));
 
@@ -153,4 +169,25 @@ test("diving-route: buildRoutePoints3D menyusun jalur pemain -> ikan -> kerang",
   assert.deepEqual(pts[1], { x: 4, y: -8, z: -40 });
   assert.deepEqual(pts[2], { x: 10, y: -19.4, z: -80 });
   assert.deepEqual(pts[3], { x: 20, y: -19.4, z: -140 });
+
+  const buf = new Float32Array(3 * 12 * 3);
+  const vCount = R.buildRouteRibbonVertices(pts, 0.25, buf, 3 * 12);
+  assert.equal(vCount, 36);
+});
+
+test("diving-shark: pickSafeDetourShell memilih kerang lain terdekat yang aman dari hiu", async () => {
+  await import(path.resolve(__dirname, "../diving-shark.js"));
+  const SH = globalThis.__KS_DIVING_SHARK;
+  const detour = SH.pickSafeDetourShell({
+    playerPos: { x: 0, y: -4, z: -100 },
+    hiu: { p: { x: 0, y: -25, z: -200 } },
+    currentTarget: { i: 1, x: 0, z: -200, d: 25 },
+    remainingShells: [
+      { i: 1, x: 0, z: -200, d: 25 },
+      { i: 2, x: 20, z: -210, d: 25 },
+      { i: 3, x: 140, z: -120, d: 22 },
+      { i: 4, x: -250, z: -400, d: 42 }
+    ]
+  });
+  assert.equal(detour?.i, 3);
 });

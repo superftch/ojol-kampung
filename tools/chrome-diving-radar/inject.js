@@ -773,7 +773,9 @@
             spawns
           };
         }
+        window.__KS_DIVING_DATA.liveAction = computeLiveAction(sc);
         updateRouteLine3D(sc);
+        patchFastSwim(sc);
       } catch (e) {}
     }
 
@@ -919,13 +921,16 @@
     opener: null,       // diving-open.js: mesin buka kerang untuk target aktif
     lockedSince: 0,
     lastSnapAt: 0,
-    guardUntil: 0       // penjaga hiu aktif sampai waktu ini (performance.now) walau auto-pilot jeda
+    guardUntil: 0,      // penjaga hiu aktif sampai waktu ini (performance.now) walau auto-pilot jeda
+    lastShellOpenedAt: 0,
+    lastShellPos: null
   };
 
   // 4b. Fitur Berburu Ikan Sekalian (diving-hunt.js)
   let fishHunt = {
-    enabled: false,
-    mode: "near_route", // "near_route" | "all"
+    enabled: (() => { try { return localStorage.getItem("ks_diving_fish_hunt") === "1"; } catch (e) { return false; } })(),
+    mode: (() => { try { return localStorage.getItem("ks_diving_fish_mode") === "all" ? "all" : "near_route"; } catch (e) { return "near_route"; } })(),
+    force: (() => { try { return localStorage.getItem("ks_diving_fish_force") === "1"; } catch (e) { return false; } })(),
     target: null,
     startedAt: 0,
     lastCatchAt: 0,
@@ -937,16 +942,18 @@
     const d = e.detail || {};
     if (typeof d.enabled === "boolean") fishHunt.enabled = d.enabled;
     if (d.mode === "all" || d.mode === "near_route") fishHunt.mode = d.mode;
+    if (typeof d.force === "boolean") fishHunt.force = d.force;
     if (Array.isArray(d.remainingShells)) fishHunt.remainingShells = d.remainingShells;
     if (!fishHunt.enabled) fishHunt.target = null;
   });
 
-  // 4c. Garis Rute 3D langsung di scene Three.js
+  // 4c. Garis Rute 3D (pita tebal 3D) langsung di scene Three.js
   let routeLine3D = {
-    enabled: true,
+    enabled: (() => { try { return localStorage.getItem("ks_diving_route_3d") !== "0"; } catch (e) { return true; } })(),
     line: null,
     arr: null,
-    maxPoints: 96,
+    maxVertices: 96 * 12,
+    halfWidth: 0.24,
     lastUpdateAt: 0,
     selectedShell: null
   };
@@ -960,36 +967,124 @@
     }
   });
 
+  // 4d. Mode Berenang Cepat (preset 1x / 1.5x / 2x / 3x) & Teleport Instan
+  const VALID_SWIM_SPEEDS = new Set([1, 1.5, 2, 3]);
+  let swimSpeedMult = (() => {
+    try {
+      const s = Number(localStorage.getItem("ks_diving_swim_speed"));
+      return VALID_SWIM_SPEEDS.has(s) ? s : 1;
+    } catch (e) { return 1; }
+  })();
+  let teleportEnabled = (() => {
+    try { return localStorage.getItem("ks_diving_teleport") === "1"; } catch (e) { return false; }
+  })();
+
+  window.addEventListener("ks_swim_speed_config", (e) => {
+    const m = Number(e.detail && e.detail.mult);
+    if (VALID_SWIM_SPEEDS.has(m)) {
+      swimSpeedMult = m;
+    }
+  });
+
+  window.addEventListener("ks_teleport_config", (e) => {
+    teleportEnabled = !!(e.detail && e.detail.enabled);
+  });
+
+  function isPointInsideRock(sc, x, y, z) {
+    const rocks = sc && sc.dunia && sc.dunia.batuBesar;
+    if (!Array.isArray(rocks)) return null;
+    for (let i = 0; i < rocks.length; i++) {
+      const r = rocks[i];
+      if (!r || typeof r.x !== "number") continue;
+      const d = Math.hypot(x - r.x, y - r.y, z - r.z);
+      if (d < r.r - 2.6) return r;
+    }
+    return null;
+  }
+
+  function teleportTo(sc, tx, ty, tz) {
+    if (!sc || !sc.p) return;
+    let x = Math.max(-318, Math.min(318, tx));
+    let z = Math.max(-638, Math.min(-8, tz));
+    const apung = sc.pen && typeof sc.pen.apung === "number" ? sc.pen.apung : -0.15;
+    let y = Math.min(apung, ty);
+    const rocks = sc.dunia && sc.dunia.batuBesar;
+    if (Array.isArray(rocks)) {
+      for (let i = 0; i < rocks.length; i++) {
+        const r = rocks[i];
+        if (!r || typeof r.x !== "number") continue;
+        const dx = x - r.x, dy = y - r.y, dz = z - r.z;
+        const d = Math.hypot(dx, dy, dz);
+        const minR = r.r + 0.65;
+        if (d < minR) {
+          if (d > 1e-4) {
+            const s = minR / d;
+            x = r.x + dx * s;
+            y = r.y + dy * s;
+            z = r.z + dz * s;
+          } else {
+            y = r.y + minR;
+          }
+        }
+      }
+    }
+    x = Math.max(-318, Math.min(318, x));
+    z = Math.max(-638, Math.min(-8, z));
+    const floorY = sc.dunia && typeof sc.dunia.tinggi === "function" ? sc.dunia.tinggi(x, z) : -60;
+    y = Math.min(apung, Math.max(floorY + 0.55, y));
+    sc.p.set(x, y, z);
+    if (sc.v && typeof sc.v.set === "function") sc.v.set(0, 0, 0);
+  }
+
+  function patchFastSwim(sc) {
+    if (!sc || sc.__ksFastSwimPatched || typeof sc.gerakPemain !== "function") return;
+    const orig = sc.gerakPemain;
+    sc.__ksFastSwimPatched = true;
+    sc.gerakPemain = function (dt, t) {
+      let mult = swimSpeedMult;
+      if (mult > 1 && fishHunt.enabled && fishHunt.target && sc.p) {
+        const ft = fishHunt.target;
+        const dFish = Math.hypot(ft.x - sc.p.x, (ft.y || 0) - sc.p.y, ft.z - sc.p.z);
+        if (dFish <= 6.5) mult = 1; // perlambat dekat ikan agar tidak kabur (kabur_m = 5m)
+      }
+      const effDt = mult > 1 ? Math.min(0.25, dt * mult) : dt;
+      return orig.call(this, effDt, t);
+    };
+  }
+
   function ensureRouteLine3D(sc) {
     if (routeLine3D.line && routeLine3D.line.parent === sc.scene) return routeLine3D.line;
-    if (!sc || !sc.scene || !sc.tangkapan || !sc.tangkapan.tali) return null;
+    if (!sc || !sc.scene || !sc.tangkapan || !sc.tangkapan.tali || !sc.tangkapan.batang) return null;
     try {
       const refLine = sc.tangkapan.tali;
+      const refMesh = sc.tangkapan.batang;
       const refPosAttr = refLine.geometry && refLine.geometry.getAttribute && refLine.geometry.getAttribute("position");
       if (!refPosAttr) return null;
-      const LineCtor = refLine.constructor;
+      const MeshCtor = refMesh.constructor;
       const GeomCtor = refLine.geometry.constructor;
       const AttrCtor = refPosAttr.constructor;
-      const MatCtor = refLine.material.constructor;
+      const MatCtor = refMesh.material.constructor;
 
-      const arr = new Float32Array(routeLine3D.maxPoints * 3);
+      const arr = new Float32Array(routeLine3D.maxVertices * 3);
       const geom = new GeomCtor();
       geom.setAttribute("position", new AttrCtor(arr, 3));
       const mat = new MatCtor({
-        color: 0x00e5ff,
+        color: 0xff2d2d,
+        emissive: 0xff2d2d,
+        side: 2,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.88,
         depthTest: false
       });
-      const line = new LineCtor(geom, mat);
-      line.frustumCulled = false;
-      line.renderOrder = 999;
-      line.visible = false;
-      sc.scene.add(line);
+      const mesh = new MeshCtor(geom, mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 999;
+      mesh.visible = false;
+      sc.scene.add(mesh);
 
-      routeLine3D.line = line;
+      routeLine3D.line = mesh;
       routeLine3D.arr = arr;
-      return line;
+      return mesh;
     } catch (e) {
       return null;
     }
@@ -1005,10 +1100,10 @@
       return;
     }
     const ROUTE = window.__KS_DIVING_ROUTE;
-    if (!ROUTE || typeof ROUTE.buildRoutePoints3D !== "function") return;
+    if (!ROUTE || typeof ROUTE.buildRoutePoints3D !== "function" || typeof ROUTE.buildRouteRibbonVertices !== "function") return;
 
-    const line = ensureRouteLine3D(sc);
-    if (!line || !routeLine3D.arr) return;
+    const mesh = ensureRouteLine3D(sc);
+    if (!mesh || !routeLine3D.arr) return;
 
     const pts = ROUTE.buildRoutePoints3D({
       playerPos: sc.p,
@@ -1018,20 +1113,15 @@
       floorFn: sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null
     });
 
-    const count = Math.min(pts.length, routeLine3D.maxPoints);
-    if (count < 2) {
-      line.visible = false;
+    const vertexCount = ROUTE.buildRouteRibbonVertices(pts, routeLine3D.halfWidth, routeLine3D.arr, routeLine3D.maxVertices);
+    if (vertexCount < 12) {
+      mesh.visible = false;
       return;
     }
-    for (let i = 0; i < count; i++) {
-      routeLine3D.arr[i * 3] = pts[i].x;
-      routeLine3D.arr[i * 3 + 1] = pts[i].y;
-      routeLine3D.arr[i * 3 + 2] = pts[i].z;
-    }
-    line.geometry.setDrawRange(0, count);
-    const posAttr = line.geometry.getAttribute("position");
+    mesh.geometry.setDrawRange(0, vertexCount);
+    const posAttr = mesh.geometry.getAttribute("position");
     if (posAttr) posAttr.needsUpdate = true;
-    line.visible = true;
+    mesh.visible = true;
   }
 
   function extractFishList(sc) {
@@ -1053,6 +1143,36 @@
       });
     }
     return list;
+  }
+
+  function computeLiveAction(sc) {
+    if (!sc || !sc.p) return "⏸️ Menunggu scene diving...";
+    if (sc.tertangkap) return "🦈 Tertangkap hiu!";
+    if (sc.kunci) return "🔒 Kontrol dikunci game";
+    if (lastSharkMode === "flee") return "🦈 Kabur dari hiu! Naik ke < 6 m";
+    if (lastSharkMode === "hide") return "🦈 Sembunyi dari hiu di zona aman";
+    if (!autopilot.active) return "⏸️ Idle (Auto-Pilot tidak aktif)";
+    const t = autopilot.target;
+    if (autopilot.phase === "open" && t) {
+      const st = autopilot.opener && autopilot.opener.state;
+      if (st && (st.state === "settle" || st.state === "backoff")) {
+        const rem = Math.max(0, Math.ceil((st.settleUntil - performance.now()) / 1000));
+        if (rem > 0) return `⏳ Jeda tempuh ${rem} dtk sebelum buka Kerang #${t.i}`;
+      }
+      return `🐚 Membuka Kerang #${t.i}...`;
+    }
+    if (fishHunt.enabled && fishHunt.target) {
+      const f = fishHunt.target;
+      const d = Math.hypot(f.x - sc.p.x, (f.y || 0) - sc.p.y, f.z - sc.p.z).toFixed(1);
+      const actLabel = f.cara === "tangan" ? "Menangkap" : "Memburu";
+      return `🐟 ${actLabel} ${f.nama || f.jenis} (${d} m)`;
+    }
+    if (t && !t.fishOnly) {
+      const d = Math.hypot((t.x || 0) - sc.p.x, (t.z || 0) - sc.p.z, -(t.d || 0) - sc.p.y).toFixed(1);
+      const spd = teleportEnabled ? "✨ Teleport" : (swimSpeedMult > 1 ? `⚡ ${swimSpeedMult}x` : "🏊 Berenang");
+      return `${spd} ke Kerang #${t.i} (${d} m)`;
+    }
+    return "🐟 Mencari target berikutnya...";
   }
 
   function fishHuntTick(sc, now, nextShellTarget, shellDist) {
@@ -1110,7 +1230,7 @@
     }
 
     const dist3D = Math.hypot(activeFish.x - sc.p.x, activeFish.y - sc.p.y, activeFish.z - sc.p.z);
-    if (nextShellTarget && !nextShellTarget.fishOnly &&
+    if (!fishHunt.force && nextShellTarget && !nextShellTarget.fishOnly &&
         HUNT.shouldPrioritizeShellFirst({ distToShell: shellDist, distToFish: dist3D })) {
       fishHunt.target = null;
       return false;
@@ -1140,6 +1260,12 @@
 
     const nv = getNavigator();
     if (act.type === "swim") {
+      if (teleportEnabled) {
+        const offset = activeFish.cara === "tombak" ? 4.2 : 1.1;
+        teleportTo(sc, activeFish.x - offset, activeFish.y, activeFish.z);
+        if (nv) nv.hold(now);
+        return true;
+      }
       const fishNavTarget = {
         i: -1,
         x: activeFish.x,
@@ -1408,6 +1534,33 @@
     reportShark(res.mode, res);
     if (res.mode === "clear") return false;
 
+    // Jika ada hiu: coba alihkan ke kerang lain terdekat yang aman dari hiu
+    // (saat sudah di kedalaman aman "hide" atau teleport aktif), daripada menunggu hiu pergi.
+    const SHARK_MOD = window.__KS_DIVING_SHARK;
+    if (autopilot.active && hiu && hiu.p && (res.mode === "hide" || teleportEnabled) &&
+        SHARK_MOD && typeof SHARK_MOD.pickSafeDetourShell === "function") {
+      const detour = SHARK_MOD.pickSafeDetourShell({
+        playerPos: sc.p,
+        hiu,
+        currentTarget: autopilot.target,
+        remainingShells: fishHunt.remainingShells
+      });
+      if (detour) {
+        dlog("shark_detour", { from: autopilot.target && autopilot.target.i, to: detour.i, mode: res.mode });
+        console.log("[DivingAutopilot] Ada hiu! Alihkan ke kerang aman terdekat #", detour.i);
+        autopilot.target = detour;
+        autopilot.phase = "swim";
+        autopilot.opener = null;
+        resetNav();
+        sh.reset();
+        reportShark("clear");
+        window.dispatchEvent(new CustomEvent("ks_autopilot_status", {
+          detail: { active: true, target: detour }
+        }));
+        return false;
+      }
+    }
+
     const nv = getNavigator();
     if (nv) nv.hold(now); // diam atau menyimpang karena hiu bukan nyangkut
     const cmd = sh.steer(res);
@@ -1454,9 +1607,16 @@
     if (cmd.fishHunt && typeof cmd.fishHunt === "object") {
       fishHunt.enabled = !!cmd.fishHunt.enabled;
       fishHunt.mode = cmd.fishHunt.mode === "all" ? "all" : "near_route";
+      if (typeof cmd.fishHunt.force === "boolean") fishHunt.force = cmd.fishHunt.force;
       if (Array.isArray(cmd.fishHunt.remainingShells)) {
         fishHunt.remainingShells = cmd.fishHunt.remainingShells;
       }
+    }
+    if (typeof cmd.swimSpeed === "number" && VALID_SWIM_SPEEDS.has(cmd.swimSpeed)) {
+      swimSpeedMult = cmd.swimSpeed;
+    }
+    if (typeof cmd.teleport === "boolean") {
+      teleportEnabled = cmd.teleport;
     }
     if (cmd.action === "start") {
       if (typeof cmd.humanize === "boolean") {
@@ -1553,9 +1713,16 @@
       autopilot.opener = humanizeEnabled
         ? OPEN.createOpener()
         : OPEN.createOpener({ cfg: { settle: [0, 0] } });
-      autopilot.opener.begin(now, target.i);
+      let minReadyAt = 0;
+      if (autopilot.lastShellOpenedAt > 0 && autopilot.lastShellPos && target) {
+        const lp = autopilot.lastShellPos;
+        const distPrev = Math.hypot((target.x || 0) - lp.x, (target.z || 0) - lp.z, (target.d || 0) - lp.d);
+        const minTravelMs = Math.max(6000, Math.round((distPrev / 3.0) * 1000));
+        minReadyAt = autopilot.lastShellOpenedAt + minTravelMs;
+      }
+      autopilot.opener.begin(now, target.i, minReadyAt);
       console.log("[DivingAutopilot] Arrived at kerang #", target.i, "- opening...");
-      dlog("arrive", { target: target.i, snap: snapshot(sc, target) });
+      dlog("arrive", { target: target.i, waitMs: Math.max(0, Math.round(minReadyAt - now)), snap: snapshot(sc, target) });
     } else {
       autopilot.opener.resume(now);
       dlog("arrive_again", { target: target.i });
@@ -1603,6 +1770,10 @@
     if (act.type === "success") {
       const reached = autopilot.target;
       const chain = autopilot.autoChain;
+      autopilot.lastShellOpenedAt = now;
+      if (reached) {
+        autopilot.lastShellPos = { x: reached.x || 0, z: reached.z || 0, d: reached.d || 0 };
+      }
       dlog("opened", { target: target.i, attempts: act.attempts });
       stopAutopilot("arrived");
       window.dispatchEvent(new CustomEvent("ks_shell_opened_auto", {
@@ -1705,6 +1876,13 @@
       // Hiu: prioritas di atas semua (navigasi, buka kerang). Naik dan menjauh sampai aman.
       if (sharkTick(sc, now)) return;
 
+      // Mode Paksa Buru: abaikan kerang, langsung buru ikan sesuai aturan mode yang dipilih
+      if (fishHunt.enabled && fishHunt.force) {
+        if (fishHuntTick(sc, now, null, Infinity)) return;
+        stopAutopilot("arrived");
+        return;
+      }
+
       if (autopilot.phase === "open" && autopilot.opener) {
         openTick(sc, target0, item, gd, now);
         return;
@@ -1725,6 +1903,23 @@
         } else {
           stopAutopilot("arrived");
         }
+        return;
+      }
+
+      if (autopilot.phase === "swim" && target0 && !target0.fishOnly && item) {
+        const blocker = isPointInsideRock(sc, target0.x, item.y + 0.3, target0.z);
+        if (blocker) {
+          dlog("inside_rock", { target: target0.i });
+          stopAutopilot("no_progress", "inside_rock");
+          return;
+        }
+      }
+
+      if (teleportEnabled && target0 && !target0.fishOnly) {
+        const destY = item ? item.y + 0.8 : -Math.max(1, target0.d || 1);
+        teleportTo(sc, target0.x, destY, target0.z);
+        const nvT = getNavigator();
+        if (nvT) nvT.hold(now);
         return;
       }
 

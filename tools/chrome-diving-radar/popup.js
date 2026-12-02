@@ -286,3 +286,24 @@ if (btnOpenAirsoft) {
     chrome.tabs.create({ url: "https://www.kampungsebelah.com/airsoft" });
   };
 }
+
+const POPUP_TABS = ["quick", "panels", "info"];
+function switchPopupTab(tabId) {
+  if (!POPUP_TABS.includes(tabId)) return;
+  try { localStorage.setItem("ks_popup_active_tab", tabId); } catch (_) {}
+  for (const id of POPUP_TABS) {
+    const btn = document.getElementById(`popup-tab-${id}`);
+    const panel = document.getElementById(`popup-panel-${id}`);
+    const active = id === tabId;
+    if (btn) btn.setAttribute("aria-selected", String(active));
+    if (panel) panel.style.display = active ? "block" : "none";
+  }
+}
+for (const id of POPUP_TABS) {
+  const btn = document.getElementById(`popup-tab-${id}`);
+  if (btn) btn.onclick = () => switchPopupTab(id);
+}
+try {
+  const savedPopupTab = localStorage.getItem("ks_popup_active_tab");
+  if (savedPopupTab && POPUP_TABS.includes(savedPopupTab)) switchPopupTab(savedPopupTab);
+} catch (_) {}

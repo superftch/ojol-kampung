@@ -143,5 +143,36 @@
     };
   }
 
-  return { CFG, createShark, threat };
+  /**
+   * Pilih kerang lain terdekat yang aman dari hiu (jarak dari hiu >= safeDist
+   * atau berada di zona aman < amanM), agar auto-pilot tidak menunggu hiu pergi.
+   */
+  function pickSafeDetourShell(opts) {
+    const o = opts || {};
+    const hiu = o.hiu;
+    const playerPos = o.playerPos;
+    const shells = Array.isArray(o.remainingShells) ? o.remainingShells : [];
+    const currentId = o.currentTarget ? o.currentTarget.i : null;
+    const safeDist = typeof o.safeDist === "number" ? o.safeDist : 85;
+    if (!hiu || !hiu.p || !playerPos || shells.length === 0) return null;
+
+    const candidates = [];
+    for (let i = 0; i < shells.length; i++) {
+      const s = shells[i];
+      if (!s || s.i === currentId || s.dibuka) continue;
+      const sy = typeof s.y === "number" ? s.y : -Math.max(0.5, s.d || 1);
+      const dShark = Math.hypot(s.x - hiu.p.x, sy - hiu.p.y, s.z - hiu.p.z);
+      const inShallowSafe = (typeof s.d === "number" ? s.d : -sy) < CFG.amanM;
+      if (dShark < safeDist && !inShallowSafe) continue;
+
+      const py = typeof playerPos.y === "number" ? playerPos.y : -Math.max(0.5, playerPos.d || 1);
+      const dPlayer = Math.hypot(s.x - playerPos.x, sy - py, s.z - playerPos.z);
+      candidates.push({ shell: s, dPlayer });
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.dPlayer - b.dPlayer);
+    return candidates[0].shell;
+  }
+
+  return { CFG, createShark, threat, pickSafeDetourShell };
 });

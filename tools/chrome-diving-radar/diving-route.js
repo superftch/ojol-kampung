@@ -200,5 +200,59 @@
     return pts;
   }
 
-  return { dist3, pathDistance, solveTSP, planRoute, buildRoutePoints3D };
+  /**
+   * Bangun vertex segitiga (crossed-ribbon 3D: pita horizontal + pita vertikal)
+   * agar garis rute tampak tebal dari semua sudut kamera (karena WebGL linewidth=1px).
+   * Setiap segmen menghasilkan 4 segitiga = 12 vertex (36 float).
+   */
+  function buildRouteRibbonVertices(pts, halfWidth, outArr, maxVertices) {
+    if (!Array.isArray(pts) || pts.length < 2) return 0;
+    const hw = typeof halfWidth === "number" && halfWidth > 0 ? halfWidth : 0.22;
+    const maxSeg = maxVertices ? Math.floor(maxVertices / 12) : pts.length - 1;
+    const segCount = Math.min(pts.length - 1, maxSeg);
+    let idx = 0;
+
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const hLen = Math.hypot(dx, dz);
+      // Vektor tegak lurus di bidang XZ untuk pita horizontal
+      const px = hLen > 1e-4 ? (-dz / hLen) * hw : hw;
+      const pz = hLen > 1e-4 ? (dx / hLen) * hw : 0;
+
+      // 1. Pita horizontal (terlihat tebal dari atas/bawah)
+      const aLx = a.x - px, aLz = a.z - pz;
+      const aRx = a.x + px, aRz = a.z + pz;
+      const bLx = b.x - px, bLz = b.z - pz;
+      const bRx = b.x + px, bRz = b.z + pz;
+
+      // Tri 1: aL, aR, bR
+      outArr[idx++] = aLx; outArr[idx++] = a.y; outArr[idx++] = aLz;
+      outArr[idx++] = aRx; outArr[idx++] = a.y; outArr[idx++] = aRz;
+      outArr[idx++] = bRx; outArr[idx++] = b.y; outArr[idx++] = bRz;
+      // Tri 2: aL, bR, bL
+      outArr[idx++] = aLx; outArr[idx++] = a.y; outArr[idx++] = aLz;
+      outArr[idx++] = bRx; outArr[idx++] = b.y; outArr[idx++] = bRz;
+      outArr[idx++] = bLx; outArr[idx++] = b.y; outArr[idx++] = bLz;
+
+      // 2. Pita vertikal (terlihat tebal dari samping)
+      const aTy = a.y + hw, aBy = a.y - hw;
+      const bTy = b.y + hw, bBy = b.y - hw;
+
+      // Tri 3: aT, aB, bB
+      outArr[idx++] = a.x; outArr[idx++] = aTy; outArr[idx++] = a.z;
+      outArr[idx++] = a.x; outArr[idx++] = aBy; outArr[idx++] = a.z;
+      outArr[idx++] = b.x; outArr[idx++] = bBy; outArr[idx++] = b.z;
+      // Tri 4: aT, bB, bT
+      outArr[idx++] = a.x; outArr[idx++] = aTy; outArr[idx++] = a.z;
+      outArr[idx++] = b.x; outArr[idx++] = bBy; outArr[idx++] = b.z;
+      outArr[idx++] = b.x; outArr[idx++] = bTy; outArr[idx++] = b.z;
+    }
+
+    return segCount * 12;
+  }
+
+  return { dist3, pathDistance, solveTSP, planRoute, buildRoutePoints3D, buildRouteRibbonVertices };
 });

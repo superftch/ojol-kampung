@@ -184,6 +184,11 @@
   }
 
   function startNextChain() {
+    if (fishHuntEnabled && fishForceEnabled) {
+      sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
+      setNote("⚡🐟 Paksa Buru: mengabaikan kerang...", "#38bdf8", 30000);
+      return;
+    }
     const next = getNextChainShell();
     console.log("[DivingChain] pilih berikutnya:", next ? "#" + next.i : "tidak ada",
       "| dibuka:", openedSet.size, "| dilewati:", Array.from(skippedSet).join(",") || "-", "| mode:", currentFilterMode);
@@ -291,6 +296,16 @@
         listEl.innerHTML = `<div style="font-weight:bold;color:#bae6fd;margin-bottom:2px;">Total Spawn Laut: ${totalSisa}/${totalSpawn}</div>${rows}`;
       }
     }
+    if (e.detail && typeof e.detail.liveAction === "string") {
+      const actEl = document.getElementById("ks-diving-live-action");
+      if (actEl) actEl.textContent = e.detail.liveAction;
+      const livePill = document.getElementById("ks-diving-live-pill");
+      if (livePill) {
+        const isLive = isAutopilotRunning || chainPending;
+        livePill.setAttribute("data-live", isLive ? "true" : "false");
+        livePill.textContent = isLive ? "LIVE" : "IDLE";
+      }
+    }
   });
 
   window.addEventListener("ks_shell_opened_auto", (e) => {
@@ -380,10 +395,17 @@
 
   const FISH_HUNT_STORAGE_KEY = "ks_diving_fish_hunt";
   const FISH_MODE_STORAGE_KEY = "ks_diving_fish_mode";
+  const FISH_FORCE_STORAGE_KEY = "ks_diving_fish_force";
   const ROUTE_3D_STORAGE_KEY = "ks_diving_route_3d";
+  const SWIM_SPEED_STORAGE_KEY = "ks_diving_swim_speed";
+  const TELEPORT_STORAGE_KEY = "ks_diving_teleport";
+  const VALID_SWIM_SPEEDS = new Set([1, 1.5, 2, 3]);
   let fishHuntEnabled = false;
   let fishHuntMode = "near_route"; // "near_route" | "all"
+  let fishForceEnabled = false;
   let route3DEnabled = true;
+  let swimSpeedMult = 1;
+  let teleportEnabled = false;
   let liveTangkapan = { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 };
   try {
     if (localStorage.getItem(FISH_HUNT_STORAGE_KEY) === "1") {
@@ -393,10 +415,78 @@
     if (savedFishMode === "all" || savedFishMode === "near_route") {
       fishHuntMode = savedFishMode;
     }
+    if (localStorage.getItem(FISH_FORCE_STORAGE_KEY) === "1") {
+      fishForceEnabled = true;
+    }
     if (localStorage.getItem(ROUTE_3D_STORAGE_KEY) === "0") {
       route3DEnabled = false;
     }
+    const savedSpeed = Number(localStorage.getItem(SWIM_SPEED_STORAGE_KEY));
+    if (VALID_SWIM_SPEEDS.has(savedSpeed)) {
+      swimSpeedMult = savedSpeed;
+    }
+    if (localStorage.getItem(TELEPORT_STORAGE_KEY) === "1") {
+      teleportEnabled = true;
+    }
   } catch (e) {}
+
+  function broadcastTeleportConfig() {
+    window.dispatchEvent(new CustomEvent("ks_teleport_config", {
+      detail: { enabled: teleportEnabled }
+    }));
+  }
+
+  function setTeleportEnabled(enabled) {
+    teleportEnabled = !!enabled;
+    try {
+      localStorage.setItem(TELEPORT_STORAGE_KEY, teleportEnabled ? "1" : "0");
+    } catch (e) {}
+    const cb = document.getElementById("ks-teleport-check");
+    if (cb) cb.checked = teleportEnabled;
+    broadcastTeleportConfig();
+  }
+
+  function broadcastSwimSpeedConfig() {
+    window.dispatchEvent(new CustomEvent("ks_swim_speed_config", {
+      detail: { mult: swimSpeedMult }
+    }));
+  }
+
+  const SWIM_SPEED_BTN_IDS = [
+    [1, "ks-swim-speed-1"],
+    [1.5, "ks-swim-speed-1_5"],
+    [2, "ks-swim-speed-2"],
+    [3, "ks-swim-speed-3"]
+  ];
+
+  function updateSwimSpeedButtons() {
+    for (const [val, id] of SWIM_SPEED_BTN_IDS) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      const active = val === swimSpeedMult;
+      btn.ariaPressed = String(active);
+      btn.style.fontWeight = active ? "bold" : "normal";
+    }
+  }
+
+  function setSwimSpeedMult(mult) {
+    const val = Number(mult);
+    if (!VALID_SWIM_SPEEDS.has(val)) return;
+    swimSpeedMult = val;
+    try {
+      localStorage.setItem(SWIM_SPEED_STORAGE_KEY, String(val));
+    } catch (e) {}
+    updateSwimSpeedButtons();
+    broadcastSwimSpeedConfig();
+    const teleportCheck = document.getElementById("ks-teleport-check");
+    if (teleportCheck) {
+      teleportCheck.checked = teleportEnabled;
+      teleportCheck.onchange = () => {
+        setTeleportEnabled(!!teleportCheck.checked);
+      };
+    }
+    broadcastTeleportConfig();
+  }
 
   function broadcastRouteLineConfig() {
     window.dispatchEvent(new CustomEvent("ks_route_line_config", {
@@ -415,6 +505,20 @@
     const cb = document.getElementById("ks-route-3d-check");
     if (cb) cb.checked = route3DEnabled;
     broadcastRouteLineConfig();
+    for (const [val, id] of SWIM_SPEED_BTN_IDS) {
+      const btn = document.getElementById(id);
+      if (btn) btn.onclick = () => setSwimSpeedMult(val);
+    }
+    updateSwimSpeedButtons();
+    broadcastSwimSpeedConfig();
+    const teleportCheck = document.getElementById("ks-teleport-check");
+    if (teleportCheck) {
+      teleportCheck.checked = teleportEnabled;
+      teleportCheck.onchange = () => {
+        setTeleportEnabled(!!teleportCheck.checked);
+      };
+    }
+    broadcastTeleportConfig();
   }
 
   function broadcastFishHuntConfig() {
@@ -422,9 +526,20 @@
       detail: {
         enabled: fishHuntEnabled,
         mode: fishHuntMode,
+        force: fishForceEnabled,
         remainingShells: preloadedRoute ? preloadedRoute.order : []
       }
     }));
+  }
+
+  function setFishForceEnabled(enabled) {
+    fishForceEnabled = !!enabled;
+    try {
+      localStorage.setItem(FISH_FORCE_STORAGE_KEY, fishForceEnabled ? "1" : "0");
+    } catch (e) {}
+    const cb = document.getElementById("ks-fish-force-check");
+    if (cb) cb.checked = fishForceEnabled;
+    broadcastFishHuntConfig();
   }
 
   function setFishHuntEnabled(enabled) {
@@ -471,9 +586,12 @@
         autoOpen,
         autoChain,
         humanize: humanizeEnabled,
+        swimSpeed: swimSpeedMult,
+        teleport: teleportEnabled,
         fishHunt: {
           enabled: fishHuntEnabled,
           mode: fishHuntMode,
+          force: fishForceEnabled,
           remainingShells: preloadedRoute ? preloadedRoute.order : []
         }
       }
@@ -744,30 +862,13 @@
 
     const compass = document.createElement("div");
     compass.id = "ks-compass-hud";
-    compass.style.cssText = `
-      position: fixed;
-      top: 18px;
-      left: 50%;
-      transform: translateX(-50%);
-      background: rgba(10, 25, 41, 0.95);
-      backdrop-filter: blur(14px);
-      border: 2px solid #00e5ff;
-      border-radius: 50px;
-      padding: 6px 18px 6px 10px;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      z-index: 99998;
-      box-shadow: 0 6px 28px rgba(0, 229, 255, 0.45);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #fff;
-      user-select: none;
-      cursor: grab;
-      transition: all 0.2s ease;
-    `;
+    compass.className = "ks-hud ks-hud--compass";
+    compass.role = "region";
+    compass.ariaLabel = "Kompas Diving";
+    compass.style.cssText = "position:fixed;z-index:99998;";
 
     compass.innerHTML = `
-      <div id="ks-compass-drag-handle" style="
+      <div id="ks-compass-drag-handle" aria-hidden="true" style="
         cursor: grab;
         display: flex;
         align-items: center;
@@ -782,15 +883,14 @@
       <div id="ks-arrow-box" style="
         width: 44px;
         height: 44px;
-        background: radial-gradient(circle, rgba(0,229,255,0.28) 0%, rgba(0,0,0,0) 70%);
+        flex: none;
         display: flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
       ">
-        <svg id="ks-arrow-svg" viewBox="0 0 24 24" width="34" height="34" style="
+        <svg id="ks-arrow-svg" aria-hidden="true" viewBox="0 0 24 24" width="34" height="34" style="
           fill: #00e5ff;
-          filter: drop-shadow(0 0 6px #00e5ff);
           transform: rotate(0deg);
           transition: transform 0.04s linear;
         ">
@@ -799,43 +899,15 @@
         </svg>
       </div>
 
-      <div style="display: flex; flex-direction: column; cursor: pointer;" id="ks-compass-info">
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span id="ks-compass-title" style="font-weight: 800; font-size: 13px; color: #38bdf8;">
-            Pilih Target Kerang di Radar
-          </span>
-          <span id="ks-compass-badge" style="
-            font-size: 10px;
-            padding: 1px 6px;
-            border-radius: 10px;
-            background: #0284c7;
-            font-weight: bold;
-            display: none;
-          ">TARGET</span>
-        </div>
-        <div style="font-size: 11px; color: #cbd5e1; display: flex; gap: 12px; margin-top: 2px;">
-          <span id="ks-compass-dist">📍 Jarak: -- m</span>
-          <span id="ks-compass-depth">↕ Kedalaman: -- m</span>
-        </div>
-      </div>
-
-      <button id="ks-hud-autopilot-btn" style="
-        background: linear-gradient(135deg, #0284c7, #06b6d4);
-        color: white;
-        border: none;
-        border-radius: 20px;
-        padding: 6px 14px;
-        font-size: 11px;
-        font-weight: bold;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
-        transition: all 0.15s ease;
-      ">
-        <span>🚀 Auto Jalan</span>
+      <button type="button" id="ks-compass-info" class="ks-hud__compass-info" aria-label="Buka Diving Radar">
+        <span id="ks-compass-title">Pilih Target Kerang di Radar</span>
+        <span id="ks-compass-badge" class="ks-hud__badge" style="display:none;">Target</span>
+        <span class="ks-hud__meta">
+          <span id="ks-compass-dist">Jarak: —</span>
+          <span id="ks-compass-depth">Kedalaman: —</span>
+        </span>
       </button>
+      <button type="button" id="ks-hud-autopilot-btn" class="ks-hud__primary">Auto Jalan</button>
     `;
 
     document.body.appendChild(compass);
@@ -851,11 +923,9 @@
     };
 
     document.getElementById("ks-compass-info").onclick = () => {
-      const radar = document.getElementById("ks-diving-radar-hud");
-      if (radar) {
-        radar.style.transform = "scale(1.05)";
-        setTimeout(() => radar.style.transform = "scale(1)", 180);
-      }
+      const toggle = document.getElementById("ks-radar-toggle");
+      if (toggle?.ariaExpanded === "false") toggle.click();
+      toggle?.focus();
     };
   }
 
@@ -894,55 +964,24 @@
     return isAutopilotRunning ? "run" : chainPending ? "wait" : "idle";
   }
 
-  function ensureApStyle() {
-    if (document.getElementById("ks-ap-style")) return;
-    const st = document.createElement("style");
-    st.id = "ks-ap-style";
-    st.textContent = `
-      @keyframes ks-ap-pulse-run { 0%,100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.75); } 50% { box-shadow: 0 0 0 9px rgba(239,68,68,0); } }
-      @keyframes ks-ap-pulse-wait { 0%,100% { box-shadow: 0 0 0 0 rgba(245,158,11,0.75); } 50% { box-shadow: 0 0 0 9px rgba(245,158,11,0); } }
-      .ks-ap-run { animation: ks-ap-pulse-run 1.1s ease-in-out infinite; }
-      .ks-ap-wait { animation: ks-ap-pulse-wait 1.4s ease-in-out infinite; }
-    `;
-    (document.head || document.documentElement).appendChild(st);
-  }
-
-  const AP_LOOK = {
-    idle: {
-      hud: { bg: "linear-gradient(135deg, #0284c7, #06b6d4)", html: "<span>🚀 Auto Jalan</span>" },
-      radar: { bg: "linear-gradient(90deg, #16a34a, #22c55e)", text: "🚀 Mulai Auto Berenang ke Sini" },
-      glow: "0 6px 28px rgba(0, 229, 255, 0.45)"
-    },
-    run: {
-      hud: { bg: "#dc2626", html: "<span>⏹ STOP Auto Jalan</span>" },
-      radar: { bg: "#dc2626", text: "⏹ Batalkan Auto Berenang" },
-      glow: "0 0 32px rgba(239, 68, 68, 0.85)"
-    },
-    wait: {
-      hud: { bg: "#d97706", html: "<span>⏹ STOP (jeda)</span>" },
-      radar: { bg: "#d97706", text: "⏹ Batalkan Lanjutan Otomatis" },
-      glow: "0 0 32px rgba(245, 158, 11, 0.8)"
-    }
+  const AP_LABELS = {
+    idle: { compass: "Auto Jalan", radar: "Mulai Auto Berenang ke sini" },
+    run: { compass: "STOP Auto Jalan", radar: "Batalkan Auto Berenang" },
+    wait: { compass: "STOP (jeda)", radar: "Batalkan Lanjutan Otomatis" }
   };
 
   function syncAutopilotUI() {
     const mode = autopilotMode();
-    const look = AP_LOOK[mode];
-    const apply = (el, bg, setContent) => {
-      if (!el || el.dataset.apMode === mode) return;
-      el.dataset.apMode = mode;
-      el.style.background = bg;
-      setContent(el);
-      el.classList.remove("ks-ap-run", "ks-ap-wait");
-      if (mode !== "idle") el.classList.add("ks-ap-" + mode);
-    };
-    ensureApStyle();
-    apply(document.getElementById("ks-hud-autopilot-btn"), look.hud.bg, (el) => { el.innerHTML = look.hud.html; });
-    apply(document.getElementById("ks-radar-autopilot-btn"), look.radar.bg, (el) => { el.textContent = look.radar.text; });
-    const compassBox = document.getElementById("ks-compass-hud");
-    if (compassBox && compassBox.dataset.apMode !== mode) {
-      compassBox.dataset.apMode = mode;
-      compassBox.style.boxShadow = look.glow;
+    const labels = AP_LABELS[mode];
+    for (const [id, label] of [
+      ["ks-hud-autopilot-btn", labels.compass],
+      ["ks-radar-autopilot-btn", labels.radar]
+    ]) {
+      const button = document.getElementById(id);
+      if (button && button.dataset.apMode !== mode) {
+        button.dataset.apMode = mode;
+        button.textContent = label;
+      }
     }
   }
 
@@ -1121,153 +1160,172 @@
 
     const hud = document.createElement("div");
     hud.id = "ks-diving-radar-hud";
-    hud.style.cssText = `
-      position: fixed;
-      top: 16px;
-      right: 16px;
-      width: 330px;
-      max-height: 85vh;
-      background: rgba(10, 25, 41, 0.94);
-      backdrop-filter: blur(10px);
-      border: 1px solid rgba(0, 229, 255, 0.4);
-      border-radius: 12px;
-      color: #fff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 13px;
-      z-index: 99999;
-      box-shadow: 0 8px 32px rgba(0,0,0,0.6);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      transition: all 0.2s ease;
-    `;
+    hud.className = "ks-hud";
+    hud.className = "ks-hud";
+    hud.setAttribute?.("aria-labelledby", "ks-diving-radar-hud-title");
+    hud.setAttribute?.("role", "region");
+    hud.style.cssText = "position:fixed;--hud-top:min(12px, 18dvh);top:var(--hud-top);right:12px;width:364px;z-index:99999;display:flex;flex-direction:column;overflow:hidden;";
 
     hud.innerHTML = `
-      <div id="ks-radar-header" style="background: rgba(0, 229, 255, 0.15); padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(0, 229, 255, 0.2); cursor: grab; user-select: none;">
-        <div style="font-weight: bold; color: #00e5ff; display: flex; align-items: center; gap: 6px;">
-          <span style="opacity: 0.7; font-size: 13px;" title="Geser Posisi HUD (Klik & Geser Bebas)">⠿</span>
-          <span>🧭 Radar & Auto-Pilot Diving</span>
+      <header id="ks-radar-header" class="ks-hud__header">
+        <div class="ks-hud__heading">
+          <h2 id="ks-diving-radar-hud-title" class="ks-hud__title">Diving Radar</h2>
         </div>
-        <button id="ks-radar-toggle" style="background: none; border: none; color: #90caf9; cursor: pointer; font-size: 14px; font-weight: bold; padding: 2px 6px;">_</button>
-      </div>
-
-      <div id="ks-radar-content" style="padding: 10px; overflow-y: auto; flex: 1;">
-        <!-- Status Hiu Realtime -->
-        <div style="background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); padding: 8px; border-radius: 6px; margin-bottom: 8px; font-size: 11px;">
-          <div style="font-weight: bold; color: #f87171; margin-bottom: 2px;">⚠️ Panduan Keamanan Hiu:</div>
-          <div style="color: #fca5a5; line-height: 1.3;">
-            Hiu <b>TIDAK AKAN</b> menyerang di kedalaman &lt; 6 meter. Tekan tombol kontrol keyboard kapan saja untuk membatalkan Auto-Pilot!
+        <div class="ks-hud__tools">
+          <button id="ks-radar-toggle" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-radar-content" aria-expanded="true"></button>
+        </div>
+      </header>
+      <div id="ks-radar-content" class="ks-hud__body" style="overflow-y: auto; flex: 1;">
+        <!-- Hero Status Aktivitas Live -->
+        <div class="ks-hud__status" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+          <div id="ks-diving-live-action" style="font-size:12px; font-weight: 700; color:var(--hud-text); min-width: 0; flex: 1; line-height: 1.35;" role="status">
+            ⏸️ Idle (Auto-Pilot tidak aktif)
           </div>
+          <span id="ks-diving-live-pill" class="ks-hud__badge" data-live="false">IDLE</span>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px;">
-          <button id="ks-filter-rare" style="padding: 6px 4px; background: #7c3aed; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px; font-weight: bold;">💎 Hanya 300</button>
-          <button id="ks-filter-priority" style="padding: 6px 4px; background: rgba(255,255,255,0.1); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px;">👑 Prioritas 300</button>
-          <button id="ks-filter-potensial" style="padding: 6px 4px; background: rgba(255,255,255,0.1); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px;">⚡ Semua Terdekat</button>
-          <button id="ks-filter-all" style="padding: 6px 4px; background: rgba(255,255,255,0.1); color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 11px;">🐚 Semua</button>
-        </div>
-        <div id="ks-route-summary" style="font-size: 10px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 4px; padding: 4px 7px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-          <span>🗺️ Rute Optimal: --</span>
-          <span id="ks-route-dist">-- m</span>
+        <!-- 4-Tab Switcher gaya Mancing -->
+        <div class="ks-hud__tabs" role="tablist" aria-label="Bagian Diving Radar">
+          <button type="button" id="ks-diving-tab-main" class="ks-hud__tab" role="tab" aria-selected="true">Utama</button>
+          <button type="button" id="ks-diving-tab-fish" class="ks-hud__tab" role="tab" aria-selected="false">Ikan</button>
+          <button type="button" id="ks-diving-tab-shells" class="ks-hud__tab" role="tab" aria-selected="false">Kerang</button>
+          <button type="button" id="ks-diving-tab-settings" class="ks-hud__tab" role="tab" aria-selected="false">Setelan</button>
         </div>
 
-        <!-- Status Kerang Potensi Tersedia -->
-        <div style="background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 8px; margin-bottom: 8px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <div style="font-weight: bold; font-size: 11px; color: #38bdf8; display: flex; align-items: center; gap: 4px;">
-              <span>✨ Potensi Tersedia:</span>
-              <span id="ks-potensi-available-num" style="color: #4ade80; font-size: 12px; font-weight: 800;">--</span>
-            </div>
-            <button id="ks-reset-opened-btn" style="background: none; border: none; color: #94a3b8; cursor: pointer; text-decoration: underline; font-size: 10px; padding: 0;">🔄 Reset Kerang</button>
+        <!-- TAB 1: UTAMA -->
+        <div id="ks-diving-panel-main" style="display: block;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px;">
+            <button type="button" id="ks-filter-rare" style="cursor: pointer; font-weight: bold;">💎 Hanya 300</button>
+            <button type="button" id="ks-filter-priority" style="cursor: pointer;">👑 Prioritas 300</button>
+            <button type="button" id="ks-filter-potensial" style="cursor: pointer;">⚡ Semua Terdekat</button>
+            <button type="button" id="ks-filter-all" style="cursor: pointer;">🐚 Semua</button>
           </div>
-          
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px;">
-            <div style="background: rgba(124, 58, 237, 0.2); border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 4px; padding: 5px 6px;">
-              <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: #c084fc; font-weight: bold; font-size: 10px;">💎 300 Koin</span>
-                <span id="ks-stat-langka-count" style="font-size: 11px; font-weight: 800; color: #f3e8ff;">-- sisa</span>
+          <div id="ks-route-summary" class="ks-hud__section" style="font-size:12px; color:var(--hud-accent); padding: 5px 8px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+            <span>🗺️ Rute Optimal: --</span>
+            <span id="ks-route-dist">-- m</span>
+          </div>
+
+          <button type="button" id="ks-pick-nearest" style="width: 100%; cursor: pointer; font-weight: bold; margin-bottom: 8px;">
+            ⚡ Arahkan Panah ke Kerang Terdekat
+          </button>
+
+          <div id="ks-target-tracker" class="ks-hud__section" style="display: none; margin-bottom: 8px;">
+            <div style="font-weight: bold; color:var(--hud-accent); font-size:12px; margin-bottom: 4px;" id="ks-target-title">Target: Kerang #X</div>
+            <div style="font-size:12px; margin-bottom: 8px;" id="ks-target-coords">X: 0, Z: 0, Dalam: 0m</div>
+
+            <div style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <input type="checkbox" id="ks-auto-open-check" checked style="cursor: pointer;">
+                <label for="ks-auto-open-check" style="font-size:12px; color:var(--hud-muted); cursor: pointer;">✅ <b>Otomatis buka</b> saat tiba</label>
               </div>
-              <div style="font-size: 9px; color: #94a3b8; margin-top: 2px;">Palung (≥40m)</div>
-            </div>
-            <div style="background: rgba(234, 179, 8, 0.15); border: 1px solid rgba(234, 179, 8, 0.35); border-radius: 4px; padding: 5px 6px;">
-              <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: #facc15; font-weight: bold; font-size: 10px;">🟡 100 Koin</span>
-                <span id="ks-stat-biasa-count" style="font-size: 11px; font-weight: 800; color: #fef08a;">-- sisa</span>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <input type="checkbox" id="ks-auto-chain-check" checked style="cursor: pointer;">
+                <label for="ks-auto-chain-check" style="font-size:12px; color:var(--hud-muted); cursor: pointer;">🔁 <b>Lanjut ke kerang berikutnya</b> (Loop)</label>
               </div>
-              <div style="font-size: 9px; color: #94a3b8; margin-top: 2px;">Dalam (≥18m)</div>
+            </div>
+
+            <button type="button" id="ks-radar-autopilot-btn" style="width: 100%; cursor: pointer; font-weight: bold; margin-bottom: 6px;" class="ks-hud__primary">
+              🚀 Mulai Auto Berenang ke Sini
+            </button>
+
+            <button type="button" id="ks-mark-opened" style="width: 100%; cursor: pointer;">
+              Tandai Sudah Dibuka Manual
+            </button>
+          </div>
+
+          <!-- Status Kerang Potensi Tersedia -->
+          <div class="ks-hud__section">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <div style="font-weight: bold; font-size:12px; color:var(--hud-accent); display: flex; align-items: center; gap: 4px;">
+                <span>✨ Potensi:</span>
+                <span id="ks-potensi-available-num" style="color:var(--hud-success); font-size:12px; font-weight: 800;">--</span>
+              </div>
+              <span id="ks-stat-total-opened" style="font-size:11px; color:var(--hud-muted);">0 kerang</span>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center;">
+                <span style="color:var(--hud-accent); font-weight: bold; font-size:11px;">💎 300</span>
+                <span id="ks-stat-langka-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+              </div>
+              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center;">
+                <span style="color:#facc15; font-weight: bold; font-size:11px;">🟡 100</span>
+                <span id="ks-stat-biasa-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+              </div>
             </div>
           </div>
-          
-          <div style="display: flex; justify-content: space-between; font-size: 10px; color: #94a3b8; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 4px;">
-            <span id="ks-stat-total-opened">Sudah dibuka: 0 kerang</span>
-            <span style="color: #64748b;">Cetek (&lt;18m): 100% kosong</span>
-          </div>
         </div>
 
-        <button id="ks-pick-nearest" style="width: 100%; padding: 7px; background: linear-gradient(90deg, #0284c7, #06b6d4); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; margin-bottom: 8px;">
-          ⚡ Arahkan Panah ke Kerang Terdekat
-        </button>
-
-        <button id="ks-copy-log-btn" style="width: 100%; padding: 5px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.2); color: #cbd5e1; border-radius: 6px; cursor: pointer; font-size: 11px; margin-bottom: 8px;">
-          📋 Salin Log Diagnostik
-        </button>
-
-        <div style="display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; margin-bottom: 8px;">
-          <input type="checkbox" id="ks-humanize-check" ${humanizeEnabled ? "checked" : ""} style="cursor: pointer;">
-          <label for="ks-humanize-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">🧍 <b>Mode Manusia</b> (goyang arah, jeda, acak target)</label>
-        </div>
-
-        <div style="display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; margin-bottom: 8px;">
-          <input type="checkbox" id="ks-route-3d-check" ${route3DEnabled ? "checked" : ""} style="cursor: pointer;">
-          <label for="ks-route-3d-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">🗺️ <b>Garis Rute 3D</b> (tampilkan jalur di laut)</label>
-        </div>
-
-        <div style="padding: 6px 8px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; margin-bottom: 8px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+        <!-- TAB 2: IKAN -->
+        <div id="ks-diving-panel-fish" style="display: none;">
+          <div class="ks-hud__section" style="margin-bottom: 8px;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <input type="checkbox" id="ks-fish-hunt-check" ${fishHuntEnabled ? "checked" : ""} style="cursor: pointer;">
-              <label for="ks-fish-hunt-check" style="font-size: 11px; color: #e0f2fe; cursor: pointer;">🐟 <b>Buru Ikan Sekalian</b> (Tombak &amp; Tangan)</label>
+              <label for="ks-fish-hunt-check" style="font-size:12px; color:#e0f2fe; cursor: pointer;">🐟 <b>Buru Ikan Sekalian</b> (Tombak &amp; Tangan)</label>
+            </div>
+            <div id="ks-fish-hunt-options" style="display: ${fishHuntEnabled ? "flex" : "none"}; flex-direction: column; gap: 4px; margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);">
+              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
+                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-near" value="near_route" ${fishHuntMode === "near_route" ? "checked" : ""} style="cursor: pointer;">
+                <span>Hanya ikan terdekat dari rute kerang</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
+                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-all" value="all" ${fishHuntMode === "all" ? "checked" : ""} style="cursor: pointer;">
+                <span>Semua ikan (prioritas paling mahal)</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#fed7aa; cursor: pointer; margin-top: 2px;">
+                <input type="checkbox" id="ks-fish-force-check" ${fishForceEnabled ? "checked" : ""} style="cursor: pointer;">
+                <span>⚡ <b>Paksa Buru</b> (abaikan kerang, langsung buru ikan)</span>
+              </label>
+              <div id="ks-fish-hunt-status" style="font-size:12px; color:var(--hud-accent); margin-top: 4px; font-weight: 600;">Tangkapan: 0/12 · Tas: 0/12</div>
             </div>
           </div>
-          <div id="ks-fish-hunt-options" style="display: ${fishHuntEnabled ? "flex" : "none"}; flex-direction: column; gap: 4px; margin-top: 6px; padding-left: 18px; border-top: 1px solid rgba(56, 189, 248, 0.15); padding-top: 5px;">
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; cursor: pointer;">
-              <input type="radio" name="ks-fish-mode" id="ks-fish-mode-near" value="near_route" ${fishHuntMode === "near_route" ? "checked" : ""} style="cursor: pointer;">
-              <span>Hanya ikan terdekat dari rute kerang</span>
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; cursor: pointer;">
-              <input type="radio" name="ks-fish-mode" id="ks-fish-mode-all" value="all" ${fishHuntMode === "all" ? "checked" : ""} style="cursor: pointer;">
-              <span>Semua ikan (prioritas paling mahal)</span>
-            </label>
-            <div id="ks-fish-hunt-status" style="font-size: 10px; color: #7dd3fc; margin-top: 2px;">Tangkapan: 0/12 · Tas: 0/12</div>
-            <div id="ks-fish-spawn-list" style="font-size: 10px; color: #cbd5e1; margin-top: 4px; padding: 4px 6px; background: rgba(15, 23, 42, 0.55); border-radius: 4px; display: flex; flex-direction: column; gap: 2px;">Menunggu data spawn ikan...</div>
-          </div>
+          <div id="ks-fish-spawn-list" class="ks-hud__section" style="font-size:12px; color:var(--hud-muted); display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto;">Menunggu data spawn ikan...</div>
         </div>
 
-        <div id="ks-target-tracker" style="display: none; background: rgba(0, 229, 255, 0.12); border: 1px dashed #00e5ff; border-radius: 6px; padding: 10px; margin-bottom: 8px;">
-          <div style="font-weight: bold; color: #38bdf8; font-size: 12px; margin-bottom: 4px;" id="ks-target-title">Target: Kerang #X</div>
-          <div style="font-size: 11px; margin-bottom: 8px;" id="ks-target-coords">X: 0, Z: 0, Dalam: 0m</div>
+        <!-- TAB 3: KERANG -->
+        <div id="ks-diving-panel-shells" style="display: none;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span style="font-size:11.5px; color:var(--hud-muted);">Cetek (&lt;18m): 100% kosong</span>
+            <button type="button" id="ks-reset-opened-btn" style="cursor: pointer;">🔄 Reset Kerang</button>
+          </div>
+          <div id="ks-kerang-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto;"></div>
+        </div>
 
-          <div style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <input type="checkbox" id="ks-auto-open-check" checked style="cursor: pointer;">
-              <label for="ks-auto-open-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">✅ <b>Otomatis buka</b> saat tiba</label>
-            </div>
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <input type="checkbox" id="ks-auto-chain-check" checked style="cursor: pointer;">
-              <label for="ks-auto-chain-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">🔁 <b>Lanjut ke kerang berikutnya</b> (Loop)</label>
+        <!-- TAB 4: SETELAN -->
+        <div id="ks-diving-panel-settings" style="display: none;">
+          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
+              <input type="checkbox" id="ks-humanize-check" ${humanizeEnabled ? "checked" : ""} style="cursor: pointer;">
+              <span>🧍 <b>Mode Manusia</b> (goyang arah, jeda, acak)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
+              <input type="checkbox" id="ks-route-3d-check" ${route3DEnabled ? "checked" : ""} style="cursor: pointer;">
+              <span>🗺️ <b>Garis Rute 3D</b> (jalur merah di laut)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#fed7aa; cursor: pointer;">
+              <input type="checkbox" id="ks-teleport-check" ${teleportEnabled ? "checked" : ""} style="cursor: pointer;">
+              <span>✨ <b>Teleport Instan</b> (langsung ke target)</span>
+            </label>
+          </div>
+
+          <div class="ks-hud__section" style="margin-bottom: 8px;">
+            <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 5px;">⚡ <b>Kecepatan Renang:</b></div>
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;">
+              <button type="button" id="ks-swim-speed-1" data-ks-swim-speed="1" style="cursor: pointer;">1x Normal</button>
+              <button type="button" id="ks-swim-speed-1_5" data-ks-swim-speed="1.5" style="cursor: pointer;">1.5x Aman</button>
+              <button type="button" id="ks-swim-speed-2" data-ks-swim-speed="2" style="cursor: pointer;">2x Cepat</button>
+              <button type="button" id="ks-swim-speed-3" data-ks-swim-speed="3" style="cursor: pointer;">3x Turbo</button>
             </div>
           </div>
 
-          <button id="ks-radar-autopilot-btn" style="width: 100%; padding: 7px; background: linear-gradient(90deg, #16a34a, #22c55e); border: none; color: white; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; margin-bottom: 6px;">
-            🚀 Mulai Auto Berenang ke Sini
-          </button>
+          <div class="ks-hud__section" style="margin-bottom: 8px; font-size:11.5px;">
+            <span style="font-weight: 700; color:var(--hud-danger);">⚠️ Hiu:</span>
+            <span style="color:var(--hud-muted);">Aman di &lt; 6 m · Otomatis pindah ke kerang aman lain saat hiu muncul.</span>
+          </div>
 
-          <button id="ks-mark-opened" style="width: 100%; padding: 5px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #cbd5e1; border-radius: 6px; cursor: pointer; font-size: 11px;">
-            Tandai Sudah Dibuka Manual
+          <button type="button" id="ks-copy-log-btn" style="width: 100%; cursor: pointer;">
+            📋 Salin Log Diagnostik
           </button>
         </div>
-
-        <div id="ks-kerang-list" style="display: flex; flex-direction: column; gap: 6px;"></div>
       </div>
     `;
 
@@ -1282,8 +1340,34 @@
     document.getElementById("ks-radar-toggle").onclick = () => {
       minimized = !minimized;
       document.getElementById("ks-radar-content").style.display = minimized ? "none" : "block";
-      document.getElementById("ks-radar-toggle").textContent = minimized ? "□" : "_";
+      document.getElementById("ks-radar-toggle").ariaExpanded = String(!minimized);
     };
+
+    const DIVING_TABS = ["main", "fish", "shells", "settings"];
+    let activeDivingTab = "main";
+    try {
+      const savedTab = localStorage.getItem("ks_diving_active_tab");
+      if (savedTab && DIVING_TABS.includes(savedTab)) activeDivingTab = savedTab;
+    } catch (e) {}
+
+    function switchDivingTab(tabId) {
+      if (!DIVING_TABS.includes(tabId)) return;
+      activeDivingTab = tabId;
+      try { localStorage.setItem("ks_diving_active_tab", tabId); } catch (e) {}
+      for (const id of DIVING_TABS) {
+        const tabBtn = document.getElementById(`ks-diving-tab-${id}`);
+        const panel = document.getElementById(`ks-diving-panel-${id}`);
+        const active = id === tabId;
+        if (tabBtn) tabBtn.ariaSelected = String(active);
+        if (panel) panel.style.display = active ? "block" : "none";
+      }
+    }
+
+    for (const id of DIVING_TABS) {
+      const tabBtn = document.getElementById(`ks-diving-tab-${id}`);
+      if (tabBtn) tabBtn.onclick = () => switchDivingTab(id);
+    }
+    switchDivingTab(activeDivingTab);
 
     function updateFilterButtons() {
       const btnRare = document.getElementById("ks-filter-rare");
@@ -1291,10 +1375,10 @@
       const btnPot = document.getElementById("ks-filter-potensial");
       const btnAll = document.getElementById("ks-filter-all");
 
-      if (btnRare) btnRare.style.background = currentFilterMode === "langka" ? "#7c3aed" : "rgba(255,255,255,0.1)";
-      if (btnPri) btnPri.style.background = currentFilterMode === "prioritas_300" ? "#d97706" : "rgba(255,255,255,0.1)";
-      if (btnPot) btnPot.style.background = currentFilterMode === "potensial" ? "#0284c7" : "rgba(255,255,255,0.1)";
-      if (btnAll) btnAll.style.background = currentFilterMode === "all" ? "#475569" : "rgba(255,255,255,0.1)";
+      if (btnRare) btnRare.ariaPressed = String(currentFilterMode === "langka");
+      if (btnPri) btnPri.ariaPressed = String(currentFilterMode === "prioritas_300");
+      if (btnPot) btnPot.ariaPressed = String(currentFilterMode === "potensial");
+      if (btnAll) btnAll.ariaPressed = String(currentFilterMode === "all");
     }
 
     function setFilterMode(mode) {
@@ -1395,6 +1479,20 @@
       };
     }
     broadcastRouteLineConfig();
+    for (const [val, id] of SWIM_SPEED_BTN_IDS) {
+      const btn = document.getElementById(id);
+      if (btn) btn.onclick = () => setSwimSpeedMult(val);
+    }
+    updateSwimSpeedButtons();
+    broadcastSwimSpeedConfig();
+    const teleportCheck = document.getElementById("ks-teleport-check");
+    if (teleportCheck) {
+      teleportCheck.checked = teleportEnabled;
+      teleportCheck.onchange = () => {
+        setTeleportEnabled(!!teleportCheck.checked);
+      };
+    }
+    broadcastTeleportConfig();
     const fishModeNear = document.getElementById("ks-fish-mode-near");
     const fishModeAll = document.getElementById("ks-fish-mode-all");
     if (fishModeNear) {
@@ -1402,6 +1500,13 @@
     }
     if (fishModeAll) {
       fishModeAll.onchange = () => { if (fishModeAll.checked) setFishHuntMode("all"); };
+    }
+    const fishForceCheck = document.getElementById("ks-fish-force-check");
+    if (fishForceCheck) {
+      fishForceCheck.checked = fishForceEnabled;
+      fishForceCheck.onchange = () => {
+        setFishForceEnabled(!!fishForceCheck.checked);
+      };
     }
     broadcastFishHuntConfig();
 
@@ -1426,6 +1531,20 @@
   function selectKerangTarget(k) {
     selectedKerang = k;
     broadcastRouteLineConfig();
+    for (const [val, id] of SWIM_SPEED_BTN_IDS) {
+      const btn = document.getElementById(id);
+      if (btn) btn.onclick = () => setSwimSpeedMult(val);
+    }
+    updateSwimSpeedButtons();
+    broadcastSwimSpeedConfig();
+    const teleportCheck = document.getElementById("ks-teleport-check");
+    if (teleportCheck) {
+      teleportCheck.checked = teleportEnabled;
+      teleportCheck.onchange = () => {
+        setTeleportEnabled(!!teleportCheck.checked);
+      };
+    }
+    broadcastTeleportConfig();
     const tracker = document.getElementById("ks-target-tracker");
     if (tracker) {
       tracker.style.display = "block";
