@@ -1,6 +1,6 @@
 // KampungSebelah - Futsal: statistik pertandingan & telemetri debug (murni, tanpa DOM/chrome).
 // Waktu (Date.now / performance.now) disuntikkan pemanggil agar bisa diuji.
-import { FIELD, type Player, type ShotPlan } from "./engine.ts";
+import { DEFAULT_RELEASE_LATENCY_SEC, FIELD, GK_REACTION_LEVELS, TACKLE_MODEL, type Player, type ShotPlan } from "./engine.ts";
 import type { FutsalLiveState } from "./snapshot.ts";
 
 export const round1 = (v: unknown): number => Math.round((Number(v) || 0) * 10) / 10;
@@ -55,6 +55,27 @@ export interface ShotPlanTelemetry {
   predReleaseZ: number;
   predGkX: number;
   predGkZ: number;
+  /** Parameter model yang dipakai saat rencana dibuat (hasil kalibrasi saat itu). */
+  gkReactionSec: number;
+  tackleSuccessProb: number;
+  releaseLatencyMs: number;
+  /** Peluang lolos kiper bila level kiper sulit/sedang/mudah (untuk kalibrasi level). */
+  kpByLevel: Record<GkLevel, number> | null;
+}
+
+export type GkLevel = keyof typeof GK_REACTION_LEVELS;
+const GK_LEVELS = Object.keys(GK_REACTION_LEVELS) as GkLevel[];
+const TACKLE_CANDIDATES = [0.15, 0.25, 0.35, 0.5, 0.62] as const;
+
+/** Parameter model hasil kalibrasi dari tembakan laga ini (dipakai ulang oleh mesin keputusan). */
+export interface ShotCalibration {
+  gkLevel: GkLevel;
+  gkReactionSec: number;
+  tackleSuccessProb: number;
+  releaseLatencySec: number;
+  keeperSamples: number;
+  tackleSamples: number;
+  latencySamples: number;
 }
 
 export interface ShotStartTelemetry {
@@ -165,6 +186,15 @@ export interface MatchStats {
   /** Charge yang dihentikan karena bola sudah direbut. */
   chargeAborts: number;
   shotReaims: number;
+  /** Log-likelihood level kiper dari hasil tembakan (gol vs tepis). */
+  gkLevelLL: Record<GkLevel, number>;
+  keeperSamples: number;
+  /** Log-likelihood kandidat peluang rebut dari tembakan (direbut vs lepas). */
+  tackleLL: number[];
+  tackleSamples: number;
+  /** Rata-rata bergerak jeda perintah tendang → bola lepas (ms). */
+  releaseLatencyMs: number;
+  latencySamples: number;
 }
 
 export function createMatchStats(nowMs: number): MatchStats {
@@ -224,7 +254,13 @@ export function createMatchStats(nowMs: number): MatchStats {
     lastStaleMs: 0,
     kicksSkipped: {},
     chargeAborts: 0,
-    shotReaims: 0
+    shotReaims: 0,
+    gkLevelLL: { sulit: 0, sedang: 0, mudah: 0 },
+    keeperSamples: 0,
+    tackleLL: TACKLE_CANDIDATES.map(() => 0),
+    tackleSamples: 0,
+    releaseLatencyMs: DEFAULT_RELEASE_LATENCY_SEC * 1000,
+    latencySamples: 0
   };
 }
 
@@ -263,6 +299,68 @@ export interface DebugSummary {
   };
 }
 
+/**
+ * Kalibrasi model dari tembakan laga ini: level kiper (MAP dari gol vs tepis, butuh ≥ 3 sampel;
+ * default sulit = paling hati-hati), peluang rebut (MLE kandidat, butuh ≥ 4), dan jeda lepas (EMA).
+ */
+export function shotCalibration(s: MatchStats): ShotCalibration {
+  let gkLevel: GkLevel = "sulit";
+  if (s.keeperSamples >= 3) {
+    for (const lv of GK_LEVELS) if (s.gkLevelLL[lv] > s.gkLevelLL[gkLevel] + 0.5) gkLevel = lv;
+  }
+  let tackle: number = TACKLE_MODEL.successProb;
+  if (s.tackleSamples >= 4) {
+    let best = -Infinity;
+    TACKLE_CANDIDATES.forEach((k, i) => {
+      const ll = s.tackleLL[i] ?? -Infinity;
+      if (ll > best) { best = ll; tackle = k; }
+    });
+  }
+  return {
+    gkLevel,
+    gkReactionSec: GK_REACTION_LEVELS[gkLevel],
+    tackleSuccessProb: tackle,
+    releaseLatencySec: Math.round(s.releaseLatencyMs) / 1000,
+    keeperSamples: s.keeperSamples,
+    tackleSamples: s.tackleSamples,
+    latencySamples: s.latencySamples
+  };
+}
+
+const safeLog = (p: number): number => Math.log(Math.min(0.99, Math.max(0.01, p)));
+
+/** Perbarui kalibrasi dari satu tembakan sendiri yang sudah punya outcome final. */
+function learnFromShot(s: MatchStats, d: ShotDetail): void {
+  const plan = d.plan;
+  if (!plan) return;
+  const rel = d.release;
+  const cleanRelease = rel !== null && rel.ballSpeed >= 8;
+  if (cleanRelease) {
+    const lat = rel.holdActualMs - plan.holdMs;
+    if (lat > 0 && lat < 450) {
+      s.releaseLatencyMs = s.latencySamples === 0 ? lat : s.releaseLatencyMs * 0.75 + lat * 0.25;
+      s.latencySamples++;
+    }
+  }
+  if (plan.kpByLevel && (d.outcome === "goal" || d.outcome === "gk_save")) {
+    for (const lv of GK_LEVELS) {
+      const kp = plan.kpByLevel[lv];
+      s.gkLevelLL[lv] += safeLog(d.outcome === "goal" ? kp : 1 - kp);
+    }
+    s.keeperSamples++;
+  }
+  // Direbut = lost_in_charge, atau "blocked" dengan bola tak pernah melaju (dicolong saat lepas).
+  const stolen = d.outcome === "lost_in_charge" || (d.outcome === "blocked" && !cleanRelease);
+  if (stolen || cleanRelease) {
+    const base = Math.max(0.05, plan.tackleSuccessProb);
+    TACKLE_CANDIDATES.forEach((k, i) => {
+      const tr = plan.tackleRisk * (k / base);
+      s.tackleLL[i] = (s.tackleLL[i] ?? 0) + safeLog(stolen ? tr : 1 - tr);
+    });
+    s.tackleSamples++;
+  }
+}
+
 export interface ShootingSummary {
   outcomes: Record<string, number>;
   /** Jumlah peluang model untuk tembakan yang sudah selesai vs gol nyata (kalibrasi). */
@@ -278,6 +376,8 @@ export interface ShootingSummary {
   reaims: number;
   chargeAborts: number;
   kicksSkipped: Record<string, number>;
+  avgReleaseLatencyMs: number | null;
+  calibration: ShotCalibration;
 }
 
 const avg = (xs: number[], digits = 2): number | null => {
@@ -296,12 +396,15 @@ export function shootingSummary(s: MatchStats): ShootingSummary {
   const actual: number[] = [];
   const aimErr: number[] = [];
   const speeds: number[] = [];
+  const latency: number[] = [];
   for (const d of s.shotsDetail) {
     outcomes[d.outcome] = (outcomes[d.outcome] || 0) + 1;
     if (d.plan) planned.push(d.plan.holdMs);
-    if (d.release) {
+    if (d.release && d.release.ballSpeed >= 8) {
       actual.push(d.release.holdActualMs);
       speeds.push(d.release.ballSpeed);
+      if (d.plan) latency.push(d.release.holdActualMs - d.plan.holdMs);
+      // Galat bidik hanya untuk bola yang benar-benar melaju (bukan dicolong saat lepas).
       if (d.release.aimErrZ !== null) aimErr.push(Math.abs(d.release.aimErrZ));
     }
     if (d.outcome === "pending" || d.outcome === "charging" || d.goalProb === null) continue;
@@ -327,7 +430,9 @@ export function shootingSummary(s: MatchStats): ShootingSummary {
     avgBallSpeed: avg(speeds, 1),
     reaims: s.shotReaims,
     chargeAborts: s.chargeAborts,
-    kicksSkipped: s.kicksSkipped
+    kicksSkipped: s.kicksSkipped,
+    avgReleaseLatencyMs: avg(latency, 0),
+    calibration: shotCalibration(s)
   };
 }
 
@@ -385,7 +490,7 @@ export function debugSummaryLines(sum: DebugSummary): string[] {
     `Skor: ${sum.skor} | Penguasaan: ${sum.possessionPct}%`,
     `Shoot: ${sum.shots} (Gol: ${sum.goals} / ${sum.conversionPct}%, Tepis: ${sum.gkSaves})`,
     `Jarak Shoot: rata2 ${sum.avgShotDistM ?? "-"}m (${sum.shotRangeM ?? "-"})`,
-    `Model: prediksi ${sum.shooting.predictedGoals} gol vs nyata ${sum.shooting.resolvedGoals}/${sum.shooting.resolvedShots} | Direbut saat charge: ${sum.shooting.outcomes["lost_in_charge"] ?? 0}`,
+    `Model: prediksi ${sum.shooting.predictedGoals} gol vs nyata ${sum.shooting.resolvedGoals}/${sum.shooting.resolvedShots} | Direbut saat charge: ${sum.shooting.outcomes["lost_in_charge"] ?? 0} | Kiper: ${sum.shooting.calibration.gkLevel}, jeda ${Math.round(sum.shooting.calibration.releaseLatencySec * 1000)}ms`,
     `Tekel: ${sum.tacklesWon}/${sum.tackles} (${sum.tackleWinPct}%) | Stun: ${sum.stuns} | Gocek: ${sum.jukes}`,
     `Lag: avg ${sum.serverLag.avgTickMs}ms (p95 ${sum.serverLag.p95TickMs}ms, max ${sum.serverLag.maxTickMs}ms) | Spike: ${sum.serverLag.lagSpikes75ms} | Stale: ${sum.serverLag.staleTicks}`
   ];
@@ -402,7 +507,11 @@ function resolvePending(s: MatchStats, outcome: string, nowMs: number): void {
   const entry = pendingEntry(s, p);
   if (entry) {
     entry.outcome = outcome;
-    if (p.shooter === "me") (entry as ShotDetail).resolveMs = Math.round(nowMs - p.firedAtMs);
+    if (p.shooter === "me") {
+      const mine = entry as ShotDetail;
+      mine.resolveMs = Math.round(nowMs - p.firedAtMs);
+      learnFromShot(s, mine);
+    }
   }
   s.pendingShot = null;
 }
@@ -643,6 +752,7 @@ export interface KickRecord {
   targetZ: number;
   goalProb?: number | undefined;
   plan?: ShotPlan | undefined;
+  model?: ShotModelContext | undefined;
   jx: number;
   jy: number;
 }
@@ -655,8 +765,22 @@ function nearestOpponents(state: FutsalLiveState, me: Player, fromX: number, fro
     .slice(0, n);
 }
 
-function planTelemetry(plan: ShotPlan | undefined): ShotPlanTelemetry | null {
+/** Parameter model & peluang per level kiper saat rencana dibuat (diisi content dari kalibrasi). */
+export interface ShotModelContext {
+  gkReactionSec: number;
+  tackleSuccessProb: number;
+  releaseLatencySec: number;
+  kpByLevel: Record<GkLevel, number> | null;
+}
+
+function planTelemetry(plan: ShotPlan | undefined, ctx: ShotModelContext | undefined): ShotPlanTelemetry | null {
   if (!plan) return null;
+  const cal = ctx ?? {
+    gkReactionSec: GK_REACTION_LEVELS.sulit,
+    tackleSuccessProb: TACKLE_MODEL.successProb,
+    releaseLatencySec: DEFAULT_RELEASE_LATENCY_SEC,
+    kpByLevel: null
+  };
   return {
     holdMs: plan.chargeMs,
     keeperProb: round2(plan.keeperProb),
@@ -668,7 +792,13 @@ function planTelemetry(plan: ShotPlan | undefined): ShotPlanTelemetry | null {
     predReleaseX: round2(plan.releaseX),
     predReleaseZ: round2(plan.releaseZ),
     predGkX: round2(plan.gkX),
-    predGkZ: round2(plan.gkZ)
+    predGkZ: round2(plan.gkZ),
+    gkReactionSec: cal.gkReactionSec,
+    tackleSuccessProb: cal.tackleSuccessProb,
+    releaseLatencyMs: Math.round(cal.releaseLatencySec * 1000),
+    kpByLevel: cal.kpByLevel
+      ? { sulit: round2(cal.kpByLevel.sulit), sedang: round2(cal.kpByLevel.sedang), mudah: round2(cal.kpByLevel.mudah) }
+      : null
   };
 }
 
@@ -727,7 +857,7 @@ export function recordKick(s: MatchStats, state: FutsalLiveState, me: Player | u
       outcome: "charging",
       tickMs: s.lastTickGapMs,
       staleMs: s.lastStaleMs,
-      plan: planTelemetry(kick.plan),
+      plan: planTelemetry(kick.plan, kick.model),
       start: me
         ? {
             stam: round2(me.stamina ?? 1),

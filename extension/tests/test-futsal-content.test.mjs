@@ -8,7 +8,7 @@ import {
 } from "../src/features/futsal/snapshot.ts";
 import {
   createMatchStats, debugSummaryLines, formatDebugSummary, recordJoystick, recordKick, recordMatchTick, buildTelemetryPayload,
-  noteChargeAbort, noteKickSkipped, noteShotReaim
+  noteChargeAbort, noteKickSkipped, noteShotReaim, shotCalibration
 } from "../src/features/futsal/stats.ts";
 import {
   beginKick, createKickState, createSmoothState, smoothDecisionMove, stepActiveKick, tackleCooldownSec
@@ -168,6 +168,35 @@ test("futsal stats: tembakan sendiri dilacak dari charge, lepas, sampai outcome"
   const sum = formatDebugSummary(s2);
   assert.deepEqual(sum.shooting.outcomes, { lost_in_charge: 1 });
   assert.deepEqual([sum.shooting.chargeAborts, sum.shooting.kicksSkipped.stale, sum.shooting.predictedGoals], [1, 1, 0.8]);
+});
+
+test("futsal stats: kalibrasi online level kiper, peluang rebut, dan jeda lepas", () => {
+  const s = createMatchStats(0);
+  assert.deepEqual(shotCalibration(s).gkLevel, "sulit", "tanpa data: anggap kiper tersulit");
+  const owned = parseFutsalState(rawState({ bola: { x: 15, z: 0, vx: 0, vz: 0, pemilik: 1, lindungT: 0 } }));
+  const me = findMe(owned);
+  const plan = {
+    holdSec: 0.26, chargeMs: 260, targetZ: 1, speed: 16, spreadDeg: 2, goalProb: 0.5, keeperProb: 0.5,
+    onTargetProb: 0.95, tackleRisk: 0.6, laneClear: true, guaranteed: false, releaseX: 16, releaseZ: 0.2,
+    gkX: 19, gkZ: 0, distToGoal: 5
+  };
+  const model = { gkReactionSec: 0.25, tackleSuccessProb: 0.35, releaseLatencySec: 0.17, kpByLevel: { sulit: 0.3, sedang: 0.6, mudah: 0.95 } };
+  let t = 1000;
+  for (let i = 0; i < 4; i++) {
+    recordMatchTick(s, owned, me, { nowMs: t, perfNow: t });
+    recordKick(s, owned, me, { role: "shoot", distToGoal: 5, shotType: "x", chargeMs: 260, targetZ: 1, goalProb: 0.5, plan, model, jx: 1, jy: 0 }, t);
+    const rel = parseFutsalState(rawState({ bola: { x: 16, z: 0.2, vx: 16, vz: 0.6, pemilik: -1, lindungT: 0 } }));
+    recordMatchTick(s, rel, findMe(rel), { nowMs: t + 420, perfNow: t + 420 });
+    const goal = parseFutsalState(rawState({ skor: [i + 1, 0], bola: { x: 20.3, z: 0.4, vx: 0, vz: 0, pemilik: -1, lindungT: 0 } }));
+    recordMatchTick(s, goal, findMe(goal), { nowMs: t + 700, perfNow: t + 700 });
+    owned.skor = [i + 1, 0];
+    t += 5000;
+  }
+  const cal = shotCalibration(s);
+  assert.equal(cal.gkLevel, "mudah", "gol beruntun pada tembakan yang hanya lolos dari kiper mudah");
+  assert.equal(cal.releaseLatencySec, 0.16, "jeda lepas = waktu lepas nyata − rencana tahan");
+  assert.ok(cal.tackleSuccessProb < 0.35, "tak pernah direbut walau risiko tinggi → peluang rebut diturunkan");
+  assert.equal(formatDebugSummary(s).shooting.calibration.gkLevel, "mudah");
 });
 
 test("futsal control: penghalusan arah dan fase tahan/lepas tendangan", () => {

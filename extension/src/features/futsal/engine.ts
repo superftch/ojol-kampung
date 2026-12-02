@@ -101,6 +101,10 @@ export interface FutsalDecisionOptions {
   gkReactionSec?: number;
   /** Peluang gol minimum agar tembak tanpa tekanan. */
   guaranteeProb?: number;
+  /** Jeda perintah tendang → bola lepas (detik), diukur telemetri. */
+  releaseLatencySec?: number;
+  /** Peluang rebut bek (kalibrasi). */
+  tackleSuccessProb?: number;
   prevMoveX?: number | undefined;
   prevMoveZ?: number | undefined;
   repositionActive?: boolean;
@@ -258,13 +262,47 @@ export const SHOT_MODEL = {
   gkDiveShift: 0.22,
   gkDiveSpeed: 4.8,
   gkDiveSec: 0.55,
-  gkReactionSec: 0.19,
-  gkWalkSpeed: 4.3,
+  /** Basis reaksi_kiper (dikali 0.8–1.2); 0.25 = level sulit. Lihat GK_REACTION_LEVELS. */
+  gkReactionSec: 0.25,
+  /** Kiper bot jalan penuh (≈4 m/s) bila target > 1.5 m, lalu joystick ∝ jarak (laju ≈ 2.65/s) dan diam < 0.25 m. */
+  gkWalkSpeed: 4.0,
+  gkApproachRate: 2.65,
+  gkDeadZone: 0.25,
   gkSergap: 1.09,
-  carrySpeed: 4.05
+  /** Laju bola terbawa selama charge, rata-rata nyata telemetri 2 Des 23:03 (3.8 m/s). */
+  carrySpeed: 3.8
 } as const;
 
 const DEG = Math.PI / 180;
+
+/** Jarak bola terbawa dalam `t` detik: dari laju awal v0 menuju carrySpeed dengan percepatan 20 m/s². */
+export function carryDistance(v0: number, t: number): number {
+  const vt = SHOT_MODEL.carrySpeed;
+  const a = 20;
+  if (t <= 0) return 0;
+  const tAcc = Math.abs(vt - v0) / a;
+  const sign = vt >= v0 ? 1 : -1;
+  if (t <= tAcc) return v0 * t + (sign * a * t * t) / 2;
+  return vt * t - (sign * (vt - v0) * (vt - v0)) / (2 * a);
+}
+
+/**
+ * Sisa jarak kiper bot ke targetnya setelah `t` detik: lurus ~4 m/s sampai 1.5 m, lalu melambat
+ * eksponensial (joystick = jarak/1.5) dan berhenti di zona mati 0.25 m (`k=p<.25?0:p<1.5?p/1.5:1`).
+ */
+export function gkRemainingDist(dist: number, t: number): number {
+  const m = SHOT_MODEL;
+  if (dist <= m.gkDeadZone || t <= 0) return dist;
+  let d = dist;
+  let tt = t;
+  if (d > 1.5) {
+    const tLinear = (d - 1.5) / m.gkWalkSpeed;
+    if (tt <= tLinear) return d - m.gkWalkSpeed * tt;
+    tt -= tLinear;
+    d = 1.5;
+  }
+  return Math.max(d * Math.exp(-m.gkApproachRate * tt), m.gkDeadZone);
+}
 
 /**
  * Arah joystick dunia agar bantu_bidik game mengarahkan bola tepat ke titik `targetZ` di garis gawang.
@@ -310,6 +348,13 @@ export interface ShotPlanOptions {
   lagSec?: number;
   /** Basis reaksi_kiper lawan (mudah 0.52, sedang 0.32, sulit 0.25). Default sulit (terburuk). */
   gkReactionSec?: number;
+  /**
+   * Jeda dari perintah tendang sampai bola benar-benar lepas (telemetri 2 Des: ±168 ms, konstan).
+   * Selama jeda ini pemain tetap membawa bola, kiper bergeser, dan bek mengejar.
+   */
+  releaseLatencySec?: number;
+  /** Peluang rebut bek berhasil saat terjangkau (dikalibrasi dari hasil tembakan). */
+  tackleSuccessProb?: number;
   /** Peluang minimum agar dianggap pasti gol. */
   guaranteeProb?: number;
   /** Daftar lama tahan (detik) yang dicoba; default semua. */
@@ -319,6 +364,9 @@ export interface ShotPlanOptions {
   /** Anggap kiper sudah di posisi rumusnya (untuk menilai pocket tujuan giring). */
   gkSettled?: boolean;
 }
+
+/** Basis reaksi_kiper per level bot (config `bot.*.reaksi_kiper`). */
+export const GK_REACTION_LEVELS = { sulit: 0.25, sedang: 0.32, mudah: 0.52 } as const;
 
 const SHOT_HOLDS: readonly number[] = [0.17, 0.26, 0.34, 0.44, 0.55, 0.66, 0.78];
 const POCKET_HOLDS: readonly number[] = [0.26, 0.44];
@@ -351,16 +399,23 @@ export const TACKLE_MODEL = {
   lunge: 0.6,
   runSpeed: 6.2,
   thinkSec: 0.12,
-  successProb: 0.62
+  /** Estimasi terbaik (MLE) dari 19 tembakan telemetri 2 Des 23:03; dikalibrasi ulang per laga. */
+  successProb: 0.35
 } as const;
+
+export const DEFAULT_RELEASE_LATENCY_SEC = 0.17;
 
 interface ShotCtx {
   attackDir: number;
   goalX: number;
   lagSec: number;
+  latencySec: number;
+  tackleProb: number;
   reactBase: number;
   stam: number;
   stamFactor: number;
+  /** Laju pemain sekarang (m/s) — awal akselerasi bawa bola selama charge. */
+  meSpeed: number;
   gk: Player | undefined;
   blockers: Player[];
   tacklers: Player[];
@@ -375,9 +430,12 @@ function makeShotCtx(state: FutsalState, me: Player, options: ShotPlanOptions): 
     attackDir,
     goalX: attackDir * FIELD.halfLength,
     lagSec: clamp(options.lagSec ?? 0.03, 0, 0.2),
+    latencySec: clamp(options.releaseLatencySec ?? DEFAULT_RELEASE_LATENCY_SEC, 0, 0.4),
+    tackleProb: clamp(options.tackleSuccessProb ?? TACKLE_MODEL.successProb, 0.05, 0.9),
     reactBase: options.gkReactionSec ?? SHOT_MODEL.gkReactionSec,
     stam,
     stamFactor: stam < SHOT_MODEL.staminaWeak ? 0.78 + 0.22 * (stam / SHOT_MODEL.staminaWeak) : 1,
+    meSpeed: Math.hypot(me.vx || 0, me.vz || 0),
     gk: players.find((p) => p.tim !== me.tim && p.kiper),
     blockers: players.filter((p) => p.id !== me.id && !p.kiper && isActive(p)),
     tacklers: players.filter((p) => p.tim !== me.tim && !p.kiper && isActive(p)),
@@ -390,7 +448,7 @@ function makeShotCtx(state: FutsalState, me: Player, options: ShotPlanOptions): 
  * tiap bek dicek apakah bisa mencapai titik bola (awal/tengah/akhir) tepat waktu.
  */
 export function chargeTackleRisk(tacklers: readonly Player[], ax: number, az: number, bx: number, bz: number,
-  exposureSec: number): number {
+  exposureSec: number, successProb: number = TACKLE_MODEL.successProb): number {
   const t = TACKLE_MODEL;
   let survive = 1;
   for (const opp of tacklers) {
@@ -402,7 +460,7 @@ export function chargeTackleRisk(tacklers: readonly Player[], ax: number, az: nu
       const tAvail = f * exposureSec - cooldown;
       const reach = t.reach + t.lunge + t.runSpeed * Math.max(0, tAvail - t.thinkSec);
       const margin = reach - Math.hypot(opp.x - px, opp.z - pz);
-      risk = Math.max(risk, t.successProb * clamp(margin / 1.2 + 0.5, 0, 1));
+      risk = Math.max(risk, successProb * clamp(margin / 1.2 + 0.5, 0, 1));
     }
     survive *= 1 - risk;
   }
@@ -419,13 +477,16 @@ function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number
   const m = SHOT_MODEL;
   const { attackDir, goalX, gk } = ctx;
   const s = clamp(hold / m.holdFullSec, 0.15, 1);
-  const speed = (m.speedMin + (m.speedMax - m.speedMin) * s) * ctx.stamFactor * 0.97;
+  const speed = (m.speedMin + (m.speedMax - m.speedMin) * s) * ctx.stamFactor;
   const spreadDeg = m.spreadBase + m.spreadPower * s * s + m.spreadTired * (1 - ctx.stam);
-  const carry = m.carrySpeed * carrySec;
+  const carry = carryDistance(ctx.meSpeed, carrySec);
   const aim = computeAssistAimDir(ball.x, ball.z, goalX, targetZ);
   const rx = ball.x + aim.dx * carry;
   const rz = ball.z + aim.dz * carry;
-  if ((goalX - rx) * attackDir < 1.2 || Math.abs(rz) > FIELD.halfWidth - 0.3) return null;
+  const depth = (goalX - rx) * attackDir;
+  if (depth < 0.4 || Math.abs(rz) > FIELD.halfWidth - 0.3) return null;
+  // Lepas terlalu dekat garis gawang: sudut sempit & kiper menempel.
+  let closePenalty = depth < 1.2 ? 0.3 : 1;
 
   // Posisi kiper saat bola lepas: rumus posisi kiper sim (maju o meter di garis bola→gawang).
   let gkX = goalX - attackDir * 0.6;
@@ -436,11 +497,12 @@ function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number
     const tx = goalX + ((rx - goalX) / l) * o;
     const tz = clamp((rz / l) * o * 1.2, -FIELD.goalHalfWidth + 0.25, FIELD.goalHalfWidth - 0.25);
     const dist = Math.hypot(tx - gk.x, tz - gk.z);
-    const step = gkSettled ? 1 : Math.min(1, (m.gkWalkSpeed * gkMoveSec) / (dist || 1));
+    const step = gkSettled || dist < 1e-6 ? 1 : 1 - gkRemainingDist(dist, gkMoveSec) / dist;
     gkX = gk.x + (tx - gk.x) * step;
     gkZ = gk.z + (tz - gk.z) * step;
-    // Bola giring terlalu dekat kiper = langsung disergap.
-    if (Math.hypot(rx - gkX, rz - gkZ) < m.gkSergap + 0.35) return null;
+    // Bola giring terlalu dekat kiper = disergap (tetap dinilai agar tembakan darurat masih ada).
+    // Telemetri: tak pernah disergap saat jarak lepas ≥ 1.4 m (sergap sim 1.09 m).
+    if (Math.hypot(rx - gkX, rz - gkZ) < m.gkSergap + 0.15) closePenalty *= 0.1;
   }
 
   const u0 = Math.atan2(targetZ - rz, goalX - rx);
@@ -477,8 +539,8 @@ function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number
       isSegmentClear(blockers, ball.x, ball.z, goalX, zt, 0.85, 0, 0.95) &&
       isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, 0, 0.95) &&
       isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, exposureSec + 0.12, 0.95));
-  const tackleRisk = chargeTackleRisk(ctx.tacklers, ball.x, ball.z, rx, rz, exposureSec + ctx.lagSec);
-  const goalProb = keeperProb * (laneClear ? 1 : 0.15) * (1 - tackleRisk);
+  const tackleRisk = chargeTackleRisk(ctx.tacklers, ball.x, ball.z, rx, rz, exposureSec + ctx.lagSec, ctx.tackleProb);
+  const goalProb = keeperProb * (laneClear ? 1 : 0.15) * (1 - tackleRisk) * closePenalty;
   return {
     holdSec: hold,
     chargeMs: Math.round(hold * 1000),
@@ -518,7 +580,8 @@ export function planShot(state: FutsalState, me: Player, ball: { x: number; z: n
   let bestScore = -Infinity;
   for (const hold of options.holds ?? SHOT_HOLDS) {
     for (const targetZ of grid) {
-      const plan = evaluateShot(ctx, ball, hold, hold + ctx.lagSec, hold, hold, targetZ, Boolean(options.gkSettled));
+      const win = hold + ctx.latencySec;
+      const plan = evaluateShot(ctx, ball, hold, win + ctx.lagSec, win, win, targetZ, Boolean(options.gkSettled));
       if (!plan) continue;
       // Utamakan peluang, lalu charge tersingkat.
       const score = plan.goalProb - hold * 0.04;
@@ -539,17 +602,32 @@ export function planShot(state: FutsalState, me: Player, ball: { x: number; z: n
 export function reaimShot(state: FutsalState, me: Player, ball: { x: number; z: number }, holdSec: number,
   remainingSec: number, currentTargetZ: number, options: ShotPlanOptions = {}): ShotPlan | null {
   const ctx = makeShotCtx(state, me, options);
-  const remain = clamp(remainingSec, 0, 1);
+  // Bola baru lepas setelah sisa tahan + jeda kirim perintah.
+  const remain = clamp(remainingSec, 0, 1) + ctx.latencySec;
   const evalZ = (z: number): ShotPlan | null =>
     evaluateShot(ctx, ball, holdSec, remain + ctx.lagSec, remain, remain, z, false);
   const current = evalZ(currentTargetZ);
+  const side = Math.sign(currentTargetZ);
   let best = current;
+  let bestSame = current;
   for (const z of targetGrid(options.zStep ?? 0.05)) {
     const plan = evalZ(z);
-    if (plan && (!best || plan.goalProb > best.goalProb)) best = plan;
+    if (!plan) continue;
+    if (!best || plan.goalProb > best.goalProb) best = plan;
+    if (Math.sign(z) === side && (!bestSame || plan.goalProb > bestSame.goalProb)) bestSame = plan;
   }
-  if (current && best && best.goalProb < current.goalProb + 0.04) return current;
-  return best;
+  // Pindah sisi hanya bila jelas lebih baik; di sisi yang sama geser target kecil saja bila perlu.
+  if (best && (!bestSame || best.goalProb > bestSame.goalProb + 0.06)) return best;
+  if (current && bestSame && current.goalProb >= bestSame.goalProb - 0.02) return current;
+  return bestSame;
+}
+
+/** Nilai satu tembakan tertentu (lama tahan & target tetap) — dipakai kalibrasi level kiper. */
+export function evaluateShotAt(state: FutsalState, me: Player, ball: { x: number; z: number }, holdSec: number,
+  targetZ: number, options: ShotPlanOptions = {}): ShotPlan | null {
+  const ctx = makeShotCtx(state, me, options);
+  const win = holdSec + ctx.latencySec;
+  return evaluateShot(ctx, ball, holdSec, win + ctx.lagSec, win, win, targetZ, false);
 }
 
 /** Peluang gol cepat bila pemain sudah berdiri di pocket (px, pz) dan kiper sudah menyesuaikan posisi. */
@@ -1296,6 +1374,8 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const shotOptions: ShotPlanOptions = {
       lagSec: lagCompSec + 0.03,
       gkReactionSec: options.gkReactionSec,
+      releaseLatencySec: options.releaseLatencySec,
+      tackleSuccessProb: options.tackleSuccessProb,
       guaranteeProb: options.guaranteeProb
     };
     const plan = planShot(state, me, bola, shotOptions);

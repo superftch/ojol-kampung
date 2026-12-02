@@ -5,7 +5,8 @@
 // futsal/page.ts (dunia halaman) mengirim ks_futsal_state dan menerima ks_futsal_cmd.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import {
-  clamp, computeFutsalDecision, createBallProtectionTracker, reaimShot, updateBallProtectionTracker, worldDirToJoystick
+  clamp, computeFutsalDecision, createBallProtectionTracker, evaluateShotAt, GK_REACTION_LEVELS, reaimShot, updateBallProtectionTracker,
+  worldDirToJoystick
 } from "./engine.ts";
 import {
   abortKick, beginKick, createKickState, createSmoothState, idleSmoothState, kickRemainingSec, resetSmoothState, smoothDecisionMove,
@@ -18,7 +19,7 @@ import {
 } from "./snapshot.ts";
 import {
   buildTelemetryPayload, createMatchStats, debugSummaryLines, formatDebugSummary, noteChargeAbort, noteKickSkipped, noteShotReaim,
-  recordJoystick, recordKick, recordMatchTick, round1, round2, type DebugLogEntry
+  recordJoystick, recordKick, recordMatchTick, round1, round2, shotCalibration, type DebugLogEntry, type ShotModelContext
 } from "./stats.ts";
 
 const MODE_KEY = "ks_futsal_mode";
@@ -326,7 +327,13 @@ export function start(): () => void {
 
       const now = performance.now();
       const effectiveLindungT = updateBallProtectionTracker(ballProtectionTracker, state, Date.now());
+      // Parameter model tembakan yang dikalibrasi dari hasil tembakan laga ini.
+      const calib = shotCalibration(matchStats);
+      const snapLagSec = clamp((matchStats.lastTickGapMs + matchStats.lastStaleMs - 16) / 1000, 0, 0.14) + 0.03;
       const decision = computeFutsalDecision(state, state.myId, {
+        gkReactionSec: calib.gkReactionSec,
+        releaseLatencySec: calib.releaseLatencySec,
+        tackleSuccessProb: calib.tackleSuccessProb,
         style: mode === "team" ? "team" : "solo",
         prevRole: smoothState.role,
         prevMoveX: smoothState.moveX,
@@ -426,13 +433,21 @@ export function start(): () => void {
           // Bidik ulang dari posisi bola & kiper terbaru (power terkunci; arah dibaca game saat lepas).
           if (bola.pemilik === me.id && matchStats.lastStaleMs < 120) {
             const re = reaimShot(state, me, bola, kickState.holdSec, kickRemainingSec(kickState, now), kickState.targetZ ?? 0, {
-              lagSec: clamp((matchStats.lastTickGapMs + matchStats.lastStaleMs - 16) / 1000, 0, 0.14) + 0.03
+              lagSec: snapLagSec,
+              gkReactionSec: calib.gkReactionSec,
+              releaseLatencySec: calib.releaseLatencySec,
+              tackleSuccessProb: calib.tackleSuccessProb
             });
             if (re) {
               kickState.targetZ = re.targetZ;
               noteShotReaim(matchStats, re.targetZ, re.goalProb);
             }
           }
+          // Joystick dibaca game saat bola lepas (sisa tahan + jeda kirim): bidik dari posisi bola saat itu.
+          const lead = kickRemainingSec(kickState, now) + calib.releaseLatencySec;
+          const aimBall = { x: bola.x + (me.vx || 0) * lead, z: bola.z + (me.vz || 0) * lead };
+          sendCmd(stepActiveKick(kickState, aimBall, state.arahLayar, now));
+          return;
         }
         sendCmd(stepActiveKick(kickState, bola, state.arahLayar, now));
         return;
@@ -445,6 +460,28 @@ export function start(): () => void {
         // Snapshot macet: keputusan dari data basi, tunggu data segar.
         noteKickSkipped(matchStats, "stale");
       } else if (decision.kick && now >= kickState.cooldownUntil) {
+        let model: ShotModelContext | undefined;
+        const plan = decision.shotPlan;
+        if (decision.role === "shoot" && plan && me && state.bola) {
+          const ball = state.bola;
+          const kpAt = (reactionSec: number): number => {
+            const e = evaluateShotAt(state, me, ball, plan.holdSec, plan.targetZ, {
+              lagSec: snapLagSec, gkReactionSec: reactionSec, releaseLatencySec: calib.releaseLatencySec,
+              tackleSuccessProb: calib.tackleSuccessProb
+            });
+            return e ? e.keeperProb : plan.keeperProb;
+          };
+          model = {
+            gkReactionSec: calib.gkReactionSec,
+            tackleSuccessProb: calib.tackleSuccessProb,
+            releaseLatencySec: calib.releaseLatencySec,
+            kpByLevel: {
+              sulit: kpAt(GK_REACTION_LEVELS.sulit),
+              sedang: kpAt(GK_REACTION_LEVELS.sedang),
+              mudah: kpAt(GK_REACTION_LEVELS.mudah)
+            }
+          };
+        }
         recordKick(matchStats, state, me, {
           role: decision.role,
           distToGoal: decision.distToGoal,
@@ -453,6 +490,7 @@ export function start(): () => void {
           targetZ: decision.targetZ,
           goalProb: decision.goalProb,
           plan: decision.shotPlan,
+          model,
           jx: joy.jx,
           jy: joy.jy
         }, Date.now());

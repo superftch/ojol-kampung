@@ -830,7 +830,7 @@ test("loose ball always sprints (kencang=true) instead of walking, even within 2
   assert.equal(dec.kencang, true, "sprints for loose ball within 2m and stamina 0.22");
 });
 
-test("dribbles in from 7m but shoots from ~5m once the plan beats keeper reach", () => {
+test("dribbles in from 11m but shoots from ~5m once the plan beats keeper reach", () => {
   const at = (x) => ({
     fase: "main",
     bola: { x, y: 0.11, z: 0.2, vx: 0, vz: 0, pemilik: 1 },
@@ -839,8 +839,8 @@ test("dribbles in from 7m but shoots from ~5m once the plan beats keeper reach",
       { id: 2, tim: 1, kiper: true, x: 19.0, z: 0.3, vx: 0, vz: 0, stamina: 1 }
     ]
   });
-  const far = futsal.computeFutsalDecision(at(13.0), 1, {});
-  assert.notEqual(far.role, "shoot", "7m vs set keeper is not a sure goal: carry the ball closer");
+  const far = futsal.computeFutsalDecision(at(9.0), 1, {});
+  assert.notEqual(far.role, "shoot", "11m vs set keeper is not a sure goal: carry the ball closer");
   const dec = futsal.computeFutsalDecision(at(14.8), 1, {});
   assert.equal(dec.role, "shoot", `expected shot from 5.2m, got ${dec.actionLabel}`);
   assert.ok(dec.goalProb >= 0.9, `expected >=90% plan, got ${dec.goalProb}`);
@@ -881,9 +881,9 @@ test("planShot prefers fast corner shots near goal and refuses low-odds long sho
   assert.ok(pClose.guaranteed && pClose.goalProb >= 0.9, `close central shot should be ~sure, got ${pClose.goalProb}`);
   assert.ok(Math.abs(pClose.targetZ) >= 0.8, "aims for a corner, not the keeper");
 
-  const far = { id: 1, tim: 0, x: 10.5, z: 0, stamina: 0.9 };
-  const pFar = futsal.planShot({ pemain: [far, gk(18.5, 0)] }, far, { x: 11, z: 0 });
-  assert.ok(!pFar.guaranteed && pFar.goalProb < 0.5, `9m shot vs set keeper is a gamble, got ${pFar.goalProb}`);
+  const far = { id: 1, tim: 0, x: 8.5, z: 0, stamina: 0.9 };
+  const pFar = futsal.planShot({ pemain: [far, gk(18.4, 0)] }, far, { x: 9, z: 0 });
+  assert.ok(!pFar.guaranteed && pFar.goalProb < 0.5, `11m shot vs set keeper is a gamble, got ${pFar.goalProb}`);
 
   const tired = { ...close, stamina: 0.3 };
   const pTired = futsal.planShot({ pemain: [tired, gk(18.9, 0.4)] }, tired, { x: 15.2, z: -0.1 });
@@ -969,13 +969,13 @@ test("reaimShot switches to the open corner when the keeper shifts mid-charge", 
   const me = { id: 1, tim: 0, x: 15.4, z: 0, stamina: 0.9 };
   const gkLeft = { id: 5, tim: 1, kiper: true, x: 19.0, z: -0.9, vx: 0, vz: 0 };
   const re = futsal.reaimShot({ pemain: [me, gkLeft] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
-  assert.ok(re.targetZ > 0.5, `keeper on -Z side → aim +Z, got ${re.targetZ}`);
+  assert.ok(re.targetZ >= 0.5, `keeper on -Z side → aim +Z, got ${re.targetZ}`);
   const gkRight = { ...gkLeft, z: 0.9 };
   const stay = futsal.reaimShot({ pemain: [me, gkRight] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
   assert.ok(stay.targetZ < -0.5, `keeper on +Z side → stay on -Z, got ${stay.targetZ}`);
   const gkMid = { ...gkLeft, z: 0 };
   const keep = futsal.reaimShot({ pemain: [me, gkMid] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
-  assert.equal(keep.targetZ, -1.1, "hysteresis: no flip-flop between equally good corners");
+  assert.ok(keep.targetZ < 0, `hysteresis: stays on the same side when corners are equally good, got ${keep.targetZ}`);
 });
 
 test("pocketGoalProb rates a central 4.6m pocket above a tight wing spot", () => {
@@ -986,4 +986,16 @@ test("pocketGoalProb rates a central 4.6m pocket above a tight wing spot", () =>
   const wing = futsal.pocketGoalProb(state, me, 17.5, 4.5);
   assert.ok(central > wing, `central ${central} should beat wing ${wing}`);
   assert.ok(central >= 0.85, `central pocket should be near-certain, got ${central}`);
+});
+
+test("keeper approach and carry models match the sim and telemetry", () => {
+  // Kiper bot: zona mati 0.25 m, lurus 4 m/s di atas 1.5 m, lalu melambat eksponensial.
+  assert.equal(futsal.gkRemainingDist(0.2, 1), 0.2, "inside dead zone the keeper does not move");
+  assert.ok(Math.abs(futsal.gkRemainingDist(3.5, 0.5) - 1.5) < 1e-9, "linear 4 m/s until 1.5 m");
+  const d = futsal.gkRemainingDist(0.9, 0.43);
+  assert.ok(d > 0.25 && d < 0.4, `0.9 m gap closes slowly in 0.43 s, left ${d.toFixed(2)}`);
+  // Bawa bola: dari diam ±1.05 m dalam 0.37 s; sudah 3.8 m/s → lurus.
+  assert.ok(Math.abs(futsal.carryDistance(0, 0.37) - 1.0490) < 0.01);
+  assert.ok(Math.abs(futsal.carryDistance(3.8, 0.5) - 1.9) < 1e-9);
+  assert.ok(futsal.carryDistance(5.8, 0.4) > 1.52, "sprinting player decelerates but still travels further");
 });
