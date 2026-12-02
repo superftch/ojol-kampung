@@ -88,4 +88,58 @@ describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
     // sumur is first in outside yard, then tong, then dipan, then gentong (inside back kitchen)
     assert.deepStrictEqual(route, ["sumur", "tong", "dipan", "gentong"]);
   });
+
+  it("A* pathfinder navigates from gate through all 12 objects without hitting obstacles or walls", () => {
+    const world = tpu.buildTpuWorld();
+    assert.strictEqual(world.w, 63);
+    assert.strictEqual(world.h, 154);
+
+    // Every standX/standY must be passable and within jarak_geledah (1.1m)
+    for (const b of tpu.BENDA_TPU) {
+      assert.strictEqual(
+        tpu.isTpuPassable(world, b.standX, b.standY, 0.3),
+        true,
+        `${b.id} stand (${b.standX}, ${b.standY}) must be passable`
+      );
+      assert.ok(
+        tpu.distanceToBox(b.standX, b.standY, b.kotak) <= 1.1,
+        `${b.id} stand must be within 1.1m of kotak`
+      );
+    }
+
+    // Verify full 12-object walking route from gate (31.5, 150.8) sequentially
+    const routeIds = tpu.getOptimalSearchRoute(tpu.BENDA_TPU.map(b => b.id));
+    let curX = 31.5;
+    let curY = 150.8;
+    for (const id of routeIds) {
+      const target = tpu.BENDA_TPU.find(b => b.id === id);
+      const res = tpu.findTpuPath(curX, curY, target.standX, target.standY, world);
+      assert.strictEqual(res.reachable, true, `Path to ${id} must be reachable`);
+      assert.ok(res.points.length >= 2, `Path to ${id} must have waypoints`);
+
+      // Every point along every segment must be collision-free (game radius 0.3m)
+      for (let i = 0; i < res.points.length - 1; i++) {
+        const a = res.points[i];
+        const b = res.points[i + 1];
+        const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+        const steps = Math.max(4, Math.ceil(segLen / 0.25));
+        for (let s = 1; s < steps; s++) {
+          const x = a.x + (b.x - a.x) * (s / steps);
+          const y = a.y + (b.y - a.y) * (s / steps);
+          assert.strictEqual(
+            tpu.isTpuPassable(world, x, y, 0.3),
+            true,
+            `Path to ${id} collided at (${x.toFixed(2)}, ${y.toFixed(2)})`
+          );
+        }
+      }
+
+      // Also verify getNextWaypoint returns a valid next point
+      const wp = tpu.getNextWaypoint(curX, curY, target);
+      assert.ok(typeof wp.x === "number" && typeof wp.y === "number");
+
+      curX = target.standX;
+      curY = target.standY;
+    }
+  });
 });

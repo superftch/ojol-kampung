@@ -200,47 +200,402 @@
     return { sx, sy, dist, targetAngle };
   }
 
-  // Waypoint navigator jalan pemakaman resmi (taat marka jalan, bypass pohon bundaran & pintu rumah)
+  // --- Deterministic TPU World & A* Pathfinder (exact port of game module 437156) ---
+  let cachedTpuWorld = null;
+  let cachedTpuNavGrid = null;
+  const TPU_NAV_CELL = 0.25;
+  const TPU_NAV_MARGIN = 0.32;
+
+  function tpuRoadDist(jalan, bundaran, x, y) {
+    let minD = Math.hypot(x - bundaran.x, y - bundaran.y) - bundaran.r;
+    for (const seg of jalan) {
+      for (let i = 1; i < seg.pts.length; i++) {
+        const a = seg.pts[i - 1];
+        const b = seg.pts[i];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+        const d = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)) - seg.lebar / 2;
+        if (d < minD) minD = d;
+      }
+    }
+    return minD;
+  }
+
+  function buildTpuWorld() {
+    if (cachedTpuWorld) return cachedTpuWorld;
+    const meterPerPetak = 7;
+    const w = 9 * meterPerPetak; // 63
+    const h = 22 * meterPerPetak; // 154
+    const gx = (-4 - -8 + 0.5) * meterPerPetak; // 31.5
+
+    let seed = 0x128cced;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t ^ (t + Math.imul(t ^ (t >>> 7), 61 | t))) >>> 0;
+      return ((t ^ (t >>> 14)) >>> 0) / 0x100000000;
+    };
+
+    const bundaran = { x: gx, y: 96, r: 5.2 };
+    const jalan = [
+      { pts: [{ x: gx, y: h + 6 }, { x: gx, y: 36 }], lebar: 2.6 },
+      { pts: [{ x: 5, y: 96 }, { x: w - 5, y: 96 }], lebar: 2 },
+      { pts: [{ x: 5, y: 52 }, { x: w - 5, y: 52 }], lebar: 2 },
+      { pts: [{ x: gx, y: 36 }, { x: 36.5, y: 31 }, { x: 42, y: 26.5 }, { x: 46.2, y: 22 }, { x: 47, y: 18.7 }], lebar: 1.3 },
+      { pts: [{ x: gx, y: 36 }, { x: 24, y: 31 }, { x: 16.5, y: 28.5 }], lebar: 1.1 }
+    ];
+
+    const rumah = {
+      x0: 43.5, y0: 8, x1: 50.5, y1: 16.5,
+      teras: 18.7,
+      pintu: { x0: 46.4, x1: 47.6 },
+      sekat: { y: 11.4, x0: 48.1, x1: 49.3 }
+    };
+    const sumur = { x: 39.5, y: 21.5, r: 0.95 };
+    const pos = { x0: 38, y0: 146.2, x1: 42.6, y1: 150.2 };
+    const cungkup = [
+      { x0: 10.2, y0: 115.9, x1: 13.8, y1: 120.1 },
+      { x0: 49.2, y0: 71.9, x1: 52.8, y1: 76.1 }
+    ];
+    const pohon = [
+      { x: gx, y: 96, jenis: "beringin", r: 1.7 },
+      { x: 13, y: 24, jenis: "beringin", r: 1.5 },
+      { x: 55.5, y: 28, jenis: "randu", r: 0.7 },
+      { x: 57.5, y: 6, jenis: "bambu", r: 1.5 },
+      { x: 59, y: 20.5, jenis: "bambu", r: 1.3 },
+      { x: 38, y: 5.5, jenis: "bambu", r: 1.4 },
+      { x: 5.5, y: 70, jenis: "randu", r: 0.6 }
+    ];
+
+    const blockedArea = (x, y, pad) =>
+      (x > 34.5 && y < 33) ||
+      Math.hypot(x - sumur.x, y - sumur.y) < sumur.r + pad ||
+      [pos, ...cungkup].some(b => x > b.x0 - pad && x < b.x1 + pad && y > b.y0 - pad && y < b.y1 + pad) ||
+      (Math.abs(x - gx) < 5.5 && y > h - 9);
+
+    for (const ay of [43, 61, 74, 86, 106, 119, 132, 145]) {
+      for (const ex of [7.5, 20.5, 42.5, 55.5]) {
+        if (rand() < 0.3) continue;
+        const tx = ex + (rand() - 0.5) * 4;
+        const ty = ay + (rand() - 0.5) * 4;
+        if (blockedArea(tx, ty, 2.5) || tpuRoadDist(jalan, bundaran, tx, ty) < 1.6) continue;
+        if (!pohon.some(p => Math.hypot(p.x - tx, p.y - ty) < 7)) {
+          pohon.push({ x: tx, y: ty, jenis: "kamboja", r: 0.35 });
+        }
+      }
+    }
+
+    const makam = [];
+    for (let ay = 5; ay < h - 4; ay += 3.9) {
+      for (let ex = 3.6; ex < w - 3; ex += 2.4) {
+        const isOld = ay < 48;
+        const n = rand();
+        const i = rand();
+        const rx = (rand() - 0.5) * (isOld ? 0.7 : 0.35);
+        const ry = (rand() - 0.5) * (isOld ? 0.8 : 0.4);
+        rand(); // rot
+        const o = rand();
+        if (n < (isOld ? 0.26 : 0.13)) continue;
+        const mx = ex + rx;
+        const my = ay + ry;
+        if (
+          blockedArea(mx, my, 1.6) ||
+          tpuRoadDist(jalan, bundaran, mx, my) < 1.45 ||
+          pohon.some(p => Math.hypot(p.x - mx, p.y - my) < p.r + (p.jenis === "beringin" ? 3.2 : 1.5))
+        ) continue;
+        // s = 0.92 + 0.16 * o
+        makam.push({ x: mx, y: my, s: 0.92 + 0.16 * o });
+      }
+    }
+
+    const kisi = new Map();
+    const cellIdx = (v) => Math.floor(v / 4);
+    const addBox = (box) => {
+      for (let cx = cellIdx(box.x0 - 0.5); cx <= cellIdx(box.x1 + 0.5); cx++) {
+        for (let cy = cellIdx(box.y0 - 0.5); cy <= cellIdx(box.y1 + 0.5); cy++) {
+          const key = `${cx},${cy}`;
+          const arr = kisi.get(key) || [];
+          arr.push(box);
+          kisi.set(key, arr);
+        }
+      }
+    };
+
+    for (const m of makam) {
+      addBox({ x0: m.x - 0.5 * m.s, x1: m.x + 0.5 * m.s, y0: m.y - 1.02 * m.s, y1: m.y + 1.02 * m.s });
+    }
+    for (const b of [pos, ...cungkup]) {
+      addBox({ x0: b.x0 + 0.9, x1: b.x1 - 0.9, y0: b.y0 + 0.9, y1: b.y1 - 0.9 });
+    }
+    // House walls & sekat partition
+    const houseWalls = [
+      { x0: rumah.x0 - 0.12, x1: rumah.x0 + 0.12, y0: rumah.y0, y1: rumah.y1 },
+      { x0: rumah.x1 - 0.12, x1: rumah.x1 + 0.12, y0: rumah.y0, y1: rumah.y1 },
+      { x0: rumah.x0, x1: rumah.x1, y0: rumah.y0 - 0.12, y1: rumah.y0 + 0.12 },
+      { x0: rumah.x0, x1: rumah.pintu.x0, y0: rumah.y1 - 0.12, y1: rumah.y1 + 0.12 },
+      { x0: rumah.pintu.x1, x1: rumah.x1, y0: rumah.y1 - 0.12, y1: rumah.y1 + 0.12 },
+      { x0: rumah.x0, x1: rumah.sekat.x0, y0: rumah.sekat.y - 0.12, y1: rumah.sekat.y + 0.12 },
+      { x0: rumah.sekat.x1, x1: rumah.x1, y0: rumah.sekat.y - 0.12, y1: rumah.sekat.y + 0.12 },
+      // Terrace walls
+      { x0: rumah.x0 - 0.12, x1: rumah.x0 + 0.12, y0: rumah.y1, y1: rumah.teras },
+      { x0: rumah.x1 - 0.12, x1: rumah.x1 + 0.12, y0: rumah.y1, y1: rumah.teras },
+      { x0: rumah.x0, x1: rumah.pintu.x0 - 0.25, y0: rumah.teras - 0.12, y1: rumah.teras + 0.12 },
+      { x0: rumah.pintu.x1 + 0.25, x1: rumah.x1, y0: rumah.teras - 0.12, y1: rumah.teras + 0.12 }
+    ];
+    for (const wall of houseWalls) addBox(wall);
+    for (const b of BENDA_TPU) {
+      if (b.id !== "sumur") addBox(b.kotak);
+    }
+
+    const bulat = [...pohon.map(p => ({ x: p.x, y: p.y, r: p.r })), sumur];
+    cachedTpuWorld = { w, h, gerbang: { x: gx, y: h, lebar: 3.4 }, kisi, bulat };
+    return cachedTpuWorld;
+  }
+
+  function isTpuPassable(world, x, y, margin = 0.3) {
+    const w = world || buildTpuWorld();
+    const g = w.gerbang;
+    if (y > w.h - 0.7) {
+      if (Math.abs(x - g.x) > g.lebar / 2 - margin || y > w.h + 5.5) return false;
+    } else if (x < 0.7 || x > w.w - 0.7 || y < 0.7) {
+      return false;
+    }
+    for (const c of w.bulat) {
+      if (Math.hypot(x - c.x, y - c.y) < c.r + margin) return false;
+    }
+    const list = w.kisi.get(`${Math.floor(x / 4)},${Math.floor(y / 4)}`);
+    if (list) {
+      for (const a of list) {
+        if (x > a.x0 - margin && x < a.x1 + margin && y > a.y0 - margin && y < a.y1 + margin) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function ensureTpuNavGrid(world = buildTpuWorld()) {
+    if (cachedTpuNavGrid) return cachedTpuNavGrid;
+    const cols = Math.ceil(world.w / TPU_NAV_CELL);
+    const rows = Math.ceil((world.h + 6) / TPU_NAV_CELL);
+    const grid = new Uint8Array(cols * rows);
+    for (let r = 0; r < rows; r++) {
+      const wy = (r + 0.5) * TPU_NAV_CELL;
+      for (let c = 0; c < cols; c++) {
+        const wx = (c + 0.5) * TPU_NAV_CELL;
+        grid[r * cols + c] = isTpuPassable(world, wx, wy, TPU_NAV_MARGIN) ? 0 : 1;
+      }
+    }
+    cachedTpuNavGrid = { cols, rows, cellSize: TPU_NAV_CELL, grid, world };
+    return cachedTpuNavGrid;
+  }
+
+  function hasTpuLineOfSight(world, ax, ay, bx, by, margin = TPU_NAV_MARGIN) {
+    const dist = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(2, Math.ceil(dist / 0.2));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (!isTpuPassable(world, ax + (bx - ax) * t, ay + (by - ay) * t, margin)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function findNearestPassableTpuCell(nav, cx, cz, maxRadius = 8) {
+    const { cols, rows, grid } = nav;
+    const clampC = Math.max(0, Math.min(cols - 1, cx));
+    const clampR = Math.max(0, Math.min(rows - 1, cz));
+    if (grid[clampR * cols + clampC] === 0) return { c: clampC, r: clampR };
+    for (let rad = 1; rad <= maxRadius; rad++) {
+      for (let dr = -rad; dr <= rad; dr++) {
+        for (let dc = -rad; dc <= rad; dc++) {
+          if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
+          const nc = clampC + dc;
+          const nr = clampR + dr;
+          if (nc >= 0 && nc < cols && nr >= 0 && nr < rows && grid[nr * cols + nc] === 0) {
+            return { c: nc, r: nr };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function findTpuPath(startX, startY, goalX, goalY, world = buildTpuWorld()) {
+    if (hasTpuLineOfSight(world, startX, startY, goalX, goalY, TPU_NAV_MARGIN)) {
+      return { points: [{ x: startX, y: startY }, { x: goalX, y: goalY }], reachable: true };
+    }
+
+    const nav = ensureTpuNavGrid(world);
+    const { cols, rows, cellSize, grid } = nav;
+    const sCell = findNearestPassableTpuCell(nav, Math.floor(startX / cellSize), Math.floor(startY / cellSize));
+    const gCell = findNearestPassableTpuCell(nav, Math.floor(goalX / cellSize), Math.floor(goalY / cellSize));
+    if (!sCell || !gCell) {
+      return { points: [{ x: startX, y: startY }, { x: goalX, y: goalY }], reachable: false };
+    }
+
+    const startIdx = sCell.r * cols + sCell.c;
+    const goalIdx = gCell.r * cols + gCell.c;
+    const total = cols * rows;
+    const gScore = new Float32Array(total).fill(Infinity);
+    const parent = new Int32Array(total).fill(-1);
+    const closed = new Uint8Array(total);
+    gScore[startIdx] = 0;
+
+    // Binary min-heap [f, idx]
+    const heap = [];
+    const pushHeap = (f, idx) => {
+      heap.push([f, idx]);
+      let i = heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p][0] <= heap[i][0]) break;
+        const tmp = heap[p];
+        heap[p] = heap[i];
+        heap[i] = tmp;
+        i = p;
+      }
+    };
+    const popHeap = () => {
+      const top = heap[0];
+      const last = heap.pop();
+      if (heap.length > 0) {
+        heap[0] = last;
+        let i = 0;
+        const n = heap.length;
+        while (true) {
+          let best = i;
+          const l = 2 * i + 1;
+          const r = 2 * i + 2;
+          if (l < n && heap[l][0] < heap[best][0]) best = l;
+          if (r < n && heap[r][0] < heap[best][0]) best = r;
+          if (best === i) break;
+          const tmp = heap[i];
+          heap[i] = heap[best];
+          heap[best] = tmp;
+          i = best;
+        }
+      }
+      return top;
+    };
+
+    const hEst = (c, r) => Math.hypot(c - gCell.c, r - gCell.r);
+    pushHeap(hEst(sCell.c, sCell.r), startIdx);
+
+    const dirs = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]
+    ];
+
+    let found = false;
+    while (heap.length > 0) {
+      const [, cur] = popHeap();
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+
+      const cc = cur % cols;
+      const cr = Math.floor(cur / cols);
+      for (const [dc, dr, cost] of dirs) {
+        const nc = cc + dc;
+        const nr = cr + dr;
+        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+        const nIdx = nr * cols + nc;
+        if (closed[nIdx] || grid[nIdx] !== 0) continue;
+        // Prevent diagonal corner cutting
+        if (dc !== 0 && dr !== 0) {
+          if (grid[cr * cols + nc] !== 0 || grid[nr * cols + cc] !== 0) continue;
+        }
+        const tentG = gScore[cur] + cost;
+        if (tentG < gScore[nIdx]) {
+          gScore[nIdx] = tentG;
+          parent[nIdx] = cur;
+          pushHeap(tentG + hEst(nc, nr), nIdx);
+        }
+      }
+    }
+
+    if (!found) {
+      return { points: [{ x: startX, y: startY }, { x: goalX, y: goalY }], reachable: false };
+    }
+
+    const raw = [];
+    let cur = goalIdx;
+    while (cur !== -1) {
+      const cc = cur % cols;
+      const cr = Math.floor(cur / cols);
+      raw.push({ x: (cc + 0.5) * cellSize, y: (cr + 0.5) * cellSize });
+      cur = parent[cur];
+    }
+    raw.reverse();
+    raw[0] = { x: startX, y: startY };
+    raw[raw.length - 1] = { x: goalX, y: goalY };
+
+    // Line-of-sight path smoothing (string pulling)
+    const smooth = [raw[0]];
+    let anchor = 0;
+    while (anchor < raw.length - 1) {
+      let far = raw.length - 1;
+      while (far > anchor + 1) {
+        if (hasTpuLineOfSight(world, raw[anchor].x, raw[anchor].y, raw[far].x, raw[far].y, TPU_NAV_MARGIN)) {
+          break;
+        }
+        far--;
+      }
+      smooth.push(raw[far]);
+      anchor = far;
+    }
+
+    return { points: smooth, reachable: true };
+  }
+
+  let activeTpuPath = null;
+
+  // Waypoint navigator TPU berbasis A* pathfinder (hindari nisan, pohon, tembok, & sekat rumah)
   function getNextWaypoint(px, py, target) {
-    // 1. Jalur utama dari Gerbang (y = 150.8) turun ke y = 36.0
-    if (py > 102) {
-      return { x: 31.5, y: 102 };
-    }
-    if (py > 90) {
-      // Bypass pohon beringin bundaran di tengah (x: 31.5, y: 96, r: 1.7)
-      if (py > 96) return { x: 34.8, y: 96 };
-      return { x: 31.5, y: 90 };
-    }
-    if (py > 36) {
-      return { x: 31.5, y: 36 };
-    }
-    // 2. Jalur kuno belok menuju Rumah Mbah Rukmi (y = 36 down to y = 22)
-    if (py > 22) {
-      if (py > 31) return { x: 36.5, y: 31 };
-      if (py > 26.5) return { x: 42.0, y: 26.5 };
-      if (py > 22.0) return { x: 46.2, y: 22.0 };
-      return { x: 47.0, y: 18.7 };
+    const goalX = target.standX;
+    const goalY = target.standY;
+
+    const needRecompute =
+      !activeTpuPath ||
+      Math.hypot(goalX - activeTpuPath.goalX, goalY - activeTpuPath.goalY) > 0.5 ||
+      activeTpuPath.idx >= activeTpuPath.points.length ||
+      Math.hypot(
+        activeTpuPath.points[activeTpuPath.idx].x - px,
+        activeTpuPath.points[activeTpuPath.idx].y - py
+      ) > 10;
+
+    if (needRecompute) {
+      const res = findTpuPath(px, py, goalX, goalY);
+      activeTpuPath = {
+        points: res.points,
+        idx: res.points.length > 1 ? 1 : 0,
+        goalX,
+        goalY,
+        reachable: res.reachable
+      };
     }
 
-    // 3. Area pekarangan & rumah Mbah Rukmi (py <= 22)
-    const playerInHouse = (px >= 43.5 && px <= 50.5 && py >= 8.0 && py <= 16.5);
-    const targetInHouse = !target.luar;
-
-    // Pemain di luar, perabot di dalam -> lewat pintu
-    if (!playerInHouse && targetInHouse) {
-      if (py > 17.2) return { x: 47.0, y: 17.5 }; // Depan pintu luar
-      if (py > 15.8) return { x: 47.0, y: 15.5 }; // Lewat pintu masuk ke dalam
-      return { x: target.standX, y: target.standY };
+    while (activeTpuPath.idx < activeTpuPath.points.length - 1) {
+      const wp = activeTpuPath.points[activeTpuPath.idx];
+      const nextWp = activeTpuPath.points[activeTpuPath.idx + 1];
+      const distWp = Math.hypot(wp.x - px, wp.y - py);
+      const passed =
+        (nextWp.x - wp.x) * (px - wp.x) + (nextWp.y - wp.y) * (py - wp.y) > 0 &&
+        distWp < 2.2;
+      if (distWp < 0.7 || passed) {
+        activeTpuPath.idx++;
+      } else {
+        break;
+      }
     }
 
-    // Pemain di dalam, perabot di luar -> keluar lewat pintu
-    if (playerInHouse && !targetInHouse) {
-      if (py < 16.0) return { x: 47.0, y: 16.0 }; // Depan pintu dalam
-      if (py < 18.0) return { x: 47.0, y: 18.0 }; // Keluar pintu ke teras
-      return { x: target.standX, y: target.standY };
-    }
-
-    return { x: target.standX, y: target.standY };
+    return activeTpuPath.points[Math.min(activeTpuPath.idx, activeTpuPath.points.length - 1)];
   }
 
   // Status & State
@@ -279,6 +634,7 @@
   }
 
   function stopNavigation() {
+    activeTpuPath = null;
     sendStick(0, 0);
   }
 
@@ -707,18 +1063,22 @@
           teleportTo(target.standX, target.standY);
           tpuState.lastActionTime = now;
         } else {
-          // Mode Jalan (Navigasi Alami Waypoint)
+          // Mode Jalan (Navigasi Alami A* Pathfinder)
           const nextWp = getNextWaypoint(px, py, target);
           const stick = calculateStick(nextWp.x, nextWp.y, px, py, tpuState.playerYaw);
           sendStick(stick.sx, stick.sy);
 
-          // Proteksi Anti-Stuck: jika diam > 2.5s tidak bergeser, auto-nudge langsung ke target
+          // Proteksi Anti-Stuck: jika diam > 1.5s hitung ulang rute A*, > 3.5s auto-nudge
           const movedDist = Math.hypot(px - tpuState.lastPos.x, py - tpuState.lastPos.y);
           if (movedDist < 0.15) {
-            if (now - tpuState.stuckCheckTime > 2500) {
+            const stuckMs = now - tpuState.stuckCheckTime;
+            if (stuckMs > 3500) {
               addLog(`⚠️ Terhalang rintangan, auto-nudge ke samping ${target.nama}...`);
+              activeTpuPath = null;
               teleportTo(target.standX, target.standY);
               tpuState.stuckCheckTime = now;
+            } else if (stuckMs > 1500 && activeTpuPath) {
+              activeTpuPath = null;
             }
           } else {
             tpuState.lastPos = { x: px, y: py };
@@ -752,6 +1112,10 @@
     getOptimalSearchRoute,
     calculateStick,
     getNextWaypoint,
+    buildTpuWorld,
+    isTpuPassable,
+    hasTpuLineOfSight,
+    findTpuPath,
     teleportTo,
     sendStick,
     stopNavigation,
