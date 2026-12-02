@@ -3180,4 +3180,38 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /isUnknownIdlePhase/, "must handle unknown idle data-fase values when cast button is ready");
     assert.match(src, /if \(fase === "lempar"\)/, "must handle lempar phase explicitly without silent freeze");
   });
+
+  await t.test("Endgame Laut Lepas preset resets rod/sell modes and optimizes Jaring (>=20m) & Lampu (anti-dilution at 5/5)", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const tplStart = src.indexOf('"laut-lepas": {');
+    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
+    assert.match(tplBlock, /rodCountMode:\s*"auto"/);
+    assert.match(tplBlock, /sellMethod:\s*"all"/);
+
+    const fnStart = src.indexOf("function shouldDeployJaringNow(");
+    const fnEnd = src.indexOf("function checkBoatProfitTools(", fnStart);
+    assert.ok(fnStart > 0 && fnEnd > fnStart, "smart jaring/lampu helpers must exist");
+
+    const ctx = vm.createContext({ Number });
+    vm.runInContext(
+      src.slice(fnStart, fnEnd) + "this.api = { shouldDeployJaringNow, decideLampuAction };",
+      ctx
+    );
+    const { shouldDeployJaringNow, decideLampuAction } = ctx.api;
+
+    // Jaring: wait until >= 20m when autoNavigasi targets deep water (45% Cumi vs 5% at pier)
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 50, currentDepth: 4 }), false);
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 50, currentDepth: 20 }), true);
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 50, currentDepth: 52 }), true);
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: false, targetMinDepth: 50, currentDepth: 4 }), true);
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 8, currentDepth: 4 }), true);
+    assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 50, currentDepth: 0 }), true);
+
+    // Lampu: ON at night when < 5/5; OFF at 5/5 in laut-lepas (prevents 1.5x small/medium fish dilution); OFF during day
+    assert.equal(decideLampuAction({ isNight: true, isPressed: false, strategi: "laut-lepas", sonarBars: 3 }), "on");
+    assert.equal(decideLampuAction({ isNight: true, isPressed: true, strategi: "laut-lepas", sonarBars: 5 }), "off");
+    assert.equal(decideLampuAction({ isNight: true, isPressed: false, strategi: "laut-lepas", sonarBars: 5 }), null);
+    assert.equal(decideLampuAction({ isNight: false, isPressed: true, strategi: "laut-lepas", sonarBars: 3 }), "off");
+    assert.equal(decideLampuAction({ isNight: true, isPressed: false, strategi: "cumi", sonarBars: 5 }), "on");
+  });
 });

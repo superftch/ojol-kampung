@@ -114,6 +114,8 @@
     "just-go": {
       strategiUmpan: "just-go",
       lootMode: "jual-semua",
+      sellMethod: "all",
+      rodCountMode: "auto",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -132,6 +134,8 @@
       strategiUmpan: "cumi",
       preferredUmpan: "umpan-cumi",
       lootMode: "jual-semua",
+      sellMethod: "all",
+      rodCountMode: "auto",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -150,6 +154,8 @@
       strategiUmpan: "ternak-ikan",
       preferredUmpan: "umpan-cacing",
       lootMode: "jual-semua",
+      sellMethod: "all",
+      rodCountMode: "auto",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -169,6 +175,8 @@
       strategiUmpan: "laut-lepas",
       preferredUmpan: "umpan-ikan",
       lootMode: "jual-semua",
+      sellMethod: "all",
+      rodCountMode: "auto",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -190,6 +198,8 @@
       strategiUmpan: "numpang",
       preferredUmpan: "umpan-ikan",
       lootMode: "jual-semua",
+      sellMethod: "all",
+      rodCountMode: "auto",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -7828,7 +7838,7 @@
       const ready = getLautLepasReadiness();
       const baitName = getUmpanShortName(getActiveSelectedBait());
       const l1Done = ready.ready;
-      const l2Done = l1Done && stok > 0;
+      const l2Done = l1Done && Math.max(stok, getOwnedBaitStock(getActiveSelectedBait())) > 0;
       const l3Done = l2Done && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
       const activeL = !l1Done ? 1 : !l2Done ? 2 : !l3Done ? 3 : 4;
       const markL = (n, done) =>
@@ -7906,13 +7916,42 @@
     return mins >= 1110 || mins < 270;
   }
 
+  // Jaring menghasilkan 45% Cumi di kedalaman >= 20m (vs 5% di < 8m). Saat menuju laut dalam, tunggu >= 20m sebelum tebar.
+  function shouldDeployJaringNow({ autoNavigasi, targetMinDepth, currentDepth }) {
+    if (autoNavigasi && Number(targetMinDepth) >= 20 && Number(currentDepth) > 0 && Number(currentDepth) < 20) {
+      return false;
+    }
+    return true;
+  }
+
+  // Lampu menambah rame +0.25 tapi juga memicu 1.5x kembung/selar/layang/tongkol/cakalang.
+  // Di Laut Lepas saat sudah 5/5 Ramai, matikan lampu agar tidak mengencerkan Marlin/Layaran/Tuna; saat < 5/5 di malam hari, nyalakan.
+  function decideLampuAction({ isNight, isPressed, strategi, sonarBars }) {
+    if (!isNight) return isPressed ? "off" : null;
+    if (strategi === "laut-lepas" && typeof sonarBars === "number" && sonarBars >= 5) {
+      return isPressed ? "off" : null;
+    }
+    return !isPressed ? "on" : null;
+  }
+
   function checkBoatProfitTools() {
     const now = performance.now();
+    const sonarNow = (mancingConfig.autoJaring || mancingConfig.autoLampu) ? getSonarData() : null;
 
     // 1. Auto-Jaring: tangkap umpan gratis bila kapal punya jaring & tidak cooldown
     if (mancingConfig.autoJaring && pancingProfile.hasJaring && now - lastJaringTime > 4000) {
       const btnJaring = document.querySelector('[data-testid="pancing-jaring"]');
-      if (btnJaring && !btnJaring.disabled && !btnJaring.getAttribute("aria-busy")) {
+      const targetMin = mancingConfig.autoNavigasi ? (getTargetDepth()?.minDepth || 0) : 0;
+      if (
+        btnJaring &&
+        !btnJaring.disabled &&
+        !btnJaring.getAttribute("aria-busy") &&
+        shouldDeployJaringNow({
+          autoNavigasi: mancingConfig.autoNavigasi,
+          targetMinDepth: targetMin,
+          currentDepth: sonarNow?.depth || 0
+        })
+      ) {
         lastJaringTime = now;
         mancingStats.jaringUsed++;
         updateStatusMsg("🕸️ Tebar Jaring!", "Menangkap umpan gratis harian...", "#22c55e");
@@ -7921,14 +7960,18 @@
       }
     }
 
-    // 2. Auto-Lampu Malam: nyalakan lampu kapal saat malam jika kapal punya lampu
+    // 2. Auto-Lampu Malam: nyalakan lampu kapal saat malam jika butuh rame, matikan saat siang / saat 5/5 di Laut Lepas
     if (mancingConfig.autoLampu && pancingProfile.hasLampu && now - lastLampuCheckTime > 5000) {
       lastLampuCheckTime = now;
       const btnLampu = document.querySelector('[data-testid="pancing-lampu"]');
       if (btnLampu) {
-        const isNight = isNightHourFromChip();
-        const isPressed = btnLampu.getAttribute("aria-pressed") === "true";
-        if (isNight && !isPressed) {
+        const action = decideLampuAction({
+          isNight: isNightHourFromChip(),
+          isPressed: btnLampu.getAttribute("aria-pressed") === "true",
+          strategi: mancingConfig.strategiUmpan,
+          sonarBars: sonarNow?.bars
+        });
+        if (action === "on" || action === "off") {
           naturalClick(btnLampu);
           return true;
         }
