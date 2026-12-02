@@ -14,6 +14,8 @@ export interface ShotDetail {
   shotType: string;
   chargeMs: number;
   targetZ: number;
+  /** Peluang gol perkiraan planShot saat menembak (null bila tidak ada). */
+  goalProb: number | null;
   oppGkZ: number | null;
   jx: number;
   jy: number;
@@ -423,6 +425,7 @@ export interface KickRecord {
   shotType: string | undefined;
   chargeMs: number;
   targetZ: number;
+  goalProb?: number | undefined;
   jx: number;
   jy: number;
 }
@@ -447,6 +450,7 @@ export function recordKick(s: MatchStats, state: FutsalLiveState, me: Player | u
       shotType: st,
       chargeMs: kick.chargeMs || 0,
       targetZ: round2(kick.targetZ),
+      goalProb: typeof kick.goalProb === "number" ? kick.goalProb : null,
       oppGkZ: oppGk ? round2(oppGk.z) : null,
       jx: kick.jx,
       jy: kick.jy,

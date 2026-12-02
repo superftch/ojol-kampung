@@ -87,7 +87,7 @@ export interface FutsalDecision {
   targetZ: number;
   shotType?: string;
   distToGoal?: number;
-  aimOffsetDeg?: number;
+  goalProb?: number;
   repositionActive?: boolean;
   sideSign?: number;
 }
@@ -95,9 +95,10 @@ export interface FutsalDecision {
 export interface FutsalDecisionOptions {
   style?: "solo" | "team" | string;
   lagMs?: number;
-  shootRange?: number;
-  pressureShootRange?: number;
-  rng?: () => number;
+  /** Basis reaksi kiper lawan (detik) untuk model tembakan; default level sulit. */
+  gkReactionSec?: number;
+  /** Peluang gol minimum agar tembak tanpa tekanan. */
+  guaranteeProb?: number;
   prevMoveX?: number | undefined;
   prevMoveZ?: number | undefined;
   repositionActive?: boolean;
@@ -227,108 +228,334 @@ export function isPassLaneClear(state: FutsalState, me: Player, targetX: number,
 }
 
 /**
- * Menghitung vektor arah bidik yang mengompensasi bantu_bidik (28°) dari game.
- * Jika langsung mengarah ke sudut gawang (±1.2m), bantu_bidik menarik tembakan ke tengah gawang.
- * Dengan menggeser sudut bidik ~24-28° dari pusat gawang ke sisi sudut yang dipilih, tembakan benar-benar mengarah ke pojok gawang.
+ * Model tembakan dari sim game (`ak()` + config `tendang`/`kiper`, bundle 26 Nov 2026, dicocokkan
+ * dengan telemetri 2 Des 2026: laju bola 16.0/16.6 m/s untuk charge 262/298 ms persis rumus).
+ * - s = clamp(tahan / 0.85, 0.15, 1); laju = (12 + 13 s) × faktor stamina (<0.3 → 0.78..1).
+ * - bantu_bidik 28°: selisih sudut d (joystick − arah bola→pusat gawang) dipetakan ke titik
+ *   z = sign · (min(|d|/28°, 1) · 1.2 + 1.6 · max(0, |d| − 28°)/30°) di garis gawang.
+ * - Sebaran acak: σ = 1.2 + 2.4 s² + 4.5 (1 − stamina) derajat (Irwin-Hall 4, |T| ≤ 3.46σ).
+ * - Kiper: reaksi reaksi_kiper × (0.75..1.25) (sulit 0.25 → min 0.19 s), jangkau 0.48 + jari 0.11,
+ *   terjun 4.8 m/s selama 0.55 s dengan jangkau 0.62 (+0.22 geser), sergap bola giring ≤ 1.09 m.
  */
-export function computeCornerAimDir(ballX: number, ballZ: number, goalX: number, desiredZ: number, aimOffsetDeg = 7) {
-  const gx = goalX - ballX;
-  const gz = desiredZ - ballZ;
-  const targetAngle = Math.atan2(gz, gx);
-  const signZ = desiredZ >= 0 ? 1 : -1;
-  const clampedOffsetDeg = clamp(aimOffsetDeg, 0, 9.0);
-  const aimOffsetRad = (clampedOffsetDeg * Math.PI) / 180;
-  const angle = targetAngle + signZ * Math.sign(gx || 1) * aimOffsetRad;
-  let dx = Math.cos(angle);
-  let dz = Math.sin(angle);
-  if (Math.abs(dx) > 0.1 && Math.sign(dx) === Math.sign(gx || 1)) {
-    const zAtGoal = ballZ + gx * (dz / dx);
-    const maxGoalZ = Math.abs(ballZ) > 1.5 ? 1.35 : 1.58;
-    if (Math.abs(zAtGoal) > maxGoalZ) {
-      const clampedZ = clamp(zAtGoal, -maxGoalZ, maxGoalZ);
-      const len = Math.hypot(gx, clampedZ - ballZ) || 1;
-      dx = gx / len;
-      dz = (clampedZ - ballZ) / len;
+export const SHOT_MODEL = {
+  holdFullSec: 0.85,
+  speedMin: 12,
+  speedMax: 25,
+  assistDeg: 28,
+  assistOuterDeg: 30,
+  assistInnerZ: 1.2,
+  assistOuterZ: 1.6,
+  spreadBase: 1.2,
+  spreadPower: 2.4,
+  spreadTired: 4.5,
+  staminaWeak: 0.3,
+  /** Pusat bola harus |z| < 1.5 − 0.11 (jari) − 0.045 (tiang) agar tidak membentur tiang. */
+  postInnerZ: 1.345,
+  gkReach: 0.59,
+  gkDiveReach: 0.73,
+  gkDiveShift: 0.22,
+  gkDiveSpeed: 4.8,
+  gkDiveSec: 0.55,
+  gkReactionSec: 0.19,
+  gkWalkSpeed: 4.3,
+  gkSergap: 1.09,
+  carrySpeed: 4.05
+} as const;
+
+const DEG = Math.PI / 180;
+
+/**
+ * Arah joystick dunia agar bantu_bidik game mengarahkan bola tepat ke titik `targetZ` di garis gawang.
+ * Kebalikan rumus `ak()`: sudut relatif terhadap arah bola→pusat gawang, bukan arah ke titik target.
+ */
+export function computeAssistAimDir(ballX: number, ballZ: number, goalX: number, targetZ: number) {
+  const g = goalX - ballX;
+  const centerAng = Math.atan2(-ballZ, g);
+  const az = Math.abs(targetZ);
+  const m = SHOT_MODEL;
+  const dDeg = az <= m.assistInnerZ
+    ? (az / m.assistInnerZ) * m.assistDeg
+    : m.assistDeg + Math.min((az - m.assistInnerZ) / m.assistOuterZ, 1) * m.assistOuterDeg;
+  const sign = az < 1e-6 ? 0 : Math.sign(g || 1) * Math.sign(targetZ);
+  const ang = centerAng + sign * dDeg * DEG;
+  return { dx: Math.cos(ang), dz: Math.sin(ang) };
+}
+
+export interface ShotPlan {
+  holdSec: number;
+  chargeMs: number;
+  targetZ: number;
+  speed: number;
+  spreadDeg: number;
+  /** Perkiraan peluang gol 0..1 = kiperProb × faktor jalur × (1 − tackleRisk). */
+  goalProb: number;
+  /** Peluang lolos sebaran + kiper saja (tanpa bek). */
+  keeperProb: number;
+  /** Peluang bola tetap di dalam tiang (hanya sebaran). */
+  onTargetProb: number;
+  /** Peluang bola direbut bek sebelum dilepas (selama charge). */
+  tackleRisk: number;
+  laneClear: boolean;
+  guaranteed: boolean;
+  releaseX: number;
+  releaseZ: number;
+  gkX: number;
+  gkZ: number;
+  distToGoal: number;
+}
+
+export interface ShotPlanOptions {
+  lagSec?: number;
+  /** Basis reaksi_kiper lawan (mudah 0.52, sedang 0.32, sulit 0.25). Default sulit (terburuk). */
+  gkReactionSec?: number;
+  /** Peluang minimum agar dianggap pasti gol. */
+  guaranteeProb?: number;
+  /** Daftar lama tahan (detik) yang dicoba; default semua. */
+  holds?: readonly number[];
+  /** Jarak antar titik target di mulut gawang (m); default 0.05. */
+  zStep?: number;
+  /** Anggap kiper sudah di posisi rumusnya (untuk menilai pocket tujuan giring). */
+  gkSettled?: boolean;
+}
+
+const SHOT_HOLDS: readonly number[] = [0.17, 0.26, 0.34, 0.44, 0.55, 0.66, 0.78];
+const POCKET_HOLDS: readonly number[] = [0.26, 0.44];
+
+/** Titik kuadratur T = (U1+U2+U3+U4 − 2)·√3 (Irwin-Hall 4, σ = 1) dengan bobot pdf ternormalisasi. */
+const SPREAD_QUAD: ReadonlyArray<{ t: number; w: number }> = (() => {
+  const pdfS = (x: number): number => {
+    const y = x > 2 ? 4 - x : x;
+    if (y <= 0) return 0;
+    if (y <= 1) return (y * y * y) / 6;
+    return (-3 * y * y * y + 12 * y * y - 12 * y + 4) / 6;
+  };
+  const pts: { t: number; w: number }[] = [];
+  const n = 15;
+  for (let i = 0; i < n; i++) {
+    const t = -3.3 + (6.6 * (i + 0.5)) / n;
+    pts.push({ t, w: pdfS(t / Math.sqrt(3) + 2) });
+  }
+  const sum = pts.reduce((a, p) => a + p.w, 0);
+  return pts.map((p) => ({ t: p.t, w: p.w / sum }));
+})();
+const REACTION_SCALES = [0.8, 0.9, 1.0, 1.1, 1.2];
+
+/**
+ * Rebut bot (config `rebut` + `pemain`): lari kencang 6.3 m/s × kecepatan bot, terjang 7.6 m/s
+ * selama 0.26 s (≈ +0.6 m), jangkau 0.85 m, peluang berhasil 0.5–0.82. Bot berpikir tiap ~0.16 s.
+ */
+export const TACKLE_MODEL = {
+  reach: 0.85,
+  lunge: 0.6,
+  runSpeed: 6.2,
+  thinkSec: 0.12,
+  successProb: 0.62
+} as const;
+
+interface ShotCtx {
+  attackDir: number;
+  goalX: number;
+  lagSec: number;
+  reactBase: number;
+  stam: number;
+  stamFactor: number;
+  gk: Player | undefined;
+  blockers: Player[];
+  tacklers: Player[];
+  guaranteeProb: number;
+}
+
+function makeShotCtx(state: FutsalState, me: Player, options: ShotPlanOptions): ShotCtx {
+  const attackDir = me.tim === 0 ? 1 : -1;
+  const stam = clamp(me.stamina ?? 1, 0, 1);
+  const players = state.pemain || [];
+  return {
+    attackDir,
+    goalX: attackDir * FIELD.halfLength,
+    lagSec: clamp(options.lagSec ?? 0.03, 0, 0.2),
+    reactBase: options.gkReactionSec ?? SHOT_MODEL.gkReactionSec,
+    stam,
+    stamFactor: stam < SHOT_MODEL.staminaWeak ? 0.78 + 0.22 * (stam / SHOT_MODEL.staminaWeak) : 1,
+    gk: players.find((p) => p.tim !== me.tim && p.kiper),
+    blockers: players.filter((p) => p.id !== me.id && !p.kiper && isActive(p)),
+    tacklers: players.filter((p) => p.tim !== me.tim && !p.kiper && isActive(p)),
+    guaranteeProb: options.guaranteeProb ?? 0.9
+  };
+}
+
+/**
+ * Peluang bola direbut selama bola dibawa dari (ax,az) ke (bx,bz) dalam `exposureSec` detik:
+ * tiap bek dicek apakah bisa mencapai titik bola (awal/tengah/akhir) tepat waktu.
+ */
+export function chargeTackleRisk(tacklers: readonly Player[], ax: number, az: number, bx: number, bz: number,
+  exposureSec: number): number {
+  const t = TACKLE_MODEL;
+  let survive = 1;
+  for (const opp of tacklers) {
+    const cooldown = Math.max(0, opp.jedaRebut || 0);
+    let risk = 0;
+    for (const f of [0, 0.5, 1]) {
+      const px = ax + (bx - ax) * f;
+      const pz = az + (bz - az) * f;
+      const tAvail = f * exposureSec - cooldown;
+      const reach = t.reach + t.lunge + t.runSpeed * Math.max(0, tAvail - t.thinkSec);
+      const margin = reach - Math.hypot(opp.x - px, opp.z - pz);
+      risk = Math.max(risk, t.successProb * clamp(margin / 1.2 + 0.5, 0, 1));
+    }
+    survive *= 1 - risk;
+  }
+  return 1 - survive;
+}
+
+/**
+ * Menilai satu tembakan: power dari `hold`, bola dibawa `carrySec` detik ke arah bidik, kiper bergeser
+ * selama `gkMoveSec`, bek mengejar selama `exposureSec`, lalu tiap kemungkinan sebaran dicek terhadap
+ * tiang dan jangkauan kiper (berdiri sebelum reaksi, terjun sesudahnya).
+ */
+function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number, carrySec: number,
+  gkMoveSec: number, exposureSec: number, targetZ: number, gkSettled: boolean): ShotPlan | null {
+  const m = SHOT_MODEL;
+  const { attackDir, goalX, gk } = ctx;
+  const s = clamp(hold / m.holdFullSec, 0.15, 1);
+  const speed = (m.speedMin + (m.speedMax - m.speedMin) * s) * ctx.stamFactor * 0.97;
+  const spreadDeg = m.spreadBase + m.spreadPower * s * s + m.spreadTired * (1 - ctx.stam);
+  const carry = m.carrySpeed * carrySec;
+  const aim = computeAssistAimDir(ball.x, ball.z, goalX, targetZ);
+  const rx = ball.x + aim.dx * carry;
+  const rz = ball.z + aim.dz * carry;
+  if ((goalX - rx) * attackDir < 1.2 || Math.abs(rz) > FIELD.halfWidth - 0.3) return null;
+
+  // Posisi kiper saat bola lepas: rumus posisi kiper sim (maju o meter di garis bola→gawang).
+  let gkX = goalX - attackDir * 0.6;
+  let gkZ = 0;
+  if (gk) {
+    const l = Math.max(0.5, Math.hypot(rx - goalX, rz));
+    const o = clamp(0.6 + 0.09 * l, 0.6, 2.4);
+    const tx = goalX + ((rx - goalX) / l) * o;
+    const tz = clamp((rz / l) * o * 1.2, -FIELD.goalHalfWidth + 0.25, FIELD.goalHalfWidth - 0.25);
+    const dist = Math.hypot(tx - gk.x, tz - gk.z);
+    const step = gkSettled ? 1 : Math.min(1, (m.gkWalkSpeed * gkMoveSec) / (dist || 1));
+    gkX = gk.x + (tx - gk.x) * step;
+    gkZ = gk.z + (tz - gk.z) * step;
+    // Bola giring terlalu dekat kiper = langsung disergap.
+    if (Math.hypot(rx - gkX, rz - gkZ) < m.gkSergap + 0.35) return null;
+  }
+
+  const u0 = Math.atan2(targetZ - rz, goalX - rx);
+  let onTarget = 0;
+  let keeperProb = 0;
+  for (const q of SPREAD_QUAD) {
+    const u = u0 + q.t * spreadDeg * DEG;
+    const c = Math.cos(u);
+    if (c * attackDir <= 0.05) continue;
+    const zGoal = rz + (goalX - rx) * Math.tan(u);
+    if (Math.abs(zGoal) >= m.postInnerZ) continue;
+    onTarget += q.w;
+    if (!gk) { keeperProb += q.w; continue; }
+    const dxGk = gkX - rx;
+    const lateral = Math.abs(rz + dxGk * Math.tan(u) - gkZ) * Math.abs(c);
+    const tGk = Math.max(0, dxGk / (speed * c));
+    let beaten = 0;
+    for (const rs of REACTION_SCALES) {
+      const dive = tGk - ctx.reactBase * rs;
+      const reach = dive <= 0
+        ? m.gkReach
+        : m.gkDiveShift + m.gkDiveReach + m.gkDiveSpeed * Math.max(0, Math.min(dive, m.gkDiveSec) - 0.04);
+      if (lateral > reach) beaten++;
+    }
+    keeperProb += (q.w * beaten) / REACTION_SCALES.length;
+  }
+
+  const zLo = rz + (goalX - rx) * Math.tan(u0 - 2 * spreadDeg * DEG);
+  const zHi = rz + (goalX - rx) * Math.tan(u0 + 2 * spreadDeg * DEG);
+  const { blockers } = ctx;
+  // Jalur bawa bola selama charge, lalu jalur tembak dari titik lepas maupun posisi bola sekarang.
+  const laneClear = isSegmentClear(blockers, ball.x, ball.z, rx, rz, 0.75, 0, 0.75) &&
+    [zLo, targetZ, zHi].every((zt) =>
+      isSegmentClear(blockers, ball.x, ball.z, goalX, zt, 0.85, 0, 0.95) &&
+      isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, 0, 0.95) &&
+      isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, exposureSec + 0.12, 0.95));
+  const tackleRisk = chargeTackleRisk(ctx.tacklers, ball.x, ball.z, rx, rz, exposureSec + ctx.lagSec);
+  const goalProb = keeperProb * (laneClear ? 1 : 0.15) * (1 - tackleRisk);
+  return {
+    holdSec: hold,
+    chargeMs: Math.round(hold * 1000),
+    targetZ,
+    speed,
+    spreadDeg,
+    goalProb,
+    keeperProb,
+    onTargetProb: onTarget,
+    tackleRisk,
+    laneClear,
+    guaranteed: laneClear && goalProb >= ctx.guaranteeProb,
+    releaseX: rx,
+    releaseZ: rz,
+    gkX,
+    gkZ,
+    distToGoal: Math.hypot(goalX - ball.x, ball.z)
+  };
+}
+
+function targetGrid(step: number): number[] {
+  const n = Math.floor(1.3 / step + 1e-9);
+  const out: number[] = [];
+  for (let i = -n; i <= n; i++) out.push(Math.round(i * step * 1000) / 1000);
+  return out;
+}
+
+/**
+ * Menilai semua kombinasi lama tahan × titik target dan memilih tembakan dengan peluang gol tertinggi
+ * (sebaran acak, reaksi & terjun kiper, tiang, jalur bek, dan risiko direbut selama charge).
+ */
+export function planShot(state: FutsalState, me: Player, ball: { x: number; z: number },
+  options: ShotPlanOptions = {}): ShotPlan | null {
+  const ctx = makeShotCtx(state, me, options);
+  const grid = targetGrid(options.zStep ?? 0.05);
+  let best: ShotPlan | null = null;
+  let bestScore = -Infinity;
+  for (const hold of options.holds ?? SHOT_HOLDS) {
+    for (const targetZ of grid) {
+      const plan = evaluateShot(ctx, ball, hold, hold + ctx.lagSec, hold, hold, targetZ, Boolean(options.gkSettled));
+      if (!plan) continue;
+      // Utamakan peluang, lalu charge tersingkat.
+      const score = plan.goalProb - hold * 0.04;
+      if (score > bestScore) {
+        bestScore = score;
+        best = plan;
+      }
     }
   }
-  return { dx, dz };
+  return best;
 }
 
 /**
- * Menghitung parameter balistik tembakan (tinggi terhadap mistar 2.0m & sebaran melenceng)
- * agar tembakan selalu on-target masuk gawang (±1.5m lebar, <1.80m tinggi) tanpa terbuang keluar.
+ * Bidik ulang di tengah charge: power sudah terkunci (`holdSec`), tetapi game hanya membaca arah
+ * joystick saat tombol dilepas dan kiper baru bereaksi sesudahnya, jadi titik target dipilih ulang
+ * dari posisi bola & kiper terbaru. Target lama dipertahankan kecuali yang baru jelas lebih baik.
  */
-export function computeBallisticShotParams(distToGoal: number, stamina: number | null | undefined, rawChargeMs: number) {
-  const stam = clamp(stamina ?? 1, 0, 1);
-  const stamFactor = stam < 0.3 ? 0.78 + 0.22 * (stam / 0.3) : 1;
-  let chargeMs = clamp(Math.round(rawChargeMs), 150, 680);
-
-  for (let i = 0; i < 6; i++) {
-    const s = clamp(chargeMs / (FIELD.redRingSeconds * 1000), 0.15, 1);
-    const vHoriz = (12 + 13 * s) * stamFactor;
-    const vy0 = 1.4 + 2.4 * s + 0.6 * (1 - stam) + 0.35; // +0.35 worst-case RNG
-    const tFlight = distToGoal / Math.max(6, vHoriz * 0.96);
-    const yAtGoal = 0.11 + vy0 * tFlight - 0.5 * 9.8 * tFlight * tFlight;
-    if (yAtGoal <= 1.78 || chargeMs <= 180) break;
-    chargeMs = Math.max(180, chargeMs - 55);
+export function reaimShot(state: FutsalState, me: Player, ball: { x: number; z: number }, holdSec: number,
+  remainingSec: number, currentTargetZ: number, options: ShotPlanOptions = {}): ShotPlan | null {
+  const ctx = makeShotCtx(state, me, options);
+  const remain = clamp(remainingSec, 0, 1);
+  const evalZ = (z: number): ShotPlan | null =>
+    evaluateShot(ctx, ball, holdSec, remain + ctx.lagSec, remain, remain, z, false);
+  const current = evalZ(currentTargetZ);
+  let best = current;
+  for (const z of targetGrid(options.zStep ?? 0.05)) {
+    const plan = evalZ(z);
+    if (plan && (!best || plan.goalProb > best.goalProb)) best = plan;
   }
-
-  const sFinal = clamp(chargeMs / (FIELD.redRingSeconds * 1000), 0.15, 1);
-  const melencengDeg = 1.2 + 2.4 * sFinal * sFinal + 4.5 * (1 - stam);
-  const lateralSpread = distToGoal * Math.sin((melencengDeg * Math.PI) / 180);
-  // Lebar bersih gawang = 1.5m - 0.11m (bola) - 0.045m (tiang) = 1.345m; kompensasi bantu_bidik ringan (4.5°–8.5°)
-  const safeGoalZ = clamp(1.12 - lateralSpread * 0.68, 0.76, 1.08);
-  const aimOffsetDeg = clamp((safeGoalZ / 1.12) * 8.5, 4.5, 8.5);
-  return { chargeMs, aimOffsetDeg, safeGoalZ, melencengDeg };
+  if (current && best && best.goalProb < current.goalProb + 0.04) return current;
+  return best;
 }
 
-/**
- * Memilih variasi tembakan berdasarkan jarak, posisi & gerak kiper lawan, serta stamina:
- * - Jarak dekat (<= 4.0m): Quick Tap (reflek cepat sebelum kiper/bek menutup)
- * - Jarak menengah (4.0 - 7.4m): Top Shelf cepat & terukur ke pojok aman
- * - Jarak > 7.4m: Top Corner / Placed dengan kompensasi sebaran & mistar
- */
-export function selectShotVariation(state: FutsalState, me: Player, distToGoal: number, goalTarget: PointXZ,
-  options: { rng?: (() => number) | undefined } = {}) {
-  const myTeam = me.tim;
-  const oppGk = (state.pemain || []).find((p) => p.tim !== myTeam && p.kiper);
-  const rng = typeof options.rng === "function" ? options.rng : Math.random;
-  const jitterDeg = (rng() - 0.5) * 1.4;
-  const jitterMs = Math.round((rng() - 0.5) * 24);
-
-  let targetZ = goalTarget.z;
-  // Wrong-foot hanya jika kiper masih di tengah (|z| < 0.35); tembak ke ruang bersih (-0.90 / +0.90) bukan mepet tiang
-  if (oppGk && Math.abs(oppGk.z || 0) < 0.35 && Math.abs(oppGk.vz || 0) > 0.9) {
-    targetZ = (oppGk.vz || 0) > 0 ? -0.9 : 0.9;
-  }
-
-  let shotType = "Top Corner";
-  let rawChargeMs = 330;
-
-  if (distToGoal <= 4.0) {
-    shotType = "Quick Tap";
-    rawChargeMs = 170 + Math.round(distToGoal * 10) + jitterMs;
-  } else if (distToGoal <= 7.4) {
-    shotType = "Top Shelf";
-    rawChargeMs = 230 + Math.round((distToGoal - 4.0) * 18) + jitterMs;
-  } else if (distToGoal <= 10.5) {
-    const isPower = (me.stamina ?? 1) > 0.42;
-    shotType = isPower ? "Top Corner" : "Placed";
-    rawChargeMs = (isPower ? 295 + Math.round((distToGoal - 7.4) * 18) : 275) + jitterMs;
-  } else {
-    shotType = "Power Rocket";
-    rawChargeMs = Math.round(400 + distToGoal * 8) + jitterMs;
-  }
-
-  const ballistic = computeBallisticShotParams(distToGoal, me.stamina ?? 1, rawChargeMs);
-  const desiredDeg = (Math.abs(targetZ) / 1.12) * 8.5;
-  const baseDeg = Math.min(desiredDeg, ballistic.aimOffsetDeg);
-  return {
-    shotType,
-    targetZ,
-    aimOffsetDeg: baseDeg < 0.5 ? 0 : clamp(baseDeg + jitterDeg, 0, 8.5),
-    chargeMs: ballistic.chargeMs
-  };
+/** Peluang gol cepat bila pemain sudah berdiri di pocket (px, pz) dan kiper sudah menyesuaikan posisi. */
+export function pocketGoalProb(state: FutsalState, me: Player, px: number, pz: number,
+  options: ShotPlanOptions = {}): number {
+  const meAt: Player = { ...me, x: px, z: pz, vx: 0, vz: 0 };
+  const plan = planShot(state, meAt, { x: px, z: pz }, { ...options, holds: POCKET_HOLDS, zStep: 0.1, gkSettled: true });
+  return plan ? plan.goalProb : 0;
 }
 
 export function evaluateTeammates(state: FutsalState, me: Player, attackDir: number,
@@ -372,7 +599,7 @@ export function evaluateTeammates(state: FutsalState, me: Player, attackDir: num
 }
 
 function chooseHighPotentialShotPocket(state: FutsalState, me: Player, goalTarget: PointXZ, attackDir: number,
-  oppGk: Player | undefined): PointXZ {
+  oppGk: Player | undefined, shotOptions: ShotPlanOptions = {}): PointXZ {
   const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && !p.kiper && isActive(p));
   const oppGkPredZ = oppGk ? clamp(oppGk.z + (oppGk.vz || 0) * 0.2, -1.35, 1.35) : 0;
   const oppSideSign = me.z >= 0 ? -1 : 1;
@@ -382,7 +609,11 @@ function chooseHighPotentialShotPocket(state: FutsalState, me: Player, goalTarge
     first,
     { x: goalTarget.x - attackDir * 5.0, z: oppSideSign * 1.5, bonus: 1.0 },
     { x: goalTarget.x - attackDir * 4.8, z: oppSideSign * 2.8, bonus: -0.2 },
-    { x: goalTarget.x - attackDir * 5.4, z: -oppSideSign * 1.8, bonus: -0.6 }
+    { x: goalTarget.x - attackDir * 5.4, z: -oppSideSign * 1.8, bonus: -0.6 },
+    // Busur 4.6 m dari gawang: posisi tembak dengan peluang model tertinggi.
+    { x: goalTarget.x - attackDir * 4.6, z: 0.6, bonus: 0.4 },
+    { x: goalTarget.x - attackDir * 4.6, z: -0.6, bonus: 0.4 },
+    { x: goalTarget.x - attackDir * 4.2, z: oppSideSign * 1.9, bonus: 0.2 }
   ];
 
   let best: PointXZ = first;
@@ -415,8 +646,11 @@ function chooseHighPotentialShotPocket(state: FutsalState, me: Player, goalTarge
     const awayFromGkBonus = oppGk && Math.sign(pz || 1) !== Math.sign(oppGkPredZ || 1) ? 1.1 : 0;
     const travelDist = Math.hypot(px - me.x, pz - me.z);
 
+    // Peluang gol model dari pocket (kiper sudah menyesuaikan) menjadi bobot utama.
+    const pocketProb = pocketGoalProb(state, me, px, pz, shotOptions);
     const score =
-      (hasOpenCorner ? 6.0 : -2.0) +
+      pocketProb * 9.0 +
+      (hasOpenCorner ? 2.0 : -2.0) +
       (pathClear ? 3.2 : -3.5) +
       Math.min(minOppDist, 3.2) * 1.6 +
       awayFromGkBonus +
@@ -1056,63 +1290,42 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const oppGk = pemain.find((p) => p.tim !== myTeam && p.kiper);
     const distToGk = oppGk ? Math.hypot(oppGk.x - me.x, oppGk.z - me.z) : Infinity;
 
-    // Cek peluang tembak ke gawang: tembak dari zona optimal <=7.4m saat terbuka, atau <=8.6m saat ditekan/kiper maju
-    const closeShootRange = options.shootRange ?? 7.4;
-    const pressureShootRange = options.pressureShootRange ?? 8.6;
-    const inShootDist =
-      distToGoal <= closeShootRange ||
-      (distToGoal <= pressureShootRange && (nearestOppDist < 2.2 || distToGk < 4.0));
-    const shot = selectShotVariation(state, me, distToGoal, goalTarget, options);
-    let chosenZ = shot.targetZ;
-    let laneClear = isShotLaneClear(state, me, goalTarget.x, chosenZ);
-    if (!laneClear) {
-      const altZ = -chosenZ;
-      if (isShotLaneClear(state, me, goalTarget.x, altZ)) {
-        chosenZ = altZ;
-        laneClear = true;
-      }
-    }
-
-    const oppGkPredX = oppGk ? oppGk.x + (oppGk.vx || 0) * 0.14 : goalTarget.x;
-    const oppGkPredZ = oppGk ? clamp(oppGk.z + (oppGk.vz || 0) * 0.2, -1.35, 1.35) : 0;
-    const isGkCovering = (tz: number): boolean => {
-      if (!oppGk) return false;
-      if (Math.abs(tz - oppGkPredZ) < (distToGoal > 3.2 ? 0.42 : 0.55)) return true;
-      if (Math.abs(me.z) > 1.5) {
-        return pointToSegmentDist(oppGkPredX, oppGkPredZ, me.x, me.z, goalTarget.x, tz) < 0.62;
-      }
-      return false;
+    // Rencana tembakan berbasis model sim game (bantu_bidik, sebaran, reaksi & terjun kiper).
+    const shotOptions: ShotPlanOptions = {
+      lagSec: lagCompSec + 0.03,
+      gkReactionSec: options.gkReactionSec,
+      guaranteeProb: options.guaranteeProb
     };
-    let gkCoversTarget = isGkCovering(chosenZ);
-    if (gkCoversTarget) {
-      const altZ = -chosenZ;
-      if (isShotLaneClear(state, me, goalTarget.x, altZ) && !isGkCovering(altZ)) {
-        chosenZ = altZ;
-        laneClear = true;
-        gkCoversTarget = false;
-      }
-    }
-
-    const canCleanShot = goodShotAngle && inShootDist && laneClear && !gkCoversTarget;
+    const plan = planShot(state, me, bola, shotOptions);
+    const goalProb = plan ? plan.goalProb : 0;
+    const laneClear = plan ? plan.laneClear : false;
+    // Belum pasti gol di zona tembak → cari pocket yang lebih terbuka alih-alih menggiring lurus ke kiper.
+    const gkCoversTarget = !(plan && plan.guaranteed);
+    const underPressure = isTrapped || nearestOppDist < 1.6 || distToGk <= 2.35;
     const canMentokShot = isTrapped && dxFromGoalLine >= 0.5 && shotAngleRad <= (72 * Math.PI) / 180 && distToGoal <= 5.5;
-    const canKeeperDangerShot =
-      distToGk <= 2.35 && dxFromGoalLine >= 0.7 && shotAngleRad <= (72 * Math.PI) / 180 && laneClear;
-    if (canCleanShot || canMentokShot || canKeeperDangerShot) {
-      const finalChargeMs = distToGk <= 3.2 ? Math.min(shot.chargeMs, 175) : shot.chargeMs;
-      const cornerAim = computeCornerAimDir(bola.x, bola.z, goalTarget.x, chosenZ, shot.aimOffsetDeg);
+    const shootNow = plan !== null && (
+      plan.guaranteed ||
+      (underPressure && goalProb >= 0.45) ||
+      (dxFromGoalLine < 3.6 && goalProb >= 0.6) ||
+      // Terkepung di depan gawang: bola pasti hilang, tembakan terbaik apa pun lebih baik.
+      canMentokShot
+    );
+    if (plan && shootNow) {
+      const aim = computeAssistAimDir(bola.x, bola.z, goalTarget.x, plan.targetZ);
+      const shotType = plan.holdSec <= 0.2 ? "Quick Tap" : plan.holdSec <= 0.36 ? "Placed" : plan.holdSec <= 0.6 ? "Top Corner" : "Power Rocket";
       return {
         role: "shoot",
-        actionLabel: `🎯 ${shot.shotType} (${distToGoal.toFixed(1)}m)`,
-        shotType: shot.shotType,
+        actionLabel: `🎯 ${shotType} ${Math.round(goalProb * 100)}% (${distToGoal.toFixed(1)}m)`,
+        shotType,
         distToGoal: Math.round(distToGoal * 10) / 10,
-        moveX: cornerAim.dx,
-        moveZ: cornerAim.dz,
+        goalProb: Math.round(goalProb * 100) / 100,
+        moveX: aim.dx,
+        moveZ: aim.dz,
         kencang: false,
         kick: "tembak",
-        chargeMs: finalChargeMs,
-        aimOffsetDeg: shot.aimOffsetDeg,
+        chargeMs: plan.chargeMs,
         targetX: goalTarget.x,
-        targetZ: chosenZ
+        targetZ: plan.targetZ
       };
     }
 
@@ -1155,7 +1368,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
             x: goalTarget.x - attackDir * 5.2,
             z: clamp(me.z * 0.2, -1.2, 1.2)
           }
-        : chooseHighPotentialShotPocket(state, me, goalTarget, attackDir, oppGk)
+        : chooseHighPotentialShotPocket(state, me, goalTarget, attackDir, oppGk, shotOptions)
       : goalTarget;
 
     // Giring & gocek multi-lawan dengan sprint di ruang terbuka / saat menghindari tekanan

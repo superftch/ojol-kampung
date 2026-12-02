@@ -1,6 +1,6 @@
 // KampungSebelah - Futsal: penghalusan gerak & fase tahan/lepas tendangan (murni, tanpa DOM/chrome).
 // Dipindah apa adanya dari content script; waktu (performance.now) disuntikkan pemanggil.
-import { computeCornerAimDir, worldDirToJoystick, type FutsalDecision, type ScreenAxes } from "./engine.ts";
+import { computeAssistAimDir, worldDirToJoystick, type FutsalDecision, type ScreenAxes } from "./engine.ts";
 
 export interface SmoothState {
   role: string | null;
@@ -22,7 +22,6 @@ export interface KickState {
   jy: number;
   targetX?: number;
   targetZ?: number;
-  aimOffsetDeg?: number;
 }
 
 export function createSmoothState(): SmoothState {
@@ -102,7 +101,7 @@ export type FutsalCommand =
  */
 export function stepActiveKick(k: KickState, ball: { x: number; z: number } | null, arahLayar: ScreenAxes | null, now: number): FutsalCommand {
   if (k.role === "shoot" && ball && typeof k.targetX === "number" && typeof k.targetZ === "number") {
-    const liveAim = computeCornerAimDir(ball.x, ball.z, k.targetX, k.targetZ, k.aimOffsetDeg ?? 7);
+    const liveAim = computeAssistAimDir(ball.x, ball.z, k.targetX, k.targetZ);
     const liveJoy = worldDirToJoystick(liveAim.dx, liveAim.dz, arahLayar, 0.91);
     k.jx = liveJoy.jx;
     k.jy = liveJoy.jy;
@@ -125,7 +124,6 @@ export function beginKick(k: KickState, decision: FutsalDecision, joy: { jx: num
   k.releaseAt = now + (decision.chargeMs || 140);
   k.targetX = decision.targetX;
   k.targetZ = decision.targetZ;
-  k.aimOffsetDeg = decision.aimOffsetDeg ?? 22;
   k.jx = joy.jx;
   k.jy = joy.jy;
   return { action: "input", jx: k.jx, jy: k.jy, kencang: false, tendang: true, jenis: decision.kick };

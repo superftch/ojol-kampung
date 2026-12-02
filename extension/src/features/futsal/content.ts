@@ -421,6 +421,7 @@ export function start(): () => void {
           shotType: decision.shotType,
           chargeMs: decision.chargeMs,
           targetZ: decision.targetZ,
+          goalProb: decision.goalProb,
           jx: joy.jx,
           jy: joy.jy
         }, Date.now());

@@ -34,7 +34,7 @@ test("computeFutsalDecision shoots at close range (<=7.5m) and dribbles closer f
       { id: 2, tim: 1, kiper: true, x: 19.2, z: 0.8, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const decFar = futsal.computeFutsalDecision(farState, 1, { rng: () => 0.5 });
+  const decFar = futsal.computeFutsalDecision(farState, 1, {});
   assert.equal(decFar.role, "dribble", "keeps dribbling closer instead of shooting from 9.5m");
 
   const closeState = {
@@ -46,7 +46,7 @@ test("computeFutsalDecision shoots at close range (<=7.5m) and dribbles closer f
       { id: 2, tim: 1, kiper: true, x: 19.2, z: 0.8, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const dec = futsal.computeFutsalDecision(closeState, 1, { rng: () => 0.5 });
+  const dec = futsal.computeFutsalDecision(closeState, 1, {});
   assert.equal(dec.role, "shoot");
   assert.equal(dec.kick, "tembak");
   assert.equal(dec.targetX, 20);
@@ -67,7 +67,7 @@ test("computeFutsalDecision switches corner or dribbles if teammate/opponent blo
       { id: 3, tim: 1, kiper: true, x: 19.2, z: 0.5, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const decAlt = futsal.computeFutsalDecision(oneBlocked, 1, { rng: () => 0.5 });
+  const decAlt = futsal.computeFutsalDecision(oneBlocked, 1, {});
   assert.equal(decAlt.role, "shoot");
   assert.ok(decAlt.targetZ >= 0.75, `expected open +Z goal target, got ${decAlt.targetZ}`);
 
@@ -82,43 +82,9 @@ test("computeFutsalDecision switches corner or dribbles if teammate/opponent blo
       { id: 3, tim: 1, kiper: true, x: 19.2, z: 0.5, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const decBlocked = futsal.computeFutsalDecision(bothBlocked, 1, { rng: () => 0.5 });
+  const decBlocked = futsal.computeFutsalDecision(bothBlocked, 1, {});
   assert.notEqual(decBlocked.role, "shoot");
   assert.equal(decBlocked.kick, null);
-});
-
-test("selectShotVariation varies shot power by distance and wrong-foots moving keeper", () => {
-  const me = { id: 1, tim: 0, stamina: 0.9 };
-  const tapIn = futsal.selectShotVariation(
-    { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.5, vz: 0 }] },
-    me,
-    3.2,
-    { x: 20, z: -1.2 },
-    { rng: () => 0.5 }
-  );
-  assert.equal(tapIn.shotType, "Quick Tap");
-  assert.ok(tapIn.chargeMs <= 280);
-
-  const closeTop = futsal.selectShotVariation(
-    { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.5, vz: 0 }] },
-    me,
-    4.9,
-    { x: 20, z: -1.32 },
-    { rng: () => 0.5 }
-  );
-  assert.equal(closeTop.shotType, "Top Shelf");
-  assert.ok(closeTop.chargeMs >= 200 && closeTop.chargeMs <= 340);
-
-  const long = futsal.selectShotVariation(
-    { pemain: [{ id: 2, tim: 1, kiper: true, z: 0.2, vz: 1.5 }] },
-    me,
-    11.5,
-    { x: 20, z: 1.32 },
-    { rng: () => 0.5 }
-  );
-  assert.equal(long.shotType, "Power Rocket");
-  assert.ok(long.targetZ <= -0.75 && long.targetZ >= -1.1, "GK moving +Z (vz=1.5), wrong-foot to -Z goal");
-  assert.ok(long.chargeMs >= 480 && long.chargeMs <= 710);
 });
 
 test("computeFutsalDecision jukes past opponent in solo mode and passes in team mode", () => {
@@ -715,14 +681,6 @@ test("anti-gambling: never shoots through a defender blocking or stepping into t
   assert.equal(decTm.kick, null);
 });
 
-test("computeBallisticShotParams keeps crossbar height < 1.80m and tightens aim at long range / low stamina", () => {
-  const closeFresh = futsal.computeBallisticShotParams(4.0, 0.95, 220);
-  const farTired = futsal.computeBallisticShotParams(9.5, 0.45, 620);
-  assert.ok(closeFresh.chargeMs <= 680 && farTired.chargeMs <= 680, "never risks >850ms red-ring skyrocket");
-  assert.ok(farTired.aimOffsetDeg < closeFresh.aimOffsetDeg, "pulls aim inward from post when spread increases");
-  assert.ok(farTired.safeGoalZ >= 0.76 && farTired.safeGoalZ <= 1.15, "targets inside goal mouth with post margin");
-});
-
 test("4 players using same bot spread into distinct support positions without clumping", () => {
   const state = {
     fase: "main",
@@ -872,26 +830,78 @@ test("loose ball always sprints (kencang=true) instead of walking, even within 2
   assert.equal(dec.kencang, true, "sprints for loose ball within 2m and stamina 0.22");
 });
 
-test("shoots from 7.0m when open with snappy reflex and wide-angle aim stays inside goal mouth", () => {
-  const midRangeOpen = {
+test("dribbles in from 7m but shoots from ~5m once the plan beats keeper reach", () => {
+  const at = (x) => ({
     fase: "main",
-    bola: { x: 13.0, y: 0.11, z: 0.2, vx: 0, vz: 0, pemilik: 1 },
+    bola: { x, y: 0.11, z: 0.2, vx: 0, vz: 0, pemilik: 1 },
     pemain: [
-      { id: 1, tim: 0, kiper: false, x: 13.0, z: 0.2, vx: 0, vz: 0, stamina: 1 },
-      { id: 2, tim: 1, kiper: true, x: 19.2, z: 0.3, vx: 0, vz: 0, stamina: 1 }
+      { id: 1, tim: 0, kiper: false, x, z: 0.2, vx: 0, vz: 0, stamina: 1 },
+      { id: 2, tim: 1, kiper: true, x: 19.0, z: 0.3, vx: 0, vz: 0, stamina: 1 }
     ]
-  };
-  const dec = futsal.computeFutsalDecision(midRangeOpen, 1, { rng: () => 0.5 });
-  assert.equal(dec.role, "shoot", "shoots cleanly from 7.0m instead of dribbling too close");
-  assert.ok(dec.chargeMs <= 330, `expected fast shoot reflex <=330ms, got ${dec.chargeMs}ms`);
-
-  // Telemetry miss regression: shooting from (-16.78, -3.01) toward (-20, +0.95) must cross goal line inside ±1.5m
-  const aim = futsal.computeCornerAimDir(-16.78, -3.01, -20, 0.95, 7);
-  const dx = -20 - -16.78;
-  const zAtGoal = -3.01 + dx * (aim.dz / aim.dx);
-  assert.ok(Math.abs(zAtGoal) <= 1.5, `expected wide-angle shot on target (|z|<=1.5), got z=${zAtGoal.toFixed(2)}m`);
+  });
+  const far = futsal.computeFutsalDecision(at(13.0), 1, {});
+  assert.notEqual(far.role, "shoot", "7m vs set keeper is not a sure goal: carry the ball closer");
+  const dec = futsal.computeFutsalDecision(at(14.8), 1, {});
+  assert.equal(dec.role, "shoot", `expected shot from 5.2m, got ${dec.actionLabel}`);
+  assert.ok(dec.goalProb >= 0.9, `expected >=90% plan, got ${dec.goalProb}`);
+  assert.ok(Math.abs(dec.targetZ) >= 0.8 && Math.abs(dec.targetZ) < 1.345, "aims for a corner, inside the posts");
+  assert.ok(dec.chargeMs <= 780, "never holds into the overcharge zone");
 });
 
+// Rumus bantu_bidik game (`ak()`): joystick (dx,dz) → titik z di garis gawang.
+function gameAssistZ(ballX, ballZ, goalX, dx, dz) {
+  const g = goalX - ballX;
+  const center = Math.atan2(-ballZ, g);
+  let d = (Math.atan2(dz, dx) - center) % (2 * Math.PI);
+  if (d > Math.PI) d -= 2 * Math.PI;
+  if (d < -Math.PI) d += 2 * Math.PI;
+  const f = (28 * Math.PI) / 180;
+  const sign = Math.sign(g) * Math.sign(d || 1);
+  const t = Math.min(1, Math.abs(d) / f);
+  const e = Math.max(0, Math.abs(d) - f) / ((30 * Math.PI) / 180);
+  return sign * (t * 1.2 + 1.6 * e);
+}
+
+test("computeAssistAimDir inverts the game's 28° aim assist for both attack directions", () => {
+  const cases = [
+    [15.0, 0.0, 20, 1.0], [15.0, 0.0, 20, -1.1], [12.0, -2.7, 20, 0.95], [16.9, 2.2, 20, -1.25],
+    [-16.78, -3.01, -20, 0.95], [-13.0, 2.0, -20, -1.0], [-15.0, 0.4, -20, 0.0]
+  ];
+  for (const [bx, bz, gx, tz] of cases) {
+    const aim = futsal.computeAssistAimDir(bx, bz, gx, tz);
+    const z = gameAssistZ(bx, bz, gx, aim.dx, aim.dz);
+    assert.ok(Math.abs(z - tz) < 1e-6, `ball (${bx},${bz}) target ${tz} → game sends ball to ${z.toFixed(3)}`);
+  }
+});
+
+test("planShot prefers fast corner shots near goal and refuses low-odds long shots", () => {
+  const gk = (x, z) => ({ id: 5, tim: 1, kiper: true, x, z, vx: 0, vz: 0 });
+  const close = { id: 1, tim: 0, x: 14.8, z: -0.1, stamina: 0.9 };
+  const pClose = futsal.planShot({ pemain: [close, gk(18.9, 0.4)] }, close, { x: 15.2, z: -0.1 });
+  assert.ok(pClose.guaranteed && pClose.goalProb >= 0.9, `close central shot should be ~sure, got ${pClose.goalProb}`);
+  assert.ok(Math.abs(pClose.targetZ) >= 0.8, "aims for a corner, not the keeper");
+
+  const far = { id: 1, tim: 0, x: 10.5, z: 0, stamina: 0.9 };
+  const pFar = futsal.planShot({ pemain: [far, gk(18.5, 0)] }, far, { x: 11, z: 0 });
+  assert.ok(!pFar.guaranteed && pFar.goalProb < 0.5, `9m shot vs set keeper is a gamble, got ${pFar.goalProb}`);
+
+  const tired = { ...close, stamina: 0.3 };
+  const pTired = futsal.planShot({ pemain: [tired, gk(18.9, 0.4)] }, tired, { x: 15.2, z: -0.1 });
+  assert.ok(pTired.goalProb < pClose.goalProb, "low stamina spread lowers the odds");
+});
+
+test("telemetry 2 Des: wide 8.6m shots that keepers saved are no longer taken unpressed", () => {
+  const state = {
+    fase: "main",
+    bola: { x: 12.3, y: 0.11, z: 3.7, vx: 0, vz: 0, pemilik: 1 },
+    pemain: [
+      { id: 1, tim: 0, kiper: false, x: 11.88, z: 3.73, vx: 3, vz: 0, stamina: 0.9 },
+      { id: 5, tim: 1, kiper: true, x: 18.6, z: 0.57, vx: 0, vz: 0 }
+    ]
+  };
+  const dec = futsal.computeFutsalDecision(state, 1, {});
+  assert.notEqual(dec.role, "shoot", `expected to dribble closer, got ${dec.actionLabel}`);
+});
 test("snaps instant shot (<=175ms) when close to keeper so keeper cannot steal during charge", () => {
   const closeToGkState = {
     fase: "main",
@@ -901,7 +911,7 @@ test("snaps instant shot (<=175ms) when close to keeper so keeper cannot steal d
       { id: 2, tim: 1, kiper: true, x: 19.1, z: 0.3, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const dec = futsal.computeFutsalDecision(closeToGkState, 1, { rng: () => 0.5 });
+  const dec = futsal.computeFutsalDecision(closeToGkState, 1, {});
   assert.equal(dec.role, "shoot");
   assert.ok(dec.chargeMs <= 175, `expected instant snap charge <=175ms near GK, got ${dec.chargeMs}ms`);
 });
@@ -932,7 +942,7 @@ test("never shoots diagonally through an off-line keeper blocking the cross-goal
       { id: 5, tim: 1, kiper: true, x: 18.3, z: 0.88, vx: 0, vz: 0, stamina: 1 }
     ]
   };
-  const dec = futsal.computeFutsalDecision(crossGkState, 1, { style: "solo", rng: () => 0.5 });
+  const dec = futsal.computeFutsalDecision(crossGkState, 1, { style: "solo" });
   if (dec.role === "shoot") {
     assert.ok(dec.targetZ > 0, `must not shoot diagonally through GK at (18.3, 0.88) toward -0.95, got targetZ=${dec.targetZ}`);
   } else {
