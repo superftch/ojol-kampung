@@ -31,6 +31,7 @@ EXTENSION_FILES = (
     "diving-route.js",
     "diving-shark.js",
     "ojol.js",
+    "kerja.js",
     "mancing.js",
     "kebutuhan.js",
     "minigame.js",

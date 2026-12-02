@@ -25,6 +25,32 @@ if (btnTogglePresence) {
   };
 }
 
+const btnToggleKerja = document.getElementById("btn-toggle-kerja-hud");
+function renderKerjaToggle(visible) {
+  if (!btnToggleKerja) return;
+  btnToggleKerja.textContent = visible
+    ? "🏢 Panel Auto-Kerja: Tampil (Klik untuk Hide)"
+    : "🏢 Panel Auto-Kerja: Tersembunyi (Klik untuk Open)";
+  btnToggleKerja.style.background = visible ? "#16a34a" : "#334155";
+}
+
+if (chrome.storage?.local) {
+  chrome.storage.local.get(["ks_kerja_hud_visible"], (res) => {
+    renderKerjaToggle(Boolean(res?.ks_kerja_hud_visible));
+  });
+}
+
+if (btnToggleKerja) {
+  btnToggleKerja.onclick = () => {
+    chrome.storage.local.get(["ks_kerja_hud_visible"], (res) => {
+      const next = !res?.ks_kerja_hud_visible;
+      chrome.storage.local.set({ ks_kerja_hud_visible: next }, () => {
+        renderKerjaToggle(next);
+      });
+    });
+  };
+}
+
 const btnToggleMg = document.getElementById("btn-toggle-minigame-hud");
 function renderMgToggle(visible) {
   if (!btnToggleMg) return;

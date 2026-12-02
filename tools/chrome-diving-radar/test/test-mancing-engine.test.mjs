@@ -1296,9 +1296,26 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(ranked[0].id, "far", "Laut Lepas must sail to the 5/5 spot that meets >=50m");
     assert.equal(ranked[0].meetsDepth, true);
 
-    // Profil Cumi (minDepth 25) tetap memilih spot 30m+ terdekat seperti sebelumnya
+    // Profil Cumi (minDepth 25): selalu pilih spot 5/5 terdalam/terjauh (bukan berhenti di 30m terdekat)
     const cumiRanked = rankFishingAreas([near, far], 0, -400, { minDepth: 25, optimalDepth: 28 });
     assert.equal(cumiRanked[0].tier, 6);
+    assert.equal(cumiRanked[0].id, "far", "deep autopilot must pick the furthest/deepest 5/5 spot");
+
+    // Screenshot case (lepasM=0): 39m·5/5 must strictly beat nearer & higher-kaya 30m·5/5, 28m·5/5, 25m·5/5
+    ctx.pancingProfile.lepasM = 0;
+    const spot39 = { id: "s39", x: 0, z: -638, r: 40, kaya: 0.50 }; // ~39.4m, rame >= 0.95 (5/5)
+    const spot30 = { id: "s30", x: 0, z: -560, r: 40, kaya: 0.95 }; // ~30.8m, nearer & higher kaya (5/5)
+    const spot28 = { id: "s28", x: 0, z: -520, r: 40, kaya: 0.90 }; // ~28.1m (5/5)
+    const spot25 = { id: "s25", x: 0, z: -450, r: 40, kaya: 0.90 }; // ~25.1m (5/5)
+    assert.ok(calcDepth(spot39.x, spot39.z) >= 39 && calcDepth(spot30.x, spot30.z) >= 30);
+    const bayRanked = rankFishingAreas([spot25, spot28, spot30, spot39], 0, -100, { minDepth: 25, optimalDepth: 28 });
+    assert.equal(bayRanked[0].id, "s39", "must target 39m 5/5 over nearer 30m 5/5");
+    assert.equal(bayRanked[1].id, "s30");
+
+    // If no >=30m spot exists, still picks the deepest/furthest 5/5 spot (28m over 25m)
+    const midRanked = rankFishingAreas([spot25, spot28], 0, -100, { minDepth: 25, optimalDepth: 28 });
+    assert.equal(midRanked[0].id, "s28");
+
     assert.match(src, /const reqMinDepth = wantsDeep30 \? Math\.max\(30, target\?\.minDepth \|\| 0\)/);
   });
 
@@ -2714,7 +2731,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(batchSandbox.getTernakBatchTarget(), 5);
   });
 
-  await t.test("Tab Ikan & Auto Pindah Kulkas UI, API payloads, and batch actions", () => {
+  await t.test("Tab Ikan & Auto Pindah Kulkas UI, API payloads, price sorting, and selection", async () => {
     const mancingSrc = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
     assert.match(mancingSrc, /id="ks-panel-ikan"/);
     assert.match(mancingSrc, /id="ks-tas-list"/);
@@ -2729,11 +2746,238 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /id="ks-opt-auto-kulkas"/);
     assert.match(mancingSrc, /\/api\/rumah\/kulkas/);
     assert.match(mancingSrc, /aksi:\s*"masuk",\s*sumber:\s*"laut",\s*bahan:\s*"ikan"/);
-    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*targetId,\s*pilihan/);
-    assert.match(mancingSrc, /function getTasFishItems\(/);
+    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*item\.lemparId,\s*pilihan/);
+    assert.match(mancingSrc, /function getInventoryTasIkan\(/);
     assert.match(mancingSrc, /function extractApiError\(/);
     assert.match(mancingSrc, /\/api\/daily/);
     assert.match(mancingSrc, /autoPindahKulkas/);
+
+    // Behavioral test: extract real kulkasState + helpers + fetchKulkasData + runTasBatchAction from mancing.js
+    const startIdx = mancingSrc.indexOf("  const kulkasState = {");
+    const endIdx = mancingSrc.indexOf("  async function runKulkasAction(", startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, "kulkasState..runKulkasAction block must exist");
+
+    let nowMs = 1000;
+    const habiskanCalls = [];
+    const fetchStub = async (url, opts = {}) => {
+      if (url === "/api/rumah/kulkas") {
+        // Simulate kulkas failure (e.g. no house/fridge) to verify /api/daily still loads ikanLaut
+        return { ok: false, status: 404, json: async () => ({ message: "Belum punya rumah" }) };
+      }
+      if (url === "/api/daily") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            bag: [{ item: "ikan", qty: 2, sellMilli: 500 }],
+            ikanLaut: [
+              { lemparId: 101, nama: "Kembung", gram: 400, hargaMilli: 600 },
+              { lemparId: "fish-marlin", nama: "Marlin", gram: 9000, hargaMilli: 4800 },
+              { lemparId: "fish-tuna", nama: "Tuna", gram: 5000, hargaMilli: 2500 },
+              { lemparId: 104, nama: "Tuna", gram: 6200, hargaMilli: 2500 }
+            ]
+          })
+        };
+      }
+      if (url === "/api/pancing" && opts.method === "POST") {
+        const body = JSON.parse(opts.body);
+        habiskanCalls.push(body);
+        return { ok: true, status: 200, json: async () => ({ hargaMilli: 1000 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const ctx = vm.createContext({
+      Array,
+      Set,
+      Map,
+      Number,
+      String,
+      Math,
+      Promise,
+      JSON,
+      setTimeout: (fn) => { fn(); return 0; },
+      performance: { now: () => nowMs },
+      fetch: fetchStub,
+      mancingConfig: { autoPindahKulkas: false },
+      pancingProfile: {
+        tasIkan: 4,
+        tasMaks: 20,
+        jualHariIni: 0,
+        jualMaks: 30,
+        // GET /api/pancing tas.isi intentionally omits lemparId (matches live bundle 3xxbatl8y7bv0.js)
+        tasIsi: [
+          { nama: "Kembung", gram: 400, hargaMilli: 600 },
+          { nama: "Marlin", gram: 9000, hargaMilli: 4800 },
+          { nama: "Tuna", gram: 5000, hargaMilli: 2500 },
+          { nama: "Tuna", gram: 6200, hargaMilli: 2500 }
+        ]
+      },
+      fetchPancingData: async () => {},
+      updateStatusMsg: () => {}
+    });
+    vm.runInContext(
+      mancingSrc.slice(startIdx, endIdx) +
+      "\nthis.api = { kulkasState, getTasFishId, sortTasIkanByPriceDesc, getInventoryTasIkan, fetchKulkasData, runTasBatchAction };",
+      ctx
+    );
+    const { kulkasState, getTasFishId, sortTasIkanByPriceDesc, getInventoryTasIkan, fetchKulkasData, runTasBatchAction } = ctx.api;
+
+    // 1. Before /api/daily loads, pancing tas.isi is already sorted high-to-low by hargaMilli (and gram tie-breaker),
+    //    and items without lemparId return "" so Select All NEVER adds undefined to selectedTasIds (no bogus "(1)").
+    const preDaily = Array.from(getInventoryTasIkan());
+    assert.deepEqual(
+      preDaily.map(f => `${f.nama}:${f.hargaMilli}:${f.gram}`),
+      ["Marlin:4800:9000", "Tuna:2500:6200", "Tuna:2500:5000", "Kembung:600:400"]
+    );
+    assert.equal(preDaily.filter(i => getTasFishId(i) !== "").length, 0);
+
+    // 2. fetchKulkasData(false, true) loads /api/daily ikanLaut even when /api/rumah/kulkas fails
+    await fetchKulkasData(false, true);
+    assert.equal(kulkasState.dailyLoaded, true);
+    assert.equal(kulkasState.hasDailyIkanLaut, true);
+    assert.equal(kulkasState.bagIkan.qty, 2);
+
+    // 3. Sorted inventory from /api/daily has high-to-low price order and normalized string IDs
+    const sorted = Array.from(getInventoryTasIkan());
+    assert.deepEqual(
+      sorted.map(f => getTasFishId(f)),
+      ["fish-marlin", "104", "fish-tuna", "101"]
+    );
+
+    // 4. Selecting sebagian works for both numeric (104 -> "104") and string ("fish-marlin") lemparIds
+    const validIds = new Set(sorted.map(getTasFishId).filter(Boolean));
+    kulkasState.selectedTasIds.add("104");
+    kulkasState.selectedTasIds.add("fish-marlin");
+    for (const id of Array.from(kulkasState.selectedTasIds)) {
+      if (!validIds.has(id)) kulkasState.selectedTasIds.delete(id);
+    }
+    assert.equal(kulkasState.selectedTasIds.size, 2);
+
+    // 5. Select All selects all 4 unique fish (size === 4, NOT 1)
+    kulkasState.selectedTasIds.clear();
+    sorted.forEach(i => {
+      const id = getTasFishId(i);
+      if (id) kulkasState.selectedTasIds.add(id);
+    });
+    assert.equal(kulkasState.selectedTasIds.size, 4);
+
+    // 6. Batch sell sends habiskan in high-to-low price order with original lemparId values
+    const selectedSubset = sorted.filter(i => ["101", "fish-marlin"].includes(getTasFishId(i)));
+    await runTasBatchAction("jual", selectedSubset.reverse());
+    assert.deepEqual(
+      habiskanCalls.map(c => c.id),
+      ["fish-marlin", 101],
+      "batch sell must process highest price fish first"
+    );
+    assert.equal(kulkasState.selectedTasIds.has("fish-marlin"), false);
+    assert.equal(kulkasState.selectedTasIds.has("101"), false);
+    assert.equal(kulkasState.selectedTasIds.size, 2);
+
+    // 7. sortTasIkanByPriceDesc does not mutate input array
+    const rawArr = [{ nama: "A", hargaMilli: 100 }, { nama: "B", hargaMilli: 900 }];
+    const outArr = Array.from(sortTasIkanByPriceDesc(rawArr));
+    assert.deepEqual(rawArr.map(x => x.nama), ["A", "B"]);
+    assert.deepEqual(outArr.map(x => x.nama), ["B", "A"]);
+
+    // 8. End-to-end UI rendering & event handlers (select sebagian, select all count != 1, price order high->low)
+    const renderStart = mancingSrc.indexOf("    renderIkanPanel = function () {");
+    const renderEnd = mancingSrc.indexOf('    bindClick("ks-tas-to-kulkas"', renderStart);
+    assert.ok(renderStart > 0 && renderEnd > renderStart, "renderIkanPanel..ks-tas-to-kulkas block must exist");
+
+    const makeEl = (id) => ({
+      id,
+      textContent: "",
+      innerHTML: "",
+      disabled: false,
+      scrollTop: 0,
+      style: {},
+      onclick: null,
+      listeners: {},
+      addEventListener(type, fn) { this.listeners[type] = fn; }
+    });
+    const elems = Object.fromEntries([
+      "ks-ikan-summary", "ks-ikan-action-status", "ks-tas-title", "ks-tas-list",
+      "ks-tas-select-all", "ks-tas-sell-sel", "ks-tas-sell-all", "ks-tas-eat-sel",
+      "ks-tas-eat-all", "ks-tas-to-kulkas", "ks-kulkas-badge", "ks-kulkas-list",
+      "ks-kulkas-take-sel", "ks-kulkas-take-all", "ks-kulkas-trash",
+      "ks-bag-ikan-row", "ks-bag-ikan-label", "ks-bag-sell-ikan",
+      "ks-ikan-refresh", "ks-panel-ikan"
+    ].map(id => [id, makeEl(id)]));
+
+    const uiCtx = vm.createContext({
+      Array,
+      Set,
+      Map,
+      Number,
+      String,
+      Math,
+      window: {},
+      document: { getElementById: (id) => elems[id] || null },
+      escapeHtml: (s) => String(s ?? ""),
+      formatGram: (g) => `${g}g`,
+      kulkasState: {
+        loaded: true,
+        loading: false,
+        error: null,
+        dailyLoaded: true,
+        dailyLoading: false,
+        dailyError: null,
+        hasDailyIkanLaut: true,
+        ikanLaut: [
+          { lemparId: 101, nama: "Kembung", gram: 400, hargaMilli: 600 },
+          { lemparId: "fish-marlin", nama: "Marlin", gram: 9000, hargaMilli: 4800 },
+          { lemparId: "fish-tuna", nama: "Tuna", gram: 5000, hargaMilli: 2500 }
+        ],
+        kulkas: { id: "k1" },
+        awetHari: 7,
+        isi: [],
+        bagIkan: null,
+        busy: false,
+        statusText: "",
+        statusColor: "#9ca3af",
+        selectedTasIds: new Set(),
+        selectedKulkasBahans: new Set()
+      },
+      pancingProfile: { tasIkan: 3, tasMaks: 20, jualHariIni: 0, jualMaks: 30, tasIsi: [] },
+      getTasFishId,
+      getInventoryTasIkan: () => sortTasIkanByPriceDesc(uiCtx.kulkasState.ikanLaut),
+      fetchPancingData: () => {},
+      fetchKulkasData: () => {},
+      runTasBatchAction: () => {}
+    });
+    let renderIkanPanelRef = null;
+    uiCtx.renderIkanPanel = renderIkanPanelRef;
+    vm.runInContext(mancingSrc.slice(renderStart, renderEnd), uiCtx);
+    uiCtx.renderIkanPanel();
+
+    // Rendered rows must be ordered high-to-low by price: +4.80 (Marlin) -> +2.50 (Tuna) -> +0.60 (Kembung)
+    const renderedPrices = Array.from(elems["ks-tas-list"].innerHTML.matchAll(/\+(\d+\.\d{2})/g), m => m[1]);
+    assert.deepEqual(renderedPrices, ["4.80", "2.50", "0.60"]);
+
+    // Select sebagian: check 2 individual fish (1 string ID + 1 numeric ID via string dataset)
+    elems["ks-panel-ikan"].listeners.change({
+      target: { closest: (sel) => (sel === ".ks-tas-chk" ? { dataset: { lemparId: "fish-marlin" }, checked: true } : null) }
+    });
+    elems["ks-panel-ikan"].listeners.change({
+      target: { closest: (sel) => (sel === ".ks-tas-chk" ? { dataset: { lemparId: "101" }, checked: true } : null) }
+    });
+    assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih (2)");
+    assert.equal(elems["ks-tas-eat-sel"].textContent, "🔥 Makan Dipilih (2)");
+    assert.equal(elems["ks-tas-sell-sel"].disabled, false);
+    assert.equal(elems["ks-tas-select-all"].textContent, "Pilih Semua");
+
+    // Select all: must select all 3 (NOT 1!) and flip button label to "Batal Pilih"
+    elems["ks-tas-select-all"].onclick();
+    assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih (3)");
+    assert.equal(elems["ks-tas-eat-sel"].textContent, "🔥 Makan Dipilih (3)");
+    assert.equal(elems["ks-tas-select-all"].textContent, "Batal Pilih");
+
+    // Click again to deselect all
+    elems["ks-tas-select-all"].onclick();
+    assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih");
+    assert.equal(elems["ks-tas-sell-sel"].disabled, true);
+    assert.equal(elems["ks-tas-select-all"].textContent, "Pilih Semua");
   });
 
   await t.test("Rod guard parses ×3/aria-label, blocks casts until target rods reached, and formats multi-rod bait labels", () => {

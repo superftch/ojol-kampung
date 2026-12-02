@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "KampungSebelah - Diving, Mancing, Ojol, TPU, Berburu, Sepak Bola & Airsoft",
-  "version": "2.9.0",
-  "description": "Radar & Auto-Pilot Diving Laut, Otomatisasi Mancing Pro, Auto-Ojol, TPU Pusaka Mbah Rukmi, Berburu Sniper, Radar & Auto-Play Sepak Bola / Futsal, serta HUD Asisten Lapangan Airsoft untuk Kampung Sebelah.",
+  "name": "KampungSebelah - Diving, Mancing, Ojol, Kerja, TPU, Berburu & Airsoft",
+  "version": "2.10.0",
+  "description": "Radar & Auto-Pilot Diving, Mancing Pro, Auto-Ojol, Auto-Kerja Kantor/Malam, TPU, Berburu Sniper, Futsal, serta Asisten Airsoft untuk Kampung Sebelah.",
   "permissions": [
     "storage",
     "power"
@@ -31,6 +31,7 @@
         "content.js",
         "mancing.js",
         "ojol.js",
+        "kerja.js",
         "kebutuhan.js",
         "minigame.js",
         "tpu.js",

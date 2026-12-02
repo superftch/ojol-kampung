@@ -56,6 +56,21 @@
             res.clone().json().then((d) => kruLog("game-post-res", { aksi: kruBody.aksi || null, status: res.status, pesan: d?.error?.message || d?.message || null })).catch(() => {});
           }).catch(() => {});
         }
+        if (method === "POST" && /\/api\/kantor(?:\?|$)/.test(url)) {
+          let kantorBody = {};
+          try {
+            if (init && typeof init.body === "string") kantorBody = JSON.parse(init.body);
+          } catch (_) {}
+          const action = String(kantorBody.action || "");
+          fetchPromise.then((res) => {
+            if (!res) return;
+            res.clone().json().catch(() => null).then((data) => {
+              window.dispatchEvent(new CustomEvent("ks_kantor_api_event", {
+                detail: { action, status: res.status, ok: Boolean(res.ok), data }
+              }));
+            });
+          }).catch(() => {});
+        }
         if (method === "POST" && /\/api\/pancing(?:\?|$)/.test(url)) {
           let reqBody = {};
           try {
