@@ -335,7 +335,7 @@ async def list_lobbies(v: str | None = None) -> dict[str, Any]:
 def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
     _require_supported_version(payload.clientVersion)
     raw_code = (payload.code or "").strip().upper()
-    lob = _LOBBIES.get(raw_code) if raw_code else None
+    lob: dict[str, Any] | None = _LOBBIES.get(raw_code) if raw_code else None
     if lob is not None:
         _require_host(lob, payload.hostToken)
         code = raw_code
@@ -347,13 +347,14 @@ def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
     else:
         reuse = len(raw_code) == 5 and raw_code.isalnum() and _valid_token(payload.hostToken)
         code = raw_code if reuse else _generate_code()
-        lob = _LOBBIES[code] = {
+        new_lob: dict[str, Any] = {
             "code": code,
             "hostToken": payload.hostToken if reuse else _new_token(),
             "members": {},
             "kicked": {},
             "seq": 0,
         }
+        lob = _LOBBIES[code] = new_lob
 
     lob["hostName"] = payload.hostName.strip()
     lob["shipName"] = (payload.shipName or "").strip() or None
