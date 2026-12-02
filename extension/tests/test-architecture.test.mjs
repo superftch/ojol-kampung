@@ -115,8 +115,8 @@ test("service worker tidak memakai DOM (AST)", () => {
 });
 
 test("modul murni (diving, mancing, futsal engine) tanpa chrome.* maupun DOM", () => {
-  const pure = files.filter((f) => /^features\/diving\/(avoid|human|hunt|open|route|shark)\.ts$|^features\/mancing\/(crew|sea|loot|report|settings|lobby-protocol)\.ts$|^features\/futsal\/engine\.ts$/.test(f));
-  assert.equal(pure.length, 13, pure.join(","));
+  const pure = files.filter((f) => /^features\/diving\/(avoid|human|hunt|open|route|shark)\.ts$|^features\/mancing\/(crew|sea|loot|report|settings|lobby-protocol|gear|spots|boat-tools|protection)\.ts$|^features\/futsal\/engine\.ts$/.test(f));
+  assert.equal(pure.length, 17, pure.join(","));
   for (const file of pure) {
     for (const ref of globalReferences(file)) {
       assert.ok(ref.name !== "chrome" && !DOM_GLOBALS.test(ref.name), `${where(file, ref.line)}: ${ref.path}`);
@@ -234,6 +234,11 @@ test("modul fitur bebas efek samping saat di-import; runtime hanya lewat start()
     }
     const ns = runModule(file, sandbox);
     assert.equal(typeof ns.start, "function", `${file} wajib mengekspor start()`);
+    // start() memanggil api.startRuntime(): fungsi itu harus benar-benar diekspos api, kalau
+    // tidak start() melempar dan fitur berikutnya di entrypoint tidak pernah boot.
+    if (/\bapi\.startRuntime\(\)/.test(ns.start.toString())) {
+      assert.equal(typeof ns.default?.startRuntime, "function", `${file}: api tidak mengekspos startRuntime`);
+    }
   }
 });
 

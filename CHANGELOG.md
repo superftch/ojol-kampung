@@ -1,0 +1,199 @@
+# Changelog
+
+Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` & extension **KampungSebelah Helper** di `tools/chrome-diving-radar/`) didokumentasikan di file ini berdasarkan riwayat commit Git dari awal (`2026-11-10`) hingga versi saat ini (`v2.29.4`, `2026-12-02`).
+
+> **Catatan:** Versi `0.1.0` pada `pyproject.toml` digunakan untuk paket Python backend/worker, sedangkan versi rilis fitur mengikuti Semantic Versioning pada `tools/chrome-diving-radar/manifest.json` sejak platform web dan extension dirilis.
+
+---
+
+## [v2.29.4] — 2026-12-02
+
+### Added
+- **Mancing — Anti-Loss Ternak Agresif & Smart Tas dengan Prioritas Kulkas** (`de09509`):
+  - Mode *Ternak Agresif* anti-rugi agar tangkapan non-umpan tidak menyebabkan kerugian berlebih.
+  - Pengelolaan *Smart Tas* dengan prioritas pemindahan ke kulkas.
+
+## [v2.29.1] — 2026-12-02
+
+### Changed
+- **Mancing — Peningkatan Preset Laut Lepas Endgame** (`7b2867c`): Penyempurnaan preset *Laut Lepas* untuk fase endgame.
+
+## [v2.28.0] — 2026-12-02
+
+### Added
+- **Diving Radar — Tab Tracker Khusus di HUD** (`dec6a00`, `21ff592`): Penambahan tab *Tracker* terpisah pada HUD Diving Radar beserta formatting dan unit test `diving_tracker`.
+
+## [v2.27.2] — 2026-12-02
+
+### Changed
+- **Extension Branding & Ikon** (`0973de6`): Penambahan ikon extension (`16`, `48`, `128`) serta pembersihan nama menjadi **KampungSebelah Helper** dan deskripsi extension.
+
+## [v2.27.1] — 2026-12-02
+
+### Added
+- **Diving — Tracker Kerang/Mutiara, Probabilitas Jadwal Spawn, & Anti-Circling Pathfinder** (`382233d`):
+  - Pelacakan kerang/mutiara dan kalkulasi probabilitas jadwal spawn.
+  - Pathfinder anti-berputar (*anti-circling*) agar pergerakan lebih efisien.
+
+## [v2.26.1] — 2026-12-02
+
+### Added
+- **Diving — 2D ESP Kerang & Live Preset Switching** (`31a17ce`):
+  - Visualisasi 2D ESP untuk kerang (*shell*).
+  - Pergantian preset secara langsung (*live preset switching*) saat autopilot sedang berjalan.
+
+## [v2.25.0] — 2026-12-02
+
+### Added
+- **Diving & Berburu — Pathfinding, Target Lock, ETA, & Mode Anti-Rugi** (`a69c3dd`, `75b21cc`, `45aa760` [v2.20.0]):
+  - 2D ESP dan 3D Chams untuk ikan di mode diving (`75b21cc`).
+  - Status harian *Berburu* dan *Mutiara* di popup extension (`45aa760`, `v2.20.0`).
+  - Peningkatan pathfinding berburu & diving, *target lock*, estimasi ETA, dan mode anti-rugi (`a69c3dd`).
+
+## [v2.19.1] — 2026-12-02
+
+### Changed
+- **Refinement HUD & Popup, Perbaikan Tes Mancing** (`d1aa004`, `6b0b9ed`, `e3675e3`):
+  - Pembaruan *Radar Airsoft v2* dan `airsoft-inject.js`, migrasi gaya HUD ke `hud.css` berbasis `data-attribute` (`e3675e3`).
+  - Sinkronisasi konfigurasi diving remote dan integrasi `airsoft-inject.js` ke manifest/CRX (`6b0b9ed`).
+  - Penyempurnaan HUD & popup serta perbaikan test mancing yang usang (`d1aa004`).
+
+## [v2.19.0] — 2026-12-02
+
+### Added
+- **Kompatibilitas Lobby via Versi Protokol & Config Diving OTA** (`ec28e1e`, `ddfb50c`, `7fe03e3`, `6a499c5`):
+  - Endpoint konfigurasi extension diving di backend API termasuk opsi `skipShells` (`ec28e1e`, `ddfb50c`).
+  - Pemisahan versi protokol lobby (`LOBBY_PROTOCOL_VERSION`) dari versi extension agar rilis extension tidak memblokir lobby, dilengkapi badge status + mode koneksi (`7fe03e3`, `6a499c5`).
+
+## [v2.18.0] — 2026-12-02
+
+### Added
+- **Mancing Lobby — Realtime WebSocket + Fallback REST & Audit Keamanan** (`7eab672`, `200bde8`):
+  - Komunikasi lobby realtime via WebSocket dengan fallback REST otomatis.
+  - Perbaikan keamanan, ketahanan lobby, dan anotasi tipe dict agar lulus `ty check` di build Docker.
+
+## [v2.16.0] — 2026-12-02
+
+### Changed
+- **Mancing Lobby — Join Langsung Dapat Kursi** (`7761a7e`): Guest yang bergabung langsung mendapatkan kursi tanpa perlu ACC Host, pembatasan jumlah kursi, dan penjemputan tanpa race condition.
+
+## [v2.13.0] — 2026-12-02
+
+### Fixed
+- **Mancing Lobby — Auto Naik Ajakan Kapal** (`cd3d3bf`): Otomatis menerima (*Naik*) ajakan kapal untuk guest mode *Numpang*.
+
+## [v2.12.0] — 2026-12-02
+
+### Fixed
+- **Extension Context Invalidated** (`547d651`): Penanganan error *extension context invalidated* agar alur lobby mancing tetap stabil.
+
+## [v2.11.0] — 2026-12-02
+
+### Added
+- **Mancing Lobby — Server Host Lobby & Alur Invite/Join** (`e0a2b86`–`39ec211`):
+  - Server Host Lobby (`ojol.jnck.pl`) dan tab *Lobby* dengan auto-ping (`e0a2b86`).
+  - Alur invite/ACC extension-first, penyembunyian URL server, layout tab lobby ringkas (`7be78c2`, `ec3b870`).
+  - Dukungan multi-seat `crewState.kru.kursi`, persistensi sesi saat refresh, terminasi orphan lobby dalam 10 detik, undang pemain laut, sinkronisasi teman otomatis, nickname host asli, dan tombol check/cross (`61af392`, `b705289`, `75280ab`).
+  - Penegakan pengecekan versi, daftar guest, dan auto-pickup tanpa tombol Start (`39ec211`).
+
+## [v2.10.0] — 2026-12-02
+
+### Added & Fixed
+- **Diving Fish-Hunting Autopilot & HUD Bertab** (`b6b5cae`, `147ee10`, `397362f`):
+  - Autopilot berburu ikan di diving, garis rute 3D, daftar spawn, dan aturan OTA config (`b6b5cae`).
+  - Pita rute 3D merah, *fast-swim*, teleport, *shark detour*, *paksa buru*, serta HUD & popup bertab (`397362f`).
+  - Perbaikan deteksi modal sheet & phase recovery di engine mancing (`147ee10`) serta perbaikan *Auto Kerja* (`5a3b4ca`).
+
+---
+
+## [v2.9.0] — 2026-11-30 s.d. 2026-12-01
+
+### Added
+- **Minigame Auto-Farm, Airsoft HUD, & Peningkatan Mancing/Futsal/Jobs** (`8d215ff`, `dc12a56`, `7f7f1f4`, `2e8f059`, `2e1e418`, `40fbec8`, `7f7c238`, `d762179`, `b5b25ec`, `5d7d149`):
+  - Panel *Auto-Farm Minigame* koin di extension (`8d215ff`).
+  - Polling toa default, perbaikan jemput Pilot, dan HUD Airsoft (`dc12a56`).
+  - Mode *Ternak Agresif* (buang tangkapan non-umpan), target umpan ternak, dan kunci auto-umpan (`7f7f1f4`, `2e8f059`).
+  - Tab inventori *Ikan*, pemindahan otomatis ikan tas ke kulkas, resolusi `lemparId` dari `/api/daily`, dan perbaikan perhitungan laba mancing (`40fbec8`, `7f7c238`, `d762179`).
+  - Tracker proteksi bola & cooldown tackle untuk Futsal, anti-clumping multi-pemain, sprint bola liar, refleks tembak lebih cepat, dan penghindaran kiper 2D (`2e1e418`, `5d7d149`).
+  - Pemeringkatan *Gaji Tertinggi* pada lowongan kerja berdasarkan gaji skill maksimal (`b5b25ec`).
+
+## [v2.8.1] — 2026-11-30
+
+### Added
+- **Sniper Beli Tanah, Auto Ayam/Telur, Auto Jual Kebun/Ikan, & Mancing Endgame** (`51de813`–`f5d7148`, `46664ae`, `d3afe1a`):
+  - Sniper beli tanah (aktif terus tanpa jadwal), modul *Auto Ayam/Telur & Setup*, serta *Auto Jual Kebun/Ikan* (`51de813`, `27d5923`, `f5d7148`).
+  - Dukungan satwa *Celeng* (13k) dan kuota babi terbaru di Berburu (`46664ae`).
+  - Profil *Laut Lepas* endgame, mode *Pilot/Numpang*, dan perbaikan kru mancing (`d3afe1a`).
+
+## [v2.6.1] – [v2.6.2] — 2026-11-30
+
+### Added
+- **Chrome Stay-Awake & Perlindungan Reload** (`05e31d6`, `8c7e587`):
+  - Menjaga Chrome tetap aktif (`power` permission) selama auto mancing (`05e31d6`).
+  - Menampilkan status proteksi tidur (*sleep*) dan reload di HUD (`8c7e587`).
+
+## [v2.6.0] — 2026-11-27 s.d. 2026-11-30
+
+### Added
+- **Futsal, Auto Jaga Usaha, Auto-Kebutuhan Extension, & CI/CD Auto-Deploy** (`e156a65`–`ed4b5a8`):
+  - Modul **Futsal** di extension (dukungan pertandingan live, *latihan launcher*, input 60Hz, telemetri lag, dan algoritma taktis passing/shooting) (`e156a65`, `7b8ad78`, `f370c4a`, `ed4b5a8`).
+  - Modul **Auto Jaga Usaha** di backend/worker lengkap dengan pelacakan progres harian dan manajemen kapasitas/slot (`5e6fb47`, `ead708b`, `487ee81`, `f290543`).
+  - Panel **Auto-Kebutuhan** di extension untuk kebutuhan karakter dan ojol (`3a4e7c8`).
+  - Revamp UI & strategi mancing (anti-ikan-lepas, autopilot sadar rute, HUD bertab ringkas, daftar sonar ramai, jual maks 30) (`f506bb2`, `862f4c3`).
+  - Toggle urutan kerang acak (*random shell order*) dan perbaikan bug autopilot 24m (`bdd25a0`, `7877da8`).
+  - Workflow GitHub Actions auto-deploy dinamis untuk `app`, `worker`, atau `all` (`ac1421e`, `223e711`).
+  - Metrik *Profit Gaji* di dashboard web dan peningkatan *Auto Kantor* dengan tampilan jam sesi (`f50bdee`, `d4b6349`).
+
+## [v2.4.0] – [v2.5.0] — 2026-11-26 s.d. 2026-11-27
+
+### Added
+- **Radar Berburu, Smart Shell Opener, Shark Evasion, & Job Sniper** (`c05600b`–`ab3815c`):
+  - Modul radar & auto-hunt `/berburu` di extension serta penyembunyian default HUD Ojol (`c05600b`, `v2.4.0`).
+  - Pembuka kerang pintar (*smart shell opener*), penghindaran hiu (*shark evasion*), dan logging diagnostik diving radar (`ea1d808`, `v2.5.0`).
+  - Strategi *Max Profit* mancing (umpan-ikan 2.3x, batching 5 umpan-ikan, *zeroLossGuard*, plan tracker HUD, tooltip fitur, ranking area ramai) (`450080f`, `1887fd9`, `792f815`).
+  - Menu **Lowongan Pekerjaan** & **Job Sniper** terjadwal di web (multiplier gaji, lamaran langsung, mode hemat resource `wait_kosong`, cache lowongan per akun, validasi target & ETA) (`f37e963`–`dba0de9`).
+  - Dukungan mengaktifkan *Auto Ojol* saat sedang bekerja (otomatis jalan setelah jam kerja selesai) (`e6aef9e`).
+
+## [v2.3.0] — 2026-11-25 s.d. 2026-11-26
+
+### Added & Changed
+- **Modernisasi Arsitektur Web-Only & Fitur Auto Kantor/Kursus** (`7692790`–`0fd6ba6`):
+  - Penyelesaian modernisasi *web-only* dan reorganisasi aplikasi berbasis fitur ke paket `app/` (`7692790`, `1076f46`, `0169396`).
+  - **Auto Kerja / Auto Kantor** (dengan guard ojol, penjadwalan pause/resume sesuai jam kerja, auto *sesi-absen* & custom target poin) serta *Auto Kursus* (`0bfab88`, `aebf5d5`, `a093951`, `263d224`, `0e73666`, `f76598b`).
+  - Dashboard operasional Admin, detail penggunaan worker aktif, batas user, dan fitur impersonasi (`dd897f9`, `b46a18a`, `69b4506`).
+  - *Human-like behavior* dan penghindaran batu pada autopilot diving (`8a2ada2`, `cd06ffa`, `ff0c2b9`, `v2.3.0`).
+  - *Human jitter* pada klaim & pemilihan order Ojol serta jeda istirahat offline acak 1j/30m (`065cca2`, `ee47486`, `718dd90`).
+  - Distribusi extension via ZIP (default) dan opsi CRX3 Chrome Enterprise Policy (`ff204b8`, `f7490c8`).
+  - Polling `/api/chat?toa=0` untuk menjaga status online dan integrasi antrean gambar `cek` gagal ke *Bank Angka* (`ec83765`, `0fd6ba6`, `f897772`).
+
+## [v2.2.0] — 2026-11-23 s.d. 2026-11-25
+
+### Added
+- **Migrasi Penuh ke Platform Web & Rilis Extension Chrome** (`c083dbc`–`51717a4`):
+  - Migrasi dari kontrol Telegram ke **Dedicated Web Dashboard** (`ojol.jnck.pl`), penonaktifan bot Telegram, dan penambahan extension `tools/chrome-diving-radar` (`v2.2.0`) ke image Docker (`c083dbc`, `9168536`).
+  - Sistem autentikasi web mandiri (pendaftar pertama otomatis menjadi Admin terverifikasi), onboarding impor cookie langsung dengan deteksi nickname otomatis (`8fabf03`, `74a0fb9`, `8055a35`).
+  - Panel Admin Web untuk semua pengaturan sistem berbasis SQLite (`40729f5`), ringkasan seluruh akun (*fleet summary*), dan kontrol segmen terpadu (`49973b0`, `977ee35`).
+  - Isolasi layanan worker di container terpisah (`worker`) dari container `app` (`6325499`).
+  - **Bank Angka** (*crowdsourced* captcha review queue & glyph trainer interaktif) dengan gambar captcha asli dan auto-retry order tertahan (`014fb66`, `175a7af`, `2931a4a`, `865c7a3`, `12087ce`).
+  - Auto refill BBM di SPBU via API dengan verifikasi transaksi live dan penemuan toko isi ulang lokal secara dinamis (`5c794cd`, `cee9d52`, `51717a4`).
+  - Metrik profit harian WIB, laba bersih, pengeluaran, persentase kenaikan, serta riwayat lengkap *Auto Belajar* (`7edc5a4`, `dd897f9`).
+  - Pembaruan modul mancing ke *deep sea dipping* dengan strategi profit slot cerdas (`8fa8a6f`).
+
+---
+
+## Pra-Extension: Fase Fondasi & Telegram Bot — 2026-11-10 s.d. 2026-11-23
+
+### 2026-11-19 s.d. 2026-11-23 — Ekspansi Otomasi Gameplay & Cloudflare Mesh
+- **Mode Kendara & SVG Captcha Solver** (`ba54c65`): Penambahan mode *Kendara* dengan penawaran tarif (*fare bidding*), solver captcha SVG `cek`, dan pemisahan tombol *Auto Kebutuhan* (`ffff244`, `044c1c7`).
+- **Cloudflare Mesh & Mimikri Browser** (`75d0e0f`, `d12f38e`, `5849416`): Routing Ojol melalui Cloudflare Mesh (`warp`), status online presence, mimikri header browser lengkap, maintenance ON/OFF manual, dan batas kerja Ojol 8 jam.
+- **Otomasi Kebutuhan & Aktivitas Harian** (`65a1ee8`, `16882a5`, `7bd536a`): Penambahan *Auto Kebun & Kolam*, *Auto Belajar*, cek kesehatan BPJS, nutrisi SPPG, minigame rekreasi, latihan gym, ambang batas dinamis pintar, dan dashboard ringkasan multi-akun.
+
+### 2026-11-12 s.d. 2026-11-17 — Rekonsiliasi, Kendaraan Mobil, & Penjadwalan
+- **Dukungan Mobil & Servis** (`fe47e22`): Penambahan dukungan kendaraan mobil dan servis pada otomasi Ojol & maintenance.
+- **Rekonsiliasi & Skip Aksi** (`af77433`, `7a15fdf`–`040f25a`): Rekonsiliasi aksi Ojol otomatis berdasarkan referensi dengan diagnostik detail dan opsi operator untuk melewati (*skip*) aksi tertahan.
+- **Jeda Tidur & Fitur Rumah** (`332aa74`, `004beb6`, `5b3b274`): Jeda seluruh otomasi otomatis saat karakter tidur, serta pencarian rumah yang menerima tamu / belum dikunjungi hari ini.
+
+### 2026-11-10 s.d. 2026-11-11 — Rilis Awal (Initial Foundation)
+- **Fondasi Produksi & Docker** (`c06fbd1`–`7d61509`): Penyiapan otomasi Ojol produksi dengan CI terisolasi, deployment Docker + Cloudflare Tunnel, dan rekonsiliasi pencarian/trip.
+- **Core HTTP Adapter (Tanpa Browser/MCP)** (`9f8cdfa`–`c2fed5c`): Pengenalan `OjolHttpApi` langsung via HTTP dengan fallback dan verifikasi live endpoint.
+- **Multi-Akun & Manajemen Telegram** (`ead4e22`–`4a8461f`): Manajemen multi-akun berbasis whitelist, menu tombol interaktif Telegram, pengajuan akses dengan review admin, pemulihan worker otomatis setelah deploy tanpa replay transaksi, dan jadwal maintenance via Telegram.

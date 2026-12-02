@@ -50,18 +50,37 @@ tempat dan tes bisa memuat engine fitur tanpa DOM.
 | Fitur | Isolated world | Dunia halaman | Service worker | Modul murni |
 | --- | --- | --- | --- | --- |
 | diving | `content.js` (HUD) | `game-bridge/page.js` | `background.ts` (OTA, tracker) | `avoid/human/hunt/open/route/shark.ts` |
-| mancing | `content.js` (HUD, loop, lobby) | `game-bridge/page.js` | `background.ts` (proteksi tab, lobby) | `crew.ts`, `sea.ts`, `loot.ts`, `report.ts`, `settings.ts`, `lobby-protocol.ts` |
+| mancing | `content.js` (HUD, loop, lobby) + `cast.ts`, `game-dom.ts`, `hud-styles.ts` | `game-bridge/page.js` | `background.ts` (proteksi tab, lobby) | `crew.ts`, `sea.ts`, `spots.ts`, `gear.ts`, `loot.ts`, `report.ts`, `settings.ts`, `boat-tools.ts`, `protection.ts`, `lobby-protocol.ts` |
 | ojol, kebutuhan, tpu | `content.js` | `game-bridge/page.js` | - | engine di dalam `content.js` |
 | kerja, minigame, presence | `content.js` | - | - | engine di dalam `content.js` |
 | futsal | `content.js` (HUD, loop input) | `page.js` | - | `engine.ts` (keputusan giring/oper/tembak/rebut) |
 | berburu, airsoft | `content.js` | `page.js` | - | engine di dalam `content.js` |
 | game-bridge | - | `page.js` (hook engine, React fiber) | - | - |
 
-Modul mancing dipisah menurut tanggung jawab, bukan ukuran: `crew.ts` (kru, pin, pertemanan,
-stabilitas kapal), `sea.ts` (batas laut, dermaga, kedalaman, kepadatan spot), `loot.ts` (harga,
-keputusan jual/simpan, aturan stop), `report.ts` (jam WIB, durasi, riwayat, status autopilot),
-`settings.ts` (validasi & serialisasi setelan tersimpan), `lobby-protocol.ts` (versi protokol,
-dicek terhadap server). `content.js` tinggal HUD, loop otomasi, dan adaptor DOM.
+Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
+
+| Modul | Tanggung jawab | State yang dimiliki |
+| --- | --- | --- |
+| `settings.ts` | default konfigurasi, Template, validasi & serialisasi setelan tersimpan | - |
+| `gear.ts` | umpan (jenis, harga per butir), jumlah joran, syarat Laut Lepas, target kedalaman, batch Ternak | - |
+| `sea.ts` | batas laut, dermaga, kedalaman, kepadatan spot | - |
+| `spots.ts` | peringkat area, titik acak di spot yang menjauhi pemain lain, saring kru dari "perahu lain" | - (kunci titik & jejak dioper) |
+| `crew.ts` | kru, pin, pertemanan, stabilitas kapal, status Numpang dari DOM | - |
+| `loot.ts` / `report.ts` | harga & keputusan jual/simpan, aturan stop / jam WIB, durasi, riwayat | - |
+| `boat-tools.ts` | jaring, lampu malam, guard jumlah joran | cooldown jaring/lampu, penyesuaian joran |
+| `cast.ts` | klik pointer natural, tombol Celup/Lempar, penjadwal lemparan | lemparan antre, waktu lemparan terakhir |
+| `protection.ts` | indikator & sinkronisasi anti-sleep/anti-reload dengan service worker | permintaan aktif, id permintaan, hasil |
+| `game-dom.ts` | baca DOM game: panel penghalang, stok umpan, Sonar | - |
+| `hud-styles.ts` | CSS HUD | - |
+| `lobby-protocol.ts` | versi protokol lobby (dicek terhadap server) | - |
+
+Pengendali dengan state dibuat lewat pabrik (`createCastScheduler`, `createBoatToolsGuard`,
+`createProtectionSync`) yang menerima dependensinya secara eksplisit; `content.js` hanya
+menyambungkan konfigurasi & pembaca DOM ke sana. `content.js` tinggal HUD, loop otomasi,
+autopilot, kulkas/tas, dan klien lobby.
+
+HUD yang bisa digeser/diubah ukurannya memakai `shared/draggable.ts` (dulu salinan identik di
+diving dan mancing).
 
 Modul murni diving (`avoid`, `human`, `hunt`, `open`, `route`, `shark`) dan `futsal/engine.ts`
 sudah TypeScript strict. Saat migrasi Phase 4 keluarannya dibandingkan dengan versi JS lama lewat
@@ -172,15 +191,19 @@ ESLint biasa. Analisis berjalan di `npm test` tanpa konfigurasi tambahan.
 
 ## Utang teknis
 
-- `mancing/content.js` (8,2 ribu baris) masih menggabungkan HUD, loop otomasi, dan klien lobby
-  dalam satu closure dengan state bersama. Logika murni sudah dipisah; langkah berikutnya klien
-  lobby (WebSocket/REST) dan loop autopilot dengan state eksplisit.
-- `game-bridge/page.js` (2,8 ribu) dan `diving/content.js` (2,3 ribu) belum dipecah.
-- Tes mancing (`test-mancing-engine`, `test-mancing-lobby`) masih sebagian memotong teks sumber
-  (`src.slice` + `vm`); diganti bertahap saat logikanya pindah ke modul.
+- `mancing/content.js` (6,5 ribu baris, dari 8,2 ribu) masih menggabungkan HUD (`createMancingHUD`
+  ±1,3 ribu baris, `updateMancingUI`), loop otomasi, autopilot kemudi, kulkas/tas, dan klien
+  lobby (WebSocket/REST) dalam satu closure. Langkah berikutnya: klien lobby dengan state
+  eksplisit, lalu autopilot kemudi.
+- `game-bridge/page.js` (2,8 ribu) dan `diving/content.js` (2,2 ribu) belum dipecah; futsal masih
+  punya varian drag HUD sendiri.
+- Tes mancing masih punya 2 eksekusi potongan sumber (`src.slice` + `vm`: kulkas/tas dan render
+  plan) dan banyak asersi regex "wiring" pada `content.js`. Asersi itu
+  memeriksa teks, bukan perilaku; diganti saat logikanya pindah ke modul.
 - 16 file `.js` lama belum TypeScript (`LEGACY_JS`): HUD/loop tiap fitur dan `game-bridge/page.js`.
 - Global `window.__KS_*` di dunia halaman bisa dideteksi skrip game.
 - `berburu` hanya boot bila halaman pertama kali dimuat di `/berburu` (navigasi SPA ke sana tidak
   menyalakannya); perilaku lama, belum diubah.
 - Setelan fitur di `localStorage` origin game.
-- Belum ada tes E2E di Chromium sungguhan (lihat DEVELOPMENT.md).
+- Tidak ada tes E2E browser otomatis (keputusan proyek); perilaku di browser diperiksa manual
+  lewat daftar smoke test di DEVELOPMENT.md.

@@ -16,3 +16,6 @@ __pycache__/
 *.tar.gz
 .DS_Store
 .local-live/
+
+# Proyek extension terpisah (tidak dilacak di repo ini)
+jeketi-rhythm-extension/

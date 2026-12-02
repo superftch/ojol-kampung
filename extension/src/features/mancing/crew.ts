@@ -310,3 +310,27 @@ export function summarizeCrew(kru: KruData | null | undefined, teman: unknown) {
     kapten: kru?.kapten || null
   };
 }
+
+interface NumpangQueryRoot {
+  querySelector(selector: string): { textContent: string | null; querySelector(selector: string): unknown } | null;
+}
+
+/**
+ * Status Numpang dari DOM game (bundle 2vnqmyf49gqoa.js, 30 Nov 2026): chip "pancing-ikut"
+ * ("Ikut kapal <nama>") tampil saat menumpang; kartu "pancing-ajakan" berisi tombol
+ * "pancing-ajakan-naik" / "pancing-ajakan-tolak". `root` dioper pemanggil (biasanya document).
+ */
+export function readNumpangState(root: NumpangQueryRoot) {
+  const chip = root.querySelector('[data-testid="pancing-ikut"]');
+  const ajakan = root.querySelector('[data-testid="pancing-ajakan"]');
+  const kaptenNama = chip ? String(chip.textContent || "").replace(/^\s*Ikut kapal\s*/i, "").trim() : "";
+  const pesan = ajakan?.querySelector("p") as { textContent?: string | null } | null | undefined;
+  const pengajak = ajakan ? String(pesan?.textContent || "").replace(/\s*mengajakmu naik kapalnya.*$/i, "").trim() : "";
+  return {
+    aboard: Boolean(chip),
+    kaptenNama,
+    hasAjakan: Boolean(ajakan),
+    pengajak,
+    btnNaik: ajakan ? ajakan.querySelector('[data-testid="pancing-ajakan-naik"]') : null
+  };
+}

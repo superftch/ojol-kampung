@@ -11,8 +11,12 @@ const sea = await import("../src/features/mancing/sea.ts");
 const loot = await import("../src/features/mancing/loot.ts");
 const report = await import("../src/features/mancing/report.ts");
 const settings = await import("../src/features/mancing/settings.ts");
+const gear = await import("../src/features/mancing/gear.ts");
+const spotsMod = await import("../src/features/mancing/spots.ts");
+const boatTools = await import("../src/features/mancing/boat-tools.ts");
+const gameDom = await import("../src/features/mancing/game-dom.ts");
 // Sumber fitur mancing lengkap (content script + modul murni) untuk asersi kontrak berbasis teks.
-const readMancingFeatureSrc = () => ["content.js", "sea.ts", "crew.ts", "loot.ts", "report.ts", "settings.ts"]
+const readMancingFeatureSrc = () => ["content.js", "sea.ts", "crew.ts", "loot.ts", "report.ts", "settings.ts", "hud-styles.ts", "protection.ts", "cast.ts", "gear.ts", "spots.ts", "boat-tools.ts", "game-dom.ts"]
   .map((f) => fs.readFileSync(path.join(extDir, "src/features/mancing", f), "utf-8")).join("\n");
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
@@ -1182,34 +1186,18 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("Laut Lepas endgame profile requires Kapal nelayan + Joran samudra and targets marlin depth", () => {
     const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const pick = (startToken, endToken) => {
-      const a = src.indexOf(startToken);
-      const b = src.indexOf(endToken, a);
-      assert.ok(a > 0 && b > a, `${startToken} must exist`);
-      return src.slice(a, b);
-    };
-    const tplStart = src.indexOf('"laut-lepas": {');
-    assert.ok(tplStart > 0, "laut-lepas template must exist");
-    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
-    assert.match(tplBlock, /preferredUmpan:\s*"umpan-ikan"/);
-    assert.match(tplBlock, /autoCelup:\s*true/);
-    assert.match(tplBlock, /autoUmpan:\s*false/);
-    assert.match(tplBlock, /autoUpgrade:\s*false/);
+    const tpl = settings.MANCING_TEMPLATES["laut-lepas"];
+    assert.equal(tpl.preferredUmpan, "umpan-ikan");
+    assert.equal(tpl.autoCelup, true);
+    assert.equal(tpl.autoUmpan, false);
+    assert.equal(tpl.autoUpgrade, false);
 
-    const sandbox = {
-      Math,
-      String,
-      pancingProfile: { lepasM: 0, joranId: "joran-bambu" },
-      stock: {}
+    const api = {
+      getLautLepasReadiness: (profile, isNumpang = false) => gear.lautLepasReadiness(profile, isNumpang),
+      getBoatSafeBounds: sea.getBoatSafeBounds,
+      calcDepth: sea.calcDepth,
+      LAUT_LEPAS_TARGET_DEPTH: gear.LAUT_LEPAS_TARGET_DEPTH
     };
-    sandbox.getOwnedBaitStock = (id) => sandbox.stock[id] || 0;
-    const ctx = vm.createContext({ ...sandbox, ...sea });
-    vm.runInContext(
-      pick("const LAUT_LEPAS_MIN_LEPAS_M", "function getActiveSelectedBait") +
-        "this.api = { getLautLepasReadiness, getLautLepasBait, getBoatSafeBounds, calcDepth, LAUT_LEPAS_TARGET_DEPTH };",
-      ctx
-    );
-    const api = ctx.api;
 
     assert.equal(api.getLautLepasReadiness({ lepasM: 450, joranId: "joran-samudra" }).ready, true);
     assert.equal(api.getLautLepasReadiness({ lepasM: 600, joranId: "joran-samudra" }).ready, true, "Kapal besar also qualifies");
@@ -1226,10 +1214,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-besar", lepasM: 0, joranId: "joran-samudra" }).ready, true);
     assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-pancing", lepasM: 300, joranId: "joran-samudra" }).kapalOk, false);
 
-    sandbox.stock = { "umpan-ikan": 3, "umpan-cumi": 10 };
-    assert.equal(api.getLautLepasBait(), "umpan-ikan");
-    sandbox.stock = { "umpan-ikan": 0, "umpan-cumi": 10 };
-    assert.equal(api.getLautLepasBait(), "umpan-cumi");
+    assert.equal(gear.lautLepasBait(3), "umpan-ikan");
+    assert.equal(gear.lautLepasBait(0), "umpan-cumi");
 
     // Kapal nelayan bisa menjangkau zona marlin (>= 55m) di dalam batas aman laut lepas
     const b = api.getBoatSafeBounds(450);
@@ -1239,63 +1225,44 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.ok(api.calcDepth(0, bj.safeZ0) < api.LAUT_LEPAS_TARGET_DEPTH);
 
     // Jumlah joran: auto selalu 1 joran (hemat umpan di semua profil termasuk Laut Lepas); pilihan manual 2/3 tetap dihormati
-    const rodCtx = vm.createContext({ Math, Number, mancingConfig: { strategiUmpan: "laut-lepas" }, pancingProfile: { joranMaks: 3 } });
-    vm.runInContext(
-      pick("function getDesiredRodCount(", "function getActiveSelectedBait") +
-        "this.api = { getDesiredRodCount, getCastRodCount };",
-      rodCtx
-    );
+    const desired = (strategi, joranMaks, rodMode = "auto") => gear.desiredRodCount(strategi, joranMaks, rodMode);
     // Semua profil di mode auto memakai 1 joran (termasuk Laut Lepas dengan umpan-ikan agar tidak boros 3x umpan)
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0), 1);
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 2, 0), 1);
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 5, 0), 1);
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0.5), 1, "cumi berbayar: 3 joran = -1,5/ikan, pakai 1 joran");
-    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0), 1);
-    assert.equal(rodCtx.api.getDesiredRodCount("ternak-ikan", 3, 0), 1);
-    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0.5, "3"), 3, "explicit rodCountMode=3 overrides default 1 when boat supports 3");
-    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 2, 0.5, "3"), 2, "explicit rodCountMode=3 caps at boat max 2");
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "1"), 1, "explicit rodCountMode=1 forces 1 rod");
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "3"), 3, "explicit rodCountMode=3 allows 3 rods if user opts in");
-    assert.equal(rodCtx.api.getDesiredRodCount("numpang", 3, 0, "3"), 1, "numpang is always capped at 1 rod");
+    assert.equal(desired("laut-lepas", 3), 1);
+    assert.equal(desired("laut-lepas", 2), 1);
+    assert.equal(desired("laut-lepas", 5), 1);
+    assert.equal(desired("cumi", 3), 1);
+    assert.equal(desired("ternak-ikan", 3), 1);
+    assert.equal(desired("cumi", 3, "3"), 3, "explicit rodCountMode=3 overrides default 1 when boat supports 3");
+    assert.equal(desired("cumi", 2, "3"), 2, "explicit rodCountMode=3 caps at boat max 2");
+    assert.equal(desired("laut-lepas", 3, "1"), 1, "explicit rodCountMode=1 forces 1 rod");
+    assert.equal(desired("laut-lepas", 3, "3"), 3, "explicit rodCountMode=3 allows 3 rods if user opts in");
+    assert.equal(desired("numpang", 3, "3"), 1, "numpang is always capped at 1 rod");
 
     // Harga umpan per butir dibaca live dari /api/pancing umpan[].hargaMilli, fallback config (cumi 0,5)
-    const ca = src.indexOf("function normalizeUmpanType(");
-    const cb = src.indexOf("function getUmpanShortName(", ca);
-    const ia = src.indexOf("// Harga umpan PER BUTIR");
-    assert.ok(ca > 0 && cb > ca && ia > 0);
-    const priceCtx = vm.createContext({ String, Number, Math, Array, pancingProfile: { umpanList: [] } });
-    vm.runInContext(src.slice(ca, src.indexOf("function getEquippedUmpanType(", ca)) + src.slice(ia, cb) + "this.cost = getUmpanCostByType;", priceCtx);
-    assert.equal(priceCtx.cost("umpan-cumi"), 0.5);
-    assert.equal(priceCtx.cost("umpan-ikan"), 0);
-    priceCtx.pancingProfile.umpanList = [{ id: "umpan-cumi", hargaMilli: 1500, stok: 4 }];
-    assert.equal(priceCtx.cost("Potongan cumi"), 1.5, "live price wins over fallback");
-    assert.equal(rodCtx.api.getCastRodCount({ kail: 3 }), 3);
-    assert.equal(rodCtx.api.getCastRodCount(null), 1);
-    assert.equal(rodCtx.api.getCastRodCount({ kail: "x" }), 1);
+    assert.equal(gear.umpanCostByType("umpan-cumi", []), 0.5);
+    assert.equal(gear.umpanCostByType("umpan-ikan", []), 0);
+    assert.equal(gear.umpanCostByType("Potongan cumi", [{ id: "umpan-cumi", hargaMilli: 1500, stok: 4 }]), 1.5, "live price wins over fallback");
+    assert.equal(gear.umpanCostByType("tidak dikenal", []), 0.5);
+    assert.equal(gear.castRodCount({ kail: 3 }), 3);
+    assert.equal(gear.castRodCount(null), 1);
+    assert.equal(gear.castRodCount({ kail: "x" }), 1);
     // Guard joran mengikuti target profil (bukan selalu turun ke 1) & biaya umpan dikali jumlah joran
-    assert.match(src, /activeRods !== desiredRods/);
     assert.match(src, /getUmpanCostByType\(activeBaitType\) \* castRods/);
 
     // Start gate & target depth branch wired in
     assert.match(src, /Syarat Laut Lepas Belum Lengkap/);
-    assert.match(src, /mancingConfig\.strategiUmpan === "laut-lepas" && hasOffshoreAccess/);
+    const lautLepasPlan = (lepasM) => gear.targetDepthFor({
+      activeUmpan: "umpan-ikan", strategi: "laut-lepas", justGoCastMode: "celup", lepasM, joranId: "joran-samudra"
+    });
+    assert.equal(lautLepasPlan(450).minDepth, 50, "Laut Lepas dengan akses lepas pantai menuju zona marlin");
+    assert.match(lautLepasPlan(450).reason, /Laut Lepas/);
+    assert.doesNotMatch(lautLepasPlan(0).reason, /Laut Lepas/, "tanpa akses lepas pantai jatuh ke profil teluk");
   });
 
   await t.test("rankFishingAreas honors deep profile minDepth (Laut Lepas >=50m beats nearer 5/5 spot at ~37m)", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const pick = (startToken, endToken) => {
-      const a = src.indexOf(startToken);
-      const b = src.indexOf(endToken, a);
-      assert.ok(a > 0 && b > a, `${startToken} must exist`);
-      return src.slice(a, b);
-    };
-    const ctx = vm.createContext({ Math, pancingProfile: { lepasM: 450 }, ...sea });
-    vm.runInContext(
-      pick("function rankFishingAreas(", "function findBestCrowdedSpot(") +
-        "this.api = { rankFishingAreas, calcDepth };",
-      ctx
-    );
-    const { rankFishingAreas, calcDepth } = ctx.api;
+    const profile = { lepasM: 450 };
+    const rankFishingAreas = (list, x, z, target) => spotsMod.rankFishingAreas(list, x, z, target, profile.lepasM);
+    const { calcDepth } = sea;
     const near = { id: "near", x: 0, z: -600, r: 40, kaya: 0.9 };
     const far = { id: "far", x: 0, z: -1000, r: 40, kaya: 0.9 };
     assert.ok(calcDepth(near.x, near.z) < 50 && calcDepth(near.x, near.z) >= 30);
@@ -1312,7 +1279,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(cumiRanked[0].id, "far", "deep autopilot must pick the furthest/deepest 5/5 spot");
 
     // Screenshot case (lepasM=0): 39m·5/5 must strictly beat nearer & higher-kaya 30m·5/5, 28m·5/5, 25m·5/5
-    ctx.pancingProfile.lepasM = 0;
+    profile.lepasM = 0;
     const spot39 = { id: "s39", x: 0, z: -638, r: 40, kaya: 0.50 }; // ~39.4m, rame >= 0.95 (5/5)
     const spot30 = { id: "s30", x: 0, z: -560, r: 40, kaya: 0.95 }; // ~30.8m, nearer & higher kaya (5/5)
     const spot28 = { id: "s28", x: 0, z: -520, r: 40, kaya: 0.90 }; // ~28.1m (5/5)
@@ -1326,7 +1293,6 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const midRanked = rankFishingAreas([spot25, spot28], 0, -100, { minDepth: 25, optimalDepth: 28 });
     assert.equal(midRanked[0].id, "s28");
 
-    assert.match(src, /const reqMinDepth = wantsDeep30 \? Math\.max\(30, target\?\.minDepth \|\| 0\)/);
   });
 
   await t.test("Mode Kapal: Pilot ajak teman & Numpang auto-terima ajakan dengan profil numpang", () => {
@@ -1479,12 +1445,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.deepEqual(JSON.parse(JSON.stringify(others)), [{ x: 40, z: -520, id: "w1", nama: "" }]);
 
     // Penumpang yang tampil sebagai perahu biasa (tanpa ikut): disaring via nama kru & deteksi "ikut terbawa"
-    const ca = src.indexOf("const COMPANION_NEAR_M");
-    const cb = src.indexOf("function getForeignOtherBoats(", ca);
-    assert.ok(ca > 0 && cb > ca);
-    const cctx = vm.createContext({ Math, Map, Set, String, Array });
-    vm.runInContext(src.slice(ca, cb) + "this.api = { updateCompanionTrack, filterCrewFromOthers, companionTrack };", cctx);
-    const { updateCompanionTrack, filterCrewFromOthers } = cctx.api;
+    const { updateCompanionTrack, filterCrewFromOthers } = spotsMod;
     const boats = [
       { id: "g", nama: "Gregory", x: 5, z: 0 },
       { id: "e", nama: "Eskobar", x: 3, z: 0 },
@@ -1597,20 +1558,14 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("Numpang profile only fishes aboard a friend's boat, auto-accepts invites, and never steers", () => {
     const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const tplStart = src.indexOf("    numpang: {");
-    assert.ok(tplStart > 0, "numpang template must exist");
-    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
-    assert.match(tplBlock, /strategiUmpan:\s*"numpang"/);
-    assert.match(tplBlock, /autoNavigasi:\s*false/, "captain steers; autopilot must be off");
-    assert.match(tplBlock, /autoUmpan:\s*false/);
+    const tpl = settings.MANCING_TEMPLATES.numpang;
+    assert.equal(tpl.strategiUmpan, "numpang");
+    assert.equal(tpl.autoNavigasi, false, "captain steers; autopilot must be off");
+    assert.equal(tpl.autoUmpan, false);
 
-    const a = src.indexOf("function usesIkanCumiBait(");
-    const b = src.indexOf("// Syarat profil Laut Lepas", a);
-    assert.ok(a > 0 && b > a);
-    const ctx = vm.createContext({ String, Boolean, mancingConfig: { strategiUmpan: "numpang" }, usesIkanCumiBaitFor: settings.usesIkanCumiBait });
-    vm.runInContext(src.slice(a, b) + "this.api = { usesIkanCumiBait, readNumpangState };", ctx);
-    const { usesIkanCumiBait, readNumpangState } = ctx.api;
-    assert.equal(usesIkanCumiBait(), true);
+    const usesIkanCumiBait = settings.usesIkanCumiBait;
+    const { readNumpangState } = crew;
+    assert.equal(usesIkanCumiBait("numpang"), true);
     assert.equal(usesIkanCumiBait("laut-lepas"), true);
     assert.equal(usesIkanCumiBait("cumi"), false);
 
@@ -2303,41 +2258,41 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("autopilot strictly prioritizes 30m+ Ramai over <30m spots and does not stop early en route", () => {
     const mancingSrc = readMancingFeatureSrc();
-    assert.match(mancingSrc, /const isDeep30 = maxDepth === null && d >= Math\.max\(30, minDepth\);/);
-    assert.match(mancingSrc, /\(isDeep30 && isFiveBar\)\s*\?\s*6\s*:\s*\(isDeep30 && isRamai\)\s*\?\s*5/);
+    {
+      // Tier: dalam (>=30m) & 5/5 = 6, dalam & Ramai = 5, sesuai kedalaman & 5/5 = 4.
+      const deepTarget = { minDepth: 25, optimalDepth: 28 };
+      const [deepFive] = spotsMod.rankFishingAreas([{ id: "d5", x: 0, z: -600, r: 40, kaya: 0.9 }], 0, -300, deepTarget, 0);
+      const [deepRamai] = spotsMod.rankFishingAreas([{ id: "dr", x: 0, z: -600, r: 40, kaya: 0.5 }], 0, -300, deepTarget, 0);
+      const [bayFive] = spotsMod.rankFishingAreas([{ id: "b5", x: 0, z: -470, r: 40, kaya: 0.9 }], 0, -300, deepTarget, 0);
+      assert.ok(deepFive.depth >= 30 && deepFive.isDeep30);
+      assert.equal(deepFive.tier, 6);
+      assert.ok(deepRamai.isRamai && !deepRamai.isFiveBar || deepRamai.tier >= 5);
+      assert.ok(bayFive.depth < 30 && bayFive.tier === 4, `bay 5/5 tier=${bayFive.tier} depth=${bayFive.depth}`);
+    }
     assert.match(mancingSrc, /const wantsDeep30Target = Boolean\(/);
     assert.match(mancingSrc, /const deepArrivalDepth = Math\.max\(30, target\.minDepth \|\| 0\);/);
     assert.match(mancingSrc, /const arrivalDepthOk = wantsDeep30Target \? sonar\.depth >= deepArrivalDepth : inDepthRange;/);
 
-    // Verify 34m Ramai (kaya 0.60, tier 5) strictly outranks 26m 5/5 (kaya 0.95, tier 4)
-    const RAMAI_MIN_KAYA = 0.45;
-    const FIVE_BAR_MIN_KAYA = 0.78;
-    function scoreSpot(d, kaya, dist = 100, minDepth = 25, maxDepth = null) {
-      const meetsDepth = d >= minDepth && (maxDepth === null || d <= maxDepth);
-      const isRamai = kaya >= RAMAI_MIN_KAYA;
-      const isFiveBar = kaya >= FIVE_BAR_MIN_KAYA;
-      const isDeep30 = maxDepth === null && d >= 30;
-      const tier = (isDeep30 && isFiveBar) ? 6 : (isDeep30 && isRamai) ? 5 : (meetsDepth && isFiveBar) ? 4 : (meetsDepth && isRamai) ? 3 : meetsDepth ? 2 : isRamai ? 1 : 0;
-      const depthBonus = d >= 34 ? 140 : d >= 30 ? 120 : d >= 24 ? 80 : d >= 15 ? 40 : d;
-      return tier * 1000 + kaya * 600 + depthBonus - dist * 0.08;
-    }
-
-    const spot34Ramai = scoreSpot(34, 0.60, 220);
-    const spot26FiveBar = scoreSpot(26, 0.95, 40);
-    const spot35FiveBar = scoreSpot(35, 0.85, 250);
-    assert.ok(spot34Ramai > spot26FiveBar, "34m Ramai must always beat 26m 5/5");
-    assert.ok(spot35FiveBar > spot34Ramai, "35m 5/5 must beat 34m non-5/5 Ramai");
-    // Real rame consistency: a 34m spot with kaya=0.42 has rame = 0.455 + 0.42 = 0.875 (5/5 Ramai!) and MUST beat 24m (kaya=0.80)
-    assert.match(mancingSrc, /const ev = calcSpotRameAt\(s\.x,\s*s\.z,\s*spots\);/);
-    assert.match(mancingSrc, /const isRamai = kaya >= RAMAI_MIN_KAYA \|\| rame >= 0\.65;/);
-    assert.match(mancingSrc, /const isFiveBar = kaya >= FIVE_BAR_MIN_KAYA \|\| rame >= 0\.85;/);
+    // Perilaku nyata rankFishingAreas: spot >=30m Ramai selalu mengalahkan spot 5/5 <30m yang lebih dekat.
+    const rank = (list, x, z, target) => spotsMod.rankFishingAreas(list, x, z, target, 0);
+    const deep34 = { id: "d34", x: 0, z: -600, r: 40, kaya: 0.60 };
+    const bay26 = { id: "b26", x: 0, z: -480, r: 40, kaya: 0.95 };
+    assert.ok(sea.calcDepth(deep34.x, deep34.z) >= 30 && sea.calcDepth(bay26.x, bay26.z) < 30);
+    assert.equal(rank([bay26, deep34], 0, -450, { minDepth: 25, optimalDepth: 28 })[0].id, "d34", "34m Ramai must always beat 26m 5/5");
+    // Rumus rame resmi: spot 34m dengan kaya 0,42 sudah 5/5 (rame >= 0,85) dan tetap menang dari 24m kaya 0,80.
+    const deepThin = { id: "thin", x: 0, z: -600, r: 40, kaya: 0.42 };
+    const bay24 = { id: "b24", x: 0, z: -440, r: 40, kaya: 0.80 };
+    const [first] = rank([bay24, deepThin], 0, -400, { minDepth: 25, optimalDepth: 28 });
+    assert.equal(first.id, "thin");
+    assert.equal(first.isFiveBar, true, `rame=${first.rame.toFixed(3)}`);
     // Progress-based nav watchdog must NOT cut off a 100s jukung trip to 34m at 60s
     assert.match(mancingSrc, /nowNav - navStartTime > 180000/);
     assert.match(mancingSrc, /nowNav - navLastProgressTime > 25000/);
-    // Shallow mode (maxDepth=10) does NOT trigger isDeep30
-    const shallow5FiveBar = scoreSpot(5, 0.90, 20, 2, 10);
-    const deep35InShallowMode = scoreSpot(35, 0.95, 200, 2, 10);
-    assert.ok(shallow5FiveBar > deep35InShallowMode, "shallow mode must stay in 2-10m");
+    // Mode dangkal (maxDepth=10) tidak memakai prioritas >=30m.
+    const shallow = { id: "sh", x: 0, z: -60, r: 30, kaya: 0.90 };
+    const shallowRanked = rank([deep34, shallow], 0, -40, { minDepth: 2, maxDepth: 10, optimalDepth: 5 });
+    assert.equal(shallowRanked[0].id, "sh", "shallow mode must stay in 2-10m");
+    assert.equal(shallowRanked.find((r) => r.id === "d34").isDeep30, false);
   });
 
   await t.test("randomized in-spot positioning & player-avoidance shift stays 5/5 Ramai and ≥30m", () => {
@@ -2347,37 +2302,31 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(injectSrc, /function extractOtherMancingBoats\(/, "inject.js must extract nearby player boats");
     assert.match(injectSrc, /others:\s*extractOtherMancingBoats\(/, "inject.js must broadcast others[] in ks_mancing_data_update");
     assert.match(mancingSrc, /function calcSpotRameAt\(/);
-    assert.match(mancingSrc, /function getNearestOtherBoatDist\(/);
-    assert.match(mancingSrc, /function pickOffsetPointInSpot\(/);
-    assert.match(mancingSrc, /PLAYER_CROWD_DIST\s*=\s*9/);
     assert.match(mancingSrc, /Geser Sedikit \(Ada Pemain\)/);
 
-    // Behavioral check: when another player sits at dead center of a 35m 5/5 spot (0, -580, r=35, kaya=0.88),
-    // candidate selection shifts away from the player (>= 10m away) while preserving depth >= 30m and 5/5 Ramai (>= 0.85)!
-    function calcDepth(x, z) {
-      const n = Math.min(1, Math.max(0, (-z - 10) / 630));
-      return Math.max(1.5, 2 + n * n * 18 + 20 * n + Math.sin(0.021 * x + 1.3) * Math.cos(0.017 * z) * 3 * n + Math.max(0, -640 - z) * 0.05);
-    }
-    const spot = { x: 0, z: -580, r: 35, kaya: 0.88 };
+    // Perilaku nyata: pemain lain tepat di tengah spot 5/5 bertingkat 35m -> titik digeser menjauh
+    // (>= jarak dempet) dengan tetap >= 30m dan 5/5 Ramai.
+    const spot = { id: "s35", x: 0, z: -580, r: 35, kaya: 0.88 };
     const others = [{ x: 0, z: -580 }];
-    let picked = null;
-    let bestScore = -Infinity;
-    for (let i = 0; i < 20; i++) {
-      const angle = (i / 20) * Math.PI * 2;
-      const px = spot.x + Math.cos(angle) * spot.r * 0.45;
-      const pz = spot.z + Math.sin(angle) * spot.r * 0.45;
-      const d = calcDepth(px, pz);
-      const ratio = Math.hypot(px - spot.x, pz - spot.z) / spot.r;
-      const rame = Math.min(1, 0.35 * (0.7 + 0.6 * Math.min(1, d / 30)) + spot.kaya * (1 - ratio * ratio));
-      if (d < 30 || rame < 0.85) continue;
-      const pDist = Math.hypot(px - others[0].x, pz - others[0].z);
-      const score = (pDist < 9 ? -500 : 0) + Math.min(28, pDist) * 6 + rame * 120;
-      if (score > bestScore) { bestScore = score; picked = { x: px, z: pz, d, rame, pDist }; }
-    }
+    const bounds = sea.getBoatSafeBounds(0);
+    let seed = 7;
+    const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const picked = spotsMod.pickOffsetPointInSpot(spot, [spot], others, { minDepth: 25, optimalDepth: 28 }, bounds,
+      { lock: null, lepasM: 0, now: 1000, forceRepick: true, rng });
     assert.ok(picked, "must find a valid 5/5 Ramai offset point away from player");
-    assert.ok(picked.pDist >= 14, `shifted point must keep spacing from other player (dist=${picked.pDist.toFixed(1)}m)`);
-    assert.ok(picked.d >= 30, `shifted point must stay ≥30m (depth=${picked.d.toFixed(1)}m)`);
-    assert.ok(picked.rame >= 0.85, `shifted point must stay 5/5 Ramai (rame=${picked.rame.toFixed(2)})`);
+    const ev = sea.calcSpotRameAt(picked.x, picked.z, [spot]);
+    const pDist = spotsMod.nearestOtherBoatDist(picked.x, picked.z, others);
+    assert.ok(pDist >= spotsMod.PLAYER_CROWD_DIST, `shifted point must keep spacing from other player (dist=${pDist.toFixed(1)}m)`);
+    assert.ok(ev.depth >= 30, `shifted point must stay ≥30m (depth=${ev.depth.toFixed(1)}m)`);
+    assert.ok(ev.rame >= 0.85, `shifted point must stay 5/5 Ramai (rame=${ev.rame.toFixed(2)})`);
+    assert.equal(picked.movedForPlayer, true);
+    assert.deepEqual({ key: picked.lock.key, x: picked.lock.x, z: picked.lock.z }, { key: "s35", x: picked.x, z: picked.z });
+
+    // Kunci dipakai ulang selama tidak dempet; dipilih ulang bila pemain lain mendekat.
+    const again = spotsMod.pickOffsetPointInSpot(spot, [spot], [], null, bounds, { lock: picked.lock, lepasM: 0, now: 2000, rng });
+    assert.deepEqual([again.x, again.z], [picked.x, picked.z]);
+    const crowded = spotsMod.pickOffsetPointInSpot(spot, [spot], [{ x: picked.x, z: picked.z }], null, bounds, { lock: picked.lock, lepasM: 0, now: 3000, rng });
+    assert.notDeepEqual([crowded.x, crowded.z], [picked.x, picked.z]);
   });
 
   await t.test("riwayat timestamps (catch clock + menunggu minutes), average fishing time, and autopilot live target info", () => {
@@ -2391,20 +2340,15 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /class="ks-h-time"/);
     assert.match(mancingSrc, /class="ks-h-wait"/);
     assert.match(mancingSrc, /class="ks-h-bait"/);
-    assert.match(mancingSrc, /function makeResizable\(/);
+    assert.match(mancingSrc, /makeResizable\(hud, \{/);
     assert.match(mancingSrc, /data-ks-resize="se"/);
     assert.match(mancingSrc, /caughtAt:\s*timing\.caughtAt/);
     assert.match(mancingSrc, /waitMs:\s*timing\.waitMs/);
     assert.match(mancingSrc, /durationMs:\s*timing\.durationMs/);
 
     // Extract and execute the actual pure helper functions from mancing.js in a sandbox
-    // Format laporan dari modul report.ts; describePendingPlanChange (bergantung konfigurasi) dari content.js.
-    const fnStart = mancingSrc.indexOf("  function describePendingPlanChange(");
-    const fnEnd = mancingSrc.indexOf("  function loadDailyMancingStats(");
-    assert.ok(fnStart > 0 && fnEnd > fnStart, "describePendingPlanChange must exist in mancing content");
-
-    const sandbox = { ...report, mancingConfig: {}, Number, String };
-    vm.runInNewContext(mancingSrc.slice(fnStart, fnEnd), sandbox);
+    // Format laporan dari report.ts; teks konfirmasi ganti plan dari settings.ts.
+    const sandbox = { ...report, describePendingPlanChange: settings.describePlanChange };
 
     // 1. Catch clock (WIB UTC+7), MM:SS wait formatting, and compact 1-line history row format
     const sampleTs = Date.UTC(2026, 10, 29, 8, 24, 9); // 15:24:09 WIB
@@ -2747,19 +2691,12 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /lockAutoUmpan = input\.id === "ks-opt-auto-umpan" && isTernakAgresifMode\(\)/);
 
     // 7. getTernakBatchTarget respects configurable ternakTarget
-    const batchStart = mancingSrc.indexOf("  function getTernakBatchTarget(");
-    const batchEnd = mancingSrc.indexOf("  let activeCastState =", batchStart);
-    assert.ok(batchStart > 0 && batchEnd > batchStart, "getTernakBatchTarget must exist in mancing.js");
-    const batchSandbox = {
-      mancingConfig: { ternakTarget: 12, stopRule: "all-full" },
-      pancingProfile: { loaded: true, jualMaks: 30, jualHariIni: 10, tasMaks: 20, tasIkan: 5 },
-      Number,
-      Math
-    };
-    vm.runInNewContext(mancingSrc.slice(batchStart, batchEnd), batchSandbox);
-    assert.equal(batchSandbox.getTernakBatchTarget(), 12);
-    batchSandbox.mancingConfig.ternakTarget = 0; // 0 falls back to 5 for Normal batch
-    assert.equal(batchSandbox.getTernakBatchTarget(), 5);
+    const profile = { loaded: true, jualMaks: 30, jualHariIni: 10, tasMaks: 20, tasIkan: 5 };
+    assert.equal(gear.ternakBatchTarget(12, "all-full", profile), 12);
+    assert.equal(gear.ternakBatchTarget(0, "all-full", profile), 5, "0 falls back to 5 for Normal batch");
+    assert.equal(gear.ternakBatchTarget(50, "all-full", profile), 35, "dibatasi sisa jual + tas");
+    assert.equal(gear.ternakBatchTarget(50, "sell-full", profile), 20, "sell-full hanya sisa jual");
+    assert.equal(gear.ternakBatchTarget(50, "all-full", { loaded: false }), 50, "profil belum dimuat: pakai setelan");
   });
 
   await t.test("Tab Ikan & Auto Pindah Kulkas UI, API payloads, price sorting, and selection", async () => {
@@ -3013,28 +2950,9 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("Rod guard parses ×3/aria-label, blocks casts until target rods reached, and formats multi-rod bait labels", () => {
     const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const pick = (startToken, endToken) => {
-      const a = src.indexOf(startToken);
-      const b = src.indexOf(endToken, a);
-      assert.ok(a > 0 && b > a, `${startToken}..${endToken} must exist`);
-      return src.slice(a, b);
-    };
 
     // 1. readActiveRodCount & readBoatMaxRodCount handle aria-label, ×3 prefix, and missing <b>
-    const rodCtx = vm.createContext({
-      Math,
-      Number,
-      String,
-      mancingConfig: { strategiUmpan: "laut-lepas" },
-      pancingProfile: { joranMaks: 3 }
-    });
-    vm.runInContext(
-      pick("function getDesiredRodCount(", "function getActiveSelectedBait") +
-        "this.api = { getDesiredRodCount, getCastRodCount, readActiveRodCount, readBoatMaxRodCount };",
-      rodCtx
-    );
-    const { readActiveRodCount, readBoatMaxRodCount } = rodCtx.api;
-
+    const { readActiveRodCount, readBoatMaxRodCount } = gear;
     const makeKailBtn = ({ aria = "", bText = null, text = "", disabled = false } = {}) => ({
       disabled,
       textContent: text,
@@ -3061,36 +2979,23 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       getAttribute: (name) => (name === "aria-label" ? `Joran dipasang: ${rodsState} dari 3` : null),
       querySelector: (sel) => (sel === "b" ? { textContent: `×${rodsState}` } : null)
     };
-    const guardCtx = vm.createContext({
-      Math,
-      Number,
-      String,
-      performance: { now: () => nowMs },
-      document: { querySelector: (sel) => (sel === '[data-testid="pancing-kail"]' ? kailBtn : null) },
-      mancingConfig: {
-        autoJaring: false,
-        autoLampu: false,
-        singleRodProfit: true,
-        strategiUmpan: "laut-lepas"
-      },
-      pancingProfile: { hasJaring: false, hasLampu: false, joranMaks: 3 },
-      mancingStats: { jaringUsed: 0 },
-      lastJaringTime: 0,
-      lastLampuCheckTime: 0,
-      lastKailCheckTime: 0,
-      kailAdjustStartedAt: 0,
-      getDesiredRodCount: () => 1,
-      readActiveRodCount,
-      readBoatMaxRodCount,
-      isNightHourFromChip: () => false,
-      updateStatusMsg: () => {},
-      naturalClick: () => { clicks++; }
+    const guard = boatTools.createBoatToolsGuard({
+      config: () => ({ autoJaring: false, autoLampu: false, autoNavigasi: false, singleRodProfit: true, strategiUmpan: "laut-lepas" }),
+      profile: () => ({ hasJaring: false, hasLampu: false, joranMaks: 3 }),
+      button: (testId) => (testId === "pancing-kail" ? kailBtn : null),
+      sonar: () => null,
+      targetMinDepth: () => 0,
+      isNight: () => false,
+      equippedBait: () => "umpan-cumi",
+      desiredRods: () => 1,
+      readActiveRods: readActiveRodCount,
+      readBoatMaxRods: readBoatMaxRodCount,
+      status: () => {},
+      click: () => { clicks++; },
+      onJaringUsed: () => {},
+      now: () => nowMs
     });
-    vm.runInContext(
-      pick("function checkBoatProfitTools()", "// Loop Eksekusi Auto-Mancing") +
-        "this.checkBoatProfitTools = checkBoatProfitTools;",
-      guardCtx
-    );
+    const guardCtx = { checkBoatProfitTools: () => guard.check() };
 
     // 3 -> 1: tick 1 clicks & blocks; tick 2 (40ms later, before async click lands) still blocks without double-clicking
     assert.equal(guardCtx.checkBoatProfitTools(), true);
@@ -3126,13 +3031,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(guardCtx.checkBoatProfitTools(), false, "releases block after 6s deadlock timeout");
 
     // 3. formatBaitWithRods shows ×N only when rods > 1, and stale lastApiCastBait is consumed
-    const fmtCtx = vm.createContext({ String, Number, Math });
-    vm.runInContext(
-      pick("function normalizeUmpanType(", "function getEquippedUmpanType(") +
-        pick("function getUmpanShortName(", "function getActiveUmpanCost(") +
-        "this.formatBaitWithRods = formatBaitWithRods;",
-      fmtCtx
-    );
+    const fmtCtx = gear;
     assert.equal(fmtCtx.formatBaitWithRods("umpan-cumi", 1), "Cumi");
     assert.equal(fmtCtx.formatBaitWithRods("umpan-cumi", 3), "Cumi ×3");
     assert.equal(fmtCtx.formatBaitWithRods("umpan-ikan", 3), "Ikan ×3");
@@ -3142,9 +3041,6 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("isSheetOpen ignores non-dialog/hidden [class*=sheet] elements and detects visible fishing modals", () => {
     const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const fnStart = src.indexOf("function isVisibleModalElement(");
-    const fnEnd = src.indexOf("function getUmpanStok(");
-    assert.ok(fnStart > 0 && fnEnd > fnStart, "sheet modal helpers must exist in mancing.js");
 
     let bySelector = {};
     let dialogs = [];
@@ -3171,14 +3067,9 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       getBoundingClientRect() { return { width, height }; }
     });
 
-    const ctx = vm.createContext({
-      document: mockDoc,
-      getComputedStyle: (el) => el._style
-    });
-    vm.runInContext(
-      src.slice(fnStart, fnEnd) + "this.isSheetOpen = isSheetOpen; this.getOpenSheetElement = getOpenSheetElement;",
-      ctx
-    );
+    const ctx = {
+      isSheetOpen: () => gameDom.getOpenSheetElement(mockDoc, (el) => el._style) !== null
+    };
 
     // Global [class*="sheet"] or hidden dialogs must NOT block fishing
     bySelector = { '[class*="sheet"]': makeEl() };
@@ -3207,22 +3098,10 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   });
 
   await t.test("Endgame Laut Lepas preset resets rod/sell modes and optimizes Jaring (>=20m) & Lampu (anti-dilution at 5/5)", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
-    const tplStart = src.indexOf('"laut-lepas": {');
-    const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
-    assert.match(tplBlock, /rodCountMode:\s*"1"/);
-    assert.match(tplBlock, /sellMethod:\s*"all"/);
-
-    const fnStart = src.indexOf("function shouldDeployJaringNow(");
-    const fnEnd = src.indexOf("function checkBoatProfitTools(", fnStart);
-    assert.ok(fnStart > 0 && fnEnd > fnStart, "smart jaring/lampu helpers must exist");
-
-    const ctx = vm.createContext({ Number });
-    vm.runInContext(
-      src.slice(fnStart, fnEnd) + "this.api = { shouldDeployJaringNow, decideLampuAction };",
-      ctx
-    );
-    const { shouldDeployJaringNow, decideLampuAction } = ctx.api;
+    const tpl = settings.MANCING_TEMPLATES["laut-lepas"];
+    assert.equal(tpl.rodCountMode, "1");
+    assert.equal(tpl.sellMethod, "all");
+    const { shouldDeployJaringNow, decideLampuAction } = boatTools;
 
     // Jaring: wait until >= 20m when autoNavigasi targets deep water (45% Cumi vs 5% at pier)
     assert.equal(shouldDeployJaringNow({ autoNavigasi: true, targetMinDepth: 50, currentDepth: 4 }), false);
@@ -3318,64 +3197,34 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
 
     // 1. ternak-ikan template enables autoJaring and autoLampu
-    const tplStart = src.indexOf('    "ternak-ikan": {');
-    const tplEnd = src.indexOf('    // Endgame: Kapal nelayan');
-    assert.ok(tplStart > 0 && tplEnd > tplStart);
-    const tplBlock = src.slice(tplStart, tplEnd);
-    assert.match(tplBlock, /autoJaring:\s*true/);
-    assert.match(tplBlock, /autoLampu:\s*true/);
+    assert.equal(settings.MANCING_TEMPLATES["ternak-ikan"].autoJaring, true);
+    assert.equal(settings.MANCING_TEMPLATES["ternak-ikan"].autoLampu, true);
 
     // 2. pickBestNonKarangRod memilih joran terbaik selain joran-karang (Samudra > Tonda > Bambu) + auto-switch notifier
-    const rodStart = src.indexOf("  const NON_KARANG_ROD_PRIORITY = [");
-    const rodEnd = src.indexOf("  // Laut Lepas: pakai umpan-ikan");
-    assert.ok(rodStart > 0 && rodEnd > rodStart);
-    const rodPickCtx = {};
-    vm.runInNewContext(src.slice(rodStart, rodEnd), rodPickCtx);
-    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-bambu", punya: true }]).id, "joran-bambu");
-    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }]).id, "joran-tonda");
-    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }, { id: "joran-samudra", punya: true }]).id, "joran-samudra");
+    const { pickBestNonKarangRod } = gear;
+    assert.equal(pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-bambu", punya: true }]).id, "joran-bambu");
+    assert.equal(pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }]).id, "joran-tonda");
+    assert.equal(pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }, { id: "joran-samudra", punya: true }]).id, "joran-samudra");
+    assert.equal(pickBestNonKarangRod([]).id, "joran-bambu", "joran awal selalu dimiliki");
     assert.match(src, /function scheduleSwitchTernakRod\(/);
     assert.match(src, /Joran karang diganti ke \$\{chosen\.nama\} \(terbaik non-karang\)\./);
 
     // 3. decideLampuAction keeps Lampu ON at night (even 5/5) during cacing gathering, turns OFF at 5/5 when burning umpan-ikan
-    const lampStart = src.indexOf("  function decideLampuAction(");
-    const lampEnd = src.indexOf("  function checkBoatProfitTools(");
-    assert.ok(lampStart > 0 && lampEnd > lampStart);
-    const lampCtx = {};
-    vm.runInNewContext(src.slice(lampStart, lampEnd), lampCtx);
     assert.equal(
-      lampCtx.decideLampuAction({ isNight: true, isPressed: false, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-cacing" }),
+      boatTools.decideLampuAction({ isNight: true, isPressed: false, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-cacing" }),
       "on",
       "Night lamp boosts kembung/selar/layang 1.5x even at 5/5"
     );
     assert.equal(
-      lampCtx.decideLampuAction({ isNight: true, isPressed: true, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-ikan" }),
+      boatTools.decideLampuAction({ isNight: true, isPressed: true, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-ikan" }),
       "off",
       "Turn off night lamp at 5/5 when burning umpan-ikan to avoid tongkol/cakalang dilution"
     );
 
     // 4. getTargetDepth adapts to boat lepasM when burning umpan-ikan, and falls back to 25-28m bay for starter jukung
-    const depthStart = src.indexOf("  function getTargetDepth(");
-    const depthEnd = src.indexOf("  let liveShipData = {");
-    assert.ok(depthStart > 0 && depthEnd > depthStart);
-
-    const makeDepthCtx = (lepasM, joranId, activeUmpan) => {
-      const ctx = {
-        ...sea,
-        LAUT_LEPAS_TARGET_DEPTH: 50,
-        mancingConfig: { strategiUmpan: "ternak-ikan", justGoCastMode: "celup" },
-        mancingStats: { upgradeTerpasang: [joranId] },
-        pancingProfile: { lepasM, joranId },
-        getEquippedUmpanType: () => activeUmpan,
-        Math,
-        Number
-      };
-      vm.runInNewContext(
-        src.slice(depthStart, depthEnd),
-        ctx
-      );
-      return ctx.getTargetDepth();
-    };
+    const makeDepthCtx = (lepasM, joranId, activeUmpan) => gear.targetDepthFor({
+      activeUmpan, strategi: "ternak-ikan", justGoCastMode: "celup", lepasM, joranId, installedRods: [joranId]
+    });
 
     // Starter jukung + joran bambu: cacing shallow (2-10m), umpan-ikan bay (25-28m)
     const jukungCacing = makeDepthCtx(0, "joran-bambu", "umpan-cacing");

@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import vm from "node:vm";
 
 import { createManifest } from "../src/manifest.ts";
-import { readSource, runModule } from "./helpers/bundle.mjs";
+import { runModule } from "./helpers/bundle.mjs";
+import { PROTECTION_LABELS, createProtectionSync, protectionIndicatorState } from "../src/features/mancing/protection.ts";
+import { createCastScheduler, findCastButton, humanJitter, isCastButtonReady } from "../src/features/mancing/cast.ts";
 
-const read = (file) => readSource(file);
 
 test("Auto Mancing holds the display awake until the last protected tab stops", async () => {
   const manifest = createManifest("0.0.0");
@@ -85,40 +84,59 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
 });
 
 test("HUD displays separate outcomes and ignores a response from a stopped session", async () => {
-  const source = read("features/mancing/content.js");
   const sleep = { dataset: { state: "idle" }, textContent: "Nonaktif" };
   const reload = { dataset: { state: "idle" }, textContent: "Nonaktif" };
   const indicators = { "ks-mancing-anti-sleep": sleep, "ks-mancing-anti-reload": reload };
   const replies = [];
-  const sandbox = {
-    document: { getElementById: (id) => indicators[id] },
-    chrome: { runtime: { sendMessage: () => new Promise((resolve) => replies.push(resolve)) } }
-  };
-  vm.runInNewContext(source.slice(source.indexOf("const PROTECTION_LABELS"),
-    source.indexOf('window.addEventListener("pagehide"')), sandbox);
+  const sent = [];
+  const protection = createProtectionSync({
+    getElement: (id) => indicators[id] ?? null,
+    requestProtection: (active) => { sent.push(active); return new Promise((resolve) => replies.push(resolve)); }
+  });
 
   const labels = () => [sleep.textContent, reload.textContent];
-  const started = sandbox.syncMancingProtection(true);
+  const started = protection.sync(true);
   assert.deepEqual(labels(), ["Memeriksa…", "Memeriksa…"]);
+  assert.equal(sent.at(-1), true);
   replies.shift()({ antiSleep: false, antiReload: true });
   await started;
   assert.deepEqual(labels(), ["Gagal", "Aktif"]);
+  assert.equal(sleep.dataset.state, "failed");
 
-  const stopped = sandbox.syncMancingProtection(false);
+  const stopped = protection.sync(false);
   assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
   replies.shift()();
   await stopped;
 
-  const pending = sandbox.syncMancingProtection(true);
-  const stoppedEarly = sandbox.syncMancingProtection(false);
+  const pending = protection.sync(true);
+  const stoppedEarly = protection.sync(false);
   replies.shift()({ antiSleep: true, antiReload: true });
   replies.shift()();
   await Promise.all([pending, stoppedEarly]);
   assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
+
+  // Permintaan yang sama berturut-turut tidak mengirim pesan ulang.
+  const before = sent.length;
+  await protection.sync(false);
+  assert.equal(sent.length, before);
+});
+
+test("protection: extension tak terjangkau dianggap gagal, bukan crash", async () => {
+  const el = { dataset: {}, textContent: "" };
+  const warnings = [];
+  const protection = createProtectionSync({
+    getElement: () => el,
+    requestProtection: () => Promise.reject(new Error("Extension context invalidated")),
+    warn: (message) => warnings.push(message)
+  });
+  await protection.sync(true);
+  assert.equal(el.textContent, PROTECTION_LABELS.failed);
+  assert.equal(warnings.length, 1);
+  assert.equal(protectionIndicatorState(true, undefined), "pending");
+  assert.equal(protectionIndicatorState(false, undefined), "idle");
 });
 
 test("Auto Mancing cancels a queued cast when the tab becomes hidden", () => {
-  const source = read("features/mancing/content.js");
   const events = [];
   const button = {
     getAttribute: () => null,
@@ -127,44 +145,91 @@ test("Auto Mancing cancels a queued cast when the tab becomes hidden", () => {
   };
   const timers = [];
   let now = 6000;
-  const sandbox = {
-    document: { hidden: false, querySelector: () => button },
+  let hidden = false;
+  // naturalClick membuat PointerEvent/MouseEvent dengan view: window (DOM tidak ada di Node).
+  const restore = stubGlobals({
     window: {},
-    isMancingPage: () => true,
-    mancingConfig: { autoMancing: true, autoCelup: true, modeNatural: false },
-    castPending: null,
-    lastCelupTime: 0,
-    lastLootClosedTime: 0,
-    liveShipData: {},
-    performance: { now: () => now },
-    setTimeout: (callback) => timers.push(callback),
-    humanJitter: (min) => min,
     PointerEvent: class { constructor(type) { this.type = type; } },
     MouseEvent: class { constructor(type) { this.type = type; } }
-  };
-  vm.runInNewContext(source.slice(source.indexOf("function naturalClick"), source.indexOf("function holdGulung")) +
-    source.slice(source.indexOf("function findCelupButton"), source.indexOf("function normalizeUmpanType")), sandbox);
+  });
+  try {
+    const cast = createCastScheduler({
+      canAutoCast: () => !hidden,
+      modeNatural: () => false,
+      findButton: () => button,
+      inLootCooldown: () => false,
+      now: () => now,
+      jitter: (min) => min,
+      schedule: (callback) => timers.push(callback)
+    });
 
-  sandbox.scheduleNaturalCelup();
-  sandbox.document.hidden = true;
-  timers.shift()();
-  sandbox.scheduleNaturalCelup();
-  assert.deepEqual(timers, []);
-  assert.deepEqual(events, []);
+    cast.schedule();
+    assert.equal(cast.isPending(), true);
+    hidden = true;
+    timers.shift()();
+    assert.equal(cast.isPending(), false, "lemparan dibatalkan saat tab tersembunyi");
+    cast.schedule();
+    assert.deepEqual(timers, []);
+    assert.deepEqual(events, []);
 
-  now += 2000;
-  sandbox.document.hidden = false;
-  sandbox.scheduleNaturalCelup(true);
-  timers.shift()();
-  sandbox.document.hidden = true;
-  timers.shift()();
-  assert.equal(events.at(-1), "pointerup");
-  assert.ok(!events.includes("click"));
+    now += 2000;
+    hidden = false;
+    cast.schedule(true);
+    timers.shift()();
+    hidden = true;
+    timers.shift()();
+    assert.equal(events.at(-1), "pointerup");
+    assert.ok(!events.includes("click"));
 
-  now += 2000;
-  sandbox.document.hidden = false;
-  sandbox.scheduleNaturalCelup();
-  timers.shift()();
-  timers.shift()();
-  assert.equal(events.filter((event) => event === "click").length, 1);
+    now += 2000;
+    hidden = false;
+    cast.schedule();
+    timers.shift()();
+    timers.shift()();
+    assert.equal(events.filter((event) => event === "click").length, 1);
+    assert.equal(cast.lastCastAt(), now);
+    assert.equal(cast.isPending(), true, "masih antre sampai jeda 800 ms selesai");
+    timers.shift()();
+    assert.equal(cast.isPending(), false);
+
+    // cancel() membuat klik yang sudah terjadwal tidak terkirim.
+    now += 2000;
+    cast.schedule();
+    cast.cancel();
+    timers.shift()();
+    assert.deepEqual(timers, []);
+    assert.equal(events.filter((event) => event === "click").length, 1);
+  } finally {
+    restore();
+  }
 });
+
+test("cast: tombol Celup/Lempar dicari lewat testid lalu teks, tanpa tombol HUD sendiri", () => {
+  const btn = (text, inHud = false) => ({ textContent: text, closest: (sel) => (inHud && sel === "#ks-mancing-hud" ? {} : null) });
+  const hudCelup = btn("Celup", true);
+  const gameCelup = btn(" Celup ");
+  const lempar = btn("Lempar kail");
+  const scope = { querySelectorAll: () => [hudCelup, gameCelup, lempar] };
+  const root = { querySelector: (sel) => (sel === '[data-testid="pancing"]' ? scope : null) };
+  assert.equal(findCastButton("celup", root), gameCelup);
+  assert.equal(findCastButton("lempar", root), lempar);
+  const official = { id: "resmi" };
+  assert.equal(findCastButton("celup", { querySelector: (sel) => (sel === '[data-testid="pancing-celup"]' ? official : null) }), official);
+
+  assert.equal(isCastButtonReady(null), false);
+  assert.equal(isCastButtonReady({ disabled: true, getAttribute: () => null }), false);
+  assert.equal(isCastButtonReady({ disabled: false, getAttribute: () => "true" }), false, "aria-busy");
+  assert.equal(isCastButtonReady({ disabled: false, getAttribute: () => null }), true);
+  assert.equal(humanJitter(10, 20, () => 0), 10);
+  assert.equal(humanJitter(10, 20, () => 0.9999), 20);
+});
+
+function stubGlobals(values) {
+  const previous = Object.fromEntries(Object.keys(values).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, v] of Object.entries(values)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  return () => {
+    for (const [k, d] of Object.entries(previous)) {
+      if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
+    }
+  };
+}

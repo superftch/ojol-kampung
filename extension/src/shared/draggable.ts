@@ -1,0 +1,283 @@
+// HUD yang bisa digeser (posisi disimpan) dan diubah ukurannya. Dipakai HUD diving & mancing
+// (sebelumnya disalin identik di masing-masing content script).
+//
+// Perhitungan posisi/ukuran murni (clamp*, parse*) dipisah dari pemasangan listener DOM agar bisa
+// diuji langsung.
+
+export interface Point { left: number; top: number }
+export interface Viewport { width: number; height: number }
+
+/** Elemen interaktif di dalam handle yang tidak memulai drag. */
+export const NO_DRAG_SELECTOR = "button, input, select, textarea, a, [data-no-drag]";
+/** Jarak minimum (px) sebelum pointerdown dianggap drag, bukan klik. */
+const DRAG_THRESHOLD_PX = 3;
+
+/** Gerakan pointer sejauh ini sudah dihitung sebagai drag (klik sesudahnya diredam). */
+export const exceedsDragThreshold = (dx: number, dy: number): boolean => Math.hypot(dx, dy) > DRAG_THRESHOLD_PX;
+
+/** Jepit posisi kiri-atas agar elemen berukuran w×h tetap di dalam viewport. */
+export function clampPosition(left: number, top: number, w: number, h: number, view: Viewport): Point {
+  const maxLeft = Math.max(0, view.width - w);
+  const maxTop = Math.max(0, view.height - h);
+  return { left: Math.max(0, Math.min(left, maxLeft)), top: Math.max(0, Math.min(top, maxTop)) };
+}
+
+/** Posisi tersimpan (JSON) yang valid, atau null. */
+export function parseSavedPosition(raw: string | null): Point | null {
+  if (!raw) return null;
+  try {
+    const pos: unknown = JSON.parse(raw);
+    if (!pos || typeof pos !== "object") return null;
+    const { left, top } = pos as Record<string, unknown>;
+    return typeof left === "number" && typeof top === "number" ? { left, top } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ukuran tersimpan yang valid ({width?, height?}), atau null. */
+export function parseSavedSize(raw: string | null): { width?: number; height?: number } | null {
+  if (!raw) return null;
+  try {
+    const saved: unknown = JSON.parse(raw);
+    if (!saved || typeof saved !== "object") return null;
+    const { width, height } = saved as Record<string, unknown>;
+    const out: { width?: number; height?: number } = {};
+    if (typeof width === "number") out.width = width;
+    if (typeof height === "number") out.height = height;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** Jepit satu dimensi ke [min, viewport - 16] (minimal min). */
+export function clampDimension(value: number, min: number, viewportSize: number): number {
+  const max = Math.max(min, viewportSize - 16);
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function viewport(): Viewport {
+  return {
+    width: window.innerWidth || document.documentElement.clientWidth || 1024,
+    height: window.innerHeight || document.documentElement.clientHeight || 768
+  };
+}
+
+function readStorage(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writeStorage(key: string, value: unknown): void {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage penuh/diblokir */ }
+}
+
+function placeAt(element: HTMLElement, pos: Point): void {
+  element.style.left = `${pos.left}px`;
+  element.style.top = `${pos.top}px`;
+  element.style.right = "auto";
+  element.style.bottom = "auto";
+  element.style.transform = "none";
+}
+
+const isNoDragTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest(NO_DRAG_SELECTOR) !== null;
+
+export interface DraggableOptions {
+  handle?: HTMLElement;
+  /** Kunci localStorage untuk posisi; null = tidak disimpan. */
+  storageKey?: string | null;
+}
+
+/**
+ * Jadikan elemen bisa digeser lewat handle. Posisi tersimpan dipulihkan (dijepit ke viewport),
+ * dobel-klik handle mengembalikan posisi default. Listener resize window dilepas sendiri saat
+ * elemen sudah tidak terpasang di dokumen (HUD dibuat ulang setelah navigasi SPA).
+ */
+export function makeDraggable(element: HTMLElement | null, options: DraggableOptions = {}): void {
+  const handle = options.handle ?? element;
+  const storageKey = options.storageKey ?? null;
+  if (!element || !handle) return;
+
+  if (storageKey) {
+    const saved = parseSavedPosition(readStorage(storageKey));
+    if (saved) {
+      placeAt(element, clampPosition(saved.left, saved.top, element.offsetWidth || 280, element.offsetHeight || 50, viewport()));
+    }
+  }
+
+  const onResize = (): void => {
+    if (!element.isConnected) {
+      window.removeEventListener("resize", onResize);
+      return;
+    }
+    if (!element.style.left) return;
+    const currentLeft = parseInt(element.style.left, 10);
+    const currentTop = parseInt(element.style.top, 10);
+    if (Number.isNaN(currentLeft) || Number.isNaN(currentTop)) return;
+    const rect = element.getBoundingClientRect();
+    const clamped = clampPosition(currentLeft, currentTop, rect.width, rect.height, viewport());
+    if (clamped.left !== currentLeft) element.style.left = `${clamped.left}px`;
+    if (clamped.top !== currentTop) element.style.top = `${clamped.top}px`;
+  };
+  window.addEventListener("resize", onResize);
+
+  let isDragging = false;
+  let hasMoved = false;
+  let startX = 0;
+  let startY = 0;
+  let initialElemX = 0;
+  let initialElemY = 0;
+
+  handle.style.cursor = "grab";
+  handle.style.touchAction = "none";
+
+  handle.addEventListener("dblclick", (e) => {
+    if (isNoDragTarget(e.target)) return;
+    if (storageKey) {
+      try { localStorage.removeItem(storageKey); } catch { /* abaikan */ }
+    }
+    element.style.left = "";
+    element.style.top = "";
+    element.style.right = "";
+    element.style.bottom = "";
+    element.style.transform = "";
+  });
+
+  handle.addEventListener("pointerdown", (e) => {
+    if (isNoDragTarget(e.target) || e.button !== 0) return;
+    isDragging = true;
+    hasMoved = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    const rect = element.getBoundingClientRect();
+    initialElemX = rect.left;
+    initialElemY = rect.top;
+    try { handle.setPointerCapture(e.pointerId); } catch { /* pointer sudah lepas */ }
+    element.dataset.prevTransition = element.style.transition || "";
+    element.style.transition = "none";
+    handle.style.cursor = "grabbing";
+    document.body.style.userSelect = "none";
+  });
+
+  handle.addEventListener("pointermove", (e) => {
+    if (!isDragging) return;
+    const deltaX = e.clientX - startX;
+    const deltaY = e.clientY - startY;
+    if (!hasMoved && exceedsDragThreshold(deltaX, deltaY)) hasMoved = true;
+    if (!hasMoved) return;
+    const rect = element.getBoundingClientRect();
+    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, rect.height, viewport()));
+  });
+
+  const endDrag = (e: PointerEvent): void => {
+    if (!isDragging) return;
+    isDragging = false;
+    try { handle.releasePointerCapture(e.pointerId); } catch { /* pointer sudah lepas */ }
+    element.style.transition = element.dataset.prevTransition || "";
+    delete element.dataset.prevTransition;
+    handle.style.cursor = "grab";
+    document.body.style.userSelect = "";
+    if (!hasMoved) return;
+
+    if (storageKey) {
+      const rect = element.getBoundingClientRect();
+      writeStorage(storageKey, { left: Math.round(rect.left), top: Math.round(rect.top) });
+    }
+    // Klik yang menyusul akhir drag tidak boleh memicu tombol di bawah pointer.
+    const suppressClick = (ev: MouseEvent): void => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      window.removeEventListener("click", suppressClick, true);
+    };
+    window.addEventListener("click", suppressClick, true);
+    setTimeout(() => window.removeEventListener("click", suppressClick, true), 80);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+}
+
+export interface ResizableOptions {
+  storageKey: string;
+  /** Kunci posisi yang ikut diperbarui saat tepi kiri digeser. */
+  posStorageKey?: string | null;
+  minWidth?: number;
+  minHeight?: number;
+}
+
+/** Ubah ukuran lewat handle `[data-ks-resize="e|w|s|se|sw"]` di dalam elemen; ukuran disimpan. */
+export function makeResizable(element: HTMLElement | null, options: ResizableOptions): void {
+  if (!element) return;
+  const { storageKey, posStorageKey = null, minWidth = 320, minHeight = 280 } = options;
+
+  const saved = parseSavedSize(readStorage(storageKey));
+  if (saved?.width !== undefined) element.style.width = `${clampDimension(saved.width, minWidth, window.innerWidth)}px`;
+  if (saved?.height !== undefined) {
+    element.style.height = `${clampDimension(saved.height, minHeight, window.innerHeight)}px`;
+    element.dataset.ksSavedHeight = element.style.height;
+  }
+
+  element.querySelectorAll<HTMLElement>("[data-ks-resize]").forEach((h) => {
+    const dir = h.getAttribute("data-ks-resize") || "se";
+    let active = false;
+    let startX = 0;
+    let startY = 0;
+    let startW = 0;
+    let startH = 0;
+    let startLeft = 0;
+
+    h.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = element.getBoundingClientRect();
+      active = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      startW = rect.width;
+      startH = rect.height;
+      startLeft = rect.left;
+      element.style.left = `${Math.round(rect.left)}px`;
+      element.style.top = `${Math.round(rect.top)}px`;
+      element.style.right = "auto";
+      element.style.bottom = "auto";
+      document.body.style.userSelect = "none";
+      try { h.setPointerCapture(e.pointerId); } catch { /* pointer sudah lepas */ }
+    });
+
+    h.addEventListener("pointermove", (e) => {
+      if (!active) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (dir.includes("e")) {
+        element.style.width = `${clampDimension(startW + dx, minWidth, window.innerWidth)}px`;
+      }
+      if (dir.includes("w")) {
+        const nextW = clampDimension(startW - dx, minWidth, window.innerWidth);
+        element.style.width = `${nextW}px`;
+        element.style.left = `${Math.max(8, Math.round(startLeft + (startW - nextW)))}px`;
+      }
+      if (dir.includes("s")) {
+        const nextH = clampDimension(startH + dy, minHeight, window.innerHeight);
+        element.style.height = `${nextH}px`;
+        element.dataset.ksSavedHeight = `${nextH}px`;
+      }
+    });
+
+    const stopResize = (e: PointerEvent): void => {
+      if (!active) return;
+      active = false;
+      document.body.style.userSelect = "";
+      try { h.releasePointerCapture(e.pointerId); } catch { /* pointer sudah lepas */ }
+      const rect = element.getBoundingClientRect();
+      const payload: { width: number; height?: number } = { width: Math.round(rect.width) };
+      if (element.style.height && element.style.height !== "auto") payload.height = Math.round(rect.height);
+      writeStorage(storageKey, payload);
+      if (dir.includes("w") && posStorageKey) {
+        writeStorage(posStorageKey, { left: Math.round(rect.left), top: Math.round(rect.top) });
+      }
+    };
+    h.addEventListener("pointerup", stopResize);
+    h.addEventListener("pointercancel", stopResize);
+  });
+}

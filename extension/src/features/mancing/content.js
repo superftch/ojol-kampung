@@ -1,12 +1,27 @@
 // KampungSebelah - Auto-Mancing Pro Content Script (v2.0.0)
 // Fitur: Gerakan Natural Manusiawi (Human-like Jitter & Rhythm), Zero-Loss Reel Guard (Anti-Putus & Anti-Lepas), Auto-Loot Profit Optimizer
 import { escapeHtml } from "../../shared/html.ts";
+import { makeDraggable, makeResizable } from "../../shared/draggable.ts";
+import { ensureMancingHudStyles } from "./hud-styles.ts";
+import { createProtectionSync } from "./protection.ts";
+import { createBoatToolsGuard, isNightFromJamText } from "./boat-tools.ts";
+import { formatSonarText, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
+import {
+  LAUT_LEPAS_KAPAL_LABEL, LAUT_LEPAS_MIN_LEPAS_M, LAUT_LEPAS_TARGET_DEPTH, NON_KARANG_ROD_PRIORITY, castRodCount,
+  desiredRodCount, formatBaitWithRods, lautLepasBait, lautLepasReadiness, normalizeUmpanType, readActiveRodCount,
+  readBoatMaxRodCount, targetDepthFor, ternakBatchTarget, umpanCostByType, umpanShortName
+} from "./gear.ts";
+import {
+  PLAYER_CROWD_DIST, PLAYER_NUDGE_COOLDOWN_MS, filterCrewFromOthers, nearestOtherBoatDist, pickBestCrowdedSpot,
+  pickOffsetPointInSpot as pickOffsetPointInSpotFor, rankFishingAreas, updateCompanionTrack
+} from "./spots.ts";
+import { createCastScheduler, findCastButton, humanJitter, isCastButtonReady, naturalClick } from "./cast.ts";
 
 import {
   CREW_VISIBLE_M, PICKUP_POINT, PICKUP_ARRIVE_M, PICKUP_WAIT_MS, PICKUP_RETRY_MS, getVisibleBoatNames,
   isLobbyMemberVerified as isLobbyMemberVerifiedAt, normalizePinnedCrew, notePinnedPresence, updatePinnedAbsence,
   pickPinnedReinvite, getMissingPinnedCrew, evaluateBoatStability, normName, getBoatmateNames, planBoatFriendAction,
-  pickFriendSearchAction, summarizeCrew, NUMPANG_STABLE_WINDOW_MS
+  pickFriendSearchAction, summarizeCrew, NUMPANG_STABLE_WINDOW_MS, readNumpangState as readNumpangStateFrom
 } from "./crew.ts";
 import {
   LAUT_BOUNDS, PIER_OBSTACLE, RAMAI_MIN_KAYA, FIVE_BAR_MIN_KAYA, calcDepth, calcSpotRameAt, planPierSafeWaypoint,
@@ -22,7 +37,7 @@ import {
   formatHistoryRowData, getHistoryActionColor, extractCastTiming, computeMancingTimeStats, formatAutopilotLiveStatus
 } from "./report.ts";
 import {
-  SETTINGS_KEY, VALID_STRATEGIES, VALID_JUSTGO_UMPAN, VALID_CAST_MODES, VALID_TERNAK_MODES, VALID_STOP_RULES,
+  SETTINGS_KEY, MANCING_TEMPLATES, createDefaultMancingConfig, describePlanChange, VALID_STRATEGIES, VALID_JUSTGO_UMPAN, VALID_CAST_MODES, VALID_TERNAK_MODES, VALID_STOP_RULES,
   VALID_ROD_MODES, VALID_SELL_METHODS, VALID_TABS, VALID_CREW_MODES, applySavedSettings, serializeSettings,
   usesIkanCumiBait as usesIkanCumiBaitFor, isTernakAgresifMode as isTernakAgresifModeFor
 } from "./settings.ts";
@@ -34,213 +49,19 @@ export function start() {
     return window.location.pathname.startsWith("/mancing");
   }
 
-  const PROTECTION_LABELS = { idle: "Nonaktif", pending: "Memeriksa…", active: "Aktif", failed: "Gagal" };
-  let protectionRequested = false;
-  let protectionRequestId = 0;
-  let protectionStatus = {};
+  // Proteksi tab (anti-sleep/anti-reload): state & sinkronisasi dimiliki ./protection.ts.
+  const protection = createProtectionSync({
+    getElement: (id) => document.getElementById(id),
+    requestProtection: (active) => chrome.runtime.sendMessage({ type: "ks_mancing_protection", active }),
+    warn: (message, error) => console.warn(message, error)
+  });
 
-  function renderMancingProtection() {
-    const indicators = [
-      ["ks-mancing-anti-sleep", protectionStatus.antiSleep],
-      ["ks-mancing-anti-reload", protectionStatus.antiReload]
-    ];
-    for (const [id, applied] of indicators) {
-      const indicator = document.getElementById(id);
-      if (!indicator) continue;
+  window.addEventListener("pagehide", () => protection.sync(false));
 
-      let state = protectionRequested ? "pending" : "idle";
-      if (applied === true) state = "active";
-      if (applied === false) state = "failed";
-      if (indicator.dataset.state === state) continue;
-
-      indicator.dataset.state = state;
-      indicator.textContent = PROTECTION_LABELS[state];
-    }
-  }
-
-  async function syncMancingProtection(active) {
-    if (active === protectionRequested) return;
-    protectionRequested = active;
-    const requestId = ++protectionRequestId;
-    protectionStatus = {};
-    renderMancingProtection();
-
-    let status;
-    try {
-      status = await chrome.runtime.sendMessage({ type: "ks_mancing_protection", active });
-    } catch (error) {
-      console.warn("[AutoMancing] Gagal menghubungi extension:", error);
-    }
-    if (!active || requestId !== protectionRequestId) return;
-
-    protectionStatus = { antiSleep: status?.antiSleep === true, antiReload: status?.antiReload === true };
-    renderMancingProtection();
-  }
-
-  window.addEventListener("pagehide", () => syncMancingProtection(false));
-
-  // Konfigurasi & State
-  const mancingConfig = {
-    autoMancing: false,
-    modeNatural: true,       // Gerakan natural manusiawi: refleks acak, micro-jitter, jeda observasi
-    zeroLossGuard: true,     // Proteksi anti-putus & anti-lepas tali 100%
-    autoCelup: true,         // Mode Celup: kail lurus ke bawah untuk ikan besar di laut dalam
-    autoSentak: true,
-    autoGulung: true,
-    autoSimpan: true,
-    autoJual: false,
-    smartProfit: true,           // Dipertahankan untuk kompatibilitas internal
-    lootMode: "jual-semua",      // Jadikan umpan bila tersedia, selain itu mengikuti Metode Jual
-    sellMethod: "all",           // "all" (Jual semua) | "above-min" (Jual >= sellMinPrice, sisanya simpan)
-    sellMinPrice: 1.0,           // Batas minimal harga jual (koin) saat sellMethod === "above-min" (mis. 1.0 -> > 0.99 dijual)
-    stopRule: "all-full",        // "all-full" (50/50) | "sell-full" (30/30) | "bait-empty" (sampai umpan habis)
-    rodCountMode: "1",           // "1" (paksa 1 joran di semua preset) | "auto" | "2" | "3"
-    selectiveRelease: false,     // Selalu OFF (tidak buang/lepas ikan ke laut)
-    templateCustom: false,       // True bila pengguna mengubah Settings setelah memilih Template
-    settingsCollapsed: false,    // Dipertahankan untuk kompatibilitas backward
-    activeTab: "main",           // Tab HUD aktif: "main" | "history" | "settings"
-    justGoUmpan: "umpan-cumi",   // Pilihan umpan untuk template Just Go: cacing | udang | cumi | ikan
-    justGoCastMode: "celup",     // Pilihan gaya lempar untuk template Just Go: "celup" | "lempar"
-    ternakMode: "normal",        // Mode Ternak: "normal" (kumpul target -> >=25m jual) | "agresif" (fokus umpan-ikan terus, selain itu buang)
-    ternakTarget: 5,             // Target jumlah umpan-ikan (Normal: batch ke >=25m; Agresif: stop otomatis saat tercapai, 0 = tanpa batas)
-    autoJaring: true,            // Otomatis tebar jaring untuk dapat umpan gratis harian
-    autoLampu: true,             // Otomatis nyalakan lampu kapal saat malam (18.30 - 04.30) agar ikan lebih ramai
-    singleRodProfit: true,       // Selalu ON: jaga jumlah joran sesuai profil (1 joran; Laut Lepas = joran maks kapal, hingga 3)
-    autoJualTasPenuh: true,      // Jika tas ikan penuh, otomatis jual agar tangkapan tidak sia-sia
-    autoJualSampah: true,        // Otomatis buang/jual sampah laut (Sandal jepit, dll)
-    autoUmpan: false,            // Opt-in (OFF default): otomatis beli umpan terpilih saat stok 0 (kecuali Ternak selalu Cacing)
-    autoUmpanIkan: true,         // Selalu jadikan umpan-ikan (2.3x) bila tombol tersedia, selain itu jual
-    autoUpgrade: false,          // Opt-in (OFF default): otomatis beli upgrade joran & pendingin bernilai tinggi
-    autoPindahKulkas: false,     // Opt-in (OFF default): otomatis pindah ikan laut dari Tas ke Kulkas rumah
-    smartTas: false,             // Sisakan 1 slot Tas & makan ikan termurah bila penuh agar isi Tas selalu ikan termahal
-    autoNavigasi: true,          // Otomatis arahkan & kemudikan kapal ke kedalaman paling worth it sesuai umpan & joran
-    preferredUmpan: "umpan-cumi", // "umpan-cumi" / "umpan-udang" / "umpan-cacing" / "umpan-ikan"
-    strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan" | "laut-lepas" | "numpang"
-    crewMode: "pilot",           // Mode kapal: "pilot" (kemudi sendiri + ajak teman) | "numpang" (ikut kapal teman, auto terima ajakan)
-    pilotTemplate: "",           // Template Pilot terakhir, dipulihkan saat kembali dari mode Numpang
-    pinnedCrew: [],              // Kru di-pin (mode Pilot): [{id, nama}] -> otomatis diajak ulang bila turun/ter-kick
-    baseMaxTension: 80,          // % batas atas default saat mode Natural mati (saat Natural ON acak 70-85%)
-    baseMinTension: 35,          // % batas bawah default saat mode Natural mati (saat Natural ON acak 29-45%)
-    reelMinRange: [29, 45],      // Rentang acak mulai gulung (mode Natural)
-    reelMaxRange: [70, 85]       // Rentang acak lepas gulung (mode Natural, tetap dilindungi anti-putus)
-  };
+  // Konfigurasi & State (default & template dimiliki ./settings.ts)
+  const mancingConfig = createDefaultMancingConfig();
 
   const DAILY_STATS_KEY = "ks_mancing_daily_stats";
-
-  const MANCING_TEMPLATES = {
-    "just-go": {
-      strategiUmpan: "just-go",
-      lootMode: "jual-semua",
-      sellMethod: "all",
-      rodCountMode: "1",
-      autoUmpanIkan: true,
-      stopRule: "all-full",
-      modeNatural: true,
-      zeroLossGuard: true,
-      autoCelup: true,
-      autoSentak: true,
-      autoGulung: true,
-      autoSimpan: true,
-      autoNavigasi: true,
-      autoJaring: true,
-      autoLampu: true,
-      autoJualTasPenuh: true,
-      autoJualSampah: true,
-      autoUmpan: false,
-      autoUpgrade: false
-    },
-    cumi: {
-      strategiUmpan: "cumi",
-      preferredUmpan: "umpan-cumi",
-      lootMode: "jual-semua",
-      sellMethod: "all",
-      rodCountMode: "1",
-      autoUmpanIkan: true,
-      stopRule: "all-full",
-      modeNatural: true,
-      zeroLossGuard: true,
-      autoCelup: true,
-      autoSentak: true,
-      autoGulung: true,
-      autoSimpan: true,
-      autoNavigasi: true,
-      autoJaring: true,
-      autoLampu: true,
-      autoJualTasPenuh: true,
-      autoJualSampah: true,
-      autoUmpan: false,
-      autoUpgrade: false
-    },
-    "ternak-ikan": {
-      strategiUmpan: "ternak-ikan",
-      preferredUmpan: "umpan-cacing",
-      lootMode: "jual-semua",
-      sellMethod: "all",
-      rodCountMode: "1",
-      autoUmpanIkan: true,
-      stopRule: "all-full",
-      modeNatural: true,
-      zeroLossGuard: true,
-      autoCelup: true,
-      autoSentak: true,
-      autoGulung: true,
-      autoSimpan: true,
-      autoNavigasi: true,
-      autoJaring: true,
-      autoLampu: true,
-      autoJualTasPenuh: true,
-      autoJualSampah: true,
-      smartTas: true,
-      autoUmpan: false,
-      autoUpgrade: false
-    },
-    // Endgame: Kapal nelayan (lepas_m 450) atau Kapal besar (lepas_m 600), keduanya 3 joran + jaring besar + lampu; + Joran samudra (2x kuwe/tuna/layaran/marlin)
-    "laut-lepas": {
-      strategiUmpan: "laut-lepas",
-      preferredUmpan: "umpan-ikan",
-      lootMode: "jual-semua",
-      sellMethod: "all",
-      rodCountMode: "1",
-      autoUmpanIkan: true,
-      stopRule: "all-full",
-      modeNatural: true,
-      zeroLossGuard: true,
-      autoCelup: true,
-      autoSentak: true,
-      autoGulung: true,
-      autoSimpan: true,
-      autoNavigasi: true,
-      autoJaring: true,
-      autoLampu: true,
-      autoJualTasPenuh: true,
-      autoJualSampah: true,
-      autoUmpan: false,
-      autoUpgrade: false
-    },
-    // Numpang: ikut kapal teman (fitur Naik bareng). Kapten yang mengemudi, penumpang 1 joran & umpan sendiri.
-    numpang: {
-      strategiUmpan: "numpang",
-      preferredUmpan: "umpan-ikan",
-      lootMode: "jual-semua",
-      sellMethod: "all",
-      rodCountMode: "1",
-      autoUmpanIkan: true,
-      stopRule: "all-full",
-      modeNatural: true,
-      zeroLossGuard: true,
-      autoCelup: true,
-      autoSentak: true,
-      autoGulung: true,
-      autoSimpan: true,
-      autoNavigasi: false,
-      autoJaring: true,
-      autoLampu: true,
-      autoJualTasPenuh: true,
-      autoJualSampah: true,
-      autoUmpan: false,
-      autoUpgrade: false
-    }
-  };
 
   // Profil yang memakai urutan umpan umpan-ikan -> Cumi
   // Aturan setelan murni ada di ./settings.ts; pembungkus ini memakai konfigurasi aktif sebagai default.
@@ -252,23 +73,9 @@ export function start() {
     return isTernakAgresifModeFor(cfg);
   }
 
-  // Status Numpang dari DOM game (bundle 2vnqmyf49gqoa.js, 30 Nov 2026):
-  // chip "pancing-ikut" ("Ikut kapal <nama>") tampil saat menumpang di fase jalan;
-  // kartu "pancing-ajakan" berisi tombol "pancing-ajakan-naik" / "pancing-ajakan-tolak".
+  // Status Numpang dibaca dari DOM game (penguraian di ./crew.ts).
   function readNumpangState(root = document) {
-    const chip = root.querySelector('[data-testid="pancing-ikut"]');
-    const ajakan = root.querySelector('[data-testid="pancing-ajakan"]');
-    const kaptenNama = chip ? String(chip.textContent || "").replace(/^\s*Ikut kapal\s*/i, "").trim() : "";
-    const pengajak = ajakan
-      ? String(ajakan.querySelector("p")?.textContent || "").replace(/\s*mengajakmu naik kapalnya.*$/i, "").trim()
-      : "";
-    return {
-      aboard: Boolean(chip),
-      kaptenNama,
-      hasAjakan: Boolean(ajakan),
-      pengajak,
-      btnNaik: ajakan ? ajakan.querySelector('[data-testid="pancing-ajakan-naik"]') : null
-    };
+    return readNumpangStateFrom(root);
   }
 
   // Logika kru murni ada di ./crew.ts; pembungkus ini mengisi posisi kapal dari state realtime.
@@ -1422,101 +1229,18 @@ export function start() {
     }
   }
 
-  // Syarat profil Laut Lepas (config pancing 3a5rfgc5wb229.js, 30 Nov 2026):
-  // kapal-nelayan lepas_m 450 (kapal-besar 600 juga lolos), joran-samudra suka kuwe/tuna/layaran/marlin.
-  // Ikan laut lepas: tuna dalam 40m, layaran 44m, marlin 50m — hanya ada di utara batas pelampung (z < -640).
-  const LAUT_LEPAS_MIN_LEPAS_M = 450;
-  const LAUT_LEPAS_TARGET_DEPTH = 50;
-  // Kapal endgame yang diterima (bukan hanya Kapal besar): termasuk Kapal besar sewaan
-  const LAUT_LEPAS_KAPAL_IDS = new Set(["kapal-nelayan", "kapal-besar"]);
-  const LAUT_LEPAS_KAPAL_LABEL = "Kapal nelayan / Kapal besar";
-
+  // Aturan umpan & joran murni ada di ./gear.ts; pembungkus ini mengisi profil & konfigurasi aktif.
   function getLautLepasReadiness(profile = pancingProfile, isNumpangOverride = null) {
-    const isNumpang = isNumpangOverride !== null
-      ? Boolean(isNumpangOverride)
-      : (typeof mancingConfig !== "undefined" && mancingConfig?.crewMode === "numpang");
-    const lepasM = profile?.lepasM || 0;
-    const kapalId = String(profile?.kapalId || "").toLowerCase();
-    const joranId = String(profile?.joranId || "").toLowerCase();
-    const kapalOk = isNumpang || LAUT_LEPAS_KAPAL_IDS.has(kapalId) || lepasM >= LAUT_LEPAS_MIN_LEPAS_M;
-    const joranOk = joranId.includes("samudra");
-    return { kapalOk, joranOk, ready: kapalOk && (isNumpang || joranOk), isNumpang, lepasM, kapalNama: profile?.kapalNama || "" };
+    const isNumpang = isNumpangOverride !== null ? Boolean(isNumpangOverride) : mancingConfig.crewMode === "numpang";
+    return lautLepasReadiness(profile, isNumpang);
   }
 
-  // Prioritas joran terbaik selain Joran Karang untuk Mode Ternak
-  const NON_KARANG_ROD_PRIORITY = [
-    { id: "joran-samudra", nama: "Joran Samudra" },
-    { id: "joran-tonda", nama: "Joran Tonda" },
-    { id: "joran-bambu", nama: "Joran Bambu" }
-  ];
-
-  function pickBestNonKarangRod(joranList = []) {
-    const owned = new Set(
-      (Array.isArray(joranList) ? joranList : [])
-        .filter(j => j && (j.punya || j.dipakai || j.id === "joran-bambu"))
-        .map(j => String(j.id || "").toLowerCase())
-    );
-    owned.add("joran-bambu"); // Joran awal selalu dimiliki
-    for (const cand of NON_KARANG_ROD_PRIORITY) {
-      if (owned.has(cand.id)) return cand;
-    }
-    return NON_KARANG_ROD_PRIORITY[NON_KARANG_ROD_PRIORITY.length - 1];
-  }
-
-  // Laut Lepas: pakai umpan-ikan (2.3x besar/raksasa) selama stok ada, selain itu Cumi
   function getLautLepasBait() {
-    return getOwnedBaitStock("umpan-ikan") > 0 ? "umpan-ikan" : "umpan-cumi";
+    return lautLepasBait(getOwnedBaitStock("umpan-ikan"));
   }
 
-  // Jumlah joran yang dipasang. Tiap joran memakai 1 umpan per lemparan tapi tetap 1 ikan per lemparan.
-  // Karena jatah harian dibatasi oleh jumlah ikan (jual 30 + tas), 1 joran selalu paling hemat umpan & paling cuan per ikan
-  // di semua profil (termasuk Laut Lepas saat memakai umpan-ikan). User tetap bisa memilih 2/3 secara manual di Settings.
-  function getDesiredRodCount(
-    strategi = mancingConfig.strategiUmpan,
-    joranMaks = pancingProfile.joranMaks,
-    baitCostPerUnit = getUmpanCostByType(getEquippedUmpanType()),
-    rodMode = typeof mancingConfig !== "undefined" ? mancingConfig.rodCountMode : "auto"
-  ) {
-    const maxCap = Math.max(1, Math.min(3, Math.round(Number(joranMaks)) || 1));
-    if (strategi === "numpang") return 1;
-    if (rodMode === "1" || rodMode === "2" || rodMode === "3") {
-      return Math.min(Number(rodMode), maxCap);
-    }
-    return 1;
-  }
-
-  function getCastRodCount(castState) {
-    const n = Math.round(Number(castState?.kail));
-    return Number.isFinite(n) && n >= 1 ? Math.min(3, n) : 1;
-  }
-
-  function readActiveRodCount(btnKail) {
-    if (!btnKail) return null;
-    const aria = typeof btnKail.getAttribute === "function" ? (btnKail.getAttribute("aria-label") || "") : "";
-    const ariaMatch = aria.match(/(\d+)\s+dari\s+(\d+)/i);
-    if (ariaMatch) {
-      const n = Number(ariaMatch[1]);
-      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
-    }
-    const bEl = typeof btnKail.querySelector === "function" ? btnKail.querySelector("b") : null;
-    const raw = String(bEl?.textContent || btnKail.textContent || "").trim();
-    const numMatch = raw.match(/(\d+)/);
-    if (numMatch) {
-      const n = Number(numMatch[1]);
-      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
-    }
-    return null;
-  }
-
-  function readBoatMaxRodCount(btnKail, fallback = pancingProfile.joranMaks) {
-    const aria = typeof btnKail?.getAttribute === "function" ? (btnKail.getAttribute("aria-label") || "") : "";
-    const ariaMax = aria.match(/dari\s+(\d+)/i);
-    if (ariaMax) {
-      const n = Number(ariaMax[1]);
-      if (Number.isFinite(n) && n >= 1) return Math.min(3, Math.round(n));
-    }
-    const fb = Math.round(Number(fallback));
-    return Number.isFinite(fb) && fb >= 1 ? Math.min(3, fb) : 1;
+  function getDesiredRodCount() {
+    return desiredRodCount(mancingConfig.strategiUmpan, pancingProfile.joranMaks, mancingConfig.rodCountMode);
   }
 
   function getActiveSelectedBait() {
@@ -1560,50 +1284,6 @@ export function start() {
     upgradeTerpasang: []
   };
 
-
-
-
-  function describePendingPlanChange(pending, currentConfig = mancingConfig, ownedStock = null) {
-    if (!pending) return null;
-    const tplNames = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak", "laut-lepas": "Laut Lepas", numpang: "Numpang" };
-    const baitNames = {
-      "umpan-ikan": "Ikan",
-      "umpan-cumi": "Cumi",
-      "umpan-udang": "Udang",
-      "umpan-cacing": "Cacing"
-    };
-    let label = "";
-    let targetBait = "";
-    if (pending.type === "template") {
-      label = `Template ${tplNames[pending.value] || pending.value}`;
-      targetBait =
-        pending.value === "ternak-ikan"
-          ? "umpan-cacing"
-          : pending.value === "cumi" || usesIkanCumiBait(pending.value)
-          ? "umpan-cumi"
-          : currentConfig.justGoUmpan || "umpan-cumi";
-    } else if (pending.type === "bait") {
-      label = `Umpan ${baitNames[pending.value] || pending.value}`;
-      targetBait = pending.value;
-    } else if (pending.type === "castMode") {
-      label = `Mode ${pending.value === "lempar" ? "Lempar" : "Celup"}`;
-      targetBait = currentConfig.justGoUmpan || "umpan-cumi";
-    } else if (pending.type === "ternakMode") {
-      label = `Mode Ternak ${pending.value === "agresif" ? "Agresif" : "Normal"}`;
-      targetBait = "umpan-cacing";
-    }
-    const willBecomeTernakAgresif =
-      (pending.type === "ternakMode" && pending.value === "agresif") ||
-      (pending.type === "template" && pending.value === "ternak-ikan" && currentConfig.ternakMode === "agresif");
-    const willResetAutoUmpan = pending.type === "template" && Boolean(currentConfig.autoUmpan) && !willBecomeTernakAgresif;
-    const stockNum = typeof ownedStock === "number" ? ownedStock : null;
-    const baitEmptyRisk = !willBecomeTernakAgresif && stockNum !== null && stockNum <= 0 && (!currentConfig.autoUmpan || willResetAutoUmpan);
-    const baitLabel = baitNames[targetBait] || targetBait;
-    const detail = baitEmptyRisk
-      ? `Sedang mancing & stok ${baitLabel} 0 — mengganti ke ${label} bisa menghentikan otomatis.`
-      : `Auto-Mancing sedang berjalan. Yakin ganti plan ke ${label}?`;
-    return { label, targetBait, baitEmptyRisk, detail };
-  }
 
 
 
@@ -1678,7 +1358,6 @@ export function start() {
     return "menuju-spot";
   }
   let navStartTime = 0;
-  let lastCelupTime = 0;
   let lastLootClosedTime = 0;
   let postLootCooldownMs = 0;
   let castButtonDisabledSince = 0;
@@ -1687,7 +1366,6 @@ export function start() {
   let lemparPhaseSince = 0;
   let lastCatchId = null;
   let strikePending = false;
-  let castPending = null;
   let lootPending = false;
   let autoUmpanPending = false;
   let autoUpgradePending = false;
@@ -1700,16 +1378,7 @@ export function start() {
   let stopAfterCatchSawCast = false;
   let pendingPlanChange = null;
   let lastUpgradeCheckTime = 0;
-  let lastJaringTime = 0;
-  let lastLampuCheckTime = 0;
-  let lastKailCheckTime = 0;
-  let kailAdjustStartedAt = 0;
   const upgradeFailedMap = {};
-
-  // Helper: Bilangan acak natural dalam rentang [min, max]
-  function humanJitter(min, max) {
-    return Math.floor(min + Math.random() * (max - min + 1));
-  }
 
   // Helper: Jeda aksi per langkah dengan human jitter alami (tanpa delay kaku 1 detik, refleks manusia 140ms - 280ms)
   function getActionDelay(baseMs = 0) {
@@ -1717,41 +1386,6 @@ export function start() {
       return baseMs + humanJitter(140, 280);
     }
     return baseMs || 30;
-  }
-
-  // Helper: Klik natural manusia dengan koordinat pointer acak di dalam tombol
-  function naturalClick(element, callback, canClick) {
-    if (!element || element.disabled) {
-      if (typeof callback === "function") callback(false);
-      return;
-    }
-
-    const rect = element.getBoundingClientRect();
-    const padX = Math.max(3, rect.width * 0.15);
-    const padY = Math.max(3, rect.height * 0.15);
-    const clientX = rect.left + padX + Math.random() * (rect.width - 2 * padX);
-    const clientY = rect.top + padY + Math.random() * (rect.height - 2 * padY);
-
-    const eventInit = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      clientX: Math.round(clientX),
-      clientY: Math.round(clientY),
-      pointerType: "mouse"
-    };
-
-    element.dispatchEvent(new PointerEvent("pointerover", eventInit));
-    element.dispatchEvent(new PointerEvent("pointerenter", eventInit));
-    element.dispatchEvent(new PointerEvent("pointerdown", { ...eventInit, buttons: 1, pressure: 0.5 }));
-
-    // Jeda tekan tombol manusiawi (65ms - 135ms)
-    setTimeout(() => {
-      element.dispatchEvent(new PointerEvent("pointerup", { ...eventInit, buttons: 0, pressure: 0 }));
-      const clicked = !canClick || canClick();
-      if (clicked) element.dispatchEvent(new MouseEvent("click", eventInit));
-      if (typeof callback === "function") callback(clicked);
-    }, humanJitter(65, 135));
   }
 
   function holdGulung() {
@@ -1834,88 +1468,21 @@ export function start() {
     }
   }
 
-  // Cari tombol Celup (prioritas testid resmi, fallback pencocokan teks tombol di area pancing)
-  function findCelupButton() {
-    const byTestId = document.querySelector('[data-testid="pancing-celup"]');
-    if (byTestId) return byTestId;
-
-    const scope = document.querySelector('[data-testid="pancing"]') || document;
-    const buttons = Array.from(scope.querySelectorAll("button"));
-    return buttons.find((b) => {
-      if (b.closest("#ks-mancing-hud")) return false;
-      const txt = (b.textContent || "").trim();
-      return /\bcelup\b/i.test(txt);
-    }) || null;
-  }
-
-  function findLemparButton() {
-    const byTestId = document.querySelector('[data-testid="pancing-lempar"]');
-    if (byTestId) return byTestId;
-
-    const scope = document.querySelector('[data-testid="pancing"]') || document;
-    const buttons = Array.from(scope.querySelectorAll("button"));
-    return buttons.find((b) => {
-      if (b.closest("#ks-mancing-hud")) return false;
-      const txt = (b.textContent || "").trim();
-      return /\blempar\b/i.test(txt);
-    }) || null;
-  }
-
-  function isCelupButtonReady(btn) {
-    return !!(btn && !btn.disabled && !btn.getAttribute("aria-busy"));
-  }
-
   function canAutoCast() {
     return mancingConfig.autoMancing && mancingConfig.autoCelup && isMancingPage() && !document.hidden;
   }
 
-  // Celup / Lempar Kail Alami (jeda 2.2s - 3.8s + jeda aman pasca-tutup kartu ikan)
-  function scheduleNaturalCelup(useLempar = false) {
-    if (castPending || !canAutoCast()) return;
-    const now = performance.now();
-    const cooldown = mancingConfig.modeNatural ? humanJitter(2200, 3800) : 1200;
-    if (now - lastCelupTime < cooldown) return;
-    if (lastLootClosedTime > 0 && now - lastLootClosedTime < postLootCooldownMs) return;
-    if (liveShipData.hasIkanAnim && lastLootClosedTime > 0 && now - lastLootClosedTime < 3000) return;
-
-    const btnCast = useLempar ? findLemparButton() : findCelupButton();
-    if (!isCelupButtonReady(btnCast)) return;
-
-    const cast = Symbol();
-    castPending = cast;
-    lastCelupTime = now;
-
-    const finish = () => {
-      if (castPending === cast) castPending = null;
-    };
-
-    setTimeout(() => {
-      const btn = useLempar ? findLemparButton() : findCelupButton();
-      const canClick = () => castPending === cast && canAutoCast() && isCelupButtonReady(btn);
-      if (!canClick()) {
-        finish();
-        return;
-      }
-      naturalClick(btn, (clicked) => {
-        if (clicked) {
-          lastCelupTime = performance.now();
-          setTimeout(finish, 800);
-        } else {
-          finish();
-        }
-      }, canClick);
-    }, mancingConfig.modeNatural ? humanJitter(160, 360) : 30);
-  }
-
-  function normalizeUmpanType(raw) {
-    const s = String(raw || "").toLowerCase().trim();
-    if (!s) return "";
-    if (s.includes("ikan")) return "umpan-ikan";
-    if (s.includes("cacing")) return "umpan-cacing";
-    if (s.includes("udang")) return "umpan-udang";
-    if (s.includes("cumi")) return "umpan-cumi";
-    return "";
-  }
+  // Celup / Lempar kail alami (jeda 2.2s - 3.8s + jeda aman pasca-tutup kartu ikan).
+  // State lemparan (antre & waktu terakhir) dimiliki ./cast.ts.
+  const castScheduler = createCastScheduler({
+    canAutoCast,
+    modeNatural: () => mancingConfig.modeNatural,
+    findButton: (kind) => findCastButton(kind),
+    inLootCooldown: (now) =>
+      (lastLootClosedTime > 0 && now - lastLootClosedTime < postLootCooldownMs) ||
+      (Boolean(liveShipData.hasIkanAnim) && lastLootClosedTime > 0 && now - lastLootClosedTime < 3000),
+    now: () => performance.now()
+  });
 
   function getEquippedUmpanType() {
     const btnUmpan = document.querySelector('[data-testid="pancing-umpan"]');
@@ -1929,37 +1496,9 @@ export function start() {
     return mancingConfig.preferredUmpan;
   }
 
-  // Harga umpan PER BUTIR (koin). Sumber utama: GET /api/pancing umpan[].hargaMilli (harga live, sama dengan
-  // toko game "X koin · punya N"); fallback ke config 30 Nov 2026: cacing 200, udang 300, cumi 500, ikan 0 mili-koin.
+  // Harga umpan per butir: harga live dari profil (/api/pancing) bila ada (./gear.ts).
   function getUmpanCostByType(active) {
-    const norm = normalizeUmpanType(active);
-    let live = null;
-    try {
-      live = Array.isArray(pancingProfile?.umpanList)
-        ? pancingProfile.umpanList.find(u => u && u.id === norm && typeof u.hargaMilli === "number" && Number.isFinite(u.hargaMilli))
-        : null;
-    } catch (_) {}
-    if (live) return Math.max(0, live.hargaMilli) / 1000;
-    if (norm === "umpan-ikan") return 0.00;
-    if (norm === "umpan-cumi") return 0.50;
-    if (norm === "umpan-udang") return 0.30;
-    if (norm === "umpan-cacing") return 0.20;
-    return 0.50;
-  }
-
-  function getUmpanShortName(active) {
-    const norm = normalizeUmpanType(active);
-    if (norm === "umpan-ikan") return "Ikan";
-    if (norm === "umpan-cumi") return "Cumi";
-    if (norm === "umpan-udang") return "Udang";
-    if (norm === "umpan-cacing") return "Cacing";
-    return "Umpan";
-  }
-
-  function formatBaitWithRods(active, rods = 1) {
-    const base = getUmpanShortName(active);
-    const n = Math.round(Number(rods));
-    return Number.isFinite(n) && n > 1 ? `${base} ×${Math.min(3, n)}` : base;
+    return umpanCostByType(active, pancingProfile.umpanList);
   }
 
   function getActiveUmpanCost() {
@@ -1968,23 +1507,16 @@ export function start() {
 
   function getOwnedBaitStock(baitId) {
     if (getEquippedUmpanType() === baitId) {
-      const domStok = getUmpanStok();
+      const domStok = readUmpanStok();
       if (domStok >= 0) return domStok;
     }
     return pancingProfile.umpanList?.find(u => u.id === baitId)?.stok ?? 0;
   }
 
   function getTernakBatchTarget() {
-    const rawTarget = Math.round(Number(mancingConfig.ternakTarget));
-    const configuredTarget = Number.isFinite(rawTarget) && rawTarget > 0 ? Math.min(999, rawTarget) : 5;
-    if (!pancingProfile.loaded) return configuredTarget;
-    const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
-    const sisaTas = Math.max(0, pancingProfile.tasMaks - pancingProfile.tasIkan);
-    const sisaTarget = mancingConfig.stopRule === "sell-full"
-      ? Math.max(1, sisaJual)
-      : Math.max(1, sisaJual + sisaTas);
-    return Math.min(configuredTarget, sisaTarget);
+    return ternakBatchTarget(mancingConfig.ternakTarget, mancingConfig.stopRule, pancingProfile);
   }
+
 
   let activeCastState = null;
   let lastApiCastBait = null;
@@ -2031,7 +1563,7 @@ export function start() {
 
     const castSource = castState || activeCastState;
     const baitType = normalizeUmpanType(umpan) || castSource?.baitType || getEquippedUmpanType();
-    const castRods = getCastRodCount(castSource);
+    const castRods = castRodCount(castSource);
     const baitCost = roundCoin(getUmpanCostByType(baitType) * castRods);
     const baitLabel = formatBaitWithRods(baitType, castRods);
     if (lastApiCastBait) lastApiCastBait.consumed = true;
@@ -2097,7 +1629,7 @@ export function start() {
     // Simpan jenis umpan lemparan terbaru tanpa membuka activeCastState sebelum DOM masuk fase tunggu/sambar/tarik
     // (mencegah false positive "Umpan Dimakan" bila tick 40ms berjalan sebelum React mengubah data-fase)
     const nowWall = Date.now();
-    const kail = getCastRodCount(e.detail);
+    const kail = castRodCount(e.detail);
     const consumed = Boolean(activeCastState && !activeCastState.closed);
     lastApiCastBait = { baitType: norm, kail, at: performance.now(), wallAt: nowWall, consumed };
     if (consumed) {
@@ -2182,7 +1714,7 @@ export function start() {
       activeCastState?.baitType ||
       unconsumedApiCast?.baitType ||
       getEquippedUmpanType();
-    const castRods = getCastRodCount(activeCastState || unconsumedApiCast);
+    const castRods = castRodCount(activeCastState || unconsumedApiCast);
     if (unconsumedApiCast) unconsumedApiCast.consumed = true;
     const baitCost = roundCoin(getUmpanCostByType(activeBaitType) * castRods);
     const profit = roundCoin(sellPrice - baitCost);
@@ -2355,7 +1887,7 @@ export function start() {
 
       const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
       const sisaTas = Math.max(0, pancingProfile.tasMaks - pancingProfile.tasIkan);
-      const stokUmpan = getUmpanStok();
+      const stokUmpan = readUmpanStok();
       const nameLower = fishName.toLowerCase();
       const isBigClass =
         fishClass.includes("besar") ||
@@ -2462,282 +1994,21 @@ export function start() {
   });
 
   // Helper: Cek apakah ada jendela modal/sheet game yang benar-benar terbuka dan terlihat
-  function isVisibleModalElement(el) {
-    if (!el) return false;
-    if (typeof el.closest === "function" && el.closest("#ks-mancing-hud")) return false;
-    if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
-    if (typeof getComputedStyle === "function") {
-      try {
-        const st = getComputedStyle(el);
-        if (st && (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0)) {
-          return false;
-        }
-      } catch (_) {}
-    }
-    if (typeof el.getBoundingClientRect === "function") {
-      try {
-        const rect = el.getBoundingClientRect();
-        if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
-      } catch (_) {}
-    }
-    return true;
-  }
-
-  function getOpenSheetElement() {
-    const knownSelectors = [
-      '[data-testid="pancing-toko"]',
-      '[data-testid="pancing-kapal"]',
-      '[data-testid="pancing-tas"]',
-      '[data-testid="pancing-kru"]',
-      '[data-testid="pancing-cara"]'
-    ];
-    for (const sel of knownSelectors) {
-      const el = document.querySelector(sel);
-      if (isVisibleModalElement(el)) return el;
-    }
-    const pancingRoot = document.querySelector('[data-testid="pancing"]');
-    if (pancingRoot && typeof pancingRoot.querySelectorAll === "function") {
-      const dialogs = pancingRoot.querySelectorAll('[role="dialog"]');
-      for (const dlg of dialogs) {
-        const testId = typeof dlg.getAttribute === "function" ? dlg.getAttribute("data-testid") : "";
-        if (testId === "pancing-hasil") continue;
-        // Kartu ajakan naik kapal bukan panel penghalang: ditangani autoAcceptAjakan (mode Numpang).
-        // Bila dianggap sheet, loop berhenti di "Menunggu Panel Game" dan tombol Naik tak pernah diklik.
-        if (testId === "pancing-ajakan" || dlg.closest?.('[data-testid="pancing-ajakan"]') || dlg.querySelector?.('[data-testid="pancing-ajakan-naik"]')) continue;
-        if (isVisibleModalElement(dlg)) return dlg;
-      }
-    }
-    return null;
-  }
-
+  // Panel penghalang, stok umpan, dan Sonar dibaca dari DOM game oleh ./game-dom.ts.
   function isSheetOpen() {
     return !!getOpenSheetElement();
   }
 
-  // Helper: Baca jumlah sisa stok umpan dari tombol chip HUD
-  function getUmpanStok() {
-    const btnUmpan = document.querySelector('[data-testid="pancing-umpan"]');
-    if (!btnUmpan) return -1;
-    const bEl = btnUmpan.querySelector("b");
-    if (bEl) {
-      const val = parseInt(bEl.textContent.trim(), 10);
-      return isNaN(val) ? 0 : val;
-    }
-    const text = btnUmpan.textContent.trim();
-    const match = text.match(/(\d+)\s*$/);
-    return match ? parseInt(match[1], 10) : 0;
-  }
-
-  function countLitSonarBars(sonarEl) {
-    if (!sonarEl) return null;
-
-    const aria = sonarEl.getAttribute("aria-label") || "";
-    const ariaBarMatch = aria.match(/(\d)\s*\/\s*5/);
-    if (ariaBarMatch) return parseInt(ariaBarMatch[1], 10);
-
-    let barNodes = null;
-    const svgRects = sonarEl.querySelectorAll("svg rect");
-    if (svgRects.length === 5) {
-      barNodes = Array.from(svgRects);
-    } else {
-      const containers = [sonarEl, ...Array.from(sonarEl.querySelectorAll("*"))];
-      for (const el of containers) {
-        if (el.children.length === 5) {
-          const kids = Array.from(el.children);
-          if (kids.every(k => (k.textContent || "").trim() === "")) {
-            barNodes = kids;
-            break;
-          }
-        }
-      }
-    }
-
-    if (!barNodes || barNodes.length !== 5) return null;
-
-    // 1. Cek atribut/class aktif eksplisit (misal data-nyala / data-aktif)
-    const explicitAttrCount = barNodes.filter(b =>
-      b.hasAttribute("data-nyala") ||
-      b.hasAttribute("data-aktif") ||
-      b.hasAttribute("data-on") ||
-      b.getAttribute("aria-current") === "true"
-    ).length;
-    if (explicitAttrCount > 0) return explicitAttrCount;
-
-    // 2. Fallback: ukur kecerahan warna & opacity tiap bar (bar menyala jauh lebih terang)
-    let litCount = 0;
-    for (const bar of barNodes) {
-      try {
-        const cs = window.getComputedStyle(bar);
-        const opacity = parseFloat(cs.opacity);
-        const op = Number.isFinite(opacity) ? opacity : 1;
-        const colorStr = bar.tagName.toLowerCase() === "rect"
-          ? (cs.fill || cs.backgroundColor || "")
-          : (cs.backgroundColor || cs.fill || "");
-        const m = colorStr.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/i);
-        if (!m) continue;
-        const r = parseFloat(m[1]);
-        const g = parseFloat(m[2]);
-        const b = parseFloat(m[3]);
-        const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
-        const brightness = (0.299 * r + 0.587 * g + 0.114 * b) * a * op;
-        if (brightness >= 115) litCount++;
-      } catch (_) {}
-    }
-    return litCount;
-  }
-
-  // Helper: Ambil data Sonar dari HUD game (kedalaman meter, keramaian, & jumlah bar 0-5)
-  function getSonarData() {
-    const sonarEl = document.querySelector('[data-testid="pancing-sonar"]');
-    if (!sonarEl) return { depth: 0, crowd: "unknown", bars: null, raw: "" };
-
-    const aria = sonarEl.getAttribute("aria-label") || "";
-    const text = sonarEl.textContent || "";
-
-    let depth = 0;
-    const matchAria = aria.match(/Kedalaman\s*(\d+)/i);
-    if (matchAria) {
-      depth = parseInt(matchAria[1], 10);
-    } else {
-      const matchText = text.match(/(\d+)\s*m/i);
-      if (matchText) depth = parseInt(matchText[1], 10);
-    }
-
-    let crowd = "Sepi";
-    if (aria.toLowerCase().includes("ramai") || text.includes("Ramai")) crowd = "Ramai";
-    else if (aria.toLowerCase().includes("lumayan") || text.includes("Lumayan")) crowd = "Lumayan";
-
-    const bars = countLitSonarBars(sonarEl);
-    return { depth, crowd, bars, raw: aria || text };
-  }
-
-  function formatSonarText(sonar) {
-    if (!sonar || sonar.depth <= 0) return "-";
-    const barSuffix = typeof sonar.bars === "number" ? ` · ${sonar.bars}/5` : "";
-    return `${sonar.depth}m (${sonar.crowd}${barSuffix})`;
-  }
-
-  // Helper: Tentukan target kedalaman & ikan paling bernilai sesuai joran aktif, kapal (lepasM), dan umpan
+  // Target kedalaman & ikan sesuai joran, kapal, dan umpan aktif (aturan di ./gear.ts).
   function getTargetDepth() {
-    const activeUmpan = getEquippedUmpanType();
-    const isIkanHidup = activeUmpan === "umpan-ikan";
-    const isCumi = activeUmpan === "umpan-cumi";
-    const isUdang = activeUmpan === "umpan-udang";
-    const joranKey = (pancingProfile.joranId || "").toLowerCase();
-    const hasOffshoreAccess = (pancingProfile.lepasM || 0) > 0;
-
-    const hasSamudra = joranKey.includes("samudra") || mancingStats.upgradeTerpasang.some(j => j.toLowerCase().includes("samudra"));
-    const hasTonda = joranKey.includes("tonda") || mancingStats.upgradeTerpasang.some(j => j.toLowerCase().includes("tonda"));
-    const hasKarang = joranKey.includes("karang") || mancingStats.upgradeTerpasang.some(j => j.toLowerCase().includes("karang"));
-
-    // 0. Mode Ternak Umpan Ikan dengan Cacing: tetap di dangkal agar ikan kecil cepat didapat
-    if (mancingConfig.strategiUmpan === "ternak-ikan" && activeUmpan === "umpan-cacing") {
-      return {
-        minDepth: 2,
-        maxDepth: 10,
-        optimalDepth: 5,
-        allowCrowdStopAt: 2,
-        targetFish: "Ikan Kecil (Jadi Umpan 2.3×)",
-        reason: "Ternak Umpan Ikan (Cacing di Dangkal)"
-      };
-    }
-
-    // 0b. Mode Just Go + Lempar + Cacing: cukup di perairan dangkal/menengah
-    if (mancingConfig.strategiUmpan === "just-go" && mancingConfig.justGoCastMode === "lempar" && activeUmpan === "umpan-cacing") {
-      return {
-        minDepth: 2,
-        maxDepth: 15,
-        optimalDepth: 8,
-        allowCrowdStopAt: 2,
-        targetFish: "Ikan Kecil–Sedang (Lempar)",
-        reason: "Just Go · Cacing Lempar"
-      };
-    }
-
-    // 0c. Profil Laut Lepas (endgame): masuk laut lepas ke zona marlin (≥50m), tuna/layaran ikut tersambar
-    if (mancingConfig.strategiUmpan === "laut-lepas" && hasOffshoreAccess) {
-      const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
-      const maxReach = calcDepth(0, b.safeZ0);
-      const minDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH, Math.max(41, Math.floor(maxReach - 3)));
-      const optimalDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH + 5, Math.max(minDepth + 1, Math.floor(maxReach - 2)));
-      return {
-        minDepth,
-        optimalDepth,
-        allowCrowdStopAt: minDepth,
-        targetFish: minDepth >= LAUT_LEPAS_TARGET_DEPTH
-          ? "Marlin, Layaran, Tuna & Kuwe GT (Laut Lepas)"
-          : "Tuna & Layaran (Laut Lepas)",
-        reason: hasSamudra ? "Laut Lepas · Joran Samudra (2x Raksasa)" : "Laut Lepas"
-      };
-    }
-
-    // 0d. Mode Ternak Normal saat membakar umpan-ikan: bila kapal bisa ke laut lepas, sesuaikan kedalaman dengan batas kapal
-    if (mancingConfig.strategiUmpan === "ternak-ikan" && isIkanHidup && hasOffshoreAccess) {
-      const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
-      const maxReach = calcDepth(0, b.safeZ0);
-      const minDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH, Math.max(25, Math.floor(maxReach - 5)));
-      const optimalDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH + 5, Math.max(minDepth + 1, Math.floor(maxReach - 2)));
-      return {
-        minDepth,
-        optimalDepth,
-        allowCrowdStopAt: minDepth,
-        targetFish: minDepth >= LAUT_LEPAS_TARGET_DEPTH
-          ? "Marlin, Layaran, Tuna & Kuwe GT (2.3×)"
-          : minDepth >= 40
-          ? "Tuna, Layaran & Kuwe GT (2.3×)"
-          : "Kuwe GT & Barakuda (2.3×)",
-        reason: "Ternak · Umpan Ikan Hidup (2.3x Laut Lepas)"
-      };
-    }
-
-    // 1. Umpan Ikan Hidup (2.3x), Umpan Cumi (1.7x), atau Joran Samudra: Target Ikan Raksasa
-    if (hasSamudra || isIkanHidup || isCumi) {
-      const targetFish = hasOffshoreAccess
-        ? "Kuwe GT, Barakuda, Tuna/Marlin (Laut Lepas)"
-        : "Barakuda (≥24m) & Kuwe GT (≥30m)";
-      return {
-        minDepth: 25,
-        optimalDepth: hasOffshoreAccess ? 35 : 28,
-        allowCrowdStopAt: 25,
-        targetFish,
-        reason: isIkanHidup
-          ? "Umpan Ikan Hidup (2.3x Ikan Besar)"
-          : hasSamudra
-          ? "Joran Samudra (2x Ikan Raksasa)"
-          : "Umpan Cumi (Target Termahal Teluk)"
-      };
-    }
-
-    // 2. Joran Tonda: Target Ikan Cepat (Tenggiri 20m, Cakalang 18m)
-    if (hasTonda) {
-      return {
-        minDepth: 20,
-        optimalDepth: 24,
-        allowCrowdStopAt: 19,
-        targetFish: "Tenggiri & Cakalang",
-        reason: "Joran Tonda (1.8x Ikan Cepat)"
-      };
-    }
-
-    // 3. Joran Karang / Umpan Udang: Target Ikan Sedang/Besar (Tongkol 15m, Kerapu 12m)
-    if (hasKarang || isUdang) {
-      return {
-        minDepth: 15,
-        optimalDepth: 18,
-        allowCrowdStopAt: 14,
-        targetFish: "Tongkol & Kerapu",
-        reason: hasKarang ? "Joran Karang (1.8x Ikan Karang)" : "Umpan Udang"
-      };
-    }
-
-    // 4. Joran Bambu + Umpan Cacing: Target Pemula (Kakap 8m, Bawal 6m)
-    return {
-      minDepth: 8,
-      optimalDepth: 12,
-      allowCrowdStopAt: 7,
-      targetFish: "Kakap & Bawal",
-      reason: "Joran Bambu & Cacing (Target Pemula)"
-    };
+    return targetDepthFor({
+      activeUmpan: getEquippedUmpanType(),
+      strategi: mancingConfig.strategiUmpan,
+      justGoCastMode: mancingConfig.justGoCastMode,
+      lepasM: pancingProfile.lepasM || 0,
+      joranId: pancingProfile.joranId || "",
+      installedRods: mancingStats.upgradeTerpasang
+    });
   }
 
   let liveShipData = {
@@ -2771,7 +2042,7 @@ export function start() {
       if (hasCoords) {
         const nowMotion = performance.now();
         shipMotionSamples.push({ t: nowMotion, x: e.detail.x, z: e.detail.z, h: e.detail.h });
-        updateCompanionTrack(e.detail.others, e.detail.x, e.detail.z, nowMotion);
+        updateCompanionTrack(e.detail.others, e.detail.x, e.detail.z, nowMotion, companionTrack);
         while (shipMotionSamples.length && nowMotion - shipMotionSamples[0].t > 10000) shipMotionSamples.shift();
       }
     }
@@ -3439,219 +2710,30 @@ export function start() {
   }
 
 
-  // ---- Saring kru sendiri dari daftar "perahu lain" (anti-dempet) ----
-  // 1) nama cocok dengan kru sekapal (/api/pancing/kru), 2) perahu yang "ikut terbawa": tetap < COMPANION_NEAR_M
-  // dari kita sementara kapal kita sudah melaju >= COMPANION_TRAVEL_M (penumpang yang tampil sebagai perahu biasa).
-  const COMPANION_NEAR_M = 12;
-  const COMPANION_TRAVEL_M = 25;
-  const COMPANION_HOLD_MS = 60000;
+  // ---- Pemilihan spot & anti-dempet: logika murni di ./spots.ts; state (jejak penumpang, kunci titik) di sini ----
   const companionTrack = new Map(); // id -> { startX, startZ, startAt, companionUntil }
-
-  function updateCompanionTrack(others, shipX, shipZ, now, track = companionTrack) {
-    const seen = new Set();
-    for (const o of Array.isArray(others) ? others : []) {
-      if (!o || !o.id) continue;
-      seen.add(o.id);
-      const near = Math.hypot(o.x - shipX, o.z - shipZ) < COMPANION_NEAR_M;
-      let rec = track.get(o.id);
-      if (!near) {
-        if (rec) { rec.startAt = 0; }
-        continue;
-      }
-      if (!rec) { rec = { startX: shipX, startZ: shipZ, startAt: now, companionUntil: 0 }; track.set(o.id, rec); }
-      if (!rec.startAt) { rec.startX = shipX; rec.startZ = shipZ; rec.startAt = now; }
-      if (Math.hypot(shipX - rec.startX, shipZ - rec.startZ) >= COMPANION_TRAVEL_M) {
-        rec.companionUntil = now + COMPANION_HOLD_MS;
-        rec.startX = shipX; rec.startZ = shipZ; rec.startAt = now;
-      }
-    }
-    for (const id of [...track.keys()]) if (!seen.has(id)) track.delete(id);
-    return track;
-  }
-
-  function filterCrewFromOthers(others, crewNames = [], track = companionTrack, now = performance.now()) {
-    const names = new Set((crewNames || []).map(n => String(n || "").trim().toLowerCase()).filter(Boolean));
-    return (Array.isArray(others) ? others : []).filter(o => {
-      if (!o) return false;
-      if (o.nama && names.has(String(o.nama).trim().toLowerCase())) return false;
-      const rec = o.id ? track.get(o.id) : null;
-      if (rec && rec.companionUntil > now) return false;
-      return true;
-    });
-  }
+  let spotOffsetLock = null; // { key, x, z, pickedAt }
+  let lastPlayerNudgeAt = 0;
 
   function getForeignOtherBoats() {
     return filterCrewFromOthers(liveShipData.others || [], getBoatmateNames(crewState.kru), companionTrack, performance.now());
   }
 
-  function getNearestOtherBoatDist(px, pz, others = liveShipData.others) {
-    if (!Array.isArray(others) || others.length === 0) return Infinity;
-    let best = Infinity;
-    for (const o of others) {
-      if (!o || typeof o.x !== "number" || typeof o.z !== "number") continue;
-      const d = Math.hypot(o.x - px, o.z - pz);
-      if (d < best) best = d;
-    }
-    return best;
-  }
-
-  let spotOffsetLock = null; // { key, x, z, pickedAt }
-  let lastPlayerNudgeAt = 0;
-  const PLAYER_CROWD_DIST = 9;     // Jarak < 9m dianggap terlalu dempet dengan pemain lain
-  const PLAYER_SAFE_DIST = 15;     // Target jarak aman dari pemain lain saat geser posisi
-  const PLAYER_NUDGE_COOLDOWN_MS = 15000;
-
-  function getSpotLockKey(spot) {
-    if (!spot) return "";
-    return spot.id !== undefined ? String(spot.id) : `${Math.round(spot.x)}:${Math.round(spot.z)}`;
-  }
-
-  // Pilih titik posisi agak acak di dalam zona spot yang tetap mempertahankan tier kedalaman & kepadatan (5/5 Ramai),
-  // sekaligus menjauh sedikit dari posisi perahu pemain lain bila ada yang berdekatan.
-  function pickOffsetPointInSpot(spot, spots, otherBoats, target, bounds, { forceRepick = false, rng = Math.random } = {}) {
-    if (!spot) return null;
-    const key = getSpotLockKey(spot);
-    const others = Array.isArray(otherBoats) ? otherBoats : [];
-
-    if (!forceRepick && spotOffsetLock && spotOffsetLock.key === key) {
-      const lockedDist = getNearestOtherBoatDist(spotOffsetLock.x, spotOffsetLock.z, others);
-      if (lockedDist >= PLAYER_CROWD_DIST) {
-        return { x: spotOffsetLock.x, z: spotOffsetLock.z, movedForPlayer: false };
-      }
-    }
-
-    const basePt = clampPointToSafeBounds(spot.x, spot.z, pancingProfile.lepasM || 0);
-    if (spot.isSyntheticDepthPoint) {
-      const jitterX = (rng() - 0.5) * 40;
-      const jitterZ = (rng() - 0.5) * 16;
-      const pt = clampPointToSafeBounds(basePt.x + jitterX, basePt.z + jitterZ, pancingProfile.lepasM || 0);
-      spotOffsetLock = { key, x: pt.x, z: pt.z, pickedAt: performance.now() };
-      return { x: pt.x, z: pt.z, movedForPlayer: false };
-    }
-
-    const centerEval = calcSpotRameAt(basePt.x, basePt.z, spots);
-    const radius = Math.max(12, spot.r || 30);
-    const wantsDeep30 = target && target.maxDepth == null && centerEval.depth >= 30;
-    const reqMinDepth = wantsDeep30 ? Math.max(30, target?.minDepth || 0) : (target?.minDepth || 0);
-    const effectiveMinDepth = wantsDeep30
-      ? Math.max(reqMinDepth, centerEval.depth - 1.5)
-      : reqMinDepth;
-    const reqMaxDepth = target?.maxDepth ?? null;
-    // Pertahankan 5/5 Ramai bila pusat spot 5/5, atau tetap Ramai
-    const minRame = centerEval.rame >= 0.85
-      ? Math.min(0.85, centerEval.rame - 0.03)
-      : Math.max(0.65, centerEval.rame - 0.05);
-
-    const candidates = [{ x: basePt.x, z: basePt.z, rame: centerEval.rame, depth: centerEval.depth }];
-    const sampleCount = 20;
-    for (let i = 0; i < sampleCount; i++) {
-      const angle = (i / sampleCount) * Math.PI * 2 + rng() * 0.35;
-      const frac = 0.16 + rng() * 0.46; // 16%–62% dari radius spot
-      const rawX = spot.x + Math.cos(angle) * radius * frac;
-      const rawZ = spot.z + Math.sin(angle) * radius * frac;
-      const pt = clampPointToSafeBounds(rawX, rawZ, pancingProfile.lepasM || 0);
-      if (pt.x < bounds.safeX0 || pt.x > bounds.safeX1 || pt.z < bounds.safeZ0 || pt.z > bounds.safeZ1) continue;
-      const ev = calcSpotRameAt(pt.x, pt.z, spots);
-      if (ev.depth < effectiveMinDepth) continue;
-      if (reqMaxDepth != null && ev.depth > reqMaxDepth) continue;
-      if (ev.rame < minRame) continue;
-      candidates.push({ x: pt.x, z: pt.z, rame: ev.rame, depth: ev.depth });
-    }
-
-    let best = candidates[0];
-    let bestScore = -Infinity;
-    for (const c of candidates) {
-      const playerDist = getNearestOtherBoatDist(c.x, c.z, others);
-      const crowdPenalty = playerDist < PLAYER_CROWD_DIST ? -500 : (playerDist < PLAYER_SAFE_DIST ? -120 : 0);
-      const spacingBonus = Math.min(28, Number.isFinite(playerDist) ? playerDist : 28) * 6;
-      const rameBonus = c.rame * 120;
-      const randomJitter = rng() * 34; // Variasi posisi natural di dalam tier yang sama
-      const score = crowdPenalty + spacingBonus + rameBonus + randomJitter;
-      if (score > bestScore) {
-        bestScore = score;
-        best = c;
-      }
-    }
-
-    const movedForPlayer = forceRepick && others.length > 0;
-    spotOffsetLock = { key, x: best.x, z: best.z, pickedAt: performance.now() };
-    return { x: best.x, z: best.z, movedForPlayer };
-  }
-
-  // Batas resmi game untuk status "Ramai": rame >= 0.45 (5 bar penuh sekitar >= 0.78)
-
-  function rankFishingAreas(spots, shipX, shipZ, target = null) {
-    if (!spots || spots.length === 0) return [];
-
-    const activeTarget = target || getTargetDepth();
-    const minDepth = activeTarget.minDepth || 0;
-    const maxDepth = activeTarget.maxDepth ?? null;
-    const bounds = getBoatSafeBounds(pancingProfile.lepasM || 0);
-    const reachableSpots = spots.filter(
-      s => s.z >= bounds.z0 && s.z <= bounds.z1 && s.x >= bounds.x0 && s.x <= bounds.x1
-    );
-    const pool = reachableSpots.length > 0 ? reachableSpots : [];
-    if (pool.length === 0) return [];
-
-    const ranked = pool.map(s => {
-      const ev = calcSpotRameAt(s.x, s.z, spots);
-      const d = ev.depth;
-      const rame = ev.rame;
-      const kaya = s.kaya || 0;
-      const dist = Math.hypot(s.x - shipX, s.z - shipZ);
-      const meetsDepth = d >= minDepth && (maxDepth === null || d <= maxDepth);
-      // Pakai rumus rame resmi game (konsisten dengan Sonar & daftar 🗺️ Ramai):
-      // di 30m+, kepadatan dasar sudah 0.455 sehingga kaya 0.40 pun mencapai rame 0.855 (5/5 Ramai)!
-      const isRamai = kaya >= RAMAI_MIN_KAYA || rame >= 0.65;
-      const isFiveBar = kaya >= FIVE_BAR_MIN_KAYA || rame >= 0.85;
-      const bars = isFiveBar ? 5 : Math.max(1, Math.min(5, Math.round(rame * 5)));
-      // Untuk target laut dalam (tanpa maxDepth), SELALU prioritaskan spot dalam Ramai (≥30m, atau ≥minDepth profil
-      // bila lebih dalam, mis. Laut Lepas ≥50m) agar spot 5/5 di 35–45m tidak mengalahkan spot 5/5 di zona marlin.
-      const isDeep30 = maxDepth === null && d >= Math.max(30, minDepth);
-      const tier = (isDeep30 && isFiveBar)
-        ? 6
-        : (isDeep30 && isRamai)
-        ? 5
-        : (meetsDepth && isFiveBar)
-        ? 4
-        : (meetsDepth && isRamai)
-        ? 3
-        : meetsDepth
-        ? 2
-        : isRamai
-        ? 1
-        : 0;
-      // Untuk target laut dalam (maxDepth === null), di dalam tier yang sama selalu pilih spot 5/5 terdalam/terjauh
-      // (mis. 39m · 5/5 selalu mengalahkan 30m · 5/5 meski 30m lebih dekat), bukan berhenti di spot ≥30m pertama.
-      const depthBonus = maxDepth !== null
-        ? Math.max(0, 60 - Math.abs(d - (activeTarget.optimalDepth || 5)) * 8)
-        : (d * 100);
-      const score = maxDepth !== null
-        ? (tier * 100000) + (rame * 450) + (kaya * 200) + depthBonus - (dist * 0.08)
-        : (tier * 100000) + depthBonus + (rame * 45) + (kaya * 20) + (Math.max(0, -s.z) * 0.01);
-      return { ...s, depth: d, rame, bars, dist, tier, isRamai, isFiveBar, isDeep30, meetsDepth, score };
+  function pickOffsetPointInSpot(spot, spots, otherBoats, target, bounds, { forceRepick = false } = {}) {
+    const picked = pickOffsetPointInSpotFor(spot, spots, otherBoats, target, bounds, {
+      lock: spotOffsetLock,
+      lepasM: pancingProfile.lepasM || 0,
+      now: performance.now(),
+      forceRepick
     });
-
-    ranked.sort((a, b) => b.score - a.score);
-    return ranked;
+    if (picked) spotOffsetLock = picked.lock;
+    return picked;
   }
 
   function findBestCrowdedSpot(spots, shipX, shipZ, target = null) {
-    const ranked = rankFishingAreas(spots, shipX, shipZ, target);
-    if (ranked.length === 0) return null;
-
-    // Spot Lock (Hysteresis): pertahankan spot target yang sedang dituju agar kapal tidak zig-zag
-    if (isNavigating && currentTargetSpot) {
-      const locked = ranked.find(s =>
-        (currentTargetSpot.id !== undefined && s.id === currentTargetSpot.id) ||
-        Math.hypot(s.x - currentTargetSpot.x, s.z - currentTargetSpot.z) < 6
-      );
-      const best = ranked[0];
-      if (locked && locked.tier >= best.tier && (best.score - locked.score) < 120) {
-        return locked;
-      }
-    }
-    return ranked[0];
+    const ranked = rankFishingAreas(spots, shipX, shipZ, target || getTargetDepth(), pancingProfile.lepasM || 0);
+    // Spot Lock (histeresis) hanya saat sedang menuju spot.
+    return pickBestCrowdedSpot(ranked, isNavigating ? currentTargetSpot : null);
   }
 
   let activeTurnPulseTimer = null;
@@ -4474,11 +3556,11 @@ export function start() {
     stopAfterCatch = false;
     stopAfterCatchSawCast = false;
     pendingPlanChange = null;
-    kailAdjustStartedAt = 0;
+    boatTools.resetRodAdjust();
     if (nextState) {
       stopStatusOverride = null;
       strikePending = false;
-      castPending = null;
+      castScheduler.cancel();
       lootPending = false;
       autoUmpanPending = false;
       autoUpgradePending = false;
@@ -4566,738 +3648,14 @@ export function start() {
       releaseGulung();
       resetReelCycle();
       strikePending = false;
-      castPending = null;
+      castScheduler.cancel();
       lootPending = false;
       autoUmpanPending = false;
       autoUpgradePending = false;
     }
     mancingConfig.autoMancing = nextState;
-    syncMancingProtection(nextState && isMancingPage());
+    protection.sync(nextState && isMancingPage());
     updateMancingUI();
-  }
-
-  // Helper: Membuat HUD dapat digeser secara bebas (Free Move / Draggable) dan posisinya disimpan
-  function makeDraggable(element, options = {}) {
-    const {
-      handle = element,
-      storageKey = null
-    } = options;
-
-    if (!element || !handle) return;
-
-    // 1. Pulihkan posisi tersimpan dari localStorage
-    if (storageKey) {
-      try {
-        const raw = localStorage.getItem(storageKey);
-        if (raw) {
-          const pos = JSON.parse(raw);
-          if (typeof pos.left === "number" && typeof pos.top === "number") {
-            const winW = window.innerWidth || document.documentElement.clientWidth || 1024;
-            const winH = window.innerHeight || document.documentElement.clientHeight || 768;
-            const w = element.offsetWidth || 280;
-            const h = element.offsetHeight || 50;
-            const clampX = Math.max(0, Math.min(pos.left, Math.max(0, winW - w)));
-            const clampY = Math.max(0, Math.min(pos.top, Math.max(0, winH - h)));
-            element.style.left = `${clampX}px`;
-            element.style.top = `${clampY}px`;
-            element.style.right = "auto";
-            element.style.bottom = "auto";
-            element.style.transform = "none";
-          }
-        }
-      } catch (_) {}
-    }
-
-    // 2. Jaga posisi agar tidak keluar layar saat ukuran jendela browser berubah
-    window.addEventListener("resize", () => {
-      if (element.style.left && element.style.left !== "") {
-        const rect = element.getBoundingClientRect();
-        const winW = window.innerWidth || document.documentElement.clientWidth || 1024;
-        const winH = window.innerHeight || document.documentElement.clientHeight || 768;
-        const maxLeft = Math.max(0, winW - rect.width);
-        const maxTop = Math.max(0, winH - rect.height);
-        const currentLeft = parseInt(element.style.left, 10);
-        const currentTop = parseInt(element.style.top, 10);
-        if (!isNaN(currentLeft) && !isNaN(currentTop)) {
-          const clampedX = Math.max(0, Math.min(currentLeft, maxLeft));
-          const clampedY = Math.max(0, Math.min(currentTop, maxTop));
-          if (clampedX !== currentLeft) element.style.left = `${clampedX}px`;
-          if (clampedY !== currentTop) element.style.top = `${clampedY}px`;
-        }
-      }
-    });
-
-    let isDragging = false;
-    let startX = 0;
-    let startY = 0;
-    let initialElemX = 0;
-    let initialElemY = 0;
-    let hasMoved = false;
-
-    handle.style.cursor = "grab";
-    handle.style.touchAction = "none";
-
-    // Double-click pada handle untuk reset posisi ke default
-    handle.addEventListener("dblclick", (e) => {
-      if (e.target.closest("button, input, select, textarea, a, [data-no-drag]")) return;
-      if (storageKey) {
-        try {
-          localStorage.removeItem(storageKey);
-        } catch (_) {}
-      }
-      element.style.left = "";
-      element.style.top = "";
-      element.style.right = "";
-      element.style.bottom = "";
-      element.style.transform = "";
-    });
-
-    handle.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button, input, select, textarea, a, [data-no-drag]")) {
-        return;
-      }
-      if (e.button !== 0) return;
-
-      isDragging = true;
-      hasMoved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-
-      const rect = element.getBoundingClientRect();
-      initialElemX = rect.left;
-      initialElemY = rect.top;
-
-      try {
-        handle.setPointerCapture(e.pointerId);
-      } catch (_) {}
-
-      element.dataset.prevTransition = element.style.transition || "";
-      element.style.transition = "none";
-      handle.style.cursor = "grabbing";
-      document.body.style.userSelect = "none";
-    });
-
-    handle.addEventListener("pointermove", (e) => {
-      if (!isDragging) return;
-
-      const deltaX = e.clientX - startX;
-      const deltaY = e.clientY - startY;
-
-      if (!hasMoved && Math.hypot(deltaX, deltaY) > 3) {
-        hasMoved = true;
-      }
-
-      if (!hasMoved) return;
-
-      const rect = element.getBoundingClientRect();
-      const newX = initialElemX + deltaX;
-      const newY = initialElemY + deltaY;
-
-      const winW = window.innerWidth || document.documentElement.clientWidth || 1024;
-      const winH = window.innerHeight || document.documentElement.clientHeight || 768;
-      const maxLeft = Math.max(0, winW - rect.width);
-      const maxTop = Math.max(0, winH - rect.height);
-
-      const clampX = Math.max(0, Math.min(newX, maxLeft));
-      const clampY = Math.max(0, Math.min(newY, maxTop));
-
-      element.style.left = `${clampX}px`;
-      element.style.top = `${clampY}px`;
-      element.style.right = "auto";
-      element.style.bottom = "auto";
-      element.style.transform = "none";
-    });
-
-    function endDrag(e) {
-      if (!isDragging) return;
-      isDragging = false;
-
-      try {
-        handle.releasePointerCapture(e.pointerId);
-      } catch (_) {}
-
-      element.style.transition = element.dataset.prevTransition || "";
-      delete element.dataset.prevTransition;
-      handle.style.cursor = "grab";
-      document.body.style.userSelect = "";
-
-      if (hasMoved) {
-        const rect = element.getBoundingClientRect();
-        if (storageKey) {
-          try {
-            localStorage.setItem(storageKey, JSON.stringify({
-              left: Math.round(rect.left),
-              top: Math.round(rect.top)
-            }));
-          } catch (_) {}
-        }
-        const suppressClick = (ev) => {
-          ev.stopPropagation();
-          ev.preventDefault();
-          window.removeEventListener("click", suppressClick, true);
-        };
-        window.addEventListener("click", suppressClick, true);
-        setTimeout(() => window.removeEventListener("click", suppressClick, true), 80);
-      }
-    }
-
-    handle.addEventListener("pointerup", endDrag);
-    handle.addEventListener("pointercancel", endDrag);
-  }
-
-  function makeResizable(element, { storageKey = "ks_hud_size_mancing", posStorageKey = "ks_hud_pos_mancing", minWidth = 320, minHeight = 280 } = {}) {
-    if (!element) return;
-
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
-      if (saved && typeof saved.width === "number") {
-        const maxW = Math.max(minWidth, window.innerWidth - 16);
-        element.style.width = `${Math.max(minWidth, Math.min(maxW, Math.round(saved.width)))}px`;
-      }
-      if (saved && typeof saved.height === "number") {
-        const maxH = Math.max(minHeight, window.innerHeight - 16);
-        element.style.height = `${Math.max(minHeight, Math.min(maxH, Math.round(saved.height)))}px`;
-        element.dataset.ksSavedHeight = element.style.height;
-      }
-    } catch (_) {}
-
-    const handles = element.querySelectorAll("[data-ks-resize]");
-    handles.forEach((h) => {
-      const dir = h.getAttribute("data-ks-resize") || "se";
-      let active = false;
-      let startX = 0;
-      let startY = 0;
-      let startW = 0;
-      let startH = 0;
-      let startLeft = 0;
-      let startTop = 0;
-
-      h.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = element.getBoundingClientRect();
-        active = true;
-        startX = e.clientX;
-        startY = e.clientY;
-        startW = rect.width;
-        startH = rect.height;
-        startLeft = rect.left;
-        startTop = rect.top;
-        element.style.left = `${Math.round(startLeft)}px`;
-        element.style.top = `${Math.round(startTop)}px`;
-        element.style.right = "auto";
-        element.style.bottom = "auto";
-        document.body.style.userSelect = "none";
-        try { h.setPointerCapture(e.pointerId); } catch (_) {}
-      });
-
-      h.addEventListener("pointermove", (e) => {
-        if (!active) return;
-        const dx = e.clientX - startX;
-        const dy = e.clientY - startY;
-        const maxW = Math.max(minWidth, window.innerWidth - 16);
-        const maxH = Math.max(minHeight, window.innerHeight - 16);
-
-        if (dir.includes("e")) {
-          const nextW = Math.max(minWidth, Math.min(maxW, Math.round(startW + dx)));
-          element.style.width = `${nextW}px`;
-        }
-        if (dir.includes("w")) {
-          const rawW = startW - dx;
-          const nextW = Math.max(minWidth, Math.min(maxW, Math.round(rawW)));
-          const appliedDx = startW - nextW;
-          const nextLeft = Math.max(8, Math.round(startLeft + appliedDx));
-          element.style.width = `${nextW}px`;
-          element.style.left = `${nextLeft}px`;
-        }
-        if (dir.includes("s")) {
-          const nextH = Math.max(minHeight, Math.min(maxH, Math.round(startH + dy)));
-          element.style.height = `${nextH}px`;
-          element.dataset.ksSavedHeight = `${nextH}px`;
-        }
-      });
-
-      function stopResize(e) {
-        if (!active) return;
-        active = false;
-        document.body.style.userSelect = "";
-        try { h.releasePointerCapture(e.pointerId); } catch (_) {}
-        const rect = element.getBoundingClientRect();
-        try {
-          const payload = { width: Math.round(rect.width) };
-          if (element.style.height && element.style.height !== "auto") {
-            payload.height = Math.round(rect.height);
-          }
-          localStorage.setItem(storageKey, JSON.stringify(payload));
-          if (dir.includes("w") && posStorageKey) {
-            localStorage.setItem(posStorageKey, JSON.stringify({
-              left: Math.round(rect.left),
-              top: Math.round(rect.top)
-            }));
-          }
-        } catch (_) {}
-      }
-
-      h.addEventListener("pointerup", stopResize);
-      h.addEventListener("pointercancel", stopResize);
-    });
-  }
-
-  // UI HUD Auto-Mancing Pro (Slate Carbon + Seafoam Mint)
-  function ensureMancingHudStyles() {
-    if (document.getElementById("ks-mancing-hud-style")) return;
-    const style = document.createElement("style");
-    style.id = "ks-mancing-hud-style";
-    style.textContent = `
-      #ks-mancing-hud {
-        position: fixed;
-        top: 12px;
-        right: 12px;
-        width: 470px;
-        display: flex;
-        flex-direction: column;
-        z-index: 999999;
-        overflow: hidden;
-      }
-      #ks-mancing-hud .ks-hero {
-        padding: 8px 12px;
-        background: rgba(255, 255, 255, 0.015);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        flex-shrink: 0;
-      }
-      #ks-mancing-hud .ks-status-card {
-        background: var(--hud-surface);
-        border: 1px solid transparent;
-        border-radius: 10px;
-        padding: 7px 9px;
-      }
-      #ks-mancing-hud .ks-hero-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      #ks-mancing-hud .ks-hero-info {
-        flex: 1;
-        min-width: 0;
-      }
-      #ks-mancing-hud .ks-protection-status {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        margin-top: 6px;
-      }
-      #ks-mancing-hud .ks-protection-status [data-state="active"] { color: #4ade80; }
-      #ks-mancing-hud .ks-protection-status [data-state="failed"] { color: #fca5a5; }
-      #ks-mancing-hud .ks-protection-status [data-state="pending"] { color: #fde68a; }
-      #ks-mancing-hud .ks-hero-actions {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        flex-shrink: 0;
-      }
-      #ks-mancing-hud .ks-lastone-btn {
-        display: none;
-        padding: 7px 10px;
-        border: 1px solid rgba(251, 191, 36, 0.45);
-        background: rgba(251, 191, 36, 0.12);
-        color: #fde68a;
-        border-radius: 8px;
-        cursor: pointer;
-        font-size: 12px;
-        font-weight: 800;
-        white-space: nowrap;
-        flex-shrink: 0;
-
-      }
-      #ks-mancing-hud .ks-lastone-btn:hover {
-        background: rgba(251, 191, 36, 0.22);
-        border-color: #fbbf24;
-      }
-      #ks-mancing-hud .ks-lastone-btn[data-armed="true"] {
-        background: var(--hud-warning-bg);
-        border-color: var(--hud-warning);
-        color: var(--hud-warning);
-
-      }
-      #ks-mancing-hud .ks-plan-alert {
-        display: none;
-        margin-top: 6px;
-        padding: 6px 8px;
-        border-radius: 8px;
-        background: rgba(251, 191, 36, 0.12);
-        border: 1px solid rgba(251, 191, 36, 0.4);
-        color: #fde68a;
-        font-size: 12px;
-        line-height: 1.35;
-      }
-      #ks-mancing-hud .ks-plan-alert-actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 5px;
-        margin-top: 5px;
-      }
-      #ks-mancing-hud .ks-bar-track {
-        height: 6px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.1);
-        overflow: hidden;
-      }
-      #ks-mancing-hud .ks-bar-fill {
-        height: 100%;
-        width: 0%;
-        border-radius: 999px;
-
-      }
-      #ks-mancing-hud .ks-tabs-wrap {
-        padding: 7px 11px;
-        background: var(--hud-ground);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        flex-shrink: 0;
-      }
-      #ks-mancing-hud .ks-tabs {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 3px;
-        padding: 3px;
-        border-radius: 10px;
-        background: var(--hud-surface);
-        border: 1px solid transparent;
-      }
-      #ks-mancing-hud .ks-ikan-list {
-        max-height: 145px;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        margin: 6px 0;
-      }
-      #ks-mancing-hud .ks-ikan-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        padding: 4px 6px;
-        border-radius: 6px;
-        background: var(--hud-surface);
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        font-size: 12px;
-        cursor: pointer;
-      }
-      #ks-mancing-hud .ks-ikan-row:hover {
-        border-color: var(--hud-control);
-      }
-      #ks-mancing-hud .ks-ikan-actions {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 4px;
-      }
-      #ks-mancing-hud .ks-body {
-        padding: 8px 12px;
-        overflow-y: auto;
-        flex: 1;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-      }
-      #ks-mancing-hud .ks-card {
-        background: var(--hud-surface);
-        border: 1px solid transparent;
-        border-radius: 10px;
-        padding: 6px 8px;
-        margin-bottom: 6px;
-      }
-      #ks-mancing-hud .ks-sec-hd {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 12px;
-        font-weight: 800;
-        color: var(--hud-muted);
-
-
-        margin-bottom: 5px;
-      }
-      #ks-mancing-hud .ks-kpi-grid {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 5px;
-        margin-bottom: 6px;
-      }
-      #ks-mancing-hud .ks-kpi-grid-2x2 {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 5px;
-        margin-bottom: 6px;
-      }
-      #ks-mancing-hud .ks-kpi {
-        background: var(--hud-surface);
-        border: 1px solid transparent;
-        border-radius: 8px;
-        padding: 5px 6px;
-        text-align: center;
-      }
-      #ks-mancing-hud .ks-kpi-clickable {
-        cursor: pointer;
-
-      }
-      #ks-mancing-hud .ks-kpi-clickable:hover {
-        border-color: var(--hud-control);
-        background: var(--hud-hover);
-      }
-      #ks-mancing-hud .ks-kpi-lbl {
-        font-size: 12px;
-        color: var(--hud-muted);
-        display: block;
-        margin-bottom: 1px;
-        font-weight: 600;
-      }
-      #ks-mancing-hud .ks-kpi-val {
-        font-size: 14px;
-        font-weight: 650;
-        display: inline;
-        line-height: 1.2;
-      }
-      #ks-mancing-hud .ks-kpi-sub {
-        font-size: 12px;
-        color: var(--hud-muted);
-        font-weight: 600;
-        margin-left: 3px;
-      }
-      #ks-mancing-hud .ks-kv {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 8px;
-        font-size: 12px;
-        line-height: 1.45;
-      }
-      #ks-mancing-hud .ks-kv + .ks-kv {
-        margin-top: 3px;
-      }
-      #ks-mancing-hud .ks-info-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 3px 12px;
-      }
-      #ks-mancing-hud .ks-info-cell {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        line-height: 1.45;
-        min-width: 0;
-      }
-      #ks-mancing-hud .ks-info-lbl {
-        color: var(--hud-muted);
-        flex-shrink: 0;
-      }
-      #ks-mancing-hud .ks-info-val {
-        color: #f3f4f6;
-        font-weight: 700;
-        text-align: right;
-        overflow-wrap: anywhere;
-      }
-      #ks-mancing-hud .ks-today-strip {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 6px;
-        margin-top: 7px;
-        padding: 6px 8px;
-        border-radius: 8px;
-        background: var(--hud-surface);
-        border: 1px solid transparent;
-        cursor: pointer;
-
-      }
-      #ks-mancing-hud .ks-today-strip:hover {
-        border-color: var(--hud-control);
-        background: var(--hud-hover);
-      }
-      #ks-mancing-hud .ks-chk-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 6px 8px;
-        font-size: 12px;
-        color: #e5e7eb;
-      }
-      #ks-mancing-hud .ks-chk {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        cursor: pointer;
-        padding: 4px 6px;
-        border-radius: 6px;
-        background: var(--hud-surface);
-        border: 1px solid rgba(255, 255, 255, 0.07);
-
-      }
-      #ks-mancing-hud .ks-chk:hover {
-        background: var(--hud-hover);
-        border-color: var(--hud-control);
-      }
-      #ks-mancing-hud .ks-chk input {
-        margin: 0;
-        accent-color: #e4e4e4;
-        cursor: pointer;
-      }
-      #ks-mancing-hud .ks-hist-scroll {
-        flex: 1;
-        min-height: 150px;
-        overflow: auto;
-      }
-      #ks-mancing-hud .ks-hist-table {
-        width: max-content;
-        border-collapse: separate;
-        border-spacing: 0 2px;
-        font-size: 12px;
-        line-height: 1.3;
-        white-space: nowrap;
-        color: #f3f4f6;
-      }
-      #ks-mancing-hud .ks-hist-head th {
-        position: sticky;
-        top: 0;
-        z-index: 2;
-        padding: 3px 6px 4px;
-        background: var(--hud-surface);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        font-size: 12px;
-        font-weight: 700;
-
-
-        color: var(--hud-muted);
-        user-select: none;
-        text-align: left;
-      }
-      #ks-mancing-hud .ks-hist-head th:not(:last-child),
-      #ks-mancing-hud .ks-hist-item td:not(:last-child) {
-        border-right: 1px solid rgba(255, 255, 255, 0.1);
-      }
-      #ks-mancing-hud .ks-hist-item td {
-        padding: 3px 6px;
-        background: var(--hud-surface);
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      }
-      #ks-mancing-hud .ks-hist-item td:first-child {
-        border-left: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 6px 0 0 6px;
-      }
-      #ks-mancing-hud .ks-hist-item td:last-child {
-        border-right: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 0 6px 6px 0;
-      }
-      #ks-mancing-hud .ks-hist-item[data-loss="true"] td {
-        background: rgba(248, 113, 113, 0.08);
-        border-top-color: rgba(248, 113, 113, 0.2);
-        border-bottom-color: rgba(248, 113, 113, 0.2);
-      }
-      #ks-mancing-hud .ks-hist-item[data-loss="true"] td:first-child {
-        border-left-color: rgba(248, 113, 113, 0.2);
-      }
-      #ks-mancing-hud .ks-hist-item[data-loss="true"] td:last-child {
-        border-right-color: rgba(248, 113, 113, 0.2);
-      }
-      #ks-mancing-hud .ks-h-time {
-        color: #99f6e4;
-        font-weight: 600;
-        text-align: center;
-      }
-      #ks-mancing-hud .ks-h-wait {
-        color: #fde68a;
-        font-weight: 600;
-        text-align: center;
-      }
-      #ks-mancing-hud .ks-h-bait {
-        color: #d1d5db;
-      }
-      #ks-mancing-hud .ks-h-name {
-        font-weight: 700;
-      }
-      #ks-mancing-hud .ks-h-weight {
-        color: var(--hud-muted);
-        text-align: right;
-      }
-      #ks-mancing-hud .ks-h-sell {
-        color: #fbbf24;
-        text-align: right;
-      }
-      #ks-mancing-hud .ks-h-profit {
-        font-weight: 700;
-        text-align: right;
-      }
-      #ks-mancing-hud .ks-h-act {
-        font-weight: 700;
-        text-align: right;
-      }
-      #ks-mancing-hud .ks-hist-head th.ks-h-time,
-      #ks-mancing-hud .ks-hist-head th.ks-h-wait {
-        text-align: center;
-      }
-      #ks-mancing-hud .ks-hist-head th.ks-h-weight,
-      #ks-mancing-hud .ks-hist-head th.ks-h-sell,
-      #ks-mancing-hud .ks-hist-head th.ks-h-profit,
-      #ks-mancing-hud .ks-hist-head th.ks-h-act {
-        text-align: right;
-      }
-      #ks-mancing-hud .ks-resize-edge {
-        position: absolute;
-        z-index: 10;
-      }
-      #ks-mancing-hud .ks-resize-w {
-        top: 12px; bottom: 12px; left: 0; width: 6px; cursor: ew-resize;
-      }
-      #ks-mancing-hud .ks-resize-e {
-        top: 12px; bottom: 12px; right: 0; width: 6px; cursor: ew-resize;
-      }
-      #ks-mancing-hud .ks-resize-s {
-        left: 12px; right: 12px; bottom: 0; height: 6px; cursor: ns-resize;
-      }
-      #ks-mancing-hud .ks-resize-sw {
-        left: 0; bottom: 0; width: 12px; height: 12px; cursor: nesw-resize;
-      }
-      #ks-mancing-hud .ks-resize-se {
-        right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
-      }
-      #ks-mancing-hud .ks-resize-se::after {
-        content: "";
-        position: absolute;
-        right: 3px;
-        bottom: 3px;
-        width: 7px;
-        height: 7px;
-        border-right: 2px solid rgba(156, 163, 175, 0.45);
-        border-bottom: 2px solid rgba(156, 163, 175, 0.45);
-        border-radius: 0 0 2px 0;
-      }
-      #ks-mancing-hud .ks-resize-se:hover::after {
-        border-color: #2dd4bf;
-      }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: rgba(45, 212, 191, 0.28); border-radius: 999px; }
-      #ks-mancing-hud .ks-scroll::-webkit-scrollbar-corner { background: transparent; }
-      #ks-mancing-hud .ks-live-pill[data-last-one="true"] { color: var(--hud-warning); }
-      #ks-mancing-hud .ks-tab-btn {
-        background: transparent;
-        border-color: transparent;
-        color: var(--hud-muted);
-        padding-inline: 4px;
-      }
-      #ks-mancing-hud .ks-tab-btn:hover { background: var(--hud-hover); }
-      #ks-mancing-hud .ks-tab-btn[aria-selected="true"] {
-        background: var(--hud-raised);
-        color: var(--hud-text);
-      }
-      #ks-mancing-hud .ks-hero-row { flex-wrap: wrap; }
-      #ks-mancing-hud .ks-hero-info { flex-basis: 172px; }
-      #ks-mancing-hud .ks-scroll { overscroll-behavior: contain; }
-    `;
-    document.head.appendChild(style);
   }
 
   function createMancingHUD() {
@@ -5723,7 +4081,7 @@ export function start() {
     `;
 
     document.body.appendChild(hud);
-    renderMancingProtection();
+    protection.render();
 
     makeDraggable(hud, {
       handle: document.getElementById("ks-mancing-header"),
@@ -5839,7 +4197,7 @@ export function start() {
             curFase === "dapat" ||
             hasHasil ||
             lootPending ||
-            castPending ||
+            castScheduler.isPending() ||
             (activeCastState && !activeCastState.closed)
           );
           updateStatusMsg(
@@ -6622,7 +4980,7 @@ export function start() {
         const apiEntry = Array.isArray(pancingProfile.umpanList)
           ? pancingProfile.umpanList.find(u => u.id === activeType)
           : null;
-        const domStok = getUmpanStok();
+        const domStok = readUmpanStok();
         const stok = domStok >= 0 ? domStok : (apiEntry?.stok ?? 0);
         const nama = apiEntry?.nama || labelMap[activeType] || activeType;
         statUmpanEl.textContent = `${nama} (${stok})`;
@@ -6631,7 +4989,7 @@ export function start() {
     }
 
     if (sonarInfoEl) {
-      const sonar = getSonarData();
+      const sonar = readSonar();
       sonarInfoEl.textContent = formatSonarText(sonar);
     }
     renderSonarRamaiSpots();
@@ -6767,7 +5125,7 @@ export function start() {
       }
       if (tplDesc) {
         if (mancingConfig.strategiUmpan === "just-go") {
-          const baitLabel = getUmpanShortName(mancingConfig.justGoUmpan);
+          const baitLabel = umpanShortName(mancingConfig.justGoUmpan);
           const castLabel = mancingConfig.justGoCastMode === "lempar" ? "Lempar" : "Celup";
           tplDesc.textContent = `↳ ${baitLabel} · ${castLabel} · Jual Semua (> modal umpan).`;
         } else if (mancingConfig.strategiUmpan === "cumi") {
@@ -6825,7 +5183,7 @@ export function start() {
       if (autoUmpanWrap) {
         const buyBaitName = mancingConfig.strategiUmpan === "ternak-ikan"
           ? "Cacing Laut"
-          : getUmpanShortName(getActiveSelectedBait());
+          : umpanShortName(getActiveSelectedBait());
         autoUmpanWrap.title = isTernakAgresifMode()
           ? "Terkunci Aktif: mode Ternak Agresif selalu mengaktifkan Auto Umpan untuk membeli Cacing Laut saat stok habis."
           : mancingConfig.strategiUmpan === "ternak-ikan"
@@ -6898,7 +5256,7 @@ export function start() {
     const planAlertMsgEl = document.getElementById("ks-plan-alert-msg");
     if (planAlertEl && planAlertMsgEl) {
       if (pendingPlanChange && mancingConfig.autoMancing) {
-        const preview = describePendingPlanChange(
+        const preview = describePlanChange(
           pendingPlanChange,
           mancingConfig,
           pendingPlanChange.type === "bait"
@@ -7078,8 +5436,8 @@ export function start() {
     }
 
     const equipped = getEquippedUmpanType();
-    const stok = getUmpanStok();
-    const sonar = getSonarData();
+    const stok = readUmpanStok();
+    const sonar = readSonar();
     const target = getTargetDepth();
     const umpanIkanStok = getOwnedBaitStock("umpan-ikan");
     const batchTarget = getTernakBatchTarget();
@@ -7090,7 +5448,7 @@ export function start() {
 
     if (mancingConfig.strategiUmpan === "just-go") {
       const selectedBait = getActiveSelectedBait();
-      const activeName = getUmpanShortName(selectedBait);
+      const activeName = umpanShortName(selectedBait);
       const castLabel = mancingConfig.justGoCastMode === "lempar" ? "Lempar" : "Celup";
       const g1Done = equipped === selectedBait && stok > 0;
       const g2Done = g1Done && (target.maxDepth == null ? sonar.depth > 30 : (sonar.depth >= target.minDepth && sonar.depth <= target.maxDepth)) && sonar.crowd !== "Sepi";
@@ -7158,7 +5516,7 @@ export function start() {
 
     if (mancingConfig.strategiUmpan === "numpang") {
       const st = readNumpangState();
-      const baitName = getUmpanShortName(getActiveSelectedBait());
+      const baitName = umpanShortName(getActiveSelectedBait());
       const n1Done = st.aboard;
       const n2Done = n1Done && stok > 0;
       const activeN = !n1Done ? 1 : !n2Done ? 2 : 3;
@@ -7182,7 +5540,7 @@ export function start() {
 
     if (mancingConfig.strategiUmpan === "laut-lepas") {
       const ready = getLautLepasReadiness();
-      const baitName = getUmpanShortName(getActiveSelectedBait());
+      const baitName = umpanShortName(getActiveSelectedBait());
       const l1Done = ready.ready;
       const l2Done = l1Done && Math.max(stok, getOwnedBaitStock(getActiveSelectedBait())) > 0;
       const l3Done = l2Done && sonar.depth >= target.minDepth && sonar.crowd !== "Sepi";
@@ -7256,124 +5614,28 @@ export function start() {
     renderMancingPlan();
   }
 
-  function isNightHourFromChip() {
-    const jamEl = document.querySelector('[data-testid="pancing-jam"]');
-    if (!jamEl) return false;
-    const text = (jamEl.textContent || "").toLowerCase();
-    if (text.includes("malam")) return true;
-    const m = text.match(/(\d{1,2})\.(\d{2})/);
-    if (!m) return false;
-    const mins = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
-    // Lampu kapal efektif pukul 18.30 (1110) sampai 04.30 (270)
-    return mins >= 1110 || mins < 270;
-  }
-
-  // Jaring menghasilkan 45% Cumi di kedalaman >= 20m (vs 5% di < 8m). Saat menuju laut dalam, tunggu >= 20m sebelum tebar.
-  function shouldDeployJaringNow({ autoNavigasi, targetMinDepth, currentDepth }) {
-    if (autoNavigasi && Number(targetMinDepth) >= 20 && Number(currentDepth) > 0 && Number(currentDepth) < 20) {
-      return false;
-    }
-    return true;
-  }
-
-  // Lampu menambah rame +0.25 tapi juga memicu 1.5x kembung/selar/layang/tongkol/cakalang.
-  // Di Ternak (fase cacing dangkal): tetap nyala malam (1.5x kembung/selar/layang).
-  // Di Laut Lepas atau Ternak (fase bakar umpan-ikan) saat sudah 5/5 Ramai: matikan lampu agar tidak mengencerkan ikan raksasa.
-  function decideLampuAction({ isNight, isPressed, strategi, sonarBars, activeUmpan }) {
-    if (!isNight) return isPressed ? "off" : null;
-    const isBurningBigBait = strategi === "laut-lepas" || (strategi === "ternak-ikan" && activeUmpan === "umpan-ikan");
-    if (isBurningBigBait && typeof sonarBars === "number" && sonarBars >= 5) {
-      return isPressed ? "off" : null;
-    }
-    return !isPressed ? "on" : null;
-  }
-
-  function checkBoatProfitTools() {
-    const now = performance.now();
-    const sonarNow = (mancingConfig.autoJaring || mancingConfig.autoLampu) ? getSonarData() : null;
-
-    // 1. Auto-Jaring: tangkap umpan gratis bila kapal punya jaring & tidak cooldown
-    if (mancingConfig.autoJaring && pancingProfile.hasJaring && now - lastJaringTime > 4000) {
-      const btnJaring = document.querySelector('[data-testid="pancing-jaring"]');
-      const targetMin = mancingConfig.autoNavigasi ? (getTargetDepth()?.minDepth || 0) : 0;
-      if (
-        btnJaring &&
-        !btnJaring.disabled &&
-        !btnJaring.getAttribute("aria-busy") &&
-        shouldDeployJaringNow({
-          autoNavigasi: mancingConfig.autoNavigasi,
-          targetMinDepth: targetMin,
-          currentDepth: sonarNow?.depth || 0
-        })
-      ) {
-        lastJaringTime = now;
-        mancingStats.jaringUsed++;
-        updateStatusMsg("🕸️ Tebar Jaring!", "Menangkap umpan gratis harian...", "#22c55e");
-        naturalClick(btnJaring);
-        return true;
-      }
-    }
-
-    // 2. Auto-Lampu Malam: nyalakan lampu kapal saat malam jika butuh rame, matikan saat siang / saat 5/5 di Laut Lepas
-    if (mancingConfig.autoLampu && pancingProfile.hasLampu && now - lastLampuCheckTime > 5000) {
-      lastLampuCheckTime = now;
-      const btnLampu = document.querySelector('[data-testid="pancing-lampu"]');
-      if (btnLampu) {
-        const action = decideLampuAction({
-          isNight: isNightHourFromChip(),
-          isPressed: btnLampu.getAttribute("aria-pressed") === "true",
-          strategi: mancingConfig.strategiUmpan,
-          sonarBars: sonarNow?.bars,
-          activeUmpan: getEquippedUmpanType()
-        });
-        if (action === "on" || action === "off") {
-          naturalClick(btnLampu);
-          return true;
-        }
-      }
-    }
-
-    // 3. Guard Jumlah Joran: profil biasa 1 joran (hemat umpan), Laut Lepas pakai joran maks kapal (hingga 3).
-    // Tombol game berputar 1 -> 2 -> 3 -> 1; aria-label: "Joran dipasang: X dari Y".
-    if (mancingConfig.singleRodProfit) {
-      const btnKail = document.querySelector('[data-testid="pancing-kail"]');
-      if (btnKail) {
-        const activeRods = readActiveRodCount(btnKail);
-        const boatMax = readBoatMaxRodCount(btnKail, pancingProfile.joranMaks);
-        const desiredRods = Math.min(getDesiredRodCount(), boatMax);
-        if (activeRods !== null && activeRods !== desiredRods) {
-          if (!btnKail.disabled && !btnKail.getAttribute("aria-busy")) {
-            if (kailAdjustStartedAt === 0) kailAdjustStartedAt = now;
-            // Hindari deadlock selamanya bila tombol joran tidak berubah > 6 detik
-            if (now - kailAdjustStartedAt <= 6000) {
-              if (now - lastKailCheckTime > 450) {
-                lastKailCheckTime = now;
-                updateStatusMsg(
-                  "🎣 Atur Joran...",
-                  `Mengubah joran ${activeRods} ➔ ${desiredRods} sebelum lempar...`,
-                  "#38bdf8"
-                );
-                naturalClick(btnKail);
-              }
-              // Tetap blokir lemparan selama jumlah joran belum sesuai target (termasuk transisi 2 -> 3 -> 1)
-              return true;
-            }
-          }
-        } else {
-          kailAdjustStartedAt = 0;
-        }
-      } else {
-        kailAdjustStartedAt = 0;
-      }
-    }
-
-    return false;
-  }
+  // Jaring, lampu malam, dan guard jumlah joran (state cooldown dimiliki ./boat-tools.ts).
+  const boatTools = createBoatToolsGuard({
+    config: () => mancingConfig,
+    profile: () => pancingProfile,
+    button: (testId) => document.querySelector(`[data-testid="${testId}"]`),
+    sonar: () => readSonar(),
+    targetMinDepth: () => getTargetDepth()?.minDepth || 0,
+    isNight: () => isNightFromJamText(document.querySelector('[data-testid="pancing-jam"]')?.textContent),
+    equippedBait: () => getEquippedUmpanType(),
+    desiredRods: () => getDesiredRodCount(),
+    readActiveRods: (btn) => readActiveRodCount(btn),
+    readBoatMaxRods: (btn, fallback) => readBoatMaxRodCount(btn, fallback),
+    status: (title, detail, color) => updateStatusMsg(title, detail, color),
+    click: (btn) => naturalClick(btn),
+    onJaringUsed: () => { mancingStats.jaringUsed++; },
+    now: () => performance.now()
+  });
 
   // Loop Eksekusi Auto-Mancing (40ms)
   setInterval(() => {
     const onMancingPage = isMancingPage();
-    syncMancingProtection(onMancingPage && mancingConfig.autoMancing);
+    protection.sync(onMancingPage && mancingConfig.autoMancing);
     if (!onMancingPage) {
       const hud = document.getElementById("ks-mancing-hud");
       if (hud) hud.remove();
@@ -7427,13 +5689,13 @@ export function start() {
         const recentApiCast = lastApiCastBait && !lastApiCastBait.consumed && nowPerf - lastApiCastBait.at < 30000;
         const resolvedCastBait = (recentApiCast ? lastApiCastBait.baitType : "") || getEquippedUmpanType();
         const domRods = readActiveRodCount(document.querySelector('[data-testid="pancing-kail"]'));
-        const resolvedCastRods = recentApiCast ? getCastRodCount(lastApiCastBait) : (domRods || 1);
+        const resolvedCastRods = recentApiCast ? castRodCount(lastApiCastBait) : (domRods || 1);
         const startedAt =
           recentApiCast && typeof lastApiCastBait.wallAt === "number"
             ? Math.min(nowWall, lastApiCastBait.wallAt)
             : nowWall;
         if (recentApiCast) lastApiCastBait.consumed = true;
-        kailAdjustStartedAt = 0;
+        boatTools.resetRodAdjust();
         wasHiddenDuringCast = Boolean(document.hidden);
         activeCastState = {
           baitType: resolvedCastBait,
@@ -7604,7 +5866,7 @@ export function start() {
       fase !== "sambar" &&
       fase !== "tarik" &&
       fase !== "dapat" &&
-      (isCelupButtonReady(findCelupButton()) || isCelupButtonReady(findLemparButton()));
+      (isCastButtonReady(findCastButton("celup")) || isCastButtonReady(findCastButton("lempar")));
 
     if (fase === "jalan" || fase === "diam" || isUnknownIdlePhase) {
       lemparPhaseSince = 0;
@@ -7617,7 +5879,7 @@ export function start() {
       if (openSheetEl) {
         stopAutopilot();
         const sheetToko = document.querySelector('[data-testid="pancing-toko"]');
-        if (sheetToko && isVisibleModalElement(sheetToko) && !autoUmpanPending && mancingConfig.autoUmpan && getUmpanStok() <= 0) {
+        if (sheetToko && isVisibleModalElement(sheetToko) && !autoUmpanPending && mancingConfig.autoUmpan && readUmpanStok() <= 0) {
           scheduleAutoBuyUmpan();
         } else if (!autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !ternakRodSwitchPending) {
           const sheetName =
@@ -7630,17 +5892,17 @@ export function start() {
       }
 
       // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, upgrade, atau pindah kulkas sedang berlangsung
-      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending || smartTasPending || ternakRodSwitchPending) {
+      if (lootPending || castScheduler.isPending() || autoUmpanPending || autoUpgradePending || autoKulkasPending || smartTasPending || ternakRodSwitchPending) {
         stopAutopilot();
         const nowPending = performance.now();
         if (!pendingBlockedSince) pendingBlockedSince = nowPending;
         const blockedMs = nowPending - pendingBlockedSince;
-        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !smartTasPending && !ternakRodSwitchPending) {
-          castPending = null;
+        if (blockedMs > 15000 && castScheduler.isPending() && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !smartTasPending && !ternakRodSwitchPending) {
+          castScheduler.cancel();
           pendingBlockedSince = 0;
         } else if (blockedMs > 20000) {
           lootPending = false;
-          castPending = null;
+          castScheduler.cancel();
           autoUmpanPending = false;
           autoUpgradePending = false;
           autoKulkasPending = false;
@@ -7650,7 +5912,7 @@ export function start() {
         } else if (blockedMs > 3000) {
           const activeOp = lootPending
             ? "proses hasil ikan"
-            : castPending
+            : castScheduler.isPending()
             ? "melempar kail"
             : autoUmpanPending
             ? "mengatur umpan"
@@ -7723,7 +5985,7 @@ export function start() {
       }
 
       // 4b-3. Alat Profit Kapal (Jaring Umpan Gratis, Lampu Malam, 1-Joran Hemat)
-      if (checkBoatProfitTools()) {
+      if (boatTools.check()) {
         stopAutopilot();
         return;
       }
@@ -7807,14 +6069,14 @@ export function start() {
       }
 
       // 4c. Cek stok umpan aktif sebelum berlayar: kalau sudah ada umpan (> 0), jangan beli lagi!
-      const stokUmpan = getUmpanStok();
+      const stokUmpan = readUmpanStok();
       const bodyText = document.body ? document.body.innerText : "";
       const isUmpanHabis = stokUmpan === 0 || (stokUmpan < 0 && bodyText.includes("habis. Beli dulu"));
 
       if (isUmpanHabis) {
         // Jika umpan terakhir baru saja dilempar (<3 detik), tunggu fase berpindah ke 'tunggu' dulu
         // supaya ikan terakhir tetap diselesaikan sampai selesai (sentak -> gulung -> jual/simpan) baru berhenti.
-        if (lastCelupTime > 0 && performance.now() - lastCelupTime < 3000) {
+        if (castScheduler.lastCastAt() > 0 && performance.now() - castScheduler.lastCastAt() < 3000) {
           stopAutopilot();
           updateStatusMsg("🎣 Umpan Terakhir...", "Menunggu lemparan terakhir masuk ke air...", "#38bdf8");
           return;
@@ -7875,7 +6137,7 @@ export function start() {
 
         toggleAutoMancing(false, {
           title: "⚠️ Umpan Habis!",
-          detail: `Umpan terakhir selesai & stok ${getUmpanShortName(selectedBait)} 0. Aktifkan Auto Umpan atau beli manual di toko.`,
+          detail: `Umpan terakhir selesai & stok ${umpanShortName(selectedBait)} 0. Aktifkan Auto Umpan atau beli manual di toko.`,
           color: "#f59e0b"
         });
         return;
@@ -7889,17 +6151,17 @@ export function start() {
           stopAutopilot();
           const desiredStok = getOwnedBaitStock(desiredBait);
           if (desiredStok > 0) {
-            updateStatusMsg("🪱 Ganti Umpan Terpilih...", `Memasang ${getUmpanShortName(desiredBait)} (${desiredStok})...`, "#22c55e");
+            updateStatusMsg("🪱 Ganti Umpan Terpilih...", `Memasang ${umpanShortName(desiredBait)} (${desiredStok})...`, "#22c55e");
             scheduleSwitchOwnedBait(desiredBait);
           } else if (mancingConfig.autoUmpan && desiredBait !== "umpan-ikan") {
-            updateStatusMsg("🛒 Beli Umpan Terpilih...", `Membeli ${getUmpanShortName(desiredBait)}...`, "#22c55e");
+            updateStatusMsg("🛒 Beli Umpan Terpilih...", `Membeli ${umpanShortName(desiredBait)}...`, "#22c55e");
             scheduleAutoBuyUmpan(desiredBait);
           } else {
             toggleAutoMancing(false, {
-              title: `⚠️ Stok ${getUmpanShortName(desiredBait)} Kosong!`,
+              title: `⚠️ Stok ${umpanShortName(desiredBait)} Kosong!`,
               detail: desiredBait === "umpan-ikan"
                 ? "Ikan Kecil Hidup kosong & tidak dijual di toko. Pilih umpan lain atau pakai template Ternak."
-                : `Aktifkan Auto Umpan atau beli ${getUmpanShortName(desiredBait)} manual di toko.`,
+                : `Aktifkan Auto Umpan atau beli ${umpanShortName(desiredBait)} manual di toko.`,
               color: "#f59e0b"
             });
           }
@@ -7976,7 +6238,7 @@ export function start() {
 
       // 4e. Autopilot Navigasi Kapal ke Spot Laut Dalam Paling Ramai (hanya jika bukan penumpang Numpang)
       if (mancingConfig.autoNavigasi && mancingConfig.crewMode !== "numpang" && mancingConfig.strategiUmpan !== "numpang") {
-        const sonar = getSonarData();
+        const sonar = readSonar();
         const target = getTargetDepth();
 
         // Segarkan tampilan sonar HUD secara live selama fase navigasi/idle
@@ -8027,15 +6289,15 @@ export function start() {
 
           // Anti-dempet pemain lain: bila sedang idle & ada perahu pemain lain terlalu dekat (<9m),
           // geser sedikit ke titik acak lain yang masih 5/5 Ramai di dalam spot (dengan jeda 15 detik agar tidak bolak-balik).
-          const nearestPlayerDist = getNearestOtherBoatDist(liveShipData.x, liveShipData.z, foreignBoats);
-          const targetPlayerDist = getNearestOtherBoatDist(safeSpotCoords.x, safeSpotCoords.z, foreignBoats);
+          const nearestPlayerDist = nearestOtherBoatDist(liveShipData.x, liveShipData.z, foreignBoats);
+          const targetPlayerDist = nearestOtherBoatDist(safeSpotCoords.x, safeSpotCoords.z, foreignBoats);
           const hasBetterClearSpot = targetPlayerDist > nearestPlayerDist + 2 && dist > 4;
           const tooCloseToPlayer = nearestPlayerDist < PLAYER_CROWD_DIST && hasBetterClearSpot;
           const nowNudge = performance.now();
           let nudgingForPlayer = false;
           if (nearestPlayerDist < PLAYER_CROWD_DIST && !isNavigating && nowNudge - lastPlayerNudgeAt >= PLAYER_NUDGE_COOLDOWN_MS) {
             const altPt = pickOffsetPointInSpot(navTarget, spots, foreignBoats, target, bounds, { forceRepick: true });
-            if (altPt && Math.hypot(altPt.x - liveShipData.x, altPt.z - liveShipData.z) >= 5 && getNearestOtherBoatDist(altPt.x, altPt.z, foreignBoats) > nearestPlayerDist + 2) {
+            if (altPt && Math.hypot(altPt.x - liveShipData.x, altPt.z - liveShipData.z) >= 5 && nearestOtherBoatDist(altPt.x, altPt.z, foreignBoats) > nearestPlayerDist + 2) {
               lastPlayerNudgeAt = nowNudge;
               nudgingForPlayer = true;
             }
@@ -8135,8 +6397,8 @@ export function start() {
         mancingConfig.strategiUmpan === "just-go" &&
         mancingConfig.justGoCastMode === "lempar";
       const useLempar = useLemparForTernak || useLemparForJustGo;
-      const targetCastBtn = useLempar ? findLemparButton() : findCelupButton();
-      if (targetCastBtn && !isCelupButtonReady(targetCastBtn)) {
+      const targetCastBtn = useLempar ? findCastButton("lempar") : findCastButton("celup");
+      if (targetCastBtn && !isCastButtonReady(targetCastBtn)) {
         const nowDisabled = performance.now();
         if (!castButtonDisabledSince) castButtonDisabledSince = nowDisabled;
         const disabledMs = nowDisabled - castButtonDisabledSince;
@@ -8167,7 +6429,7 @@ export function start() {
         useLemparForTernak
           ? "🎣 Lempar Cacing (Cari Ikan Kecil)..."
           : useLemparForJustGo
-          ? `🎣 Melempar Kail (${getUmpanShortName(getActiveSelectedBait())})...`
+          ? `🎣 Melempar Kail (${umpanShortName(getActiveSelectedBait())})...`
           : "⬇️ Menurunkan Kail (Celup)...",
         useLemparForTernak
           ? "Mencari ikan kecil untuk umpan-ikan 2.3×..."
@@ -8177,7 +6439,7 @@ export function start() {
         "#2dd4bf"
       );
       if (mancingConfig.autoCelup) {
-        scheduleNaturalCelup(useLempar);
+        castScheduler.schedule(useLempar);
       }
       return;
     }

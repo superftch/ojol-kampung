@@ -144,3 +144,221 @@ export function serializeSettings(config: MancingSettings) {
     smartTas: config.smartTas
   };
 }
+
+/** Konfigurasi runtime default Auto-Mancing (objek baru tiap panggilan; dimutasi oleh HUD). */
+export function createDefaultMancingConfig() {
+  return {
+    autoMancing: false,
+    modeNatural: true,       // Gerakan natural manusiawi: refleks acak, micro-jitter, jeda observasi
+    zeroLossGuard: true,     // Proteksi anti-putus & anti-lepas tali 100%
+    autoCelup: true,         // Mode Celup: kail lurus ke bawah untuk ikan besar di laut dalam
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoJual: false,
+    smartProfit: true,           // Dipertahankan untuk kompatibilitas internal
+    lootMode: "jual-semua",      // Jadikan umpan bila tersedia, selain itu mengikuti Metode Jual
+    sellMethod: "all",           // "all" (Jual semua) | "above-min" (Jual >= sellMinPrice, sisanya simpan)
+    sellMinPrice: 1.0,           // Batas minimal harga jual (koin) saat sellMethod === "above-min" (mis. 1.0 -> > 0.99 dijual)
+    stopRule: "all-full",        // "all-full" (50/50) | "sell-full" (30/30) | "bait-empty" (sampai umpan habis)
+    rodCountMode: "1",           // "1" (paksa 1 joran di semua preset) | "auto" | "2" | "3"
+    selectiveRelease: false,     // Selalu OFF (tidak buang/lepas ikan ke laut)
+    templateCustom: false,       // True bila pengguna mengubah Settings setelah memilih Template
+    settingsCollapsed: false,    // Dipertahankan untuk kompatibilitas backward
+    activeTab: "main",           // Tab HUD aktif: "main" | "history" | "settings"
+    justGoUmpan: "umpan-cumi",   // Pilihan umpan untuk template Just Go: cacing | udang | cumi | ikan
+    justGoCastMode: "celup",     // Pilihan gaya lempar untuk template Just Go: "celup" | "lempar"
+    ternakMode: "normal",        // Mode Ternak: "normal" (kumpul target -> >=25m jual) | "agresif" (fokus umpan-ikan terus, selain itu buang)
+    ternakTarget: 5,             // Target jumlah umpan-ikan (Normal: batch ke >=25m; Agresif: stop otomatis saat tercapai, 0 = tanpa batas)
+    autoJaring: true,            // Otomatis tebar jaring untuk dapat umpan gratis harian
+    autoLampu: true,             // Otomatis nyalakan lampu kapal saat malam (18.30 - 04.30) agar ikan lebih ramai
+    singleRodProfit: true,       // Selalu ON: jaga jumlah joran sesuai profil (1 joran; Laut Lepas = joran maks kapal, hingga 3)
+    autoJualTasPenuh: true,      // Jika tas ikan penuh, otomatis jual agar tangkapan tidak sia-sia
+    autoJualSampah: true,        // Otomatis buang/jual sampah laut (Sandal jepit, dll)
+    autoUmpan: false,            // Opt-in (OFF default): otomatis beli umpan terpilih saat stok 0 (kecuali Ternak selalu Cacing)
+    autoUmpanIkan: true,         // Selalu jadikan umpan-ikan (2.3x) bila tombol tersedia, selain itu jual
+    autoUpgrade: false,          // Opt-in (OFF default): otomatis beli upgrade joran & pendingin bernilai tinggi
+    autoPindahKulkas: false,     // Opt-in (OFF default): otomatis pindah ikan laut dari Tas ke Kulkas rumah
+    smartTas: false,             // Sisakan 1 slot Tas & makan ikan termurah bila penuh agar isi Tas selalu ikan termahal
+    autoNavigasi: true,          // Otomatis arahkan & kemudikan kapal ke kedalaman paling worth it sesuai umpan & joran
+    preferredUmpan: "umpan-cumi", // "umpan-cumi" / "umpan-udang" / "umpan-cacing" / "umpan-ikan"
+    strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan" | "laut-lepas" | "numpang"
+    crewMode: "pilot",           // Mode kapal: "pilot" (kemudi sendiri + ajak teman) | "numpang" (ikut kapal teman, auto terima ajakan)
+    pilotTemplate: "",           // Template Pilot terakhir, dipulihkan saat kembali dari mode Numpang
+    pinnedCrew: [] as PinnedCrew[],            // Kru di-pin (mode Pilot): [{id, nama}] -> otomatis diajak ulang bila turun/ter-kick
+    baseMaxTension: 80,          // % batas atas default saat mode Natural mati (saat Natural ON acak 70-85%)
+    baseMinTension: 35,          // % batas bawah default saat mode Natural mati (saat Natural ON acak 29-45%)
+    reelMinRange: [29, 45],      // Rentang acak mulai gulung (mode Natural)
+    reelMaxRange: [70, 85]       // Rentang acak lepas gulung (mode Natural, tetap dilindungi anti-putus)
+  };
+}
+
+export type MancingConfig = ReturnType<typeof createDefaultMancingConfig>;
+
+/** Nilai setelan yang diterapkan tiap Template (profil) HUD. */
+export const MANCING_TEMPLATES: Readonly<Record<string, Readonly<Partial<MancingConfig>>>> = {
+  "just-go": {
+    strategiUmpan: "just-go",
+    lootMode: "jual-semua",
+    sellMethod: "all",
+    rodCountMode: "1",
+    autoUmpanIkan: true,
+    stopRule: "all-full",
+    modeNatural: true,
+    zeroLossGuard: true,
+    autoCelup: true,
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoNavigasi: true,
+    autoJaring: true,
+    autoLampu: true,
+    autoJualTasPenuh: true,
+    autoJualSampah: true,
+    autoUmpan: false,
+    autoUpgrade: false
+  },
+  cumi: {
+    strategiUmpan: "cumi",
+    preferredUmpan: "umpan-cumi",
+    lootMode: "jual-semua",
+    sellMethod: "all",
+    rodCountMode: "1",
+    autoUmpanIkan: true,
+    stopRule: "all-full",
+    modeNatural: true,
+    zeroLossGuard: true,
+    autoCelup: true,
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoNavigasi: true,
+    autoJaring: true,
+    autoLampu: true,
+    autoJualTasPenuh: true,
+    autoJualSampah: true,
+    autoUmpan: false,
+    autoUpgrade: false
+  },
+  "ternak-ikan": {
+    strategiUmpan: "ternak-ikan",
+    preferredUmpan: "umpan-cacing",
+    lootMode: "jual-semua",
+    sellMethod: "all",
+    rodCountMode: "1",
+    autoUmpanIkan: true,
+    stopRule: "all-full",
+    modeNatural: true,
+    zeroLossGuard: true,
+    autoCelup: true,
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoNavigasi: true,
+    autoJaring: true,
+    autoLampu: true,
+    autoJualTasPenuh: true,
+    autoJualSampah: true,
+    smartTas: true,
+    autoUmpan: false,
+    autoUpgrade: false
+  },
+  // Endgame: Kapal nelayan (lepas_m 450) atau Kapal besar (lepas_m 600), keduanya 3 joran + jaring besar + lampu; + Joran samudra (2x kuwe/tuna/layaran/marlin)
+  "laut-lepas": {
+    strategiUmpan: "laut-lepas",
+    preferredUmpan: "umpan-ikan",
+    lootMode: "jual-semua",
+    sellMethod: "all",
+    rodCountMode: "1",
+    autoUmpanIkan: true,
+    stopRule: "all-full",
+    modeNatural: true,
+    zeroLossGuard: true,
+    autoCelup: true,
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoNavigasi: true,
+    autoJaring: true,
+    autoLampu: true,
+    autoJualTasPenuh: true,
+    autoJualSampah: true,
+    autoUmpan: false,
+    autoUpgrade: false
+  },
+  // Numpang: ikut kapal teman (fitur Naik bareng). Kapten yang mengemudi, penumpang 1 joran & umpan sendiri.
+  numpang: {
+    strategiUmpan: "numpang",
+    preferredUmpan: "umpan-ikan",
+    lootMode: "jual-semua",
+    sellMethod: "all",
+    rodCountMode: "1",
+    autoUmpanIkan: true,
+    stopRule: "all-full",
+    modeNatural: true,
+    zeroLossGuard: true,
+    autoCelup: true,
+    autoSentak: true,
+    autoGulung: true,
+    autoSimpan: true,
+    autoNavigasi: false,
+    autoJaring: true,
+    autoLampu: true,
+    autoJualTasPenuh: true,
+    autoJualSampah: true,
+    autoUmpan: false,
+    autoUpgrade: false
+  }
+};
+
+/** Perubahan plan yang menunggu konfirmasi saat Auto-Mancing berjalan. */
+export interface PlanChange {
+  type: "template" | "bait" | "castMode" | "ternakMode";
+  value: string;
+}
+
+/**
+ * Teks konfirmasi ganti plan, termasuk peringatan bila stok umpan target 0 dan Auto Umpan tidak
+ * akan membelinya (loop bisa berhenti sendiri).
+ */
+export function describePlanChange(pending: PlanChange | null | undefined, currentConfig: MancingSettings, ownedStock: number | null = null) {
+  if (!pending) return null;
+  const tplNames: Record<string, string> = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak", "laut-lepas": "Laut Lepas", numpang: "Numpang" };
+  const baitNames: Record<string, string> = {
+    "umpan-ikan": "Ikan",
+    "umpan-cumi": "Cumi",
+    "umpan-udang": "Udang",
+    "umpan-cacing": "Cacing"
+  };
+  let label = "";
+  let targetBait = "";
+  if (pending.type === "template") {
+    label = `Template ${tplNames[pending.value] || pending.value}`;
+    targetBait =
+      pending.value === "ternak-ikan"
+        ? "umpan-cacing"
+        : pending.value === "cumi" || usesIkanCumiBait(pending.value)
+        ? "umpan-cumi"
+        : currentConfig.justGoUmpan || "umpan-cumi";
+  } else if (pending.type === "bait") {
+    label = `Umpan ${baitNames[pending.value] || pending.value}`;
+    targetBait = pending.value;
+  } else if (pending.type === "castMode") {
+    label = `Mode ${pending.value === "lempar" ? "Lempar" : "Celup"}`;
+    targetBait = currentConfig.justGoUmpan || "umpan-cumi";
+  } else if (pending.type === "ternakMode") {
+    label = `Mode Ternak ${pending.value === "agresif" ? "Agresif" : "Normal"}`;
+    targetBait = "umpan-cacing";
+  }
+  const willBecomeTernakAgresif =
+    (pending.type === "ternakMode" && pending.value === "agresif") ||
+    (pending.type === "template" && pending.value === "ternak-ikan" && currentConfig.ternakMode === "agresif");
+  const willResetAutoUmpan = pending.type === "template" && Boolean(currentConfig.autoUmpan) && !willBecomeTernakAgresif;
+  const stockNum = typeof ownedStock === "number" ? ownedStock : null;
+  const baitEmptyRisk = !willBecomeTernakAgresif && stockNum !== null && stockNum <= 0 && (!currentConfig.autoUmpan || willResetAutoUmpan);
+  const baitLabel = baitNames[targetBait] || targetBait;
+  const detail = baitEmptyRisk
+    ? `Sedang mancing & stok ${baitLabel} 0 — mengganti ke ${label} bisa menghentikan otomatis.`
+    : `Auto-Mancing sedang berjalan. Yakin ganti plan ke ${label}?`;
+  return { label, targetBait, baitEmptyRisk, detail };
+}

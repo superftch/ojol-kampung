@@ -1113,6 +1113,7 @@ const api = (function () {
   }
 
   return {
+    startRuntime,
     BENDA_TPU,
     distanceToBox,
     checkJamAngker,

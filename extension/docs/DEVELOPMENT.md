@@ -67,14 +67,25 @@ uv run python scripts/test.py tests/unit/test_extension_dist.py tests/integratio
 - Perubahan yang hanya angka, aturan, atau daftar dikirim lewat OTA config JSON, bukan rilis kode
   (lihat AGENTS.md root).
 
-## Tes di Chromium (belum diotomasi)
+## Smoke test manual di browser
 
-Tes saat ini berjalan di Node (`vm` + DOM/`chrome` tiruan). Belum ada tes yang memuat paket ke
-Chromium sungguhan. Rencana: Playwright `chromium.launchPersistentContext` dengan
-`--load-extension=dist`, halaman tiruan di `localhost` yang dipetakan ke origin game lewat
-`page.route`, lalu cek: service worker aktif, HUD terpasang, pesan `ks_mancing_protection`
-dijawab, navigasi SPA mematikan loop fitur, dan setelan `localStorage`/`chrome.storage` lama
-terbaca. Butuh unduhan Chromium Playwright.
+Tes otomatis berjalan di Node (`vm` + DOM/`chrome` tiruan); proyek ini sengaja tidak memakai tes
+E2E browser. Setelah perubahan yang menyentuh HUD, pesan, atau penyimpanan, muat `dist/` lewat
+`chrome://extensions` (Load unpacked) dan periksa:
+
+- [ ] Service worker aktif, tanpa error di halaman extension.
+- [ ] Popup terbuka dan menampilkan versi `package.json`.
+- [ ] `/mancing`: HUD muncul sekali; geser (posisi tersimpan setelah reload), ubah ukuran, dobel-klik
+      header mengembalikan posisi default.
+- [ ] Mulai/berhenti Auto-Mancing: indikator anti-sleep/anti-reload berubah Memeriksa… → Aktif/Gagal
+      → Nonaktif.
+- [ ] Ganti Template saat berjalan: konfirmasi ganti plan muncul dengan teks yang benar.
+- [ ] `/diving`: radar & kompas muncul; navigasi SPA `/diving` ↔ `/mancing` tidak menggandakan HUD.
+- [ ] Setelan lama (`ks_mancing_settings_v1`) tetap terbaca setelah update.
+- [ ] Console halaman bebas error dari extension.
+
+Tulis hasilnya di catatan rilis; jangan menyebut perilaku browser terverifikasi tanpa menjalankan
+daftar ini.
 
 ## Versi dan rilis
 
