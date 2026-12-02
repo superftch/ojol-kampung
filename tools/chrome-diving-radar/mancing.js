@@ -86,6 +86,7 @@
     autoUmpanIkan: true,         // Selalu jadikan umpan-ikan (2.3x) bila tombol tersedia, selain itu jual
     autoUpgrade: false,          // Opt-in (OFF default): otomatis beli upgrade joran & pendingin bernilai tinggi
     autoPindahKulkas: false,     // Opt-in (OFF default): otomatis pindah ikan laut dari Tas ke Kulkas rumah
+    smartTas: false,             // Sisakan 1 slot Tas & makan ikan termurah bila penuh agar isi Tas selalu ikan termahal
     autoNavigasi: true,          // Otomatis arahkan & kemudikan kapal ke kedalaman paling worth it sesuai umpan & joran
     preferredUmpan: "umpan-cumi", // "umpan-cumi" / "umpan-udang" / "umpan-cacing" / "umpan-ikan"
     strategiUmpan: "",           // Template aktif: "just-go" | "cumi" | "ternak-ikan" | "laut-lepas" | "numpang"
@@ -167,6 +168,7 @@
       autoNavigasi: true,
       autoJualTasPenuh: true,
       autoJualSampah: true,
+      smartTas: true,
       autoUmpan: false,
       autoUpgrade: false
     },
@@ -1784,7 +1786,7 @@
       const boolKeys = [
         "modeNatural", "autoCelup", "autoSentak", "autoGulung",
         "autoSimpan", "autoJualTasPenuh", "autoJualSampah",
-        "autoJaring", "autoLampu", "autoNavigasi", "autoUmpan", "autoUpgrade", "autoPindahKulkas",
+        "autoJaring", "autoLampu", "autoNavigasi", "autoUmpan", "autoUpgrade", "autoPindahKulkas", "smartTas",
         "templateCustom", "settingsCollapsed"
       ];
       for (const key of boolKeys) {
@@ -1828,7 +1830,8 @@
         autoNavigasi: mancingConfig.autoNavigasi,
         autoUmpan: mancingConfig.autoUmpan,
         autoUpgrade: mancingConfig.autoUpgrade,
-        autoPindahKulkas: mancingConfig.autoPindahKulkas
+        autoPindahKulkas: mancingConfig.autoPindahKulkas,
+        smartTas: mancingConfig.smartTas
       }));
     } catch (_) {}
   }
@@ -2166,6 +2169,8 @@
   let lootPending = false;
   let autoUmpanPending = false;
   let autoUpgradePending = false;
+  let smartTasPending = false;
+  let lastSmartTasAttempt = 0;
   let stopAfterCatch = false;
   let stopAfterCatchSawCast = false;
   let pendingPlanChange = null;
@@ -2696,9 +2701,25 @@
     baitCost,
     sisaJual,
     sisaTas,
+    minTasFishPrice = null,
     config,
     availableButtons
   }) {
+    const canKeepBySmartTas = !(
+      config.smartTas &&
+      sisaTas === 1 &&
+      minTasFishPrice !== null &&
+      roundCoin(sellPrice) <= roundCoin(minTasFishPrice)
+    );
+    const resolveSaveOrSkip = (isAgresif) => {
+      if (canKeepBySmartTas) return "SIMPAN";
+      if (!isAgresif && sisaJual > 0 && availableButtons.jual) return "JUAL";
+      if (availableButtons.makan) return "MAKAN";
+      if (availableButtons.lepas) return "LEPAS";
+      if (availableButtons.buang) return "BUANG";
+      return "SIMPAN";
+    };
+
     if (isTrash && config.autoJualSampah) {
       if (availableButtons.buang) return "BUANG";
       if (availableButtons.jual) return "JUAL_SAMPAH";
@@ -2709,11 +2730,18 @@
       return "JADIKAN_UMPAN";
     }
 
-    // Mode Ternak Agresif: selain ikan yang bisa dijadikan umpan, langsung buang/lepas agar tidak pakai kuota jual/tas
+    // Mode Ternak Agresif: selain ikan umpan, jual jika > modal umpan (atau simpan di tas) agar tidak rugi;
+    // jika kuota jual & tas sudah penuh (atau Smart Tas menolak ikan murah), makan/buang agar progres terus jalan.
     if (config.strategiUmpan === "ternak-ikan" && config.ternakMode === "agresif") {
+      if (roundCoin(sellPrice) > roundCoin(baitCost) && sisaJual > 0 && availableButtons.jual) {
+        return "JUAL";
+      }
+      if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) {
+        return resolveSaveOrSkip(true);
+      }
+      if (availableButtons.makan) return "MAKAN";
       if (availableButtons.buang) return "BUANG";
       if (availableButtons.lepas) return "LEPAS";
-      if (availableButtons.makan) return "MAKAN";
       return "NONE";
     }
 
@@ -2725,7 +2753,7 @@
 
     if (isAboveMinMode && roundCoin(sellPrice) < roundCoin(minPrice)) {
       if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) {
-        return "SIMPAN";
+        return resolveSaveOrSkip(false);
       }
       if (config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) {
         return "JUAL_TAS_PENUH";
@@ -2736,7 +2764,7 @@
       return "JUAL";
     }
     if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) {
-      return "SIMPAN";
+      return resolveSaveOrSkip(false);
     }
     if (config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) {
       return "JUAL_TAS_PENUH";
@@ -2983,6 +3011,8 @@
         ["kerapu", "tongkol", "tenggiri", "cakalang", "lemadang", "barakuda", "kuwe", "tuna", "layaran", "marlin"].some(k => nameLower.includes(k));
       const isSmallFish = !isTrash && !isBigClass && (fishClass.includes("kecil") || sellPrice < 0.70);
 
+      const minTasFishPrice = mancingConfig.smartTas ? getCheapestTasPriceCoin(getInventoryTasIkan()) : null;
+
       const decision = decideSmartLootAction({
         isTrash,
         isSmallFish,
@@ -2992,6 +3022,7 @@
         baitType: activeBaitType,
         sisaJual,
         sisaTas,
+        minTasFishPrice,
         saldoKoin: pancingProfile.saldoKoin,
         stokUmpan,
         config: mancingConfig,
@@ -3569,6 +3600,17 @@
     return sortTasIkanByPriceDesc(source);
   }
 
+  function getCheapestTasFish(items) {
+    const sorted = sortTasIkanByPriceDesc(items);
+    return sorted.length > 0 ? sorted[sorted.length - 1] : null;
+  }
+
+  function getCheapestTasPriceCoin(items) {
+    const cheapest = getCheapestTasFish(items);
+    if (!cheapest) return null;
+    return roundCoin((Number(cheapest.hargaMilli) || 0) / 1000);
+  }
+
   function applyKulkasPayload(data) {
     if (!data || typeof data !== "object") return;
     kulkasState.kulkas = data.kulkas || null;
@@ -3730,6 +3772,67 @@
         }
       } finally {
         autoKulkasPending = false;
+      }
+    })();
+    return true;
+  }
+
+  // Smart Tas: jika punya Kulkas yang masih muat, pindahkan isi Tas ke Kulkas dulu.
+  // Jika belum punya Kulkas atau Kulkas penuh, makan (BUKAN menjual) ikan termurah agar 1 slot Tas selalu tersisa untuk ikan termahal.
+  function maybeSmartTasTrim() {
+    if (
+      !mancingConfig.smartTas ||
+      smartTasPending ||
+      kulkasState.busy ||
+      pancingProfile.tasMaks <= 1 ||
+      pancingProfile.tasIkan < pancingProfile.tasMaks
+    ) {
+      return false;
+    }
+    const now = performance.now();
+    if (now - lastSmartTasAttempt < 12000) return false;
+    lastSmartTasAttempt = now;
+    smartTasPending = true;
+    (async () => {
+      try {
+        if (!kulkasNoFridge) {
+          const kRes = await moveTasToKulkas();
+          if (kRes?.ok && kRes.moved > 0) {
+            lastSmartTasAttempt = 0;
+            updateStatusMsg(
+              "🧊 Smart Tas → Kulkas",
+              `${kRes.moved} ikan dipindah ke Kulkas (Tas lega kembali).`,
+              "#67e8f9"
+            );
+            return;
+          }
+        }
+        if (!kulkasState.hasDailyIkanLaut || kulkasState.ikanLaut.length !== pancingProfile.tasIkan) {
+          await fetchKulkasData(true, true);
+        }
+        const cheapest = getCheapestTasFish(kulkasState.ikanLaut);
+        const fishId = getTasFishId(cheapest);
+        if (!cheapest || !fishId) return;
+        const res = await fetch("/api/pancing", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ aksi: "habiskan", id: cheapest.lemparId, pilihan: "makan" })
+        });
+        if (res.ok) {
+          lastSmartTasAttempt = 0;
+          kulkasState.ikanLaut = (kulkasState.ikanLaut || []).filter(f => getTasFishId(f) !== fishId);
+          pancingProfile.tasIkan = Math.max(0, pancingProfile.tasIkan - 1);
+          const koinStr = (Number(cheapest.hargaMilli || 0) / 1000).toFixed(2);
+          updateStatusMsg(
+            "🔥 Smart Tas",
+            `Makan ${cheapest.nama} (${koinStr} koin) — sisakan 1 slot tas untuk ikan lebih mahal.`,
+            "#fbbf24"
+          );
+          await fetchPancingData(true);
+        }
+      } finally {
+        smartTasPending = false;
       }
     })();
     return true;
@@ -6148,7 +6251,7 @@
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
                   <button type="button" id="ks-ternak-mode-normal" data-ternak-mode="normal" class="ks-tpl-btn" title="Mode Normal: kumpul sesuai target umpan-ikan lalu Celup di ≥25m &amp; jual ikan." style="padding: 5px 8px; font-size: 12px;">Normal</button>
-                  <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; selain ikan yang bisa dijadikan umpan, langsung buang/lepas." style="padding: 5px 8px; font-size: 12px;">Agresif</button>
+                  <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; ikan non-umpan dijual (&gt; modal) atau disimpan agar tidak rugi, dan dibuang bila kuota/tas penuh." style="padding: 5px 8px; font-size: 12px;">Agresif</button>
                 </div>
               </div>
               <div id="ks-tpl-desc" style="font-size: 12px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">
@@ -6381,6 +6484,10 @@
                   <input type="checkbox" id="ks-opt-auto-kulkas">
                   <span style="color: #67e8f9;">Auto Pindah Kulkas</span>
                 </label>
+                <label class="ks-chk" title="Sisakan minimal 1 slot Tas: pindahkan ke Kulkas jika punya &amp; muat, atau makan ikan termurah bila tidak ada/penuh (tidak memakai kuota jual)." style="grid-column: 1 / -1;">
+                  <input type="checkbox" id="ks-opt-smart-tas">
+                  <span style="color: #fde68a;">Smart Tas (Kulkas dulu, atau makan termurah)</span>
+                </label>
               </div>
             </div>
 
@@ -6547,6 +6654,7 @@
       setChk("ks-opt-auto-upgrade", mancingConfig.autoUpgrade);
       setChk("ks-opt-jaring-lampu", mancingConfig.autoJaring || mancingConfig.autoLampu);
       setChk("ks-opt-auto-kulkas", mancingConfig.autoPindahKulkas);
+      setChk("ks-opt-smart-tas", mancingConfig.smartTas);
       setChk("ks-opt-auto-navigasi", mancingConfig.autoNavigasi);
       setChk("ks-opt-celup", mancingConfig.autoCelup);
       setChk("ks-opt-sentak", mancingConfig.autoSentak);
@@ -6926,6 +7034,18 @@
           kulkasNoFridge = false;
           lastAutoKulkasAttempt = 0;
           if (pancingProfile.tasIkan > 0) maybeAutoMoveTasToKulkas();
+        }
+        saveMancingSettings();
+        updateMancingUI();
+      };
+    }
+    const smartTasChk = document.getElementById("ks-opt-smart-tas");
+    if (smartTasChk) {
+      smartTasChk.onchange = (e) => {
+        mancingConfig.smartTas = e.target.checked;
+        if (mancingConfig.smartTas) {
+          lastSmartTasAttempt = 0;
+          if (pancingProfile.tasIkan >= pancingProfile.tasMaks) maybeSmartTasTrim();
         }
         saveMancingSettings();
         updateMancingUI();
@@ -7436,8 +7556,8 @@
           const tVal = Math.max(0, Math.round(Number(mancingConfig.ternakTarget) || 0));
           tplDesc.textContent = mancingConfig.ternakMode === "agresif"
             ? (tVal > 0
-              ? `↳ Cacing dangkal (2–10m) ➔ kumpul ${tVal} umpan-ikan lalu stop; selain ikan umpan buang.`
-              : "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; selain ikan umpan langsung buang.")
+              ? `↳ Cacing dangkal (2–10m) ➔ kumpul ${tVal} umpan-ikan lalu stop; non-umpan jual (> modal)/simpan agar tak rugi.`
+              : "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; non-umpan jual (> modal)/simpan agar tak rugi.")
             : `↳ Cacing dangkal (2–10m) ➔ kumpul ${getTernakBatchTarget()} umpan-ikan ➔ ≥25m (2.3×).`;
         } else if (mancingConfig.strategiUmpan === "numpang") {
           const st = readNumpangState();
@@ -7788,7 +7908,7 @@
         planEl.innerHTML =
           `<div style="color:#fbbf24;"><b>Plan Ternak Agresif</b></div>` +
           `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Dangkal 2–10m</div>` +
-          `<div>${mark(3, false)} 3. Lempar · Jadi Umpan (${targetProgress}) / Buang selainnya</div>`;
+          `<div>${mark(3, false)} 3. Lempar · Jadi Umpan (${targetProgress}) / Jual-Simpan non-umpan</div>`;
         return;
       }
       const s1Done = (equipped === "umpan-cacing" && stok > 0) || (equipped === "umpan-ikan" && stok > 0);
@@ -8275,12 +8395,12 @@
       }
 
       // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, upgrade, atau pindah kulkas sedang berlangsung
-      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending) {
+      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending || smartTasPending) {
         stopAutopilot();
         const nowPending = performance.now();
         if (!pendingBlockedSince) pendingBlockedSince = nowPending;
         const blockedMs = nowPending - pendingBlockedSince;
-        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending) {
+        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !smartTasPending) {
           castPending = null;
           pendingBlockedSince = 0;
         } else if (blockedMs > 20000) {
@@ -8289,6 +8409,7 @@
           autoUmpanPending = false;
           autoUpgradePending = false;
           autoKulkasPending = false;
+          smartTasPending = false;
           pendingBlockedSince = 0;
         } else if (blockedMs > 3000) {
           const activeOp = lootPending
@@ -8299,6 +8420,8 @@
             ? "mengatur umpan"
             : autoUpgradePending
             ? "cek upgrade"
+            : smartTasPending
+            ? "merapikan Smart Tas"
             : "pindah ke kulkas";
           updateStatusMsg("⏳ Menunggu Aksi...", `Menyelesaikan ${activeOp}...`, "#38bdf8");
         }
@@ -8311,6 +8434,11 @@
           stopAutopilot();
           return;
         }
+      }
+
+      if (maybeSmartTasTrim()) {
+        stopAutopilot();
+        return;
       }
 
       // 4b-1. Last One Guard: selesai 1 tangkapan/lemparan terakhir -> berhenti otomatis sebelum celup lagi

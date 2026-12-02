@@ -2655,7 +2655,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "JADIKAN_UMPAN"
     );
 
-    // 2. Non-bait fish (even with jual & simpan available) -> LEPAS (buang ke laut)
+    // 2. Non-bait fish > baitCost with jual available -> JUAL (recovers Cacing cost so Ternak Agresif doesn't lose coins)
     assert.equal(
       sandbox.decideSmartLootAction({
         isTrash: false,
@@ -2666,19 +2666,61 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
         config: agresifCfg,
         availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: true }
       }),
-      "LEPAS"
+      "JUAL"
     );
 
-    // 3. Card with explicit buang button -> BUANG
+    // 2b. Non-bait fish when jual quota is 0 but Tas has space -> SIMPAN
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.8,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 10,
+        config: agresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: false, simpan: true, makan: false, lepas: true }
+      }),
+      "SIMPAN"
+    );
+
+    // 2c. Non-bait fish <= baitCost with Tas full -> LEPAS (don't waste sell quota on <= baitCost)
     assert.equal(
       sandbox.decideSmartLootAction({
         isTrash: false,
         sellPrice: 0.2,
         baitCost: 0.2,
         sisaJual: 20,
-        sisaTas: 10,
+        sisaTas: 0,
         config: agresifCfg,
-        availableButtons: { buang: true, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: false }
+        availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: false, makan: false, lepas: true }
+      }),
+      "LEPAS"
+    );
+
+    // 2d. Non-bait fish when both jual & tas are 0 -> LEPAS (keeps farming bait fish without blocking)
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 1.8,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 0,
+        config: agresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: true }
+      }),
+      "LEPAS"
+    );
+
+    // 3. Card with explicit buang button & no jual/simpan -> BUANG
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.2,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 0,
+        config: agresifCfg,
+        availableButtons: { buang: true, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: false }
       }),
       "BUANG"
     );
@@ -3213,5 +3255,82 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(decideLampuAction({ isNight: true, isPressed: false, strategi: "laut-lepas", sonarBars: 5 }), null);
     assert.equal(decideLampuAction({ isNight: false, isPressed: true, strategi: "laut-lepas", sonarBars: 3 }), "off");
     assert.equal(decideLampuAction({ isNight: true, isPressed: false, strategi: "cumi", sonarBars: 5 }), "on");
+  });
+
+  await t.test("Smart Tas reserves 1 slot, skips cheaper fish, and eats cheapest (never sells) when trimming", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const fnStart = src.indexOf("  function decideSmartLootAction(");
+    const fnEnd = src.indexOf("  function evaluateStopRule(");
+    assert.ok(fnStart > 0 && fnEnd > fnStart);
+
+    const sandbox = {
+      roundCoin: (v) => Math.round((Number(v) || 0) * 100) / 100,
+      Number,
+      Math
+    };
+    vm.runInNewContext(src.slice(fnStart, fnEnd), sandbox);
+
+    const smartAgresifCfg = {
+      strategiUmpan: "ternak-ikan",
+      ternakMode: "agresif",
+      smartTas: true,
+      autoJualSampah: true,
+      autoUmpanIkan: true,
+      autoSimpan: true,
+      autoJualTasPenuh: true,
+      sellMethod: "all",
+      sellMinPrice: 1.0
+    };
+
+    // 1. sisaTas === 1 and new fish (0.50) <= cheapest in Tas (0.60): do NOT SIMPAN -> MAKAN
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.5,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 1,
+        minTasFishPrice: 0.6,
+        config: smartAgresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: false, simpan: true, makan: true, lepas: true }
+      }),
+      "MAKAN"
+    );
+
+    // 2. sisaTas === 1 and new fish (1.40) > cheapest in Tas (0.60): SIMPAN (maybeSmartTasTrim will eat 0.60)
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 1.4,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 1,
+        minTasFishPrice: 0.6,
+        config: smartAgresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: false, simpan: true, makan: true, lepas: true }
+      }),
+      "SIMPAN"
+    );
+
+    // 3. sisaTas > 1: SIMPAN normally
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.5,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 5,
+        minTasFishPrice: 0.6,
+        config: smartAgresifCfg,
+        availableButtons: { buang: false, umpanIkan: false, jual: false, simpan: true, makan: true, lepas: true }
+      }),
+      "SIMPAN"
+    );
+
+    // 4. Verify maybeSmartTasTrim tries moveTasToKulkas first, falls back to pilihan: "makan" (never "jual"), and UI checkbox exists
+    assert.match(src, /id="ks-opt-smart-tas"/);
+    assert.match(src, /function maybeSmartTasTrim\(/);
+    assert.match(src, /await moveTasToKulkas\(\)/);
+    assert.match(src, /aksi:\s*"habiskan",\s*id:\s*cheapest\.lemparId,\s*pilihan:\s*"makan"/);
   });
 });
