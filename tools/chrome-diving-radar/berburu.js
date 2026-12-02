@@ -236,6 +236,118 @@
     });
   }
 
+  function getSoundLevel(suara = 0) {
+    const val = Number(suara) || 0;
+    if (val < 1) return "Senyap";
+    if (val <= 7.5) return "Pelan";
+    if (val <= 24) return "Terdengar";
+    return "Berisik";
+  }
+
+  function summarizeAnimalStatuses(animals = []) {
+    const counts = { tenang: 0, waspada: 0, kabur: 0, seruduk: 0, mati: 0 };
+    for (const a of animals) {
+      if (!a) continue;
+      if (!a.hidup || a.keadaan === "mati") counts.mati++;
+      else if (a.keadaan === "seruduk") counts.seruduk++;
+      else if (a.keadaan === "kabur") counts.kabur++;
+      else if (a.keadaan === "waspada") counts.waspada++;
+      else counts.tenang++;
+    }
+    return counts;
+  }
+
+  function shouldCrouchForStealth(snap, target, filterMode = "high-roi") {
+    const st = snap?.state || {};
+    const inCoverNoise = !!(st.diSemak || st.diAir);
+    const soundRadius = Number(st.suara) || 0;
+    const livingTargets = filterAnimals(snap?.animals || [], filterMode).filter((a) => a.hidup);
+
+    // 1. Valid crouch if any nearby target is already alert (waspada) so it doesn't spook into kabur
+    const waspadaNear = livingTargets.some(
+      (a) => (a.dist ?? 999) <= 34 && (a.keadaan === "waspada" || (a.waspada || 0) > 0)
+    );
+    if (waspadaNear) return true;
+
+    // 2. Valid crouch if moving in bush/water (1.45x noise multiplier) near living targets
+    if (inCoverNoise && livingTargets.some((a) => (a.dist ?? 999) <= 42)) return true;
+
+    // 3. Valid crouch if current noise is Terdengar/Berisik (> 7.5m) while a target is within 28m
+    if (soundRadius > 7.5 && livingTargets.some((a) => (a.dist ?? 999) <= 28)) return true;
+
+    return false;
+  }
+
+  function getAnimalCalmnessRank(a) {
+    if (!a) return 9;
+    if (a.keadaan === "tenang") return 0;
+    if (a.keadaan === "waspada") return 1;
+    if (a.keadaan === "kabur") return 2;
+    return 1;
+  }
+
+  function getSafeApproachRadius(animal) {
+    if (!animal) return 20;
+    if (animal.seruduk || animal.jenis === "celeng" || animal.jenis === "babi-hutan") return 22;
+    return 18;
+  }
+
+  function getMaxShootDist(animal) {
+    if (!animal) return 25;
+    if (animal.jenis === "celeng") return 35;
+    if (animal.jenis === "babi-hutan") return 32;
+    return 25;
+  }
+
+  function isShootableNow(animal) {
+    if (!animal || !animal.hidup || !animal.los) return false;
+    if ((animal.energiSampai || 0) < (animal.energiKepala || 0.3)) return false;
+    if ((animal.dist ?? 999) > getMaxShootDist(animal)) return false;
+    if (animal.keadaan === "kabur" && (animal.dist ?? 999) > 14) return false;
+    return true;
+  }
+
+  function clampMapCoord(val, mapSize) {
+    if (!mapSize || mapSize <= 12) return val;
+    return Math.max(6, Math.min(mapSize - 6, val));
+  }
+
+  function computeSafeRetreatPoint(me, threat, safeDist = 22, mapSize = null) {
+    const mx = me?.x ?? 0;
+    const mz = me?.z ?? 0;
+    const tx = threat?.x ?? 0;
+    const tz = threat?.z ?? 0;
+    let dx = mx - tx;
+    let dz = mz - tz;
+    let len = Math.hypot(dx, dz);
+    if (len < 0.1) {
+      dx = 0;
+      dz = 1;
+      len = 1;
+    }
+    const nx = tx + (dx / len) * safeDist;
+    const nz = tz + (dz / len) * safeDist;
+    return {
+      x: Math.round(clampMapCoord(nx, mapSize) * 100) / 100,
+      z: Math.round(clampMapCoord(nz, mapSize) * 100) / 100
+    };
+  }
+
+  function computeFlankPoint(me, target, safeDist = 22, mapSize = null, side = 1) {
+    const mx = me?.x ?? 0;
+    const mz = me?.z ?? 0;
+    const tx = target?.x ?? 0;
+    const tz = target?.z ?? 0;
+    const angleToMe = Math.atan2(mx - tx, mz - tz);
+    const flankAngle = angleToMe + (side >= 0 ? 0.55 : -0.55);
+    const nx = tx + Math.sin(flankAngle) * safeDist;
+    const nz = tz + Math.cos(flankAngle) * safeDist;
+    return {
+      x: Math.round(clampMapCoord(nx, mapSize) * 100) / 100,
+      z: Math.round(clampMapCoord(nz, mapSize) * 100) / 100
+    };
+  }
+
   function selectBestTarget(animals = [], filterMode = "high-roi", lockedId = null) {
     const filtered = filterAnimals(animals, filterMode).filter((a) => a.hidup);
     if (filtered.length === 0) return null;
@@ -245,12 +357,17 @@
       if (a.keadaan === "seruduk" && b.keadaan !== "seruduk") return -1;
       if (b.keadaan === "seruduk" && a.keadaan !== "seruduk") return 1;
 
-      // 2. Prioritize clear line-of-sight & lethal energy
-      const aReady = a.los && a.energiSampai >= (a.energiKepala || 0.3) ? 1 : 0;
-      const bReady = b.los && b.energiSampai >= (b.energiKepala || 0.3) ? 1 : 0;
+      // 2. Prioritize clear line-of-sight, lethal energy, and non-fleeing target
+      const aReady = a.los && a.energiSampai >= (a.energiKepala || 0.3) && a.keadaan !== "kabur" ? 1 : 0;
+      const bReady = b.los && b.energiSampai >= (b.energiKepala || 0.3) && b.keadaan !== "kabur" ? 1 : 0;
       if (aReady !== bReady) return bReady - aReady;
 
-      // 3. Prioritize higher value (babi > ayam > tupai > tikus), then closer distance
+      // 3. Prefer calmer, slower animals (easier guaranteed hit)
+      const aCalm = getAnimalCalmnessRank(a);
+      const bCalm = getAnimalCalmnessRank(b);
+      if (aCalm !== bCalm) return aCalm - bCalm;
+
+      // 4. Prioritize higher value (celeng > babi > ayam > tupai > tikus), then closer distance
       const aEco = SATWA_ECONOMY[a.jenis]?.prioritas ?? 9;
       const bEco = SATWA_ECONOMY[b.jenis]?.prioritas ?? 9;
       if (aEco !== bEco) return aEco - bEco;
@@ -263,16 +380,18 @@
       const locked = filtered.find((a) => a.i === lockedId);
       if (locked && best && best.i !== locked.i) {
         const bestCharging = best.keadaan === "seruduk" && locked.keadaan !== "seruduk";
+        const bestShootableSwitch = isShootableNow(best) && !isShootableNow(locked);
         const bestEco = SATWA_ECONOMY[best.jenis]?.prioritas ?? 9;
         const lockedEco = SATWA_ECONOMY[locked.jenis]?.prioritas ?? 9;
         const bestDist = best.dist ?? 999;
         const lockedDist = locked.dist ?? 999;
+        const lockedFleeing = locked.keadaan === "kabur" && best.keadaan !== "kabur" && best.los;
         const muchCloserAndEfficient =
           bestEco <= lockedEco &&
           bestDist <= lockedDist * 0.55 &&
           (lockedDist - bestDist) >= 12 &&
           (best.los || !locked.los);
-        if (!bestCharging && !muchCloserAndEfficient) {
+        if (!bestCharging && !bestShootableSwitch && !muchCloserAndEfficient && !lockedFleeing) {
           return locked;
         }
       } else if (locked) {
@@ -287,10 +406,13 @@
     if (!snapshot?.ready || !snapshot.state || !target || !target.hidup) return false;
     const st = snapshot.state;
     if (st.jatuh || st.kokang != null || (st.peluru || 0) <= 0) return false;
-    if (!st.teropong || (st.bidik || 0) < 0.96 || (snapshot.me?.v || 0) > 0.08) return false;
+    if (!st.teropong || (st.bidik || 0) < 0.98 || (snapshot.me?.v || 0) > 0.05) return false;
     if (!target.los) return false;
-    if (target.keadaan === "kabur" && (target.dist || 999) > 16) return false;
+    if (target.keadaan === "kabur" && (target.dist || 999) > 14) return false;
+    if (typeof target.laju === "number" && target.laju > 3.2 && (target.dist || 999) > 14) return false;
     if ((target.energiSampai || 0) < (target.energiKepala || 0.3)) return false;
+    if (snapshot.me && snapshot.me.aimLockedId !== undefined && snapshot.me.aimLockedId !== target.i) return false;
+    if (typeof target.aimErr === "number" && target.aimErr > 0.008) return false;
     return true;
   }
 
@@ -313,8 +435,10 @@
       return { type: "idle", reason: "🤕 Terjatuh, menunggu pulih..." };
     }
 
+    const mapSize = snap.hutan?.luas_m || null;
+
     // 1. Dodge charging boar nearby
-    const charging = (snap.animals || []).find((a) => a.keadaan === "seruduk" && a.dist < 14);
+    const charging = (snap.animals || []).find((a) => a.hidup && a.keadaan === "seruduk" && a.dist < 16);
     if (charging) {
       return { type: "dodge", target: charging, reason: `⚠️ Menghindar seruduk (${charging.dist}m)` };
     }
@@ -324,26 +448,40 @@
       return { type: "ambil", target: st.ambil, reason: `📦 Mengambil ${st.ambil.nama || "buruan"}...` };
     }
 
-    const targetAnimals = filterAnimals(snap.animals || [], filterMode);
-    const anyTargetLivingNear = targetAnimals.some((a) => a.hidup && a.dist < 58);
-
-    // 3. Select best living target; if one is ready to shoot right now, shoot it first
-    // so nearby herd animals are taken down before we stand up & sprint to loot corpses.
+    // 3. Select best living target; shoot immediately if within lethal range & clear LOS (flick across multiple targets)
+    const shootableCount = filterAnimals(snap.animals || [], filterMode).filter(isShootableNow).length;
     const target = selectBestTarget(snap.animals || [], filterMode, lockedId);
-    if (target && (st.peluru || 0) > 0) {
-      const maxShootDist = target.jenis === "celeng" ? 35 : target.jenis === "babi-hutan" ? 32 : 25;
-      const notFleeingFar = target.keadaan !== "kabur" || target.dist <= 16;
-      const lethalReady = target.los && (target.energiSampai || 0) >= (target.energiKepala || 0.3);
-      if (lethalReady && notFleeingFar && target.dist <= maxShootDist) {
-        return {
-          type: "aim_shoot",
-          target,
-          reason: `🎯 Membidik ${target.nama} (${target.dist}m)`
-        };
-      }
+    if (target && (st.peluru || 0) > 0 && isShootableNow(target)) {
+      const aligning = typeof target.aimErr === "number" && target.aimErr > 0.008;
+      const flickPrefix = shootableCount > 1 ? `⚡ Flick (${shootableCount} target) · ` : "";
+      return {
+        type: "aim_shoot",
+        target,
+        reason: aligning
+          ? `${flickPrefix}🔭 Mengunci kepala ${target.nama} (${target.dist}m)`
+          : `${flickPrefix}🎯 Menembak ${target.nama} (${target.dist}m)`
+      };
     }
 
-    // 4. Walk to nearest dead animal (always sprint, ignore nearby living animals)
+    // 4. Maintain safe distance if a dangerous animal is alert & too close when we cannot shoot yet
+    const dangerNear = (snap.animals || []).find(
+      (a) =>
+        a.hidup &&
+        (a.seruduk || a.jenis === "celeng" || a.jenis === "babi-hutan") &&
+        a.dist < 14 &&
+        (a.keadaan === "waspada" || a.keadaan === "seruduk")
+    );
+    if (dangerNear && snap.me) {
+      const safePt = computeSafeRetreatPoint(snap.me, dangerNear, 22, mapSize);
+      return {
+        type: "walk",
+        target: dangerNear,
+        walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run: true },
+        reason: `🛡️ Menjaga jarak aman dari ${dangerNear.nama} (${dangerNear.dist}m)`
+      };
+    }
+
+    // 5. Walk to nearest dead animal (always sprint, no crouch)
     const corpses = (snap.animals || []).filter((a) => !a.hidup).sort((a, b) => a.dist - b.dist);
     if (corpses.length > 0) {
       const c = corpses[0];
@@ -359,20 +497,49 @@
       return { type: "idle", reason: "🔍 Tidak ada satwa pada filter ini" };
     }
 
-    // 5. Walk closer to target: sprint when far (>60m & no target near), crouch quietly when <58m
-    const canRun = !anyTargetLivingNear && target.dist > 60;
-    const shouldCrouch = anyTargetLivingNear || target.dist < 58;
+    // 6. Position at safe shooting distance with clear LOS (crouch only when validly needed for noise/waspada)
+    const safeRadius = getSafeApproachRadius(target);
+    const maxShootDist = getMaxShootDist(target);
+    const needCrouch = shouldCrouchForStealth(snap, target, filterMode);
+    const soundLevel = getSoundLevel(st.suara);
+    const hearRange = (st.diSemak || st.diAir) ? 58 : 44;
+    const anyTargetCanHearSprint = filterAnimals(snap.animals || [], filterMode).some(
+      (a) => a.hidup && (a.dist ?? 999) <= hearRange
+    );
+
+    if (target.dist <= maxShootDist && !target.los && snap.me) {
+      const side = (target.i % 2 === 0) ? 1 : -1;
+      const flankPt = computeFlankPoint(snap.me, target, safeRadius, mapSize, side);
+      return {
+        type: "walk",
+        target,
+        walkOpts: { x: flankPt.x, z: flankPt.z, stopRadius: 2.0, crouch: needCrouch, run: false },
+        reason: `${needCrouch ? "🧎 Mengendap" : "🌲 Cari sudut"} aman ke ${target.nama} (${target.dist}m · ${soundLevel})`
+      };
+    }
+
+    if (target.dist < safeRadius - 3 && snap.me) {
+      const safePt = computeSafeRetreatPoint(snap.me, target, safeRadius, mapSize);
+      return {
+        type: "walk",
+        target,
+        walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run: true },
+        reason: `🛡️ Mundur ke jarak aman (${safeRadius}m) dari ${target.nama}`
+      };
+    }
+
+    const canRun = !needCrouch && !anyTargetCanHearSprint && target.dist > 36;
     return {
       type: "walk",
       target,
       walkOpts: {
         x: target.x,
         z: target.z,
-        stopRadius: 16,
-        crouch: shouldCrouch,
+        stopRadius: safeRadius,
+        crouch: needCrouch,
         run: canRun
       },
-      reason: `${canRun ? "🏃 Lari" : shouldCrouch ? "🧎 Mengendap" : "🚶 Mendekati"} ${target.nama} (${target.dist}m)`
+      reason: `${canRun ? "🏃 Lari" : needCrouch ? "🧎 Mengendap" : "🚶 Mendekati"} ${target.nama} (${target.dist}m · ${soundLevel})`
     };
   }
 
@@ -923,11 +1090,24 @@
       const st = snap.state;
       const windSpeed = (snap.wind?.laju || 0).toFixed(1);
       const kokangTxt = st.kokang != null ? "⏳ Kokang" : (st.peluru > 0 ? "✅ Siap" : "❌ Habis");
+      const soundLevel = getSoundLevel(st.suara);
+      const soundColor =
+        soundLevel === "Berisik" ? "#f87171" :
+        soundLevel === "Terdengar" ? "#fbbf24" :
+        soundLevel === "Pelan" ? "#38bdf8" : "#4ade80";
+      const coverTag = st.diSemak ? " 🌿" : st.diAir ? " 💧" : "";
+      const animalSummary = summarizeAnimalStatuses(snap.animals);
+      const statusSummaryParts = [];
+      if (animalSummary.waspada > 0) statusSummaryParts.push(`👀${animalSummary.waspada}`);
+      if (animalSummary.kabur > 0) statusSummaryParts.push(`💨${animalSummary.kabur}`);
+      if (animalSummary.seruduk > 0) statusSummaryParts.push(`⚠️${animalSummary.seruduk}`);
+      const statusSummaryTxt = statusSummaryParts.length > 0 ? statusSummaryParts.join(" ") : `🌿${animalSummary.tenang}`;
+
       statsEl.innerHTML = `
-        <div>🔫 <b>${st.peluru ?? 0}</b></div>
-        <div>💨 <b>${windSpeed} m/s</b></div>
-        <div>🧍 <b>${st.sikap || "-"}</b></div>
-        <div>⚙️ <b>${kokangTxt}</b></div>
+        <div>🔫 <b>${st.peluru ?? 0}</b> · ${kokangTxt}</div>
+        <div>💨 <b>${windSpeed} m/s</b> · 🧍 ${st.sikap || "-"}</div>
+        <div>🔊 <b style="color:${soundColor};">${soundLevel}</b> (${Math.round(st.suara || 0)}m${coverTag})</div>
+        <div>🐾 <b>${statusSummaryTxt}</b></div>
       `;
 
       const nearest = selectBestTarget(snap.animals, uiState.filter);
@@ -967,20 +1147,24 @@
         .map((a) => {
           const eco = SATWA_ECONOMY[a.jenis] || { icon: "🦌", jualKoin: 0 };
           const dir = computeRelativeDirection(a.relAngle || 0);
+          const waspadaPct = a.waspada > 0 ? ` ${Math.round(a.waspada * 100)}%` : "";
+          const speedTag = a.hidup && (a.laju || 0) > 0.3 ? ` · ${a.laju}m/s` : "";
           const statusBadge = !a.hidup
             ? `<span style="color:#4ade80;font-weight:700;">💀 MATI</span>`
             : a.keadaan === "seruduk"
             ? `<span style="color:#f87171;font-weight:700;">⚠️ SERUDUK</span>`
             : a.keadaan === "kabur"
-            ? `<span style="color:#fbbf24;">💨 Kabur</span>`
+            ? `<span style="color:#fbbf24;">💨 Kabur${speedTag}</span>`
             : a.keadaan === "waspada"
-            ? `<span style="color:#facc15;">👀 Waspada</span>`
-            : `<span style="color:#94a3b8;">🌿 Tenang</span>`;
+            ? `<span style="color:#facc15;">👀 Waspada${waspadaPct}${speedTag}</span>`
+            : `<span style="color:#94a3b8;">🌿 Tenang${speedTag}</span>`;
 
           const losIcon = !a.hidup
             ? "📦"
             : a.los
-            ? (a.energiSampai >= a.energiKepala ? "🎯" : "⚠️ Jauh")
+            ? (a.energiSampai >= a.energiKepala
+                ? (typeof a.aimErr === "number" && a.aimErr <= 0.008 ? "🎯 Kunci" : "🎯 Siap")
+                : "⚠️ Jauh")
             : "🌲";
 
           return `
@@ -1079,9 +1263,11 @@
           sendCmd({ action: "walk", ...decision.walkOpts });
         } else if (decision.type === "aim_shoot" && decision.target) {
           sendCmd({ action: "stopWalk" });
-          sendCmd({ action: "crouch", value: true });
+          if (snap.state?.sikap === "jongkok") {
+            sendCmd({ action: "crouch", value: false });
+          }
           sendCmd({ action: "aim", satwaId: decision.target.i, zona: "kepala", scope: true, breath: true });
-          if (canAutoShoot(snap, decision.target) && now - uiState.lastShotAt > 2100) {
+          if (canAutoShoot(snap, decision.target) && now - uiState.lastShotAt > 450) {
             if (clickTestId("berburu-tembak")) {
               uiState.lastShotAt = now;
             }
@@ -1119,7 +1305,7 @@
         if (target) {
           uiState.lockedId = target.i;
           sendCmd({ action: "aim", satwaId: target.i, zona: "kepala", scope: true, breath: true });
-          if (uiState.autoShoot && canAutoShoot(snap, target) && now - uiState.lastShotAt > 2100) {
+          if (uiState.autoShoot && canAutoShoot(snap, target) && now - uiState.lastShotAt > 450) {
             if (clickTestId("berburu-tembak")) {
               uiState.lastShotAt = now;
             }
@@ -1155,6 +1341,9 @@
     selectBestTarget,
     canAutoShoot,
     decideAutoHuntAction,
+    getSoundLevel,
+    summarizeAnimalStatuses,
+    shouldCrouchForStealth,
     clampHudPos
   };
 });

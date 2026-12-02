@@ -67,9 +67,14 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, kokang: 1 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, peluru: 0 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, teropong: false } }, goodTarget), false);
+    assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, bidik: 0.96 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, me: { v: 1.5 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, los: false }), false);
     assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, energiSampai: 0.4 }), false);
+    assert.equal(berburu.canAutoShoot({ ...baseSnap, me: { v: 0, aimLockedId: 2 } }, goodTarget), false);
+    assert.equal(berburu.canAutoShoot({ ...baseSnap, me: { v: 0, aimLockedId: 1 } }, { ...goodTarget, aimErr: 0.004 }), true);
+    assert.equal(berburu.canAutoShoot({ ...baseSnap, me: { v: 0, aimLockedId: 1 } }, { ...goodTarget, aimErr: 0.02 }), false);
+    assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, laju: 4.0, dist: 20 }), false);
   });
 
   await t.test("computeRelativeDirection formats angles into readable Indonesian compass cues", () => {
@@ -97,15 +102,42 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(d1.walkOpts.run, true);
     assert.equal(d1.walkOpts.crouch, false);
 
-    const snapStealth = {
+    const snapNoCrouch = {
       ready: true,
+      me: { x: 0, z: 0 },
       state: baseState,
       animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 35, z: 35, dist: 42, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }]
     };
-    const dStealth = berburu.decideAutoHuntAction(snapStealth, "high-roi");
-    assert.equal(dStealth.type, "walk");
-    assert.equal(dStealth.walkOpts.crouch, true);
-    assert.equal(dStealth.walkOpts.run, false);
+    const dApproach = berburu.decideAutoHuntAction(snapNoCrouch, "high-roi");
+    assert.equal(dApproach.type, "walk");
+    assert.equal(dApproach.walkOpts.crouch, false);
+    assert.equal(dApproach.walkOpts.run, false);
+    assert.equal(dApproach.walkOpts.stopRadius, 22);
+
+    const snapFlank = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      hutan: { luas_m: 200 },
+      state: baseState,
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 24, dist: 24, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }]
+    };
+    const dFlank = berburu.decideAutoHuntAction(snapFlank, "high-roi");
+    assert.equal(dFlank.type, "walk");
+    assert.equal(dFlank.walkOpts.crouch, false);
+    assert.notEqual(dFlank.walkOpts.x, 0);
+
+    const snapRetreat = {
+      ready: true,
+      me: { x: 50, z: 50 },
+      hutan: { luas_m: 200 },
+      state: baseState,
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 50, z: 60, dist: 10, hidup: true, los: false, energiSampai: 0.9, energiKepala: 0.5, keadaan: "waspada", seruduk: true }]
+    };
+    const dRetreat = berburu.decideAutoHuntAction(snapRetreat, "high-roi");
+    assert.equal(dRetreat.type, "walk");
+    assert.equal(dRetreat.walkOpts.crouch, false);
+    assert.equal(dRetreat.walkOpts.run, true);
+    assert.ok(dRetreat.walkOpts.z < 50, "Should retreat away from alert boar");
 
     const snapNonTargetNear = {
       ready: true,
@@ -307,5 +339,91 @@ test("Berburu Radar & Sniper Engine", async (t) => {
       { i: 2, jenis: "celeng", nama: "Celeng", dist: 12, hidup: true, los: true, energiSampai: 0.9, energiKepala: 0.5, keadaan: "tenang" }
     ];
     assert.equal(berburu.selectBestTarget(muchCloser, "high-roi", 1)?.i, 2);
+
+    // Locked target fleeing -> switch to calm LOS target
+    const lockedFleeing = [
+      { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 18, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "kabur" },
+      { i: 2, jenis: "babi-hutan", nama: "Babi hutan", dist: 26, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" }
+    ];
+    assert.equal(berburu.selectBestTarget(lockedFleeing, "high-roi", 1)?.i, 2);
+    // Locked target loses LOS -> immediately flick to shootable target
+    const lockedBlocked = [
+      { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 20, hidup: true, los: false, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" },
+      { i: 2, jenis: "babi-hutan", nama: "Babi hutan", dist: 24, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" }
+    ];
+    assert.equal(berburu.selectBestTarget(lockedBlocked, "high-roi", 1)?.i, 2);
+
+    // Multi-target flick: shoots all shootable targets in range before looting corpse
+    const multiFlickSnap = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true },
+      animals: [
+        { i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 10, dist: 10, hidup: false, keadaan: "mati" },
+        { i: 2, jenis: "celeng", nama: "Celeng", x: 10, z: 20, dist: 22, hidup: true, los: true, energiSampai: 0.85, energiKepala: 0.5, keadaan: "tenang" },
+        { i: 3, jenis: "babi-hutan", nama: "Babi hutan", x: -10, z: 22, dist: 24, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" }
+      ]
+    };
+    const dFlick1 = berburu.decideAutoHuntAction(multiFlickSnap, "high-roi", null);
+    assert.equal(dFlick1.type, "aim_shoot");
+    assert.equal(dFlick1.target.i, 2);
+    assert.ok(dFlick1.reason.includes("Flick (2 target)"));
+  });
+
+  await t.test("sound level & animal status monitoring drives valid stealth crouch", () => {
+    assert.equal(berburu.getSoundLevel(0), "Senyap");
+    assert.equal(berburu.getSoundLevel(5), "Pelan");
+    assert.equal(berburu.getSoundLevel(16), "Terdengar");
+    assert.equal(berburu.getSoundLevel(40), "Berisik");
+
+    const summary = berburu.summarizeAnimalStatuses([
+      { hidup: true, keadaan: "tenang" },
+      { hidup: true, keadaan: "waspada" },
+      { hidup: true, keadaan: "kabur" },
+      { hidup: true, keadaan: "seruduk" },
+      { hidup: false, keadaan: "mati" }
+    ]);
+    assert.deepEqual(summary, { tenang: 1, waspada: 1, kabur: 1, seruduk: 1, mati: 1 });
+
+    // Calm target in open field at 42m with quiet state -> no crouch needed
+    const openCalmSnap = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true, suara: 0, diSemak: false, diAir: false },
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 42, dist: 42, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }]
+    };
+    const dOpen = berburu.decideAutoHuntAction(openCalmSnap, "high-roi");
+    assert.equal(dOpen.type, "walk");
+    assert.equal(dOpen.walkOpts.crouch, false);
+
+    // Target is waspada nearby -> validly crouch so it doesn't spook into kabur
+    const waspadaSnap = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true, suara: 16, diSemak: false, diAir: false },
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 26, dist: 26, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "waspada", waspada: 0.4 }]
+    };
+    const dWaspada = berburu.decideAutoHuntAction(waspadaSnap, "high-roi");
+    assert.equal(dWaspada.type, "walk");
+    assert.equal(dWaspada.walkOpts.crouch, true);
+    assert.equal(dWaspada.walkOpts.run, false);
+
+    // Moving through bush near target -> validly crouch
+    const bushSnap = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true, suara: 23.2, diSemak: true, diAir: false },
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 36, dist: 36, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }]
+    };
+    assert.equal(berburu.shouldCrouchForStealth(bushSnap, bushSnap.animals[0], "high-roi"), true);
+    const dBush = berburu.decideAutoHuntAction(bushSnap, "high-roi");
+    assert.equal(dBush.walkOpts.crouch, true);
+  });
+
+  await t.test("berburu-inject exposes aimErr, laju, and aimLockedId telemetry", () => {
+    const injSrc = fs.readFileSync(path.resolve(__dirname, "../berburu-inject.js"), "utf8");
+    assert.match(injSrc, /aimErr:/);
+    assert.match(injSrc, /aimLockedId:/);
+    assert.match(injSrc, /laju:/);
   });
 });

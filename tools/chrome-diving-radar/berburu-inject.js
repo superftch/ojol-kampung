@@ -231,6 +231,18 @@
       laju: inst.L.angin.laju || 0
     } : { x: 0, z: 0, arah: 0, laju: 0 };
 
+    let camYaw = inst.yaw || 0;
+    let camPitch = inst.pitch || 0;
+    if (inst.cam && typeof inst.cam.getWorldDirection === "function" && inst.cam.position) {
+      try {
+        const Ctor = inst.cam.position.constructor;
+        const dir = new Ctor();
+        inst.cam.getWorldDirection(dir);
+        camYaw = Math.atan2(dir.x, dir.z);
+        camPitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+      } catch {}
+    }
+
     const animals = [];
     for (const s of inst.satwa) {
       if (!s || s.keadaan === "diambil" || s.keadaan === "sembunyi") continue;
@@ -276,7 +288,19 @@
         }
       }
 
-      const aimHead = solveBallisticAim(camPos, headPos, wind);
+      const speed = s.laju || 0;
+      const flightTime = dist / SENAPAN.laju;
+      const leadHeadPos = (speed > 0.1 && typeof s.hadap === "number")
+        ? {
+            x: headPos.x + Math.sin(s.hadap) * speed * flightTime,
+            y: headPos.y,
+            z: headPos.z + Math.cos(s.hadap) * speed * flightTime
+          }
+        : headPos;
+      const aimHead = solveBallisticAim(camPos, leadHeadPos, wind);
+      const yawDiff = Math.atan2(Math.sin(aimHead.yaw - camYaw), Math.cos(aimHead.yaw - camYaw));
+      const pitchDiff = aimHead.pitch - camPitch;
+      const aimErr = Math.hypot(yawDiff * Math.cos(camPitch), pitchDiff);
 
       animals.push({
         i: s.i,
@@ -290,10 +314,12 @@
         relAngle,
         keadaan: s.keadaan,
         waspada: s.waspada || 0,
+        laju: Math.round(speed * 100) / 100,
         hidup: s.keadaan !== "mati",
         seruduk: !!s.a?.seruduk,
         energiKepala: s.a?.energi_kepala || 0.3,
         energiSampai: Math.round(aimHead.energy * 100) / 100,
+        aimErr: Math.round(aimErr * 10000) / 10000,
         los,
         headPos,
         chestPos
@@ -309,7 +335,8 @@
         z: Math.round(inst.me.z * 100) / 100,
         v: inst.me.v || 0,
         yaw: inst.yaw,
-        pitch: inst.pitch
+        pitch: inst.pitch,
+        aimLockedId: aimLockState ? aimLockState.satwaId : null
       },
       camPos,
       wind,
