@@ -90,7 +90,11 @@ class DivingTrackerStore:
     def record_shell_open(self, payload: dict[str, Any]) -> dict[str, Any]:
         hari = _valid_hari(payload.get("hari"))
         shell_index = payload.get("shellIndex")
-        if not isinstance(shell_index, int) or isinstance(shell_index, bool) or not (0 <= shell_index <= 255):
+        if (
+            not isinstance(shell_index, int)
+            or isinstance(shell_index, bool)
+            or not (0 <= shell_index <= 255)
+        ):
             raise ValueError("shellIndex tidak valid")
 
         username = _clean_username(payload.get("username"))
@@ -116,23 +120,27 @@ class DivingTrackerStore:
             if isi == "mutiara":
                 pearls = day.setdefault("pearlsFound", [])
                 if not any(p.get("shellIndex") == shell_index for p in pearls):
-                    pearls.append({
-                        "username": username,
-                        "shellIndex": shell_index,
-                        "langka": langka,
-                        "jamWib": jam_wib,
-                        "openedAt": opened_at,
-                    })
+                    pearls.append(
+                        {
+                            "username": username,
+                            "shellIndex": shell_index,
+                            "langka": langka,
+                            "jamWib": jam_wib,
+                            "openedAt": opened_at,
+                        }
+                    )
 
             recent = day.setdefault("recentOpenings", [])
-            recent.append({
-                "username": username,
-                "shellIndex": shell_index,
-                "kategori": kategori,
-                "isi": isi,
-                "langka": langka,
-                "jamWib": jam_wib,
-            })
+            recent.append(
+                {
+                    "username": username,
+                    "shellIndex": shell_index,
+                    "kategori": kategori,
+                    "isi": isi,
+                    "langka": langka,
+                    "jamWib": jam_wib,
+                }
+            )
             if len(recent) > MAX_RECENT_OPENINGS:
                 del recent[:-MAX_RECENT_OPENINGS]
 
