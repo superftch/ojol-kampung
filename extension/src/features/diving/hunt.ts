@@ -59,6 +59,11 @@ export interface PickFishOptions {
   remainingShells?: HuntPoint[] | null;
   radiusM?: number;
   currentTargetId?: unknown;
+  /**
+   * Jarak tempuh ke ikan (mis. panjang jalur A* yang memutari batu). Default: garis lurus 3D.
+   * Nilai tak hingga/NaN berarti ikan tidak terjangkau dan dilewati.
+   */
+  distanceFn?: ((fish: Fish) => number) | null;
 }
 
 export interface FishActionEnv {
@@ -239,7 +244,7 @@ const api = (function () {
 
   /**
    * Pilih target ikan berikutnya sesuai mode ("near_route" | "all").
-   * Keduanya selalu memilih kandidat terdekat dari posisi pemain.
+   * Keduanya selalu memilih kandidat terdekat dari posisi pemain (jarak dari `distanceFn` bila ada).
    */
   function pickNextFish(opts?: PickFishOptions | null): Fish | null {
     const o = opts || {};
@@ -262,9 +267,11 @@ const api = (function () {
       if (mode === "near_route") {
         if (!isFishNearRoute(f, playerPos, o.nextShell, o.remainingShells, o.radiusM)) continue;
       }
+      const dist = o.distanceFn ? o.distanceFn(f) : dist3D(playerPos, f);
+      if (!Number.isFinite(dist)) continue;
       candidates.push({
         fish: f,
-        dist: dist3D(playerPos, f),
+        dist,
         price: getFishPriceMilli(f)
       });
     }

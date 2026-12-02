@@ -270,3 +270,19 @@ test("diving-hunt: Mode Anti Rugi memicu paksa buru ikan mahal saat belum dapat 
   assert.ok(triggered.affordableIds.length >= 1 && triggered.affordableIds.length < fishes.length,
     "Harus membatasi target agar tidak overtime");
 });
+
+test("diving-hunt: distanceFn (jarak jalur A*) menentukan ikan terdekat dan melewati ikan tak terjangkau", () => {
+  const playerPos = { x: 0, z: -100, d: 10 };
+  const fishes = [
+    { i: 0, jenis: "kakap", cara: "tombak", x: 10, z: -100, d: 10, sudah: false },  // dekat lurus, tapi di balik batu
+    { i: 1, jenis: "kakap", cara: "tombak", x: 0, z: -130, d: 10, sudah: false },   // lebih jauh lurus, jalur bebas
+    { i: 2, jenis: "barakuda", cara: "tombak", x: 5, z: -105, d: 10, sudah: false } // termahal, terkurung batu
+  ];
+  const pathDist = new Map([[0, 80], [1, 30], [2, Infinity]]);
+  const quota = { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 };
+  const picked = H.pickNextFish({ mode: "all", fishes, playerPos, quota, distanceFn: (f) => pathDist.get(f.i) });
+  assert.equal(picked?.i, 1, "barakuda tak terjangkau dilewati; kakap dengan jalur terpendek dipilih");
+
+  const straight = H.pickNextFish({ mode: "all", fishes: fishes.slice(0, 2), playerPos, quota });
+  assert.equal(straight?.i, 0, "tanpa distanceFn tetap garis lurus");
+});

@@ -11,11 +11,11 @@ import divingShark from "../diving/shark.ts";
 import { exposeDivingDump, getInstance, initDivingData, setRealKerang, setShellReachable, type DivingData } from "./globals.ts";
 import { callMethod, clamp, isFiniteNum, isNum, isObj, isVec3, r1, type Obj, type Vec3 } from "./guards.ts";
 import {
-  applyScenePose, buildRealKerangList, computeLiveAction, computeTeleportPosition, countCaught, createDivePathCache,
-  extractFishList, findShellItem, isOpeningRangeInsideRock, nearestRockGap, parseAutopilotCommand, parseAutopilotTarget,
-  parseEnabledFlag, parseFishHuntConfig, parseStoredSwimSpeed, parseSwimSpeed, pearlShellIndex, resolvePlannedDiveWaypoint,
-  sceneDay, sceneFishEntries, sceneFloorFn, sceneKerang, scenePos, sceneRocks, sceneRocksRaw, sceneSurfaceY, shellOpenSignature,
-  turnAngleSmooth, type AutopilotTarget, type DiveGoal, type FishHuntPatch, type FishInfo, type FishMode, type RemainingShell,
+  applyScenePose, buildRealKerangList, computeLiveAction, createManualOverride, computeTeleportPosition, countCaught, createDivePathCache,
+  extractFishList, findShellItem, fishPathDistance, isOpeningRangeInsideRock, nearestRockGap, parseAutopilotCommand, parseAutopilotTarget,
+  parseEnabledFlag, parseFishHuntConfig, parseStoredSwimSpeed, parseSwimSpeed, pearlShellIndex, resetDivePathCache,
+  resolvePlannedDiveWaypoint, sceneDay, sceneFishEntries, sceneFloorFn, sceneKerang, scenePos, sceneRocks, sceneRocksRaw, sceneSurfaceY, shellOpenSignature,
+  turnAngleSmooth, type AutopilotTarget, type DiveGoal, type FishHuntPatch, type FishInfo, type FishMode, type FishPathDistCache, type RemainingShell,
   type ShellItem
 } from "./diving-scene.ts";
 import { createDivingWallhack } from "./diving-wallhack.ts";
@@ -123,6 +123,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
   }
 
   // ---- State auto-pilot ------------------------------------------------------------------
+  const manual = createManualOverride();
   const autopilot = {
     active: false,
     target: null as AutopilotTarget | null,
@@ -134,7 +135,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     lastSnapAt: 0,
     guardUntil: 0, // penjaga hiu aktif sampai waktu ini (performance.now) walau auto-pilot jeda
     lastShellOpenedAt: 0,
-    lastShellPos: null as { x: number; z: number; d: number } | null
+    lastShellPos: null as { x: number; z: number; d: number } | null,
+    manualPaused: false
   };
 
   // Berburu ikan sekalian (diving/hunt.ts)
@@ -379,6 +381,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
   });
 
   life.listen(document, "visibilitychange", () => {
+    if (document.hidden) manual.releaseAll(performance.now());
     dlog("visibility", { state: document.visibilityState, active: autopilot.active });
     console.log("[DivingAutopilot] Tab", document.visibilityState, autopilot.active ? "(auto-pilot aktif)" : "");
   });
@@ -389,6 +392,10 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
   // Navigator anti-nyangkut (diving/avoid.ts): hindari batu, waypoint bila kerang terkurung batu,
   // pemulihan nyangkut, dan watchdog kemajuan.
   const divePathCache = createDivePathCache();
+  // Jalur A* terpisah untuk ikan supaya mengejar ikan tidak membuang jalur kerang (dan sebaliknya).
+  const fishPathCache = createDivePathCache();
+  const fishDistCache: FishPathDistCache = new Map();
+  let fishPathFor: unknown = null;
   let navigator: Navigator | null = null;
   let lastAvoidMode = "none";
   const getNavigator = (): Navigator => (navigator ??= divingAvoid.createNavigator());
@@ -407,8 +414,10 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
   function resetNav(): void {
     if (navigator) navigator.reset();
     motion = null;
-    divePathCache.points = null;
-    divePathCache.idx = 1;
+    resetDivePathCache(divePathCache);
+    resetDivePathCache(fishPathCache);
+    fishDistCache.clear();
+    fishPathFor = null;
   }
 
   function gameDistance(p: Vec3, target: AutopilotTarget, item: ShellItem): number {
@@ -424,8 +433,19 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     };
   }
 
-  function plannedWaypoint(sc: Obj, p: Vec3, goal: DiveGoal, now: number): DiveGoal {
-    return resolvePlannedDiveWaypoint(divePathCache, p, goal, now, sceneRocksRaw(sc), sceneFloorFn(sc), divingRoute.planPath3D);
+  function plannedWaypoint(sc: Obj, p: Vec3, goal: DiveGoal, now: number, cache = divePathCache): DiveGoal {
+    return resolvePlannedDiveWaypoint(cache, p, goal, now, sceneRocksRaw(sc), sceneFloorFn(sc), divingRoute.planPath3D);
+  }
+
+  /** Jarak tempuh A* ke ikan untuk pemilihan target (ikan di balik batu tidak lagi tampak dekat). */
+  function fishDistanceFn(sc: Obj, p: Vec3, now: number): (f: { i?: unknown; x?: number; y?: number; z?: number }) => number {
+    const rocks = sceneRocksRaw(sc);
+    const floorFn = sceneFloorFn(sc);
+    return (f) => {
+      if (!isFiniteNum(f.x) || !isFiniteNum(f.z)) return Infinity;
+      const y = isFiniteNum(f.y) ? f.y : p.y;
+      return fishPathDistance(fishDistCache, p, { i: f.i, x: f.x, y, z: f.z }, now, rocks, floorFn, divingRoute.planPath3D);
+    };
   }
 
   function applySwimMotion(sc: Obj, p: Vec3, nv: Navigator | null, command: SwimCommand, now: number,
@@ -696,7 +716,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
         playerPos,
         nextShell,
         remainingShells: fishHunt.remainingShells,
-        quota
+        quota,
+        distanceFn: fishDistanceFn(sc, p, now)
       });
       const picked = activeFishList.find((f) => f === pickedRaw) ?? null;
       if (!picked) return false;
@@ -715,7 +736,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
           nextShell,
           remainingShells: fishHunt.remainingShells,
           quota,
-          currentTargetId: activeFish.i
+          currentTargetId: activeFish.i,
+          distanceFn: fishDistanceFn(sc, p, now)
         });
         const better = fishes.find((f) => f === betterRaw) ?? null;
         if (better && better.i !== activeFish.i) {
@@ -764,8 +786,20 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
         nv.hold(now);
         return true;
       }
+      if (fishPathFor !== fish.i) {
+        resetDivePathCache(fishPathCache);
+        fishPathFor = fish.i;
+      }
       const fishNavTarget = { i: -1, x: fish.x, z: fish.z, d: Math.max(0.5, -fish.y - 0.35) };
-      const planned = plannedWaypoint(sc, p, fishNavTarget, now);
+      const planned = plannedWaypoint(sc, p, fishNavTarget, now, fishPathCache);
+      if (!fishPathCache.reachable) {
+        // A* tidak menemukan celah ke ikan ini: lewati sekarang, jangan tunggu timeout 25 dtk.
+        dlog("fish_unreachable", { i: fish.i });
+        fishHunt.skipped.add(fish.i);
+        fishHunt.target = null;
+        nv.hold(now);
+        return true;
+      }
       const out = nv.step({ now, pos: { x: p.x, y: p.y, z: p.z }, target: planned, ...navInputEnv(sc) });
       if (out.stop) {
         fishHunt.skipped.add(fish.i);
@@ -809,6 +843,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     autopilot.target = null;
     autopilot.phase = "swim";
     autopilot.opener = null;
+    manual.reset();
+    autopilot.manualPaused = false;
     const guardDuringChain = autopilot.autoChain &&
       !["manual_stop", "user_input", "locked", "layout_changed"].includes(reason);
     autopilot.guardUntil = guardDuringChain ? performance.now() + 15000 : 0;
@@ -853,6 +889,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       autopilot.lastSnapAt = 0;
       resetNav();
       autopilot.guardUntil = 0;
+      manual.reset();
+      autopilot.manualPaused = false;
       console.log("[DivingAutopilot] Start towards kerang #", target.i);
       const sc0 = scene();
       dlog("start", { target: target.i, autoOpen: autopilot.autoOpen, autoChain: autopilot.autoChain, snap: sc0 && scenePos(sc0) ? snapshot(sc0, target) : null });
@@ -866,15 +904,29 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     }
   });
 
-  // Keyboard cancel. Pintasan dengan Cmd/Ctrl/Alt (mis. Cmd+Opt+Panah untuk pindah tab) bukan kemudi
-  // manual, jadi tidak membatalkan auto-pilot. Event buatan skrip (isTrusted=false) juga diabaikan:
-  // hanya tombol fisik yang membatalkan.
-  const CANCEL_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"]);
+  // Ambil-alih manual. Tombol gerak fisik (WASD/panah/Spasi) menjeda kemudi auto-pilot selama
+  // ditekan; auto-pilot dan rantai lanjut sendiri MANUAL_RESUME_MS setelah tombol dilepas. Esc
+  // menghentikan auto-pilot sepenuhnya. Pintasan dengan Cmd/Ctrl/Alt (mis. Cmd+Opt+Panah untuk
+  // pindah tab) bukan kemudi manual, dan event buatan skrip (isTrusted=false) diabaikan.
+  // Game menimpa input setGerak per sumbu dengan tombol yang ditekan, jadi halt() saat jeda aman.
   life.listen<KeyboardEvent>(window, "keydown", (e) => {
     if (!autopilot.active) return;
     if (e.metaKey || e.ctrlKey || e.altKey || !e.isTrusted) return;
-    if (CANCEL_KEYS.has(e.code)) stopAutopilot("user_input", e.code);
-  });
+    if (e.code === "Escape") {
+      stopAutopilot("user_input", e.code);
+      return;
+    }
+    const now = performance.now();
+    if (!manual.press(e.code, now)) return;
+    const sc = scene();
+    if (sc) halt(sc);
+    if (autopilot.phase === "open") autopilot.phase = "swim"; // opener dilanjutkan saat tiba lagi
+    dlog("manual_start", { key: e.code, snap: sc && scenePos(sc) ? snapshot(sc, autopilot.target) : null });
+    console.log("[DivingAutopilot] Kendali manual", e.code, "- lanjut otomatis setelah tombol dilepas");
+    reportAvoid("manual");
+  }, true);
+  life.listen<KeyboardEvent>(window, "keyup", (e) => manual.release(e.code, performance.now()), true);
+  life.listen(window, "blur", () => manual.releaseAll(performance.now()));
 
   // ---- Buka kerang ----------------------------------------------------------------------------
   // Pemain diam sampai game sendiri menandai kerang terbuka (dibuka=true), klik tombol hanya bila
@@ -978,6 +1030,21 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       if (!p) return;
 
       const now = performance.now();
+      // Pemain sedang mengemudi sendiri: jangan ikut mengemudi, jangan hitung nyangkut.
+      const manualState = manual.status(now);
+      if (manualState.paused) {
+        getNavigator().hold(now);
+        halt(sc);
+        autopilot.manualPaused = true;
+        return;
+      }
+      if (autopilot.manualPaused) {
+        autopilot.manualPaused = false;
+        resetNav(); // posisi berubah: rencana jalur lama tidak berlaku
+        dlog("manual_end", { snap: snapshot(sc, target0) });
+        console.log("[DivingAutopilot] Lanjut otomatis ke kerang #", target0.i);
+        reportAvoid("none");
+      }
       const item = target0.fishOnly ? null : findShellItem(sc, target0);
       const kerang = sceneKerang(sc);
       if (!target0.fishOnly && kerang && kerang.length && !item) {
@@ -1159,7 +1226,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       fishTarget: fishHunt.enabled ? fishHunt.target : null,
       antiRugiActive: fishHunt.antiRugiActive,
       teleport: teleportEnabled,
-      swimSpeedMult
+      swimSpeedMult,
+      manual: manual.status(performance.now())
     });
     updateRouteLine(sc);
     patchFastSwim(sc);

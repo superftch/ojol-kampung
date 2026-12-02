@@ -61,6 +61,24 @@ export interface RadarHudInitial {
 
 const checked = (on: boolean): string => (on ? "checked" : "");
 
+// Blok penyusun HUD. Semua argumen adalah teks statis milik extension (bukan data game).
+type Tone = "warn" | "safe";
+
+function toggleRow(id: string, on: boolean, title: string, hint: string, tone?: Tone): string {
+  return `
+            <label class="ks-diving-toggle"${tone ? ` data-tone="${tone}"` : ""}>
+              <input type="checkbox" id="${id}" ${checked(on)}>
+              <span class="ks-diving-toggle__text"><b>${title}</b><small>${hint}</small></span>
+            </label>`;
+}
+
+function group(title: string, body: string, attrs = ""): string {
+  return `
+          <section class="ks-hud__section ks-diving-group"${attrs ? ` ${attrs}` : ""}>
+            <h3 class="ks-diving-group__title">${title}</h3>${body}
+          </section>`;
+}
+
 export function radarHudHtml(s: RadarHudInitial): string {
   return `
       <header id="ks-radar-header" class="ks-hud__header">
@@ -72,15 +90,11 @@ export function radarHudHtml(s: RadarHudInitial): string {
         </div>
       </header>
       <div id="ks-radar-content" class="ks-hud__body" style="overflow-y: auto; flex: 1;">
-        <!-- Hero Status Aktivitas Live -->
-        <div class="ks-hud__status" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
-          <div id="ks-diving-live-action" style="font-size:12px; font-weight: 700; color:var(--hud-text); min-width: 0; flex: 1; line-height: 1.35;" role="status">
-            ⏸️ Idle (Auto-Pilot tidak aktif)
-          </div>
+        <div class="ks-hud__status ks-diving-live">
+          <div id="ks-diving-live-action" class="ks-diving-live__text" role="status">⏸️ Idle (Auto-Pilot tidak aktif)</div>
           <span id="ks-diving-live-pill" class="ks-hud__badge" data-live="false">IDLE</span>
         </div>
 
-        <!-- 4-Tab Switcher gaya Mancing -->
         <div class="ks-hud__tabs" role="tablist" aria-label="Bagian Diving Radar">
           <button type="button" id="ks-diving-tab-main" class="ks-hud__tab" role="tab" aria-selected="true">Utama</button>
           <button type="button" id="ks-diving-tab-fish" class="ks-hud__tab" role="tab" aria-selected="false">Ikan</button>
@@ -89,190 +103,139 @@ export function radarHudHtml(s: RadarHudInitial): string {
           <button type="button" id="ks-diving-tab-settings" class="ks-hud__tab" role="tab" aria-selected="false">Setelan</button>
         </div>
 
-        <!-- TAB 1: UTAMA -->
-        <div id="ks-diving-panel-main" style="display: block;">
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px;">
-            <button type="button" id="ks-filter-rare" style="cursor: pointer; font-weight: bold;">💎 Hanya 300</button>
-            <button type="button" id="ks-filter-priority" style="cursor: pointer;">👑 Prioritas 300</button>
-            <button type="button" id="ks-filter-potensial" style="cursor: pointer;">⚡ Semua Terdekat</button>
-            <button type="button" id="ks-filter-all" style="cursor: pointer;">🐚 Semua</button>
-          </div>
-          <div id="ks-route-summary" class="ks-hud__section" style="font-size:12px; color:var(--hud-accent); padding: 5px 8px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-            <span>🗺️ Rute Optimal: --</span>
-            <span id="ks-route-dist">-- m</span>
-          </div>
+        <!-- TAB UTAMA: rute → target → potensi -->
+        <div id="ks-diving-panel-main" class="ks-diving-panel" style="display: block;">
+          ${group("🗺️ Rute Kerang", `
+            <div class="ks-diving-seg ks-diving-seg--2">
+              <button type="button" id="ks-filter-rare">💎 Hanya 300</button>
+              <button type="button" id="ks-filter-priority">👑 Prioritas 300</button>
+              <button type="button" id="ks-filter-potensial">⚡ Semua Terdekat</button>
+              <button type="button" id="ks-filter-all">🐚 Semua</button>
+            </div>
+            <div id="ks-route-summary" class="ks-diving-summary">
+              <span>🗺️ Rute Optimal: --</span>
+              <span id="ks-route-dist">-- m</span>
+            </div>
+            <button type="button" id="ks-pick-nearest" class="ks-diving-wide">⚡ Arahkan Panah ke Kerang Terdekat</button>`)}
 
-          <button type="button" id="ks-pick-nearest" style="width: 100%; cursor: pointer; font-weight: bold; margin-bottom: 8px;">
-            ⚡ Arahkan Panah ke Kerang Terdekat
-          </button>
+          <section id="ks-target-tracker" class="ks-hud__section ks-diving-group ks-diving-target" style="display: none;">
+            <h3 class="ks-diving-group__title" id="ks-target-title">Target: Kerang #X</h3>
+            <div class="ks-diving-target__coords" id="ks-target-coords">X: 0, Z: 0, Dalam: 0m</div>
+            <button type="button" id="ks-radar-autopilot-btn" class="ks-hud__primary ks-diving-wide">🚀 Mulai Auto Berenang ke Sini</button>
+            <div class="ks-diving-seg ks-diving-seg--2">
+              <button type="button" id="ks-mark-opened">✔️ Sudah Dibuka</button>
+              <button type="button" id="ks-skip-shell">⏭️ Lewati</button>
+            </div>
+            <div class="ks-diving-hint">Buka otomatis &amp; lanjut berikutnya diatur di tab Setelan.</div>
+          </section>
 
-          <div id="ks-target-tracker" class="ks-hud__section" style="display: none; margin-bottom: 8px;">
-            <div style="font-weight: bold; color:var(--hud-accent); font-size:12px; margin-bottom: 4px;" id="ks-target-title">Target: Kerang #X</div>
-            <div style="font-size:12px; margin-bottom: 8px;" id="ks-target-coords">X: 0, Z: 0, Dalam: 0m</div>
-
-            <div style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;">
-              <div style="display: flex; align-items: center; gap: 6px;">
-                <input type="checkbox" id="ks-auto-open-check" checked style="cursor: pointer;">
-                <label for="ks-auto-open-check" style="font-size:12px; color:var(--hud-muted); cursor: pointer;">✅ <b>Otomatis buka</b> saat tiba</label>
+          <section class="ks-hud__section ks-diving-group">
+            <div class="ks-diving-group__head">
+              <h3 class="ks-diving-group__title">✨ Potensi <span id="ks-potensi-available-num" class="ks-diving-num">--</span></h3>
+              <span id="ks-stat-total-opened" class="ks-diving-hint">0 kerang</span>
+            </div>
+            <div id="ks-stat-skipped" role="status" class="ks-diving-warn" hidden></div>
+            <div class="ks-diving-seg ks-diving-seg--2">
+              <div class="ks-diving-stat">
+                <div class="ks-hud__row"><span class="ks-diving-stat__label" style="color:var(--hud-accent);">💎 300</span><span id="ks-stat-langka-count" class="ks-diving-stat__value">-- sisa</span></div>
+                <div id="ks-stat-langka-prob" class="ks-diving-stat__sub">Peluang: --%</div>
               </div>
-              <div style="display: flex; align-items: center; gap: 6px;">
-                <input type="checkbox" id="ks-auto-chain-check" checked style="cursor: pointer;">
-                <label for="ks-auto-chain-check" style="font-size:12px; color:var(--hud-muted); cursor: pointer;">🔁 <b>Lanjut ke kerang berikutnya</b> (Loop)</label>
+              <div class="ks-diving-stat">
+                <div class="ks-hud__row"><span class="ks-diving-stat__label" style="color:#facc15;">🟡 100</span><span id="ks-stat-biasa-count" class="ks-diving-stat__value">-- sisa</span></div>
+                <div id="ks-stat-biasa-prob" class="ks-diving-stat__sub">Peluang: --%</div>
               </div>
             </div>
-
-            <button type="button" id="ks-radar-autopilot-btn" style="width: 100%; cursor: pointer; font-weight: bold; margin-bottom: 6px;" class="ks-hud__primary">
-              🚀 Mulai Auto Berenang ke Sini
-            </button>
-
-            <button type="button" id="ks-mark-opened" style="width: 100%; cursor: pointer;">
-              Tandai Sudah Dibuka Manual
-            </button>
-            <button type="button" id="ks-skip-shell" style="width: 100%; margin-top: 6px;">Lewati</button>
-          </div>
-
-          <!-- Status Kerang Potensi Tersedia -->
-          <div class="ks-hud__section">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <div style="font-weight: bold; font-size:12px; color:var(--hud-accent); display: flex; align-items: center; gap: 4px;">
-                <span>✨ Potensi:</span>
-                <span id="ks-potensi-available-num" style="color:var(--hud-success); font-size:12px; font-weight: 800;">--</span>
-              </div>
-              <span id="ks-stat-total-opened" style="font-size:11px; color:var(--hud-muted);">0 kerang</span>
-            </div>
-            <div id="ks-stat-skipped" role="status" style="font-size:11px; color:#fbbf24; margin-bottom:6px;" hidden></div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 2px;">
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                  <span style="color:var(--hud-accent); font-weight: bold; font-size:11px;">💎 300</span>
-                  <span id="ks-stat-langka-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
-                </div>
-                <div id="ks-stat-langka-prob" style="font-size:10px; color:var(--hud-muted); text-align:right;">Peluang: --%</div>
-              </div>
-              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 2px;">
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                  <span style="color:#facc15; font-weight: bold; font-size:11px;">🟡 100</span>
-                  <span id="ks-stat-biasa-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
-                </div>
-                <div id="ks-stat-biasa-prob" style="font-size:10px; color:var(--hud-muted); text-align:right;">Peluang: --%</div>
-              </div>
-            </div>
-            <div id="ks-stat-mutiara-server" style="font-size:10.5px; color:var(--hud-muted); margin-top:5px;" hidden></div>
-          </div>
+            <div id="ks-stat-mutiara-server" class="ks-diving-hint" hidden></div>
+          </section>
         </div>
 
-        <!-- TAB 2: IKAN -->
-        <div id="ks-diving-panel-fish" style="display: none;">
-          <div class="ks-hud__section" style="margin-bottom: 8px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <input type="checkbox" id="ks-fish-hunt-check" ${checked(s.fishHunt)} style="cursor: pointer;">
-              <label for="ks-fish-hunt-check" style="font-size:12px; color:#e0f2fe; cursor: pointer;">🐟 <b>Buru Ikan Sekalian</b> (Tombak &amp; Tangan)</label>
-            </div>
-            <div id="ks-fish-hunt-options" style="display: ${s.fishHunt ? "flex" : "none"}; flex-direction: column; gap: 4px; margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);">
-              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
-                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-near" value="near_route" ${checked(s.fishMode === "near_route")} style="cursor: pointer;">
-                <span>Hanya ikan terdekat dari rute kerang</span>
+        <!-- TAB IKAN: aturan buru → spawn -->
+        <div id="ks-diving-panel-fish" class="ks-diving-panel" style="display: none;">
+          ${group("🐟 Buru Ikan", `
+            ${toggleRow("ks-fish-hunt-check", s.fishHunt, "Buru Ikan Sekalian", "Tombak &amp; tangan, jalur A* memutari batu")}
+            <div id="ks-fish-hunt-options" class="ks-diving-sub" style="display: ${s.fishHunt ? "flex" : "none"};">
+              <div class="ks-diving-label">Target</div>
+              <label class="ks-diving-radio">
+                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-near" value="near_route" ${checked(s.fishMode === "near_route")}>
+                <span>Dekat rute kerang</span>
               </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
-                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-all" value="all" ${checked(s.fishMode === "all")} style="cursor: pointer;">
-                <span>Semua ikan (prioritas paling mahal)</span>
+              <label class="ks-diving-radio">
+                <input type="radio" name="ks-fish-mode" id="ks-fish-mode-all" value="all" ${checked(s.fishMode === "all")}>
+                <span>Semua ikan (termahal dulu)</span>
               </label>
-              <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#fed7aa; cursor: pointer; margin-top: 2px;">
-                <input type="checkbox" id="ks-fish-force-check" ${checked(s.fishForce)} style="cursor: pointer;">
-                <span>⚡ <b>Paksa Buru</b> (abaikan kerang, langsung buru ikan)</span>
-              </label>
-              <div id="ks-fish-hunt-status" style="font-size:12px; color:var(--hud-accent); margin-top: 4px; font-weight: 600;">Tangkapan: 0/12 · Tas: 0/12</div>
+              ${toggleRow("ks-fish-force-check", s.fishForce, "⚡ Paksa Buru", "Abaikan kerang, langsung buru ikan", "warn")}
+              <div id="ks-fish-hunt-status" class="ks-diving-status">Tangkapan: 0/12 · Tas: 0/12</div>
             </div>
-            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#86efac; cursor: pointer; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);">
-              <input type="checkbox" id="ks-anti-rugi-check" ${checked(s.antiRugi)} style="cursor: pointer;">
-              <span>🛡️ <b>Mode Anti Rugi</b> (Paksa buru ikan mahal jika belum dapat mutiara &amp; waktu menipis)</span>
-            </label>
-          </div>
-          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-              <button type="button" id="ks-fish-esp2d" aria-pressed="false" style="cursor: pointer;">👁️ ESP 2D: OFF</button>
-              <button type="button" id="ks-fish-chams3d" aria-pressed="false" style="cursor: pointer;">🩻 Chams 3D: OFF</button>
-            </div>
-            <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-              <button type="button" id="ks-fish-wh-flt-all" data-fish-flt="all" aria-pressed="true" style="cursor: pointer; font-weight: 600;">Semua</button>
-              <button type="button" id="ks-fish-wh-flt-tombak" data-fish-flt="tombak" aria-pressed="false" style="cursor: pointer;">🔱 Tombak</button>
-              <button type="button" id="ks-fish-wh-flt-tangan" data-fish-flt="tangan" aria-pressed="false" style="cursor: pointer;">✋ Tangan</button>
-              <button type="button" id="ks-fish-wh-flt-mahal" data-fish-flt="mahal" aria-pressed="false" style="cursor: pointer;">💎 Mahal</button>
-            </div>
-          </div>
-          <div id="ks-fish-spawn-list" class="ks-hud__section" style="font-size:12px; color:var(--hud-muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; align-content: start; max-height: 240px; overflow-y: auto;">Menunggu data spawn ikan...</div>
+            <div class="ks-diving-divider"></div>
+            ${toggleRow("ks-anti-rugi-check", s.antiRugi, "🛡️ Mode Anti Rugi", "Buru ikan mahal bila belum dapat mutiara &amp; oksigen menipis", "safe")}`)}
+          <section class="ks-hud__section ks-diving-group">
+            <h3 class="ks-diving-group__title">📍 Spawn Laut</h3>
+            <div id="ks-fish-spawn-list" class="ks-diving-list">Menunggu data spawn ikan...</div>
+          </section>
+          <div class="ks-diving-hint">ESP &amp; Chams ikan ada di Setelan → Visual.</div>
         </div>
 
-        <!-- TAB 3: KERANG -->
-        <div id="ks-diving-panel-shells" style="display: none;">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
-            <span style="font-size:11.5px; color:var(--hud-muted);">Cetek (&lt;18m): 100% kosong</span>
-            <div style="display: flex; gap: 4px; align-items: center;">
-              <button type="button" id="ks-shell-esp2d" aria-pressed="false" style="cursor: pointer;">👁️ ESP: OFF</button>
-              <button type="button" id="ks-reset-opened-btn" style="cursor: pointer;">🔄 Reset Kerang</button>
-            </div>
+        <!-- TAB KERANG -->
+        <div id="ks-diving-panel-shells" class="ks-diving-panel" style="display: none;">
+          <div class="ks-hud__row ks-diving-toolbar">
+            <span class="ks-diving-hint">Cetek (&lt;18m): 100% kosong</span>
+            <button type="button" id="ks-reset-opened-btn">🔄 Reset Kerang</button>
           </div>
-          <div id="ks-kerang-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; max-height: 300px; overflow-y: auto;"></div>
+          <div id="ks-kerang-list" class="ks-diving-list ks-diving-list--tall"></div>
         </div>
 
-        <!-- TAB 4: TRACKER -->
-        <div id="ks-diving-panel-tracker" style="display: none;">
-          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-              <span style="font-weight: bold; font-size: 12px; color: var(--hud-accent);">📊 Tracker Hari Ini</span>
-              <button type="button" id="ks-tracker-refresh-btn" style="cursor: pointer;">↻ Muat Ulang</button>
+        <!-- TAB TRACKER -->
+        <div id="ks-diving-panel-tracker" class="ks-diving-panel" style="display: none;">
+          <section class="ks-hud__section ks-diving-group">
+            <div class="ks-diving-group__head">
+              <h3 class="ks-diving-group__title">📊 Tracker Hari Ini</h3>
+              <button type="button" id="ks-tracker-refresh-btn">↻ Muat Ulang</button>
             </div>
-            <div id="ks-tracker-summary" style="font-size: 11.5px; color: var(--hud-muted);">Memuat data tracker...</div>
-          </div>
-          <div class="ks-hud__section" style="margin-bottom: 8px;">
-            <div style="font-weight: bold; font-size: 11.5px; color: #e0f2fe; margin-bottom: 4px;">💎 Penemu Mutiara</div>
-            <div id="ks-tracker-pearls-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 140px; overflow-y: auto; font-size: 11.5px; color: var(--hud-muted);">Belum ada data</div>
-          </div>
-          <div class="ks-hud__section">
-            <div style="font-weight: bold; font-size: 11.5px; color: #e0f2fe; margin-bottom: 4px;">🕒 Pembukaan Terbaru</div>
-            <div id="ks-tracker-recent-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; max-height: 140px; overflow-y: auto; font-size: 11px; color: var(--hud-muted);">Belum ada aktivitas</div>
-          </div>
+            <div id="ks-tracker-summary" class="ks-diving-hint">Memuat data tracker...</div>
+          </section>
+          <section class="ks-hud__section ks-diving-group">
+            <h3 class="ks-diving-group__title">💎 Penemu Mutiara</h3>
+            <div id="ks-tracker-pearls-list" class="ks-diving-list ks-diving-list--short">Belum ada data</div>
+          </section>
+          <section class="ks-hud__section ks-diving-group">
+            <h3 class="ks-diving-group__title">🕒 Pembukaan Terbaru</h3>
+            <div id="ks-tracker-recent-list" class="ks-diving-list ks-diving-list--short">Belum ada aktivitas</div>
+          </section>
         </div>
 
-        <!-- TAB 5: SETELAN -->
-        <div id="ks-diving-panel-settings" style="display: none;">
-          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
-            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
-              <input type="checkbox" id="ks-humanize-check" ${checked(s.humanize)} style="cursor: pointer;">
-              <span>🧍 <b>Mode Manusia</b> (goyang arah dan jeda)</span>
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
-              <input type="checkbox" id="ks-random-targets-check" ${checked(s.randomTargets)}>
-              <span><b>Acak Target</b> (urutan kerang saat lanjut otomatis)</span>
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
-              <input type="checkbox" id="ks-route-3d-check" ${checked(s.route3D)} style="cursor: pointer;">
-              <span>🗺️ <b>Garis Rute 3D</b> (jalur merah di laut)</span>
-            </label>
-            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#fed7aa; cursor: pointer;">
-              <input type="checkbox" id="ks-teleport-check" ${checked(s.teleport)} style="cursor: pointer;">
-              <span>✨ <b>Teleport Instan</b> (langsung ke target)</span>
-            </label>
-          </div>
-
-          <div class="ks-hud__section" style="margin-bottom: 8px;">
-            <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 5px;">⚡ <b>Kecepatan Renang:</b></div>
-            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;">
-              <button type="button" id="ks-swim-speed-1" data-ks-swim-speed="1" style="cursor: pointer;">1x Normal</button>
-              <button type="button" id="ks-swim-speed-1_5" data-ks-swim-speed="1.5" style="cursor: pointer;">1.5x Aman</button>
-              <button type="button" id="ks-swim-speed-2" data-ks-swim-speed="2" style="cursor: pointer;">2x Cepat</button>
-              <button type="button" id="ks-swim-speed-3" data-ks-swim-speed="3" style="cursor: pointer;">3x Turbo</button>
+        <!-- TAB SETELAN: auto-pilot → gerak → visual → lainnya -->
+        <div id="ks-diving-panel-settings" class="ks-diving-panel" style="display: none;">
+          ${group("🤖 Auto-Pilot", `
+            ${toggleRow("ks-auto-open-check", true, "✅ Otomatis Buka", "Buka kerang saat tiba")}
+            ${toggleRow("ks-auto-chain-check", true, "🔁 Lanjut Otomatis", "Pindah ke kerang berikutnya (loop)")}
+            ${toggleRow("ks-random-targets-check", s.randomTargets, "🎲 Acak Target", "Urutan kerang saat lanjut otomatis")}`)}
+          ${group("🏊 Gerak", `
+            <div class="ks-diving-label">Kecepatan renang</div>
+            <div class="ks-diving-seg ks-diving-seg--4">
+              <button type="button" id="ks-swim-speed-1" data-ks-swim-speed="1">1x<small>Normal</small></button>
+              <button type="button" id="ks-swim-speed-1_5" data-ks-swim-speed="1.5">1.5x<small>Aman</small></button>
+              <button type="button" id="ks-swim-speed-2" data-ks-swim-speed="2">2x<small>Cepat</small></button>
+              <button type="button" id="ks-swim-speed-3" data-ks-swim-speed="3">3x<small>Turbo</small></button>
             </div>
-          </div>
-
-          <div class="ks-hud__section" style="margin-bottom: 8px; font-size:11.5px;">
-            <span style="font-weight: 700; color:var(--hud-danger);">⚠️ Hiu:</span>
-            <span style="color:var(--hud-muted);">Aman di &lt; 6 m · Otomatis pindah ke kerang aman lain saat hiu muncul.</span>
-          </div>
-
-          <button type="button" id="ks-copy-log-btn" style="width: 100%; cursor: pointer;">
-            📋 Salin Log Diagnostik
-          </button>
+            ${toggleRow("ks-humanize-check", s.humanize, "🧍 Mode Manusia", "Goyang arah dan jeda sesekali")}
+            ${toggleRow("ks-teleport-check", s.teleport, "✨ Teleport Instan", "Langsung ke target, berisiko", "warn")}`)}
+          ${group("👁️ Visual", `
+            ${toggleRow("ks-route-3d-check", s.route3D, "🗺️ Garis Rute 3D", "Jalur merah A* di laut")}
+            <div class="ks-diving-seg ks-diving-seg--3">
+              <button type="button" id="ks-shell-esp2d" aria-pressed="false">🐚 ESP Kerang: OFF</button>
+              <button type="button" id="ks-fish-esp2d" aria-pressed="false">🐟 ESP 2D: OFF</button>
+              <button type="button" id="ks-fish-chams3d" aria-pressed="false">🩻 Chams 3D: OFF</button>
+            </div>
+            <div class="ks-diving-label">Filter ESP ikan</div>
+            <div class="ks-diving-seg ks-diving-seg--4">
+              <button type="button" id="ks-fish-wh-flt-all" data-fish-flt="all" aria-pressed="true">Semua</button>
+              <button type="button" id="ks-fish-wh-flt-tombak" data-fish-flt="tombak" aria-pressed="false">🔱 Tombak</button>
+              <button type="button" id="ks-fish-wh-flt-tangan" data-fish-flt="tangan" aria-pressed="false">✋ Tangan</button>
+              <button type="button" id="ks-fish-wh-flt-mahal" data-fish-flt="mahal" aria-pressed="false">💎 Mahal</button>
+            </div>`)}
+          ${group("🛟 Lainnya", `
+            <div class="ks-diving-hint"><b style="color:var(--hud-danger);">⚠️ Hiu:</b> aman di &lt; 6 m · otomatis pindah ke kerang aman lain saat hiu muncul.</div>
+            <button type="button" id="ks-copy-log-btn" class="ks-diving-wide">📋 Salin Log Diagnostik</button>`)}
         </div>
       </div>
     `;

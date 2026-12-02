@@ -102,6 +102,7 @@ test("status autopilot, kerang dibuka, hiu, dan mode hindar", () => {
   assert.equal(model.isDailySkipReason("open_failed"), false);
 
   assert.equal(model.parseAvoidMode({ mode: "recover" }), "recover");
+  assert.equal(model.parseAvoidMode({ mode: "manual" }), "manual");
   assert.equal(model.parseAvoidMode({ mode: "<script>" }), "none");
   assert.equal(model.parseAvoidMode(null), "none");
 
@@ -214,5 +215,12 @@ test("markup HUD: data dunia halaman di-escape", () => {
     randomTargets: false, route3D: true, teleport: false });
   assert.match(radar, /id="ks-fish-mode-all" value="all" checked/);
   assert.match(radar, /id="ks-random-targets-check" >/);
+  // Setelan auto-pilot dikumpulkan di tab Setelan, bukan di kartu target.
+  const settings = radar.slice(radar.indexOf('id="ks-diving-panel-settings"'));
+  for (const id of ["ks-auto-open-check", "ks-auto-chain-check", "ks-random-targets-check", "ks-humanize-check",
+    "ks-teleport-check", "ks-route-3d-check", "ks-shell-esp2d", "ks-fish-esp2d", "ks-fish-chams3d", "ks-swim-speed-2"]) {
+    assert.ok(settings.includes(`id="${id}"`), `${id} ada di tab Setelan`);
+  }
+  assert.equal((radar.match(/id="ks-auto-open-check"/g) || []).length, 1);
   assert.match(hud.COMPASS_HUD_HTML, /id="ks-hud-autopilot-btn"/);
 });

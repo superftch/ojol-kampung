@@ -941,7 +941,10 @@ export function start(): () => void {
             setText(titleEl, note.text);
             setStyle(titleEl, "color", note.color);
           } else if (isAutopilotRunning) {
-            if (autopilotAvoidMode === "recover") {
+            if (autopilotAvoidMode === "manual") {
+              setText(titleEl, `🎮 Kendali manual, lepas tombol untuk lanjut → Kerang #${target.i}`);
+              setStyle(titleEl, "color", "#a78bfa");
+            } else if (autopilotAvoidMode === "recover") {
               setText(titleEl, `🛟 Lepas dari batu → Kerang #${target.i}`);
               setStyle(titleEl, "color", "#fbbf24");
             } else if (autopilotAvoidMode === "avoid" || autopilotAvoidMode === "blocked") {
@@ -1192,11 +1195,11 @@ export function start(): () => void {
       bindCheckbox("ks-anti-rugi-check", antiRugiEnabled, setAntiRugiEnabled);
       broadcastFishHuntConfig();
 
-      bindToggleButton("ks-fish-esp2d", "👁️ ESP 2D", () => fishEsp2dEnabled, (on) => {
+      bindToggleButton("ks-fish-esp2d", "🐟 ESP 2D", () => fishEsp2dEnabled, (on) => {
         fishEsp2dEnabled = on;
         broadcastFishWallhackConfig();
       });
-      bindToggleButton("ks-shell-esp2d", "👁️ ESP", () => shellEsp2dEnabled, (on) => {
+      bindToggleButton("ks-shell-esp2d", "🐚 ESP Kerang", () => shellEsp2dEnabled, (on) => {
         shellEsp2dEnabled = on;
         broadcastShellWallhackConfig();
       });
@@ -1269,7 +1272,7 @@ export function start(): () => void {
       broadcastRouteLineConfig();
       const tracker = byId("ks-target-tracker");
       if (tracker) {
-        tracker.style.display = k ? "block" : "none";
+        tracker.style.display = k ? "" : "none";
         if (!k) return;
         const title = byId("ks-target-title");
         if (title) title.textContent = targetTitleText(k);

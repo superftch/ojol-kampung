@@ -367,10 +367,27 @@ export function computeTeleportPosition(tx: number, ty: number, tz: number, env:
 // ---------------------------------------------------------------------------------------------
 // Waypoint jalur 3D (A*) dengan cache
 
-export interface DivePathCache { points: Vec3[] | null; idx: number; goalX: number; goalZ: number; computedAt: number }
-export const createDivePathCache = (): DivePathCache => ({ points: null, idx: 1, goalX: 0, goalZ: 0, computedAt: 0 });
+export interface DivePathCache {
+  points: Vec3[] | null;
+  idx: number;
+  goalX: number;
+  goalZ: number;
+  computedAt: number;
+  /** false bila A* tidak menemukan jalur ke tujuan terakhir (mis. ikan terkurung batu). */
+  reachable: boolean;
+}
+export const createDivePathCache = (): DivePathCache => ({ points: null, idx: 1, goalX: 0, goalZ: 0, computedAt: 0, reachable: true });
 
-export type PlanPath = (opts: { start: Vec3; goal: { x: number; z: number; d: number }; rocks: unknown[]; floorFn: FloorFn | null }) => { points: Vec3[] };
+/** Kosongkan cache supaya jalur dihitung ulang pada pemanggilan berikutnya. */
+export function resetDivePathCache(cache: DivePathCache): void {
+  cache.points = null;
+  cache.idx = 1;
+  cache.computedAt = 0;
+  cache.reachable = true;
+}
+
+export type PlanPath = (opts: { start: Vec3; goal: { x: number; z: number; d: number }; rocks: unknown[]; floorFn: FloorFn | null }) =>
+  { points: Vec3[]; reachable?: boolean };
 
 export interface DiveGoal { x: number; z: number; d: number; i?: unknown }
 
@@ -380,7 +397,10 @@ export interface DiveGoal { x: number; z: number; d: number; i?: unknown }
  */
 export function resolvePlannedDiveWaypoint(cache: DivePathCache, pos: Vec3, goal: DiveGoal, now: number,
   rocks: unknown, floorFn: FloorFn | null, planPath: PlanPath | null): DiveGoal {
-  if (!planPath || !Array.isArray(rocks) || rocks.length === 0) return goal;
+  if (!planPath || !Array.isArray(rocks) || rocks.length === 0) {
+    cache.reachable = true;
+    return goal;
+  }
   const existing = cache.points;
   let offPath = false;
   if (existing && existing.length >= 2) {
@@ -395,6 +415,7 @@ export function resolvePlannedDiveWaypoint(cache: DivePathCache, pos: Vec3, goal
     cache.goalX = goal.x;
     cache.goalZ = goal.z;
     cache.computedAt = now;
+    cache.reachable = res.reachable !== false;
   }
   const pts = cache.points;
   if (!pts || pts.length < 2) return goal;
@@ -411,6 +432,44 @@ export function resolvePlannedDiveWaypoint(cache: DivePathCache, pos: Vec3, goal
   const wp = pts[cache.idx];
   if (!wp) return goal;
   return { x: wp.x, z: wp.z, d: Math.max(0.5, -wp.y) };
+}
+
+/** Panjang polyline 3D. */
+export function polylineLength(points: readonly Vec3[]): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) total += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  }
+  return total;
+}
+
+interface FishPathEntry { dist: number; at: number; px: number; pz: number; fx: number; fz: number }
+export type FishPathDistCache = Map<unknown, FishPathEntry>;
+
+export const FISH_PATH_CFG = { ttlMs: 1500, moveTolM: 4 } as const;
+
+/**
+ * Jarak tempuh berenang ke ikan lewat jalur A* (bukan garis lurus). Infinity bila A* tidak
+ * menemukan jalur. Hasil di-cache per ikan selama `ttlMs` atau sampai pemain/ikan bergeser
+ * lebih dari `moveTolM`, karena pemilihan ikan berjalan tiap tick.
+ */
+export function fishPathDistance(cache: FishPathDistCache, pos: Vec3, fish: { i: unknown; x: number; y: number; z: number },
+  now: number, rocks: unknown, floorFn: FloorFn | null, planPath: PlanPath | null): number {
+  const straight = Math.hypot(fish.x - pos.x, fish.y - pos.y, fish.z - pos.z);
+  if (!planPath || !Array.isArray(rocks) || rocks.length === 0) return straight;
+  const hit = cache.get(fish.i);
+  if (hit && now - hit.at < FISH_PATH_CFG.ttlMs &&
+      Math.hypot(hit.px - pos.x, hit.pz - pos.z) < FISH_PATH_CFG.moveTolM &&
+      Math.hypot(hit.fx - fish.x, hit.fz - fish.z) < FISH_PATH_CFG.moveTolM) {
+    return hit.dist;
+  }
+  const goal = { x: fish.x, z: fish.z, d: Math.max(0.5, -fish.y - 0.35) };
+  const res = planPath({ start: { x: pos.x, y: pos.y, z: pos.z }, goal, rocks, floorFn });
+  const dist = res.reachable === false ? Infinity : Math.max(straight, polylineLength(res.points));
+  cache.set(fish.i, { dist, at: now, px: pos.x, pz: pos.z, fx: fish.x, fz: fish.z });
+  return dist;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,6 +489,8 @@ export interface LiveActionInput {
   antiRugiActive: boolean;
   teleport: boolean;
   swimSpeedMult: number;
+  /** Status ambil-alih manual (WASD) dari ManualOverride.status(). */
+  manual?: ManualOverrideStatus;
 }
 
 /** Teks aksi auto-pilot untuk HUD (field liveAction di ks_diving_tick). */
@@ -441,6 +502,11 @@ export function computeLiveAction(s: LiveActionInput): string {
   if (s.sharkMode === "flee") return "🦈 Kabur dari hiu! Naik ke < 6 m";
   if (s.sharkMode === "hide") return "🦈 Sembunyi dari hiu di zona aman";
   if (!s.active) return "⏸️ Idle (Auto-Pilot tidak aktif)";
+  const m = s.manual;
+  if (m && m.paused) {
+    if (m.held) return "🎮 Kendali manual (lepas tombol untuk lanjut otomatis)";
+    return `🎮 Kendali manual, lanjut otomatis ${Math.max(0, m.resumeInMs / 1000).toFixed(1)} dtk`;
+  }
   const t = s.target;
   if (s.phase === "open" && t) {
     const st = s.opener;
@@ -463,4 +529,74 @@ export function computeLiveAction(s: LiveActionInput): string {
     return `${spd} ke Kerang #${t.i} (${d} m)`;
   }
   return "🐟 Mencari target berikutnya...";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ambil-alih manual: tombol gerak menjeda auto-pilot, lalu lanjut sendiri setelah dilepas.
+
+/** Tombol gerak yang menjeda auto-pilot selama ditekan. */
+export const MANUAL_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  "KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"
+]);
+/** Jeda setelah tombol terakhir dilepas sebelum auto-pilot mengemudi lagi. */
+export const MANUAL_RESUME_MS = 1500;
+/** Pengaman bila keyup hilang (mis. fokus pindah tanpa event blur): anggap tombol sudah lepas. */
+export const MANUAL_STALE_KEY_MS = 30000;
+
+export interface ManualOverrideStatus {
+  paused: boolean;
+  held: boolean;
+  resumeInMs: number;
+}
+
+export interface ManualOverride {
+  /** Tombol gerak fisik ditekan. Mengembalikan true bila ini memulai jeda baru. */
+  press(code: string, now: number): boolean;
+  release(code: string, now: number): void;
+  /** Semua tombol dianggap lepas (blur / tab tersembunyi). */
+  releaseAll(now: number): void;
+  status(now: number): ManualOverrideStatus;
+  reset(): void;
+}
+
+export function createManualOverride(resumeMs = MANUAL_RESUME_MS, staleKeyMs = MANUAL_STALE_KEY_MS): ManualOverride {
+  const held = new Map<string, number>();
+  let releasedAt = -Infinity;
+
+  function dropStale(now: number): void {
+    for (const [code, at] of held) {
+      if (now - at > staleKeyMs) {
+        held.delete(code);
+        releasedAt = Math.max(releasedAt, now);
+      }
+    }
+  }
+  function status(now: number): ManualOverrideStatus {
+    dropStale(now);
+    if (held.size > 0) return { paused: true, held: true, resumeInMs: resumeMs };
+    const left = releasedAt + resumeMs - now;
+    return left > 0 ? { paused: true, held: false, resumeInMs: left } : { paused: false, held: false, resumeInMs: 0 };
+  }
+  return {
+    press(code, now) {
+      if (!MANUAL_OVERRIDE_KEYS.has(code)) return false;
+      const wasPaused = status(now).paused;
+      held.set(code, now);
+      return !wasPaused;
+    },
+    release(code, now) {
+      if (held.delete(code) && held.size === 0) releasedAt = now;
+    },
+    releaseAll(now) {
+      if (held.size > 0) {
+        held.clear();
+        releasedAt = now;
+      }
+    },
+    status,
+    reset() {
+      held.clear();
+      releasedAt = -Infinity;
+    }
+  };
 }

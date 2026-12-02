@@ -269,7 +269,7 @@ const STOP_REASONS = new Map<string, string>([
   ["manual_skip", "dilewati"],
   ["layout_changed", "peta kerang berubah"],
   ["locked", "kontrol dikunci game"],
-  ["user_input", "dihentikan tombol keyboard"],
+  ["user_input", "dihentikan tombol Esc"],
   ["manual_stop", "dihentikan manual"]
 ]);
 
@@ -280,12 +280,12 @@ export const stopReasonText = (reason: string): string => STOP_REASONS.get(reaso
 export const isDailySkipReason = (reason: string): boolean =>
   reason === "no_progress" || reason === "unreachable" || reason === "manual_skip";
 
-export type AvoidMode = "none" | "avoid" | "blocked" | "recover";
+export type AvoidMode = "none" | "avoid" | "blocked" | "recover" | "manual";
 
-/** Detail `ks_autopilot_avoid`: mode anti-nyangkut. */
+/** Detail `ks_autopilot_avoid`: mode anti-nyangkut, atau "manual" saat pemain mengambil alih kemudi. */
 export function parseAvoidMode(detail: unknown): AvoidMode {
   const mode = isRecord(detail) ? detail.mode : undefined;
-  return mode === "avoid" || mode === "blocked" || mode === "recover" ? mode : "none";
+  return mode === "avoid" || mode === "blocked" || mode === "recover" || mode === "manual" ? mode : "none";
 }
 
 export interface SharkState {

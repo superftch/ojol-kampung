@@ -276,6 +276,76 @@
 #ks-radar-content { min-height: 0; overscroll-behavior: contain; }
 #ks-diving-radar-hud .ks-diving-options { margin-bottom: 8px; }
 
+/* Diving Radar: setelan dikelompokkan per kartu (judul + baris toggle + tombol segmen). */
+#ks-diving-radar-hud .ks-diving-live { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+#ks-diving-radar-hud .ks-diving-live__text { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; line-height: 1.35; }
+#ks-diving-radar-hud .ks-diving-panel > * + * { margin-top: 8px; }
+#ks-diving-radar-hud .ks-diving-group { display: grid; gap: 6px; }
+#ks-diving-radar-hud .ks-diving-group__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#ks-diving-radar-hud .ks-diving-group__title {
+  margin: 0;
+  font: 700 11px/1.3 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--hud-accent);
+}
+#ks-diving-radar-hud .ks-diving-target .ks-diving-group__title { text-transform: none; letter-spacing: 0; font-size: 12px; }
+#ks-diving-radar-hud .ks-diving-target__coords { font-size: 12px; color: var(--hud-text); }
+#ks-diving-radar-hud .ks-diving-num { color: var(--hud-success); font-weight: 800; }
+#ks-diving-radar-hud .ks-diving-label { font-size: 11px; color: var(--hud-muted); font-weight: 600; margin-top: 2px; }
+#ks-diving-radar-hud .ks-diving-hint { font-size: 11px; color: var(--hud-muted); }
+#ks-diving-radar-hud .ks-diving-warn { font-size: 11px; color: var(--hud-warning); }
+#ks-diving-radar-hud .ks-diving-status { font-size: 12px; font-weight: 600; color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-wide { width: 100%; font-weight: 700; }
+#ks-diving-radar-hud .ks-diving-divider { height: 1px; background: rgba(255, 255, 255, 0.08); margin: 2px 0; }
+#ks-diving-radar-hud .ks-diving-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 5px 8px; border-radius: 8px; background: var(--hud-raised);
+  font-size: 12px; color: var(--hud-accent);
+}
+
+#ks-diving-radar-hud .ks-diving-toggle {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 5px 6px; border-radius: 8px; cursor: pointer;
+}
+#ks-diving-radar-hud .ks-diving-toggle:hover { background: var(--hud-raised); }
+#ks-diving-radar-hud .ks-diving-toggle > input { margin: 2px 0 0; flex: none; cursor: pointer; accent-color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-toggle__text { display: grid; gap: 1px; min-width: 0; font-size: 12px; color: var(--hud-text); }
+#ks-diving-radar-hud .ks-diving-toggle__text > small { font-size: 10.5px; color: var(--hud-muted); }
+#ks-diving-radar-hud .ks-diving-toggle[data-tone="warn"] b { color: #fed7aa; }
+#ks-diving-radar-hud .ks-diving-toggle[data-tone="safe"] b { color: #86efac; }
+#ks-diving-radar-hud .ks-diving-sub {
+  flex-direction: column; gap: 4px;
+  margin-left: 14px; padding-left: 10px;
+  border-left: 2px solid rgba(56, 189, 248, 0.25);
+}
+#ks-diving-radar-hud .ks-diving-radio { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--hud-muted); cursor: pointer; }
+#ks-diving-radar-hud .ks-diving-radio > input { margin: 0; accent-color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-radio:has(input:checked) { color: var(--hud-text); }
+
+#ks-diving-radar-hud .ks-diving-seg { display: grid; gap: 4px; }
+#ks-diving-radar-hud .ks-diving-seg--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#ks-diving-radar-hud .ks-diving-seg--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#ks-diving-radar-hud .ks-diving-seg--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#ks-diving-radar-hud .ks-diving-seg > button { cursor: pointer; padding-inline: 4px; }
+#ks-diving-radar-hud .ks-diving-seg > button > small { display: block; font-size: 9.5px; opacity: 0.75; }
+#ks-diving-radar-hud .ks-diving-seg > button[aria-pressed="true"] {
+  color: var(--hud-text);
+  background: rgba(56, 189, 248, 0.18);
+  border-color: var(--hud-accent);
+}
+#ks-diving-radar-hud .ks-diving-stat { display: grid; gap: 2px; padding: 5px 7px; border-radius: 6px; background: var(--hud-raised); }
+#ks-diving-radar-hud .ks-diving-stat__label { font-size: 11px; font-weight: 700; }
+#ks-diving-radar-hud .ks-diving-stat__value { font-size: 11px; font-weight: 800; }
+#ks-diving-radar-hud .ks-diving-stat__sub { font-size: 10px; color: var(--hud-muted); text-align: right; }
+#ks-diving-radar-hud .ks-diving-toolbar { gap: 6px; }
+#ks-diving-radar-hud .ks-diving-list {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start;
+  max-height: 240px; overflow-y: auto; font-size: 12px; color: var(--hud-muted);
+}
+#ks-diving-radar-hud .ks-diving-list--tall { max-height: 300px; gap: 6px; }
+#ks-diving-radar-hud .ks-diving-list--short { max-height: 140px; font-size: 11.5px; }
+
 @media (max-width: 900px) {
   .ks-hud--compass { top: auto; bottom: 12px; }
 }

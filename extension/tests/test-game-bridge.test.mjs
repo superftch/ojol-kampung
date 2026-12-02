@@ -119,6 +119,35 @@ test("diving-scene: kerang, ikan, geometri, dan waypoint", () => {
   scene.resolvePlannedDiveWaypoint(cache, { x: 0, y: -5, z: -1 }, goal, 100, [{}], null, plan);
   assert.equal(plans, 1, "tujuan sama: jalur tidak dihitung ulang");
   assert.equal(scene.resolvePlannedDiveWaypoint(cache, { x: 10, y: -8, z: -50 }, goal, 200, [{}], null, plan), goal, "waypoint terakhir: tujuan");
+  assert.equal(cache.reachable, true);
+
+  const blocked = scene.createDivePathCache();
+  scene.resolvePlannedDiveWaypoint(blocked, { x: 0, y: -5, z: 0 }, goal, 0, [{}], null,
+    () => ({ points: [{ x: 0, y: -5, z: 0 }, { x: 0, y: -5, z: -100 }], reachable: false }));
+  assert.equal(blocked.reachable, false, "A* gagal: tujuan ditandai tak terjangkau");
+  scene.resetDivePathCache(blocked);
+  assert.equal(blocked.points, null);
+  assert.equal(blocked.reachable, true);
+});
+
+test("diving-scene: jarak jalur A* ke ikan di-cache dan Infinity bila terkurung", () => {
+  const pos = { x: 0, y: -5, z: 0 };
+  const fish = { i: 7, x: 0, y: -5, z: -40 };
+  assert.equal(scene.fishPathDistance(new Map(), pos, fish, 0, [], null, () => assert.fail()), 40, "tanpa batu: garis lurus");
+
+  let plans = 0;
+  const detour = () => { plans++; return { points: [pos, { x: 30, y: -5, z: -20 }, { x: 0, y: -5, z: -40 }], reachable: true }; };
+  const cache = new Map();
+  const d = scene.fishPathDistance(cache, pos, fish, 0, [{}], null, detour);
+  assert.ok(Math.abs(d - 2 * Math.hypot(30, 20)) < 1e-9, "panjang jalur memutar");
+  scene.fishPathDistance(cache, { x: 1, y: -5, z: 0 }, fish, 500, [{}], null, detour);
+  assert.equal(plans, 1, "pemain bergeser sedikit dalam TTL: pakai cache");
+  scene.fishPathDistance(cache, pos, fish, 500 + scene.FISH_PATH_CFG.ttlMs, [{}], null, detour);
+  assert.equal(plans, 2, "TTL habis: hitung ulang");
+
+  const stuck = scene.fishPathDistance(new Map(), pos, fish, 0, [{}], null, () => ({ points: [pos, fish], reachable: false }));
+  assert.equal(stuck, Infinity);
+  assert.equal(scene.polylineLength([{ x: 0, y: 0, z: 0 }, { x: 3, y: 4, z: 0 }, { x: 3, y: 4, z: 12 }]), 17);
 });
 
 test("diving-scene: teks aksi live", () => {
@@ -131,6 +160,45 @@ test("diving-scene: teks aksi live", () => {
   assert.match(scene.computeLiveAction({ ...base, target, phase: "open", opener: { state: "settle", settleUntil: 3500 } }), /Jeda tempuh 3 dtk/);
   assert.match(scene.computeLiveAction({ ...base, fishTarget: { x: 0, y: -5, z: 2, cara: "tangan", nama: "Udang" }, antiRugiActive: true }),
     /Anti Rugi: Menangkap Udang \(2\.0 m\)/);
+});
+
+test("diving-scene: ambil-alih manual menjeda lalu lanjut setelah tombol dilepas", () => {
+  const m = scene.createManualOverride(1500, 30000);
+  assert.deepEqual(m.status(0), { paused: false, held: false, resumeInMs: 0 });
+  assert.equal(m.press("KeyE", 0), false, "tombol non-gerak tidak menjeda");
+  assert.equal(m.status(0).paused, false);
+  assert.equal(m.press("KeyW", 100), true, "tekan pertama memulai jeda");
+  assert.equal(m.press("KeyW", 130), false, "auto-repeat bukan jeda baru");
+  assert.equal(m.press("KeyA", 200), false);
+  m.release("KeyW", 500);
+  assert.equal(m.status(600).held, true, "masih ada tombol ditekan");
+  m.release("KeyA", 1000);
+  assert.deepEqual(m.status(2000), { paused: true, held: false, resumeInMs: 500 });
+  assert.equal(m.press("KeyD", 2100), false, "tekan lagi saat hitung mundur tetap jeda yang sama");
+  m.release("KeyD", 2200);
+  assert.equal(m.status(3699).paused, true);
+  assert.equal(m.status(3700).paused, false, "lanjut 1,5 dtk setelah lepas");
+
+  m.press("KeyS", 5000);
+  m.releaseAll(6000);
+  assert.equal(m.status(7499).paused, true, "blur dianggap lepas tombol");
+  assert.equal(m.status(7500).paused, false);
+
+  m.press("ArrowUp", 10000);
+  assert.equal(m.status(39000).held, true);
+  assert.equal(m.status(41000).held, false, "keyup hilang: tombol basi dianggap lepas");
+  assert.equal(m.status(42600).paused, false);
+
+  m.press("Space", 50000);
+  m.reset();
+  assert.equal(m.status(50001).paused, false, "reset saat auto-pilot berhenti/mulai");
+
+  const base = { pos: { x: 0, y: -5, z: 0 }, tertangkap: false, kunci: false, sharkMode: "clear", active: true, phase: "swim",
+    target: scene.parseAutopilotTarget({ i: 3, x: 0, z: 10, d: 5 }), opener: null, now: 0, fishTarget: null,
+    antiRugiActive: false, teleport: false, swimSpeedMult: 1 };
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: true, resumeInMs: 1500 } }), /Kendali manual \(lepas tombol/);
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: false, resumeInMs: 800 } }), /lanjut otomatis 0\.8 dtk/);
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: false, held: false, resumeInMs: 0 } }), /ke Kerang #3/);
 });
 
 test("ojol-autopilot: langkah navigasi mengikuti jalan, tiba, dan dorong saat macet", () => {

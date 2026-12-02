@@ -571,7 +571,7 @@ test("HUD: tombol ESP kerang default OFF dan mengirim ks_shell_wallhack_config s
   assert.equal(btn.ariaPressed, "false");
   btn.onclick();
   assert.equal(btn.ariaPressed, "true");
-  assert.match(btn.textContent, /ESP: ON/);
+  assert.match(btn.textContent, /ESP Kerang: ON/);
   assert.deepEqual({ ...shellEvents.at(-1) }, { esp2d: true });
 });
 
