@@ -28,6 +28,7 @@ def test_host_join_list_and_leave_lobby():
             "status": "berlayar",
             "spot": {"x": 12, "z": -500},
             "passengers": [],
+            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
         },
     )
     assert res_host.status_code == 200
@@ -47,7 +48,12 @@ def test_host_join_list_and_leave_lobby():
     # 3. Numpang guest connects to lobby -> pending extension ACC
     res_join = client.post(
         f"/api/mancing-lobby/{code}/join",
-        json={"name": "KruSiti", "aboard": False, "pos": {"x": 0, "z": -46}},
+        json={
+            "name": "KruSiti",
+            "aboard": False,
+            "pos": {"x": 0, "z": -46},
+            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
+        },
     )
     assert res_join.status_code == 200
     members = res_join.json()["lobby"]["members"]
@@ -76,7 +82,12 @@ def test_host_join_list_and_leave_lobby():
 
     res_hb = client.post(
         f"/api/mancing-lobby/{code}/join",
-        json={"name": "KruSiti", "aboard": False, "pos": {"x": 0, "z": -46}},
+        json={
+            "name": "KruSiti",
+            "aboard": False,
+            "pos": {"x": 0, "z": -46},
+            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
+        },
     )
     assert res_hb.status_code == 200
     hb_members = {m["name"]: m for m in res_hb.json()["lobby"]["members"]}
@@ -114,10 +125,34 @@ def test_lobby_without_host_heartbeat_expires_in_10_seconds():
     client = _client()
     res_host = client.post(
         "/api/mancing-lobby/host",
-        json={"hostName": "KaptenOrphan", "maxSeats": 4},
+        json={
+            "hostName": "KaptenOrphan",
+            "maxSeats": 4,
+            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
+        },
     )
     code = res_host.json()["code"]
     # Simulate > 10s elapsed without host heartbeat
     mancing_lobby._LOBBIES[code]["updated_mono"] -= 10.5
     assert client.get(f"/api/mancing-lobby/{code}").status_code == 404
     assert client.get("/api/mancing-lobby").json()["lobbies"] == []
+
+
+def test_lobby_rejects_outdated_extension_version():
+    client = _client()
+    res_old_host = client.post(
+        "/api/mancing-lobby/host",
+        json={"hostName": "KaptenLama", "maxSeats": 4, "clientVersion": "2.9.0"},
+    )
+    assert res_old_host.status_code == 426
+
+    res_missing_ver = client.post(
+        "/api/mancing-lobby/host",
+        json={"hostName": "KaptenTanpaVersi", "maxSeats": 4},
+    )
+    assert res_missing_ver.status_code == 426
+
+    res_list_old = client.get("/api/mancing-lobby?v=2.9.0")
+    assert res_list_old.status_code == 200
+    assert res_list_old.json()["minVersion"] == mancing_lobby.MIN_EXTENSION_VERSION
+    assert res_list_old.json()["versionOk"] is False

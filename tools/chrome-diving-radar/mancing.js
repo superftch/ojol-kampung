@@ -734,9 +734,32 @@
     lobby: null,
     scanned: [],
     error: null,
+    versionMismatch: null,
     timer: null
   };
   const LOBBY_SESSION_KEY = "ks_mancing_lobby_session";
+
+  function getExtensionVersion() {
+    try {
+      return (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.getManifest === "function")
+        ? (chrome.runtime.getManifest()?.version || "0.0.0")
+        : "0.0.0";
+    } catch (_) {
+      return "0.0.0";
+    }
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || "").replace(/^[vV]/, "").split(".").map(s => parseInt(s, 10) || 0);
+    const pb = String(b || "").replace(/^[vV]/, "").split(".").map(s => parseInt(s, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da !== db) return da < db ? -1 : 1;
+    }
+    return 0;
+  }
 
   function saveLobbySession() {
     try {
@@ -760,13 +783,19 @@
     } catch (_) {}
     if (!saved || !saved.active || !saved.code || (saved.role !== "host" && saved.role !== "guest")) return;
     if (!crewState.kru) await fetchCrewState(true);
+    await ensureMyCrewName();
     lobbyState.active = true;
     lobbyState.role = saved.role;
     lobbyState.code = String(saved.code).trim().toUpperCase();
     lobbyState.error = null;
     if (lobbyState.timer) clearInterval(lobbyState.timer);
     await heartbeatLobby();
-    if (lobbyState.active) lobbyState.timer = setInterval(heartbeatLobby, 4000);
+    if (lobbyState.active) {
+      lobbyState.timer = setInterval(heartbeatLobby, 4000);
+      if (lobbyState.role === "guest" && !mancingConfig.autoMancing) {
+        updateStatusMsg("✓ Gabung Lobby!", "Pilih preset & setting mancing lalu klik Mulai (penjemputan jalan otomatis setelah ACC).", "#4ade80");
+      }
+    }
     renderCrewPanel();
     renderLobbyPanel();
   }
@@ -793,6 +822,17 @@
 
   function getMyCrewName() {
     return pancingProfile.nama || crewState.kru?.saya?.nama || crewState.kru?.nama || "Warga";
+  }
+
+  async function ensureMyCrewName() {
+    if (pancingProfile.nama) return pancingProfile.nama;
+    try {
+      const meRes = await fetch("/api/game/me", { credentials: "same-origin", cache: "no-store" });
+      const meData = meRes.ok ? await meRes.json().catch(() => null) : null;
+      const nick = meData?.profile?.nickname || meData?.nickname || meData?.profile?.nama || meData?.nama || "";
+      if (nick) pancingProfile.nama = String(nick).trim();
+    } catch (_) {}
+    return getMyCrewName();
   }
 
   function autoInviteLobbyGuests(lobby) {
@@ -848,46 +888,58 @@
 
   async function heartbeatLobby() {
     if (!lobbyState.active) return;
+    const myName = await ensureMyCrewName();
     if (lobbyState.role === "host") {
       const penumpang = Array.isArray(crewState.kru?.penumpang) ? crewState.kru.penumpang.map(p => p?.nama).filter(Boolean) : [];
       const res = await lobbyApiRequest("/api/mancing-lobby/host", "POST", {
         code: lobbyState.code || null,
-        hostName: getMyCrewName(),
+        hostName: myName,
         shipName: crewState.kru?.namaKapal || null,
         maxSeats: Math.max(2, (Number(crewState.kru?.kursi) || 0) + 1),
         status: mancingConfig.autoMancing ? "berlayar" : "standby",
         spot: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
           ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
           : null,
-        passengers: penumpang
+        passengers: penumpang,
+        clientVersion: getExtensionVersion()
       });
       if (res.ok && res.data?.lobby) {
         lobbyState.code = res.data.code || res.data.lobby.code;
         lobbyState.lobby = res.data.lobby;
         lobbyState.error = null;
+        lobbyState.versionMismatch = null;
         saveLobbySession();
         syncBoatFriends(false);
         autoInviteLobbyGuests(res.data.lobby);
       } else {
         lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+        if (res.status === 426) {
+          lobbyState.versionMismatch = true;
+          lobbyState.active = false;
+          clearInterval(lobbyState.timer);
+          lobbyState.timer = null;
+        }
       }
     } else if (lobbyState.role === "guest" && lobbyState.code) {
       const st = readNumpangState();
       const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/join`, "POST", {
-        name: getMyCrewName(),
+        name: myName,
         aboard: Boolean(st.aboard || crewState.kru?.kapten),
         pos: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
           ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
-          : null
+          : null,
+        clientVersion: getExtensionVersion()
       });
       if (res.ok && res.data?.lobby) {
         lobbyState.lobby = res.data.lobby;
         lobbyState.error = null;
+        lobbyState.versionMismatch = null;
         saveLobbySession();
         syncBoatFriends(false);
       } else {
         lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
-        if (res.status === 404) {
+        if (res.status === 404 || res.status === 426) {
+          if (res.status === 426) lobbyState.versionMismatch = true;
           lobbyState.active = false;
           lobbyState.role = null;
           lobbyState.code = "";
@@ -935,7 +987,12 @@
     lobbyState.code = clean;
     lobbyState.error = null;
     await heartbeatLobby();
-    if (lobbyState.active) lobbyState.timer = setInterval(heartbeatLobby, 4000);
+    if (lobbyState.active) {
+      lobbyState.timer = setInterval(heartbeatLobby, 4000);
+      if (!mancingConfig.autoMancing) {
+        updateStatusMsg("✓ Gabung Lobby!", "Pilih preset & setting mancing lalu klik Mulai (penjemputan jalan otomatis setelah ACC).", "#4ade80");
+      }
+    }
     renderCrewPanel();
   }
 
@@ -967,12 +1024,22 @@
   async function scanServerLobbies() {
     lobbyState.serverStatus = "checking";
     renderLobbyPanel();
-    const res = await lobbyApiRequest("/api/mancing-lobby", "GET");
+    await ensureMyCrewName();
+    const myVer = getExtensionVersion();
+    const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}`, "GET");
     if (res.ok && Array.isArray(res.data?.lobbies)) {
       lobbyState.serverStatus = "connected";
-      lobbyState.scanned = res.data.lobbies;
-      lobbyState.error = null;
-      syncBoatFriends(false);
+      const minVer = res.data.minVersion;
+      if ((minVer && compareSemver(myVer, minVer) < 0) || res.data.versionOk === false) {
+        lobbyState.versionMismatch = minVer || true;
+        lobbyState.scanned = [];
+        lobbyState.error = `Versi extension v${myVer} terlalu lama (wajib >= v${minVer || "?"}). Silakan update & reload extension.`;
+      } else {
+        lobbyState.versionMismatch = null;
+        lobbyState.scanned = res.data.lobbies;
+        lobbyState.error = null;
+        syncBoatFriends(false);
+      }
     } else {
       lobbyState.serverStatus = "disconnected";
       lobbyState.scanned = [];
@@ -1028,6 +1095,8 @@
       const hosting = lobbyState.active && lobbyState.role === "host";
       hostBtn.textContent = hosting ? `🔴 Tutup Lobby (${lobbyState.code})` : "🏠 Create Lobby";
       hostBtn.style.background = hosting ? "#dc2626" : "#0284c7";
+      hostBtn.disabled = Boolean(lobbyState.versionMismatch && !hosting);
+      hostBtn.style.opacity = hostBtn.disabled ? "0.5" : "1";
     }
     if (hostInfo) {
       if (lobbyState.error && lobbyState.role === "host") {
@@ -1086,6 +1155,8 @@
       const joined = lobbyState.active && lobbyState.role === "guest";
       joinBtn.textContent = joined ? "Putus" : "Join";
       joinBtn.style.background = joined ? "#dc2626" : "#059669";
+      joinBtn.disabled = Boolean(lobbyState.versionMismatch && !joined);
+      joinBtn.style.opacity = joinBtn.disabled ? "0.5" : "1";
     }
     if (guestInfo) {
       if (lobbyState.error && lobbyState.role !== "host") {
@@ -1106,7 +1177,23 @@
         } else if (myMem?.invitedByHost) {
           stateMsg = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:3px;"><span style="color:#fde047;">📨 Undangan dari Host!</span><span style="display:flex;gap:3px;"><button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" title="Terima" style="padding:2px 7px;font-size:11px;background:#059669;color:#fff;">✓</button><button type="button" data-lobby-reject-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" title="Tolak" style="padding:2px 7px;font-size:11px;">✕</button></span></div>`;
         }
-        guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Lobby ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>${shipTxt}${usedSlots}/${maxSeats} slot · ${escapeHtml(l.status)}${spot}</div>${stateMsg}`;
+        const mems = Array.isArray(l.members) ? l.members : [];
+        const guestListHtml = mems.length
+          ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.06);">` +
+            `<div style="color:#9ca3af;font-weight:700;margin-bottom:2px;">Tamu (${mems.length}):</div>` +
+            mems.map(m => {
+              const isMe = String(m.name || "").trim().toLowerCase() === myNameLower;
+              const badge = m.aboard ? "✓ di kapal" : m.accepted ? "🚗 di-ACC" : m.invitedByHost ? "📨 diundang" : "⏳ menunggu";
+              const col = m.aboard ? "#4ade80" : m.accepted ? "#7dd3fc" : "#fbbf24";
+              return `<div style="display:flex;justify-content:space-between;gap:4px;padding:2px 4px;margin-top:2px;background:rgba(255,255,255,0.04);border-radius:4px;">` +
+                `<span style="color:#e5e7eb;"><b>${escapeHtml(m.name)}</b>${isMe ? " <span style=\"color:#9ca3af;\">(kamu)</span>" : ""}</span>` +
+                `<span style="color:${col};">${badge}</span></div>`;
+            }).join("") + `</div>`
+          : "";
+        const presetReminderHtml = !mancingConfig.autoMancing
+          ? `<div style="margin-top:4px;padding:4px 6px;background:rgba(250,204,21,0.12);border:1px solid rgba(250,204,21,0.35);border-radius:5px;color:#fde047;">💡 Pilih preset &amp; setting mancing, lalu klik <b>Mulai</b> (penjemputan jalan otomatis tanpa tunggu Mulai).</div>`
+          : "";
+        guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Lobby ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>${shipTxt}${usedSlots}/${maxSeats} slot · ${escapeHtml(l.status)}${spot}</div>${stateMsg}${presetReminderHtml}${guestListHtml}`;
       } else if (lobbyState.scanned.length > 0) {
         guestInfo.innerHTML = `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Daftar Lobby (${lobbyState.scanned.length}):</div>` +
           lobbyState.scanned.map(l => {
@@ -7430,6 +7517,9 @@
           }
         }
       }
+    }
+    if (mancingConfig.crewMode === "pilot" && !mancingConfig.autoMancing && lobbyState.active && lobbyState.role === "host" && (fase === "jalan" || fase === "diam")) {
+      pilotPickupStep();
     }
     const hasilCard = document.querySelector('[data-testid="pancing-hasil"]');
 

@@ -13,8 +13,37 @@ router = APIRouter(prefix="/api/mancing-lobby", tags=["mancing-lobby"])
 
 LOBBY_TTL_SEC = 10.0
 MEMBER_TTL_SEC = 45.0
+MIN_EXTENSION_VERSION = "2.11.0"
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _LOBBIES: dict[str, dict[str, Any]] = {}
+
+
+def _parse_version(version: str | None) -> tuple[int, ...]:
+    parts: list[int] = []
+    for raw in str(version or "").strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) if parts else (0,)
+
+
+def _is_version_supported(version: str | None) -> bool:
+    if not version or not str(version).strip():
+        return False
+    return _parse_version(version) >= _parse_version(MIN_EXTENSION_VERSION)
+
+
+def _require_supported_version(version: str | None) -> None:
+    if not _is_version_supported(version):
+        detected = str(version or "tidak diketahui").strip() or "tidak diketahui"
+        raise HTTPException(
+            status_code=426,
+            detail=(
+                f"Versi extension tidak didukung ({detected}). "
+                f"Wajib >= v{MIN_EXTENSION_VERSION}; silakan update & reload extension."
+            ),
+        )
 
 
 def _now() -> float:
@@ -80,12 +109,14 @@ class HostLobbyPayload(BaseModel):
     status: str = Field(default="standby", max_length=64)
     spot: SpotModel | None = None
     passengers: list[str] = Field(default_factory=list, max_length=10)
+    clientVersion: str | None = Field(default=None, max_length=32)
 
 
 class JoinLobbyPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     aboard: bool = False
     pos: SpotModel | None = None
+    clientVersion: str | None = Field(default=None, max_length=32)
 
 
 class LeaveLobbyPayload(BaseModel):
@@ -103,18 +134,24 @@ class DecideLobbyPayload(BaseModel):
 
 
 @router.get("")
-async def list_lobbies() -> dict[str, Any]:
+async def list_lobbies(v: str | None = None) -> dict[str, Any]:
     """List active Mancing Pilot lobbies."""
     now = _now()
     _prune_expired(now)
     items = [_serialize_lobby(lob, now) for lob in _LOBBIES.values()]
     items.sort(key=lambda item: item["ageSec"])
-    return {"ok": True, "lobbies": items}
+    return {
+        "ok": True,
+        "minVersion": MIN_EXTENSION_VERSION,
+        "versionOk": _is_version_supported(v) if v is not None else True,
+        "lobbies": items,
+    }
 
 
 @router.post("/host")
 async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
     """Create or heartbeat a Pilot host lobby."""
+    _require_supported_version(payload.clientVersion)
     now = _now()
     _prune_expired(now)
 
@@ -150,6 +187,7 @@ async def get_lobby(code: str) -> dict[str, Any]:
 @router.post("/{code}/join")
 async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
     """Register or heartbeat a Numpang guest in a Pilot lobby."""
+    _require_supported_version(payload.clientVersion)
     now = _now()
     _prune_expired(now)
     lob = _LOBBIES.get(code.strip().upper())
