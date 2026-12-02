@@ -149,8 +149,8 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     const btn = env.get("ks-hud-autopilot-btn");
     assert.ok(btn, "tombol HUD harus ada");
     assert.equal(btn.dataset.apMode, "idle");
-    assert.match(btn.innerHTML, /Auto Jalan/);
-    assert.ok(!btn.classList.contains("ks-ap-run"));
+    assert.match(btn.textContent, /Auto Jalan/);
+    assert.equal(btn.dataset.apMode, "idle");
   });
 
   function startRun(env) {
@@ -169,12 +169,11 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     startRun(env);
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "run");
-    assert.match(btn.innerHTML, /STOP/);
-    assert.equal(btn.style.background, "#dc2626");
-    assert.ok(btn.classList.contains("ks-ap-run"));
+    assert.match(btn.textContent, /STOP/);
+    assert.equal(btn.dataset.apMode, "run");
     const radar = env.get("ks-radar-autopilot-btn");
     assert.match(radar.textContent, /Batalkan/);
-    assert.equal(radar.style.background, "#dc2626");
+    assert.equal(radar.dataset.apMode, "run");
   });
 
   await t.test("klik STOP: kirim stop, lalu tombol kembali ke 'Auto Jalan' dan judul memberi tahu", () => {
@@ -186,8 +185,8 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.frame();
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "idle");
-    assert.match(btn.innerHTML, /Auto Jalan/);
-    assert.ok(!btn.classList.contains("ks-ap-run"));
+    assert.match(btn.textContent, /Auto Jalan/);
+    assert.equal(btn.dataset.apMode, "idle");
     assert.match(env.get("ks-compass-title").textContent, /dihentikan manual/);
   });
 
@@ -199,8 +198,8 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.frame();
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "wait");
-    assert.match(btn.innerHTML, /STOP \(jeda\)/);
-    assert.equal(btn.style.background, "#d97706");
+    assert.match(btn.textContent, /STOP \(jeda\)/);
+    assert.equal(btn.dataset.apMode, "wait");
     assert.match(env.get("ks-compass-title").textContent, /lanjut \d+ dtk/);
 
     const before = env.commands.length;

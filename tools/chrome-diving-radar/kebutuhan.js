@@ -998,13 +998,10 @@
       if (!badge || !btnStart) return;
 
       badge.textContent = kebConfig.enabled ? "ON" : "OFF";
-      badge.style.background = kebConfig.enabled ? "#059669" : "#334155";
-      badge.style.color = kebConfig.enabled ? "#ecfdf5" : "#94a3b8";
+      badge.dataset.live = String(kebConfig.enabled);
 
       btnStart.textContent = kebConfig.enabled ? "⏹ HENTIKAN AUTO-KEBUTUHAN" : "▶ MULAI AUTO-KEBUTUHAN";
-      btnStart.style.background = kebConfig.enabled
-        ? "linear-gradient(135deg, #dc2626, #991b1b)"
-        : "linear-gradient(135deg, #059669, #047857)";
+      btnStart.dataset.action = kebConfig.enabled ? "stop" : "";
 
       if (statusText) statusText.textContent = kebStats.statusMessage;
 
@@ -1037,65 +1034,48 @@
 
       const hud = document.createElement("div");
       hud.id = "ks-kebutuhan-hud";
-      hud.style.cssText = `
-        position: fixed;
-        top: 80px;
-        right: 290px;
-        width: 268px;
-        background: rgba(15, 23, 42, 0.94);
-        backdrop-filter: blur(8px);
-        border: 1px solid rgba(16, 185, 129, 0.4);
-        border-radius: 10px;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
-        color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 12px;
-        z-index: 999998;
-        display: none;
-        overflow: hidden;
-      `;
+      hud.className = "ks-hud";
+      hud.setAttribute?.("aria-labelledby", "ks-kebutuhan-hud-title");
+      hud.setAttribute?.("role", "region");
+      hud.style.cssText = "position:fixed;--hud-top:min(80px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 290px);width:288px;z-index:999998;display:none;";
 
       hud.innerHTML = `
-        <div id="ks-keb-header" style="
-          display:flex;justify-content:space-between;align-items:center;
-          padding:8px 10px;background:rgba(16,185,129,0.16);
-          border-bottom:1px solid rgba(16,185,129,0.25);cursor:move;user-select:none;
-        ">
-          <div style="display:flex;align-items:center;gap:6px;font-weight:bold;color:#34d399;">
-            <span>🧼 Auto-Kebutuhan</span>
-            <span id="ks-keb-badge" style="font-size:10px;padding:1px 6px;border-radius:4px;background:#334155;color:#94a3b8;">OFF</span>
+        <header id="ks-keb-header" class="ks-hud__header">
+          <div class="ks-hud__heading">
+            <h2 id="ks-kebutuhan-hud-title" class="ks-hud__title">Auto Kebutuhan</h2>
+            <span id="ks-keb-badge" class="ks-hud__badge">Nonaktif</span>
           </div>
-          <div style="display:flex;gap:4px;">
-            <button id="ks-keb-min" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">_</button>
-            <button id="ks-keb-close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">×</button>
+          <div class="ks-hud__tools">
+            <button id="ks-keb-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-keb-body" aria-expanded="true"></button>
+            <button id="ks-keb-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
-        </div>
-        <div id="ks-keb-body" style="padding:10px;">
-          <div style="font-size:10px;font-weight:bold;color:#38bdf8;margin-bottom:4px;">🚗 KEBUTUHAN OJOL</div>
-          <div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
+        </header>
+        <div id="ks-keb-body" class="ks-hud__body">
+          <div style="font-size:12px;font-weight:bold;color:var(--hud-accent);margin-bottom:4px;">🚗 KEBUTUHAN OJOL</div>
+          <div style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
             ${renderMeterRows(OJOL_NEEDS)}
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:10px;font-weight:bold;color:#34d399;">🧍 KEBUTUHAN KARAKTER</span>
-            <label style="font-size:10px;color:#94a3b8;">
-              Min: <input id="ks-keb-thr" type="number" min="10" max="95" value="${kebConfig.defaultCharThreshold}" style="width:36px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:4px;padding:1px 3px;font-size:10px;" />%
+            <span style="font-size:12px;font-weight:bold;color:#34d399;">🧍 KEBUTUHAN KARAKTER</span>
+            <label style="font-size:12px;color:var(--hud-muted);">
+              Min: <input id="ks-keb-thr" type="number" min="10" max="95" value="${kebConfig.defaultCharThreshold}" style="width:36px;background:var(--hud-surface);color:var(--hud-text);border:1px solid var(--hud-control);border-radius:4px;padding:1px 3px;font-size:12px;" />%
             </label>
           </div>
-          <div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
+          <div style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
             ${renderMeterRows(CHARACTER_NEEDS)}
           </div>
-          <div id="ks-keb-status" style="font-size:11px;background:rgba(0,0,0,0.3);padding:5px 7px;border-radius:5px;margin-bottom:8px;color:#e2e8f0;">
+          <div id="ks-keb-status" style="font-size:12px;background:var(--hud-surface);padding:5px 7px;border-radius:5px;margin-bottom:8px;color:var(--hud-text);" role="status">
             Siap pantau kebutuhan
           </div>
           <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <button id="ks-keb-btn-start" style="flex:1;padding:8px;border:none;border-radius:6px;font-weight:bold;font-size:11px;color:#fff;cursor:pointer;background:linear-gradient(135deg,#059669,#047857);">
+            <button type="button" id="ks-keb-btn-start" style="flex:1;font-weight:bold;cursor:pointer;" class="ks-hud__primary">
               ▶ MULAI AUTO-KEBUTUHAN
             </button>
-            <button id="ks-keb-btn-now" title="Cek & Penuhi Sekarang" style="padding:8px 10px;border:1px solid rgba(255,255,255,0.15);border-radius:6px;background:rgba(255,255,255,0.06);color:#f8fafc;font-size:11px;cursor:pointer;">
+            <button type="button" id="ks-keb-btn-now" title="Cek & Penuhi Sekarang" style="cursor:pointer;" aria-label="Cek dan penuhi sekarang">
               🔄
             </button>
           </div>
-          <div id="ks-keb-log-list" style="height:56px;overflow-y:auto;background:rgba(0,0,0,0.35);border-radius:4px;padding:4px 6px;font-family:monospace;font-size:10px;color:#94a3b8;line-height:1.35;">
+          <div id="ks-keb-log-list" style="height:56px;overflow-y:auto;background:var(--hud-surface);border-radius:4px;padding:4px 6px;font-size:12px;color:var(--hud-muted);line-height:1.35;">
             <div>[Sistem] Auto-Kebutuhan siap.</div>
           </div>
         </div>
@@ -1142,7 +1122,7 @@
       minBtn.onclick = () => {
         minimized = !minimized;
         document.getElementById("ks-keb-body").style.display = minimized ? "none" : "block";
-        minBtn.textContent = minimized ? "□" : "_";
+        minBtn.ariaExpanded = String(!minimized);
       };
 
       const applyVisibility = (visible) => {

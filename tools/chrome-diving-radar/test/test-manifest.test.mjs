@@ -33,7 +33,8 @@ test("Manifest V3 Configuration & Schema Validation", async (t) => {
     assert.ok(cs, "Should define content_scripts");
     assert.ok(Array.isArray(cs.js), "content_scripts js should be array");
 
-    for (const scriptFile of cs.js) {
+    assert.ok(cs.css?.includes("hud.css"), "HUD styles load before rendering");
+    for (const scriptFile of [...cs.js, ...cs.css]) {
       const fullPath = path.resolve(__dirname, "..", scriptFile);
       assert.ok(fs.existsSync(fullPath), `Content script ${scriptFile} must exist on disk`);
     }

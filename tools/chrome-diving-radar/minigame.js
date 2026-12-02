@@ -511,16 +511,13 @@
       const badge = document.getElementById("ks-mg-badge");
       if (badge) {
         badge.textContent = isRunning ? "RUNNING" : "OFF";
-        badge.style.background = isRunning ? "#0284c7" : "#334155";
-        badge.style.color = isRunning ? "#fff" : "#94a3b8";
+        badge.dataset.live = String(isRunning);
       }
 
       const btnStart = document.getElementById("ks-mg-btn-start");
       if (btnStart) {
         btnStart.textContent = isRunning ? "⏹ STOP AUTO-FARM" : "▶ MULAI AUTO-FARM";
-        btnStart.style.background = isRunning
-          ? "linear-gradient(135deg,#dc2626,#b91c1c)"
-          : "linear-gradient(135deg,#0284c7,#0369a1)";
+        btnStart.dataset.action = isRunning ? "stop" : "";
       }
 
       const capEl = document.getElementById("ks-mg-cap");
@@ -608,14 +605,10 @@
 
       const hud = document.createElement("div");
       hud.id = "ks-minigame-hud";
-      hud.style.cssText = `
-        position:fixed;top:90px;right:18px;width:305px;z-index:999998;
-        background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);
-        border:1px solid rgba(56,189,248,0.35);border-radius:12px;
-        box-shadow:0 10px 30px rgba(0,0,0,0.45);color:#f8fafc;
-        font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-        font-size:12px;overflow:hidden;display:none;
-      `;
+      hud.className = "ks-hud";
+      hud.setAttribute?.("aria-labelledby", "ks-minigame-hud-title");
+      hud.setAttribute?.("role", "region");
+      hud.style.cssText = "position:fixed;--hud-top:min(90px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 18px);width:320px;z-index:999998;display:none;";
 
       const rowsHtml = ALL_MINIGAMES.map((key) => {
         const m = MINIGAME_META[key];
@@ -632,29 +625,25 @@
       }).join("");
 
       hud.innerHTML = `
-        <div id="ks-mg-header" style="
-          display:flex;justify-content:space-between;align-items:center;
-          padding:8px 10px;background:rgba(14,165,233,0.18);
-          border-bottom:1px solid rgba(56,189,248,0.25);cursor:move;user-select:none;
-        ">
-          <div style="display:flex;align-items:center;gap:6px;font-weight:bold;color:#38bdf8;">
-            <span>🎮 Auto-Farm Minigame</span>
-            <span id="ks-mg-badge" style="font-size:10px;padding:1px 6px;border-radius:4px;background:#334155;color:#94a3b8;">OFF</span>
+        <header id="ks-mg-header" class="ks-hud__header">
+          <div class="ks-hud__heading">
+            <h2 id="ks-minigame-hud-title" class="ks-hud__title">Auto Minigame</h2>
+            <span id="ks-mg-badge" class="ks-hud__badge">Nonaktif</span>
           </div>
-          <div style="display:flex;gap:4px;">
-            <button id="ks-mg-min" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">_</button>
-            <button id="ks-mg-close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">×</button>
+          <div class="ks-hud__tools">
+            <button id="ks-mg-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-mg-body" aria-expanded="true"></button>
+            <button id="ks-mg-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
-        </div>
-        <div id="ks-mg-body" style="padding:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11px;">
+        </header>
+        <div id="ks-mg-body" class="ks-hud__body">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;">
             <span id="ks-mg-cap" style="font-weight:bold;color:#facc15;">🪙 0.00 / 3.00 koin</span>
-            <span id="ks-mg-session" style="color:#94a3b8;">Sesi: 0x (+0.00 koin)</span>
+            <span id="ks-mg-session" style="color:var(--hud-muted);">Sesi: 0x (+0.00 koin)</span>
           </div>
-          <div style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
+          <div style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
             ${rowsHtml}
           </div>
-          <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;font-size:11px;color:#cbd5e1;">
+          <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px;font-size:12px;color:var(--hud-muted);">
             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
               <input type="checkbox" id="ks-mg-stop-cap" ${mgConfig.stopAtDailyCap ? "checked" : ""} style="margin:0;" />
               <span>Stop otomatis saat cap 3 koin/hari penuh</span>
@@ -664,18 +653,18 @@
               <span>Auto-klaim hadiah juara mingguan</span>
             </label>
           </div>
-          <div id="ks-mg-status" style="font-size:11px;background:rgba(0,0,0,0.3);padding:5px 7px;border-radius:5px;margin-bottom:8px;color:#e2e8f0;">
+          <div id="ks-mg-status" style="font-size:12px;background:var(--hud-surface);padding:5px 7px;border-radius:5px;margin-bottom:8px;color:var(--hud-text);" role="status">
             Siap auto-farm minigame
           </div>
           <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <button id="ks-mg-btn-start" style="flex:1;padding:8px;border:none;border-radius:6px;font-weight:bold;font-size:11px;color:#fff;cursor:pointer;background:linear-gradient(135deg,#0284c7,#0369a1);">
+            <button type="button" id="ks-mg-btn-start" style="flex:1;font-weight:bold;cursor:pointer;" class="ks-hud__primary">
               ▶ MULAI AUTO-FARM
             </button>
-            <button id="ks-mg-btn-refresh" title="Refresh Kuota" style="padding:8px 10px;border:1px solid rgba(255,255,255,0.15);border-radius:6px;background:rgba(255,255,255,0.06);color:#f8fafc;font-size:11px;cursor:pointer;">
+            <button type="button" id="ks-mg-btn-refresh" title="Refresh Kuota" style="cursor:pointer;" aria-label="Perbarui kuota">
               🔄
             </button>
           </div>
-          <div id="ks-mg-log-list" style="height:64px;overflow-y:auto;background:rgba(0,0,0,0.35);border-radius:4px;padding:4px 6px;font-family:monospace;font-size:10px;color:#94a3b8;line-height:1.35;">
+          <div id="ks-mg-log-list" style="height:64px;overflow-y:auto;background:var(--hud-surface);border-radius:4px;padding:4px 6px;font-size:12px;color:var(--hud-muted);line-height:1.35;">
             <div>[Sistem] Auto-Farm Minigame siap.</div>
           </div>
         </div>
@@ -732,7 +721,7 @@
       minBtn.onclick = () => {
         minimized = !minimized;
         document.getElementById("ks-mg-body").style.display = minimized ? "none" : "block";
-        minBtn.textContent = minimized ? "□" : "_";
+        minBtn.ariaExpanded = String(!minimized);
       };
 
       const applyVisibility = (visible) => {

@@ -404,7 +404,7 @@
       esp2d: false,
       chams3d: false,
       minimized: false,
-      planOpen: true,
+      planOpen: false,
       planDraft: initialPlanDraft,
       appliedPlan: planHunting(initialPlanDraft),
       lockedId: null,
@@ -434,25 +434,10 @@
 
       const hud = document.createElement("div");
       hud.id = "ks-berburu-hud";
-      hud.style.cssText = [
-        "position:fixed",
-        "top:16px",
-        "right:16px",
-        "width:320px",
-        "max-height:85vh",
-        "overflow-y:auto",
-        "z-index:2147483640",
-        "background:rgba(12,18,32,0.88)",
-        "backdrop-filter:blur(12px)",
-        "-webkit-backdrop-filter:blur(12px)",
-        "border:1px solid rgba(74,222,128,0.35)",
-        "border-radius:12px",
-        "color:#e2e8f0",
-        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif",
-        "font-size:12px",
-        "box-shadow:0 12px 32px rgba(0,0,0,0.45)",
-        "user-select:none"
-      ].join(";");
+      hud.className = "ks-hud";
+      hud.setAttribute?.("aria-labelledby", "ks-berburu-hud-title");
+      hud.setAttribute?.("role", "region");
+      hud.style.cssText = "position:fixed;--hud-top:min(16px, 18dvh);top:var(--hud-top);right:16px;width:340px;z-index:2147483640;";
 
       try {
         const saved = JSON.parse(localStorage.getItem(HUD_POS_KEY) || "null");
@@ -465,91 +450,93 @@
       } catch {}
 
       hud.innerHTML = `
-        <div id="ks-berburu-hdr" style="display:flex;align-items:center;justify-content:space-between;padding:9px 12px;background:rgba(22,101,52,0.45);border-bottom:1px solid rgba(74,222,128,0.25);cursor:grab;border-radius:12px 12px 0 0;">
-          <span style="font-weight:700;color:#4ade80;font-size:13px;">🎯 Berburu Radar & Sniper</span>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <button id="ks-berburu-min" style="background:rgba(255,255,255,0.12);border:none;color:#e2e8f0;border-radius:5px;padding:2px 7px;cursor:pointer;font-size:11px;">—</button>
+        <header id="ks-berburu-hdr" class="ks-hud__header">
+          <div class="ks-hud__heading">
+            <h2 id="ks-berburu-hud-title" class="ks-hud__title">Radar Berburu</h2>
           </div>
-        </div>
-        <div id="ks-berburu-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
-          <div id="ks-berburu-alert" style="display:none;background:rgba(220,38,38,0.85);color:#fff;padding:6px 8px;border-radius:6px;font-weight:700;text-align:center;"></div>
-          <div style="display:flex;align-items:center;gap:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(74,222,128,0.2);border-radius:10px;padding:7px;">
-            <canvas id="ks-berburu-radar" width="116" height="116" style="flex-shrink:0;border-radius:50%;background:#06111a;border:1px solid rgba(74,222,128,0.35);"></canvas>
-            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:11px;">
-              <div id="ks-berburu-stats" style="display:grid;grid-template-columns:1fr 1fr;gap:3px 6px;color:#cbd5e1;">
+          <div class="ks-hud__tools">
+            <button id="ks-berburu-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-berburu-body" aria-expanded="true"></button>
+          </div>
+        </header>
+        <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;flex-direction:column;gap:8px;">
+          <div id="ks-berburu-alert" style="display:none;background:var(--hud-surface);color:#fff;padding:6px 8px;border-radius:6px;font-weight:700;text-align:center;"></div>
+          <div style="display:flex;align-items:center;gap:10px;background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:10px;padding:7px;">
+            <canvas id="ks-berburu-radar" width="116" height="116" style="flex-shrink:0;border-radius:50%;background:var(--hud-surface);border:1px solid var(--hud-control);"></canvas>
+            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;">
+              <div id="ks-berburu-stats" style="display:grid;grid-template-columns:1fr 1fr;gap:3px 6px;color:var(--hud-muted);">
                 <span style="grid-column:span 2;">Menunggu hutan 3D...</span>
               </div>
-              <div id="ks-berburu-compass" style="font-size:10px;color:#38bdf8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🧭 Radar siap</div>
-              <div id="ks-berburu-autostatus" style="font-size:10px;color:#4ade80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Mode: Manual</div>
+              <div id="ks-berburu-compass" style="font-size:12px;color:var(--hud-accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🧭 Radar siap</div>
+              <div id="ks-berburu-autostatus" style="font-size:12px;color:#4ade80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" aria-live="polite">Mode: Manual</div>
             </div>
           </div>
-          <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.25);border-radius:8px;padding:6px 8px;font-size:11px;line-height:1.4;color:#a7f3d0;">
+          <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;padding:6px 8px;font-size:12px;line-height:1.4;color:#a7f3d0;">
             <b>💰 Cuan Resmi:</b> Celeng <b>13k</b> (5p) · Babi <b>8k</b> (3p) · Ayam <b>2.5k</b> (2p) · Tupai <b>0.8k</b> · Tikus <b>0.6k</b>
           </div>
-          <div style="background:rgba(15,23,42,0.72);border:1px solid rgba(56,189,248,0.3);border-radius:8px;overflow:hidden;">
-            <button id="ks-bb-plan-toggle" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:6px 8px;background:rgba(2,132,199,0.18);border:none;color:#bae6fd;cursor:pointer;font-size:11px;font-weight:700;">
+          <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;overflow:hidden;">
+            <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:700;">
               <span>📋 Rencana &amp; Estimasi Profit</span>
               <span id="ks-bb-plan-badge" style="color:#4ade80;">+44.5k</span>
             </button>
-            <div id="ks-bb-plan-body" style="padding:8px;display:flex;flex-direction:column;gap:6px;border-top:1px solid rgba(56,189,248,0.2);">
+            <div id="ks-bb-plan-body" style="padding:8px;display:none;flex-direction:column;gap:6px;border-top:1px solid var(--hud-control);">
               <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
-                ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button class="ks-bb-preset" data-preset="${p.id}" style="padding:3px 4px;border-radius:5px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#e2e8f0;cursor:pointer;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.label}</button>`).join("")}
+                ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button type="button" class="ks-bb-preset" data-preset="${p.id}" style="cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.label}</button>`).join("")}
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:11px;">
-                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;grid-column:span 2;">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:12px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;grid-column:span 2;">
                   <span>🐗 Celeng (13k, max 2)</span>
-                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${uiState.planDraft.celeng}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${uiState.planDraft.celeng}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
                   <span>🐗 Babi</span>
-                  <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${uiState.planDraft.babi}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                  <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${uiState.planDraft.babi}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
                   <span>🐔 Ayam</span>
-                  <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${uiState.planDraft.ayam}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                  <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${uiState.planDraft.ayam}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
                   <span>🐿️ Tupai</span>
-                  <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${uiState.planDraft.tupai}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                  <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${uiState.planDraft.tupai}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);padding:3px 6px;border-radius:5px;">
+                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
                   <span>🐀 Tikus</span>
-                  <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${uiState.planDraft.tikus}" style="width:38px;background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 4px;text-align:center;font-size:11px;">
+                  <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${uiState.planDraft.tikus}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
                 </label>
               </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;color:#cbd5e1;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--hud-muted);">
                 <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
                   <input id="ks-bb-plan-izin" type="checkbox" ${uiState.planDraft.pakaiIzin ? "checked" : ""}>
                   <span>Izin Hutan (5k)</span>
                 </label>
                 <label style="display:flex;align-items:center;gap:4px;">
                   <span>Peluru/ekor:</span>
-                  <select id="ks-bb-plan-peluru" style="background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,0.2);border-radius:4px;padding:1px 3px;font-size:10px;">
+                  <select id="ks-bb-plan-peluru">
                     <option value="1" ${uiState.planDraft.peluruPerSatwa === 1 ? "selected" : ""}>1x (Tepat)</option>
                     <option value="1.5" ${uiState.planDraft.peluruPerSatwa === 1.5 ? "selected" : ""}>1.5x (Aman)</option>
                     <option value="2" ${uiState.planDraft.peluruPerSatwa === 2 ? "selected" : ""}>2x (Cadangan)</option>
                   </select>
                 </label>
               </div>
-              <div id="ks-bb-plan-summary" style="background:rgba(255,255,255,0.04);border-radius:6px;padding:6px 8px;font-size:11px;line-height:1.45;"></div>
-              <button id="ks-bb-plan-apply" style="width:100%;padding:5px;border-radius:6px;border:1px solid rgba(56,189,248,0.5);background:#0284c7;color:#fff;cursor:pointer;font-weight:700;font-size:11px;">✅ Terapkan Rencana &amp; Filter</button>
+              <div id="ks-bb-plan-summary" style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.45;"></div>
+              <button type="button" id="ks-bb-plan-apply" style="width:100%;cursor:pointer;font-weight:700;">✅ Terapkan Rencana &amp; Filter</button>
             </div>
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            <button class="ks-bb-flt" data-flt="celeng" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🐗 Celeng</button>
-            <button class="ks-bb-flt" data-flt="babi" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(74,222,128,0.5);background:#166534;color:#fff;cursor:pointer;font-size:11px;font-weight:600;">🐗 Babi</button>
-            <button class="ks-bb-flt" data-flt="high-roi" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🔥 Cuan</button>
-            <button class="ks-bb-flt" data-flt="ayam" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">🐔 Ayam</button>
-            <button class="ks-bb-flt" data-flt="all" style="padding:4px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.06);color:#cbd5e1;cursor:pointer;font-size:11px;">Semua</button>
+            <button type="button" class="ks-bb-flt" data-flt="celeng" style="cursor:pointer;">🐗 Celeng</button>
+            <button type="button" class="ks-bb-flt" data-flt="babi" style="cursor:pointer;font-weight:600;">🐗 Babi</button>
+            <button type="button" class="ks-bb-flt" data-flt="high-roi" style="cursor:pointer;">🔥 Cuan</button>
+            <button type="button" class="ks-bb-flt" data-flt="ayam" style="cursor:pointer;">🐔 Ayam</button>
+            <button type="button" class="ks-bb-flt" data-flt="all" style="cursor:pointer;">Semua</button>
           </div>
-          <button id="ks-bb-autohunt" style="width:100%;padding:7px;border-radius:7px;border:1px solid rgba(74,222,128,0.5);background:rgba(22,101,52,0.35);color:#bbf7d0;cursor:pointer;font-weight:700;font-size:12px;">🤖 Auto-Jalan & Buru: OFF</button>
+          <button type="button" id="ks-bb-autohunt" style="width:100%;cursor:pointer;font-weight:700;" class="ks-hud__primary">🤖 Auto-Jalan & Buru: OFF</button>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button id="ks-bb-autoaim" style="padding:6px;border-radius:7px;border:1px solid rgba(56,189,248,0.4);background:rgba(2,132,199,0.2);color:#bae6fd;cursor:pointer;font-weight:600;font-size:11px;">🎯 Auto-Bidik: OFF</button>
-            <button id="ks-bb-autoshoot" style="padding:6px;border-radius:7px;border:1px solid rgba(248,113,113,0.4);background:rgba(185,28,28,0.2);color:#fecaca;cursor:pointer;font-weight:600;font-size:11px;">🔫 Auto-Tembak: OFF</button>
-            <button id="ks-bb-autoambil" style="padding:6px;border-radius:7px;border:1px solid rgba(74,222,128,0.4);background:rgba(22,101,52,0.45);color:#bbf7d0;cursor:pointer;font-weight:600;font-size:11px;">📦 Auto-Ambil: ON</button>
-            <button id="ks-bb-stopwalk" style="padding:6px;border-radius:7px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.08);color:#e2e8f0;cursor:pointer;font-weight:600;font-size:11px;">⏹ Stop Jalan</button>
-            <button id="ks-bb-esp2d" style="padding:6px;border-radius:7px;border:1px solid rgba(192,132,252,0.4);background:rgba(126,34,206,0.18);color:#e9d5ff;cursor:pointer;font-weight:600;font-size:11px;">👁️ ESP 2D: OFF</button>
-            <button id="ks-bb-chams3d" style="padding:6px;border-radius:7px;border:1px solid rgba(250,204,21,0.4);background:rgba(161,98,7,0.18);color:#fef08a;cursor:pointer;font-weight:600;font-size:11px;">🩻 Chams 3D: OFF</button>
+            <button type="button" id="ks-bb-autoaim" style="cursor:pointer;font-weight:600;">🎯 Auto-Bidik: OFF</button>
+            <button type="button" id="ks-bb-autoshoot" style="cursor:pointer;font-weight:600;">🔫 Auto-Tembak: OFF</button>
+            <button type="button" id="ks-bb-autoambil" style="cursor:pointer;font-weight:600;">📦 Auto-Ambil: ON</button>
+            <button type="button" id="ks-bb-stopwalk" style="cursor:pointer;font-weight:600;">⏹ Stop Jalan</button>
+            <button type="button" id="ks-bb-esp2d" style="cursor:pointer;font-weight:600;">👁️ ESP 2D: OFF</button>
+            <button type="button" id="ks-bb-chams3d" style="cursor:pointer;font-weight:600;">🩻 Chams 3D: OFF</button>
           </div>
           <div id="ks-berburu-list" style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;"></div>
         </div>
@@ -607,14 +594,13 @@
       hud.querySelector("#ks-berburu-min").addEventListener("click", () => {
         uiState.minimized = !uiState.minimized;
         hud.querySelector("#ks-berburu-body").style.display = uiState.minimized ? "none" : "flex";
+        hud.querySelector("#ks-berburu-min").ariaExpanded = String(!uiState.minimized);
       });
 
       function syncFilterButtons() {
         hud.querySelectorAll(".ks-bb-flt").forEach((b) => {
           const active = b.dataset.flt === uiState.filter;
-          b.style.background = active ? "#166534" : "rgba(255,255,255,0.06)";
-          b.style.color = active ? "#fff" : "#cbd5e1";
-          b.style.borderColor = active ? "rgba(74,222,128,0.5)" : "rgba(255,255,255,0.15)";
+          b.ariaPressed = String(active);
         });
       }
 
@@ -680,6 +666,7 @@
 
       hud.querySelector("#ks-bb-plan-toggle").addEventListener("click", () => {
         uiState.planOpen = !uiState.planOpen;
+        hud.querySelector("#ks-bb-plan-toggle").ariaExpanded = String(uiState.planOpen);
         hud.querySelector("#ks-bb-plan-body").style.display = uiState.planOpen ? "flex" : "none";
       });
 
@@ -743,8 +730,8 @@
       btnHunt.addEventListener("click", () => {
         uiState.autoHunt = !uiState.autoHunt;
         btnHunt.textContent = `🤖 Auto-Jalan & Buru: ${uiState.autoHunt ? "ON" : "OFF"}`;
-        btnHunt.style.background = uiState.autoHunt ? "#16a34a" : "rgba(22,101,52,0.35)";
-        btnHunt.style.color = uiState.autoHunt ? "#fff" : "#bbf7d0";
+        btnHunt.ariaPressed = String(uiState.autoHunt);
+
         if (!uiState.autoHunt) {
           sendCmd({ action: "stopWalk" });
           sendCmd({ action: "stopAim" });
@@ -755,7 +742,7 @@
       btnAim.addEventListener("click", () => {
         uiState.autoAim = !uiState.autoAim;
         btnAim.textContent = `🎯 Auto-Bidik: ${uiState.autoAim ? "ON" : "OFF"}`;
-        btnAim.style.background = uiState.autoAim ? "#0284c7" : "rgba(2,132,199,0.2)";
+        btnAim.ariaPressed = String(uiState.autoAim);
         if (!uiState.autoAim) {
           uiState.lockedId = null;
           sendCmd({ action: "stopAim" });
@@ -765,13 +752,13 @@
       btnShoot.addEventListener("click", () => {
         uiState.autoShoot = !uiState.autoShoot;
         btnShoot.textContent = `🔫 Auto-Tembak: ${uiState.autoShoot ? "ON" : "OFF"}`;
-        btnShoot.style.background = uiState.autoShoot ? "#dc2626" : "rgba(185,28,28,0.2)";
+        btnShoot.ariaPressed = String(uiState.autoShoot);
       });
 
       btnAmbil.addEventListener("click", () => {
         uiState.autoAmbil = !uiState.autoAmbil;
         btnAmbil.textContent = `📦 Auto-Ambil: ${uiState.autoAmbil ? "ON" : "OFF"}`;
-        btnAmbil.style.background = uiState.autoAmbil ? "rgba(22,101,52,0.45)" : "rgba(255,255,255,0.06)";
+        btnAmbil.ariaPressed = String(uiState.autoAmbil);
       });
 
       btnStop.addEventListener("click", () => {
@@ -781,16 +768,16 @@
       btnEsp2d.addEventListener("click", () => {
         uiState.esp2d = !uiState.esp2d;
         btnEsp2d.textContent = `👁️ ESP 2D: ${uiState.esp2d ? "ON" : "OFF"}`;
-        btnEsp2d.style.background = uiState.esp2d ? "#7e22ce" : "rgba(126,34,206,0.18)";
-        btnEsp2d.style.color = uiState.esp2d ? "#fff" : "#e9d5ff";
+        btnEsp2d.ariaPressed = String(uiState.esp2d);
+
         sendCmd({ action: "setWallhack", esp2d: uiState.esp2d, chams3d: uiState.chams3d, filter: uiState.filter });
       });
 
       btnChams3d.addEventListener("click", () => {
         uiState.chams3d = !uiState.chams3d;
         btnChams3d.textContent = `🩻 Chams 3D: ${uiState.chams3d ? "ON" : "OFF"}`;
-        btnChams3d.style.background = uiState.chams3d ? "#ca8a04" : "rgba(161,98,7,0.18)";
-        btnChams3d.style.color = uiState.chams3d ? "#fff" : "#fef08a";
+        btnChams3d.ariaPressed = String(uiState.chams3d);
+
         sendCmd({ action: "setWallhack", esp2d: uiState.esp2d, chams3d: uiState.chams3d, filter: uiState.filter });
       });
 
@@ -800,8 +787,8 @@
           if (uiState.autoHunt) {
             uiState.autoHunt = false;
             btnHunt.textContent = "🤖 Auto-Jalan & Buru: OFF";
-            btnHunt.style.background = "rgba(22,101,52,0.35)";
-            btnHunt.style.color = "#bbf7d0";
+            btnHunt.ariaPressed = "false";
+
             uiState.autoStatus = "Dihentikan manual (WASD)";
           }
           sendCmd({ action: "stopWalk" });

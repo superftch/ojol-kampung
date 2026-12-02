@@ -1024,84 +1024,37 @@
 
       const hud = document.createElement("div");
       hud.id = "ks-ojol-hud";
-      hud.style.cssText = `
-        position: fixed;
-        bottom: 24px;
-        right: 24px;
-        width: 310px;
-        background: rgba(11, 19, 41, 0.94);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
-        border-radius: 12px;
-        color: #e2e8f0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 12px;
-        z-index: 999999;
-        overflow: hidden;
-        user-select: none;
-        display: none;
-        transition: transform 0.2s ease, opacity 0.2s ease;
-      `;
+      hud.className = "ks-hud";
+      hud.setAttribute?.("aria-labelledby", "ks-ojol-hud-title");
+      hud.setAttribute?.("role", "region");
+      hud.style.cssText = "position:fixed;display:none;bottom:var(--hud-gutter, 24px);right:var(--hud-gutter, 24px);width:334px;z-index:999999;";
 
       hud.innerHTML = `
-        <div id="ks-ojol-header" style="
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 10px 14px;
-          background: rgba(255, 255, 255, 0.05);
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          cursor: grab;
-        ">
-          <div style="display: flex; align-items: center; gap: 8px; font-weight: bold; font-size: 13px; color: #38bdf8;">
-            <span style="font-size: 14px; color: #94a3b8; cursor: grab;">⠿</span>
-            <span>🏍️ Auto-Ojol Kendara (3D)</span>
+        <header id="ks-ojol-header" class="ks-hud__header">
+          <div class="ks-hud__heading">
+            <h2 id="ks-ojol-hud-title" class="ks-hud__title">Auto Ojol</h2>
+            <span id="ks-ojol-badge-status" class="ks-hud__badge">Nonaktif</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            <span id="ks-ojol-badge-status" style="
-              font-size: 10px;
-              padding: 2px 6px;
-              border-radius: 4px;
-              font-weight: bold;
-              background: #334155;
-              color: #94a3b8;
-            ">OFF</span>
-            <button id="ks-ojol-toggle-min" style="
-              background: transparent;
-              border: none;
-              color: #94a3b8;
-              font-size: 14px;
-              cursor: pointer;
-              padding: 0 4px;
-            ">_</button>
-            <button id="ks-ojol-close-hud" title="Sembunyikan Panel" style="
-              background: transparent;
-              border: none;
-              color: #94a3b8;
-              font-size: 13px;
-              cursor: pointer;
-              padding: 0 4px;
-            ">✕</button>
+          <div class="ks-hud__tools">
+            <button id="ks-ojol-toggle-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-ojol-body" aria-expanded="true"></button>
+            <button id="ks-ojol-close-hud" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
-        </div>
-
-        <div id="ks-ojol-body" style="padding: 12px 14px;">
+        </header>
+        <div id="ks-ojol-body" class="ks-hud__body">
           <!-- Feature Card: Khusus Mode Kendarai 3D -->
           <div style="
-            background: linear-gradient(135deg, rgba(2, 132, 199, 0.16), rgba(15, 23, 42, 0.5));
-            border: 1px solid rgba(2, 132, 199, 0.4);
+            background:var(--hud-surface);
+            border:1px solid var(--hud-control);
             border-radius: 8px;
             padding: 9px 11px;
             margin-bottom: 10px;
-            font-size: 11px;
-            color: #bae6fd;
+            font-size:12px;
+            color:#bae6fd;
             line-height: 1.45;
           ">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px;">
-              <b style="color: #38bdf8; font-size: 12px;">🏍️ Mode Kendarai 3D</b>
-              <span style="background: rgba(16, 185, 129, 0.25); color: #34d399; font-size: 10px; font-weight: bold; padding: 1px 6px; border-radius: 4px;">Tanpa Batas Kuota</span>
+              <b style="color:var(--hud-accent); font-size:12px;">🏍️ Mode Kendarai 3D</b>
+              <span style="background:var(--hud-surface); color:#34d399; font-size:12px; font-weight: bold; padding: 1px 6px; border-radius: 4px;">Tanpa Batas Kuota</span>
             </div>
             • 🎮 Autopilot WASD, Rute 3D & Simpang Belok/Putar<br>
             • ♾️ Bebas Limit Kuota Narik (<code style="color:#7dd3fc;">kendara.tanpaBatas: true</code>)<br>
@@ -1111,63 +1064,63 @@
 
           <!-- Kebutuhan Meters Card with Auto-Refill -->
           <div style="
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.08);
+            background:var(--hud-surface);
+            border:1px solid var(--hud-control);
             border-radius: 8px;
             padding: 8px 10px;
             margin-bottom: 10px;
           ">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: bold; font-size: 11px; color: #cbd5e1;">📊 Kebutuhan Ojol</span>
-              <label style="display: flex; align-items: center; gap: 4px; font-size: 10px; color: #38bdf8; cursor: pointer;">
+              <span style="font-weight: bold; font-size:12px; color:var(--hud-muted);">📊 Kebutuhan Ojol</span>
+              <label style="display: flex; align-items: center; gap: 4px; font-size:12px; color:var(--hud-accent); cursor: pointer;">
                 <input type="checkbox" id="ks-ojol-chk-auto-kebutuhan" style="cursor: pointer; margin: 0;" />
                 <span>Auto-Beli</span>
               </label>
             </div>
             <!-- Bensin Bar -->
             <div style="margin-bottom: 6px;">
-              <div style="display: flex; justify-content: space-between; font-size: 10px; margin-bottom: 2px;">
-                <span style="color: #94a3b8;">⛽ Bensin</span>
-                <span id="ks-ojol-val-bensin" style="font-weight: bold; color: #10b981;">--%</span>
+              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
+                <span style="color:var(--hud-muted);">⛽ Bensin</span>
+                <span id="ks-ojol-val-bensin" style="font-weight: bold; color:#10b981;">--%</span>
               </div>
-              <div style="width: 100%; height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-bensin" style="width: 0%; height: 100%; background: #10b981; transition: width 0.3s;"></div>
+              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
+                <div id="ks-ojol-bar-bensin" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
               </div>
             </div>
             <!-- Kondisi Bar -->
             <div style="margin-bottom: 6px;">
-              <div style="display: flex; justify-content: space-between; font-size: 10px; margin-bottom: 2px;">
-                <span style="color: #94a3b8;">🔧 Kondisi Mesin</span>
-                <span id="ks-ojol-val-kondisi" style="font-weight: bold; color: #10b981;">--%</span>
+              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
+                <span style="color:var(--hud-muted);">🔧 Kondisi Mesin</span>
+                <span id="ks-ojol-val-kondisi" style="font-weight: bold; color:#10b981;">--%</span>
               </div>
-              <div style="width: 100%; height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-kondisi" style="width: 0%; height: 100%; background: #10b981; transition: width 0.3s;"></div>
+              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
+                <div id="ks-ojol-bar-kondisi" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
               </div>
             </div>
             <!-- Kuota Bar -->
             <div>
-              <div style="display: flex; justify-content: space-between; font-size: 10px; margin-bottom: 2px;">
-                <span style="color: #94a3b8;">📶 Kuota HP</span>
-                <span id="ks-ojol-val-kuota" style="font-weight: bold; color: #10b981;">--%</span>
+              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
+                <span style="color:var(--hud-muted);">📶 Kuota HP</span>
+                <span id="ks-ojol-val-kuota" style="font-weight: bold; color:#10b981;">--%</span>
               </div>
-              <div style="width: 100%; height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-kuota" style="width: 0%; height: 100%; background: #10b981; transition: width 0.3s;"></div>
+              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
+                <div id="ks-ojol-bar-kuota" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
               </div>
             </div>
           </div>
 
           <!-- Main Status Indicator -->
           <div style="margin-bottom: 10px;">
-            <div style="font-size: 11px; color: #94a3b8; margin-bottom: 3px;">Status Bot:</div>
+            <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 3px;">Status Bot:</div>
             <div id="ks-ojol-status-text" style="
               font-weight: bold;
-              color: #f8fafc;
-              font-size: 12px;
-              background: rgba(0, 0, 0, 0.3);
+              color:var(--hud-text);
+              font-size:12px;
+              background:var(--hud-surface);
               padding: 6px 8px;
               border-radius: 6px;
-              border: 1px solid rgba(255, 255, 255, 0.05);
-            ">Siap narik ojol</div>
+              border:1px solid var(--hud-control);
+            " role="status">Siap narik ojol</div>
           </div>
 
           <!-- Live Stats Grid -->
@@ -1177,78 +1130,44 @@
             gap: 8px;
             margin-bottom: 12px;
           ">
-            <div style="background: rgba(255, 255, 255, 0.04); padding: 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.06);">
-              <div style="font-size: 10px; color: #94a3b8;">Order Selesai</div>
-              <div id="ks-ojol-stat-count" style="font-size: 16px; font-weight: bold; color: #38bdf8;">0</div>
+            <div style="background:var(--hud-surface); padding: 8px; border-radius: 6px; border:1px solid var(--hud-control);">
+              <div style="font-size:12px; color:var(--hud-muted);">Order Selesai</div>
+              <div id="ks-ojol-stat-count" style="font-size:12px; font-weight: bold; color:var(--hud-accent);">0</div>
             </div>
-            <div style="background: rgba(255, 255, 255, 0.04); padding: 8px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.06);">
-              <div style="font-size: 10px; color: #94a3b8;">Total Omzet</div>
-              <div id="ks-ojol-stat-koin" style="font-size: 16px; font-weight: bold; color: #fbbf24;">+0.0 🪙</div>
+            <div style="background:var(--hud-surface); padding: 8px; border-radius: 6px; border:1px solid var(--hud-control);">
+              <div style="font-size:12px; color:var(--hud-muted);">Total Omzet</div>
+              <div id="ks-ojol-stat-koin" style="font-size:12px; font-weight: bold; color:#fbbf24;">+0.0 🪙</div>
             </div>
           </div>
 
           <!-- Last Order Info -->
-          <div style="font-size: 11px; color: #94a3b8; margin-bottom: 12px;">
-            Rute Terakhir: <span id="ks-ojol-last-route" style="color: #cbd5e1;">-</span>
+          <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 12px;">
+            Rute Terakhir: <span id="ks-ojol-last-route" style="color:var(--hud-muted);">-</span>
           </div>
 
           <!-- Toggle / Action Button -->
-          <button id="ks-ojol-btn-start" style="
-            width: 100%;
-            padding: 10px;
-            border-radius: 6px;
-            border: none;
+          <button type="button" id="ks-ojol-btn-start" style="width: 100%;
             font-weight: bold;
-            font-size: 13px;
             cursor: pointer;
-            background: linear-gradient(135deg, #0284c7, #0369a1);
-            color: #fff;
-            margin-bottom: 8px;
-            box-shadow: 0 2px 8px rgba(2, 132, 199, 0.3);
-            transition: all 0.15s ease;
-          ">▶ MULAI AUTO-OJOL</button>
+            margin-bottom: 8px;" class="ks-hud__primary">▶ MULAI AUTO-OJOL</button>
 
-          <button id="ks-ojol-btn-open-panel" style="
-            width: 100%;
-            padding: 7px;
-            border-radius: 6px;
-            border: 1px solid rgba(255, 255, 255, 0.15);
-            background: rgba(255, 255, 255, 0.05);
-            color: #cbd5e1;
-            font-size: 11px;
+          <button type="button" id="ks-ojol-btn-open-panel" style="width: 100%;
             font-weight: 500;
             cursor: pointer;
-            margin-bottom: 6px;
-          ">🛵 Buka Lembar Ojol (Kerja › Ojol)</button>
+            margin-bottom: 6px;">🛵 Buka Lembar Ojol (Kerja › Ojol)</button>
 
-          <a href="http://localhost:6080" target="_blank" id="ks-ojol-btn-web-dashboard" style="
-            display: block;
-            text-align: center;
-            width: 100%;
-            padding: 7px;
-            box-sizing: border-box;
-            border-radius: 6px;
-            border: 1px solid rgba(59, 130, 246, 0.4);
-            background: linear-gradient(135deg, rgba(30, 58, 138, 0.8), rgba(59, 130, 246, 0.8));
-            color: #ffffff;
-            font-size: 11px;
-            font-weight: 600;
-            text-decoration: none;
-            cursor: pointer;
-            margin-bottom: 10px;
-          ">⚙️ Buka Web Dashboard (Auto Kebutuhan)</a>
+          <a href="http://localhost:6080" target="_blank" id="ks-ojol-btn-web-dashboard" class="ks-hud__link" rel="noopener" style="display:grid;place-items:center;text-align:center;text-decoration:none;width:100%;margin-bottom:10px;">⚙️ Buka Web Dashboard (Auto Kebutuhan)</a>
 
           <!-- Log stream -->
-          <div style="font-size: 10px; color: #64748b; margin-bottom: 4px; font-weight: bold;">LOG AKTIVITAS:</div>
+          <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 4px; font-weight: bold;">LOG AKTIVITAS:</div>
           <div id="ks-ojol-log-list" style="
             height: 65px;
             overflow-y: auto;
-            background: rgba(0, 0, 0, 0.35);
+            background:var(--hud-surface);
             border-radius: 4px;
             padding: 4px 6px;
-            font-family: monospace;
-            font-size: 10px;
-            color: #94a3b8;
+            font-size:12px;
+            color:var(--hud-muted);
             line-height: 1.35;
           ">
             <div>[Sistem] Auto-Ojol siap.</div>
@@ -1288,7 +1207,7 @@
       toggleMin.onclick = () => {
         minimized = !minimized;
         document.getElementById("ks-ojol-body").style.display = minimized ? "none" : "block";
-        toggleMin.textContent = minimized ? "□" : "_";
+        toggleMin.ariaExpanded = String(!minimized);
       };
 
       function applyHudVisibility(visible) {
@@ -1463,20 +1382,16 @@
 
       if (ojolConfig.autoOjol) {
         badge.textContent = "ON";
-        badge.style.background = "#059669";
-        badge.style.color = "#ecfdf5";
+        badge.dataset.live = "true";
 
         btnStart.textContent = "⏹ HENTIKAN AUTO-OJOL";
-        btnStart.style.background = "linear-gradient(135deg, #dc2626, #991b1b)";
-        btnStart.style.boxShadow = "0 2px 8px rgba(220, 38, 38, 0.3)";
+        btnStart.dataset.action = "stop";
       } else {
         badge.textContent = "OFF";
-        badge.style.background = "#334155";
-        badge.style.color = "#94a3b8";
+        badge.dataset.live = "false";
 
         btnStart.textContent = "▶ MULAI AUTO-OJOL";
-        btnStart.style.background = "linear-gradient(135deg, #0284c7, #0369a1)";
-        btnStart.style.boxShadow = "0 2px 8px rgba(2, 132, 199, 0.3)";
+        btnStart.dataset.action = "";
       }
 
       statusText.textContent = ojolStats.statusMessage;

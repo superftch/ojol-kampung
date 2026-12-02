@@ -279,3 +279,105 @@
 @media (max-width: 900px) {
   .ks-hud--compass { top: auto; bottom: 12px; }
 }
+
+/* Instrument components: shared by module HUDs. State lives in data-* so JS
+   never hard-codes colors and every module reads the same semantic palette. */
+.ks-hud__stack { display: grid; gap: 10px; }
+.ks-hud__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ks-hud .ks-hud__status {
+  position: relative;
+  padding-inline-start: 14px;
+  font-weight: 600;
+}
+.ks-hud .ks-hud__status::before {
+  content: '';
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--hud-muted);
+}
+.ks-hud[data-run="on"] .ks-hud__status::before { background: var(--hud-success); }
+
+.ks-hud__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 1px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.ks-hud__stat {
+  display: grid;
+  gap: 1px;
+  padding: 7px 10px;
+  background: var(--hud-surface);
+  min-width: 0;
+}
+.ks-hud__stat-label { color: var(--hud-muted); font-size: 11px; }
+.ks-hud__stat-value {
+  font: 700 18px/1.15 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-text);
+}
+.ks-hud__stat-value[data-tone="coin"] { color: var(--hud-warning); }
+
+.ks-hud__meters { display: grid; gap: 7px; }
+.ks-hud__meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 8px;
+  font-size: 12px;
+}
+.ks-hud__meter-label { color: var(--hud-muted); }
+.ks-hud__meter-value { font-weight: 700; color: var(--hud-success); }
+.ks-hud__meter-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.ks-hud__meter-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--hud-success);
+  transition: width 0.3s ease, background 0.2s ease;
+}
+.ks-hud__meter[data-level="warn"] :is(.ks-hud__meter-value) { color: var(--hud-warning); }
+.ks-hud__meter[data-level="warn"] .ks-hud__meter-fill { background: var(--hud-warning); }
+.ks-hud__meter[data-level="crit"] :is(.ks-hud__meter-value) { color: var(--hud-danger); }
+.ks-hud__meter[data-level="crit"] .ks-hud__meter-fill { background: #ef4444; }
+.ks-hud__meter[data-level="none"] .ks-hud__meter-value { color: var(--hud-muted); }
+
+.ks-hud__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ks-hud__actions > .ks-hud__primary { grid-column: 1 / -1; min-height: 40px; font-size: 13px; }
+.ks-hud__actions > :is(button, .ks-hud__link) {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  text-decoration: none;
+  width: 100%;
+}
+
+.ks-hud__log {
+  max-height: 84px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--hud-muted);
+  font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ks-hud__log > :first-child { color: var(--hud-text); }

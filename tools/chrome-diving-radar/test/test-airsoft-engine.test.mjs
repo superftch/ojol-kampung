@@ -195,22 +195,88 @@ test("Airsoft engine - unit tests", async (t) => {
     assert.ok(!/new\s+WebSocket/.test(source), "tidak boleh membuka WebSocket laga");
     assert.ok(!/method:\s*["']POST["']/.test(source), "modul hanya membaca (GET)");
   });
+
+  await t.test("computeRelativeDirection mengembalikan arah relatif airsoft", () => {
+    assert.equal(as.computeRelativeDirection(0), "⬆ Depan");
+    assert.equal(as.computeRelativeDirection(Math.PI), "⬇ Belakang");
+    assert.equal(as.computeRelativeDirection(Math.PI / 2), "➡ Kanan");
+    assert.equal(as.computeRelativeDirection(-Math.PI / 2), "⬅ Kiri");
+  });
+
+  await t.test("selectBestTarget memprioritaskan target LOS terdekat dalam jarak 60m", () => {
+    const targets = [
+      { id: 1, hidup: true, dist: 10, los: false },
+      { id: 2, hidup: true, dist: 25, los: true },
+      { id: 3, hidup: true, dist: 18, los: true },
+      { id: 4, hidup: true, dist: 75, los: true }
+    ];
+    assert.equal(as.selectBestTarget(targets)?.id, 3);
+    assert.equal(as.selectBestTarget([{ id: 4, hidup: true, dist: 75, los: true }]), null);
+  });
+
+  await t.test("decideAirsoftCombat: reload, aim, aim_shoot, idle", () => {
+    const base = {
+      ready: true,
+      st: "main",
+      fase: "main",
+      hidup: true,
+      peluru: 10,
+      reloading: false,
+      targets: [{ id: 5, hidup: true, dist: 15, los: true }]
+    };
+    assert.equal(as.decideAirsoftCombat(base, { autoAim: true, autoShoot: false }).action, "aim");
+    assert.equal(as.decideAirsoftCombat(base, { autoAim: true, autoShoot: true, aimZona: "kepala" }).action, "aim_shoot");
+    assert.equal(as.decideAirsoftCombat(base, { autoAim: true, autoShoot: true, aimZona: "kepala" }).zona, "kepala");
+    assert.equal(as.decideAirsoftCombat({ ...base, peluru: 0 }, { autoReload: true, autoAim: true }).action, "reload");
+    assert.equal(as.decideAirsoftCombat({ ...base, fase: "siap" }, { autoAim: true, autoShoot: true }).action, "idle");
+  });
+
+  await t.test("airsoft-inject.js solver: checkLos & computeAimAngles", () => {
+    const injPath = path.resolve(extDir, "airsoft-inject.js");
+    const injSrc = fs.readFileSync(injPath, "utf-8");
+    const injSandbox = {
+      console: { log() {}, warn() {} },
+      window: {
+        location: { pathname: "/airsoft" },
+        addEventListener() {},
+        dispatchEvent() {}
+      },
+      document: { querySelector: () => null },
+      requestAnimationFrame() {},
+      setInterval() {},
+      CustomEvent: class CustomEvent {}
+    };
+    injSandbox.globalThis = injSandbox;
+    vm.createContext(injSandbox);
+    vm.runInContext(injSrc, injSandbox, { filename: "airsoft-inject.js" });
+    const solver = injSandbox.window.__KS_AIRSOFT_SOLVER;
+    assert.ok(solver, "__KS_AIRSOFT_SOLVER harus diekspor");
+    // Peti tengah di (0,0) ukuran w=2.4, d=2.4, h=1.8 harus menghalangi garis pandang (-5,1,0) -> (5,1,0)
+    assert.equal(solver.checkLos({ x: -5, y: 1, z: 0 }, { x: 5, y: 1, z: 0 }), false);
+    // Di atas tinggi peti (y=2.2) harus tembus pandang
+    assert.equal(solver.checkLos({ x: -5, y: 2.2, z: 0 }, { x: 5, y: 2.2, z: 0 }), true);
+    const ang = solver.computeAimAngles({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 1.6, z: 10 });
+    assert.ok(Math.abs(ang.h - Math.PI / 2) < 1e-6);
+    assert.ok(Math.abs(ang.dg) < 1e-6);
+  });
 });
 
 test("Airsoft wiring - manifest, CRX, popup", async (t) => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve(extDir, "manifest.json"), "utf-8"));
 
-  await t.test("manifest memuat airsoft.js sebagai content script dan versi >= 2.9.0", () => {
+  await t.test("manifest memuat airsoft.js sebagai content script dan airsoft-inject.js di web_accessible_resources", () => {
     assert.ok(manifest.content_scripts[0].js.includes("airsoft.js"));
+    assert.ok(manifest.web_accessible_resources[0].resources.includes("airsoft-inject.js"));
     const [maj, min] = manifest.version.split(".").map(Number);
     assert.ok(maj > 2 || (maj === 2 && min >= 9), `versi ${manifest.version} harus naik dari 2.8.1`);
     assert.ok(manifest.name.length <= 75, "nama manifest maksimal 75 karakter");
   });
 
-  await t.test("extension_crx.py EXTENSION_FILES memuat airsoft.js", () => {
+  await t.test("extension_crx.py EXTENSION_FILES memuat airsoft.js dan airsoft-inject.js", () => {
     const crx = fs.readFileSync(path.resolve(extDir, "../../app/web/extension_crx.py"), "utf-8");
     const block = crx.slice(crx.indexOf("EXTENSION_FILES = ("), crx.indexOf(")", crx.indexOf("EXTENSION_FILES = (")));
     assert.ok(block.includes('"airsoft.js"'));
+    assert.ok(block.includes('"airsoft-inject.js"'));
   });
 
   await t.test("popup punya toggle HUD dan tombol buka /airsoft", () => {

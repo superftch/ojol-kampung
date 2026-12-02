@@ -312,26 +312,10 @@
 
     tpuHudContainer = document.createElement("div");
     tpuHudContainer.id = "ks-tpu-hud-panel";
-    tpuHudContainer.style.cssText = `
-      position: fixed;
-      top: 75px;
-      left: 20px;
-      width: 330px;
-      max-height: 85vh;
-      overflow-y: auto;
-      background: rgba(15, 23, 42, 0.94);
-      backdrop-filter: blur(12px);
-      border: 1px solid rgba(139, 92, 246, 0.4);
-      border-radius: 12px;
-      padding: 12px;
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 12px;
-      z-index: 999999;
-      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.7), 0 0 15px rgba(139, 92, 246, 0.3);
-      user-select: none;
-      display: none;
-    `;
+    tpuHudContainer.className = "ks-hud";
+    tpuHudContainer.role = "region";
+    tpuHudContainer.setAttribute("aria-labelledby", "ks-tpu-title");
+    tpuHudContainer.style.cssText = "position:fixed;--hud-top:min(75px,18dvh);top:var(--hud-top);left:var(--hud-gutter,20px);width:350px;z-index:999999;display:none;";
 
     // Restore saved position from localStorage
     try {
@@ -351,68 +335,70 @@
 
     // Rancang DOM struktur SEKALI SAJA (Anti-InnerHTML Wipeout saat Click)
     tpuHudContainer.innerHTML = `
-      <div id="ks-tpu-drag-handle" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.1); padding-bottom:6px; margin-bottom:8px; cursor:move;">
-        <span style="font-weight:700; color:#c084fc; font-size:13px;">👻 TPU & Pusaka Mbah Rukmi</span>
-        <span id="ks-tpu-jam-badge" style="font-size:10px; background:#16a34a; padding:2px 6px; border-radius:4px; font-weight:600;">
-          🟢 JAM ANGKER
-        </span>
-      </div>
-
-      <!-- Info Waktu & Transparansi Pusaka -->
-      <div style="background:rgba(255,255,255,0.05); border-radius:6px; padding:6px 8px; margin-bottom:8px; line-height:1.4;">
-        <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-          <span style="color:#94a3b8;">Waktu Server:</span>
-          <span id="ks-tpu-waktu-server" style="color:#e2e8f0; font-weight:600;">--:-- WIB</span>
+      <header id="ks-tpu-drag-handle" class="ks-hud__header">
+        <div class="ks-hud__heading">
+          <h2 id="ks-tpu-title" class="ks-hud__title">Radar TPU</h2>
+          <span id="ks-tpu-jam-badge" class="ks-hud__badge">Menunggu jam server</span>
         </div>
-        <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-          <span style="color:#94a3b8;">Sisa Benda:</span>
-          <span id="ks-tpu-sisa-benda" style="color:#38bdf8; font-weight:600;">12 / 12 Benda</span>
+        <button id="ks-tpu-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-tpu-body" aria-expanded="true"></button>
+      </header>
+      <div id="ks-tpu-body" class="ks-hud__body">
+        <!-- Info Waktu & Transparansi Pusaka -->
+        <div style="background:var(--hud-surface); border-radius:6px; padding:6px 8px; margin-bottom:8px; line-height:1.4;" role="status">
+          <div style="display:flex; justify-content:space-between; margin-bottom:2px;" role="status">
+            <span style="color:var(--hud-muted);" role="status">Waktu Server:</span>
+            <span id="ks-tpu-waktu-server" style="color:var(--hud-text); font-weight:600;">--:-- WIB</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:2px;" role="status">
+            <span style="color:var(--hud-muted);" role="status">Sisa Benda:</span>
+            <span id="ks-tpu-sisa-benda" style="color:var(--hud-accent); font-weight:600;">12 / 12 Benda</span>
+          </div>
+          <div style="color:var(--hud-muted); font-size:12px; margin-top:4px;" role="status">
+            ⚡ <b>Pusaka Server RNG (1:200)</b>: Lokasi tidak ada di client/scene sebelum tombol ditekan. Semua 12 benda punya peluang sama!
+          </div>
         </div>
-        <div style="color:#a855f7; font-size:11px; margin-top:4px;">
-          ⚡ <b>Pusaka Server RNG (1:200)</b>: Lokasi tidak ada di client/scene sebelum tombol ditekan. Semua 12 benda punya peluang sama!
+
+        <!-- Tombol Kontrol Auto-Geledah & Mode -->
+        <div style="display:flex; gap:6px; margin-bottom:8px;" role="status">
+          <button type="button" id="ks-btn-auto-geledah" style="flex:1.2;    font-weight:700; cursor:pointer;" class="ks-hud__primary">
+            ▶ AUTO-GELEDAH 12
+          </button>
+          <button type="button" id="ks-btn-mode-tpu" title="Klik untuk beralih mode Kilat (Instant Warp) atau Jalan (Navigasi Alami)" style="flex:0.9;    font-weight:600; cursor:pointer;">
+            ⚡ Kilat
+          </button>
+          <button type="button" id="ks-btn-reset-tpu" title="Reset daftar periksa 12 benda" style="cursor:pointer;">
+            🔄 Reset
+          </button>
         </div>
-      </div>
 
-      <!-- Tombol Kontrol Auto-Geledah & Mode -->
-      <div style="display:flex; gap:6px; margin-bottom:8px;">
-        <button id="ks-btn-auto-geledah" style="flex:1.2; padding:7px; border:none; border-radius:6px; font-weight:700; cursor:pointer; background:#8b5cf6; color:#fff; transition:all 0.15s ease;">
-          ▶ AUTO-GELEDAH 12
-        </button>
-        <button id="ks-btn-mode-tpu" title="Klik untuk beralih mode Kilat (Instant Warp) atau Jalan (Navigasi Alami)" style="flex:0.9; padding:7px 8px; border:1px solid rgba(139,92,246,0.5); border-radius:6px; font-weight:600; cursor:pointer; background:rgba(139,92,246,0.18); color:#e9d5ff;">
-          ⚡ Kilat
-        </button>
-        <button id="ks-btn-reset-tpu" title="Reset daftar periksa 12 benda" style="padding:7px 10px; border:1px solid rgba(255,255,255,0.2); border-radius:6px; background:transparent; color:#cbd5e1; cursor:pointer;">
-          🔄 Reset
-        </button>
-      </div>
-
-      <!-- Benda Terdekat -->
-      <div style="background:rgba(139, 92, 246, 0.15); border:1px solid rgba(139,92,246,0.3); border-radius:6px; padding:6px 8px; margin-bottom:8px;">
-        <div id="ks-tpu-terdekat-nama" style="font-weight:600; color:#e9d5ff; margin-bottom:2px;">📍 Terdekat: -</div>
-        <div style="display:flex; justify-content:space-between; font-size:11px; color:#cbd5e1;">
-          <span>Jarak: <b id="ks-tpu-terdekat-jarak">-</b> <span id="ks-tpu-siap-geledah" style="color:#4ade80; display:none;">(✅ Siap Geledah)</span></span>
-          <span id="ks-tpu-terdekat-status" style="color:#facc15;">Belum Diperiksa</span>
+        <!-- Benda Terdekat -->
+        <div style="background:var(--hud-surface); border:1px solid var(--hud-control); border-radius:6px; padding:6px 8px; margin-bottom:8px;" role="status">
+          <div id="ks-tpu-terdekat-nama" style="font-weight:600; color:var(--hud-text); margin-bottom:2px;">📍 Terdekat: -</div>
+          <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--hud-muted);" role="status">
+            <span role="status">Jarak: <b id="ks-tpu-terdekat-jarak">-</b> <span id="ks-tpu-siap-geledah" style="color:#4ade80; display:none;">(✅ Siap Geledah)</span></span>
+            <span id="ks-tpu-terdekat-status" style="color:#facc15;">Belum Diperiksa</span>
+          </div>
         </div>
-      </div>
 
-      <!-- Daftar 12 Perabot & Status -->
-      <div style="margin-bottom:8px;">
-        <div style="font-weight:600; color:#94a3b8; font-size:11px; margin-bottom:4px;">DAFTAR 12 PERABOT:</div>
-        <div id="ks-tpu-grid-benda" style="max-height:130px; overflow-y:auto; display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:11px;">
-          ${BENDA_TPU.map(b => `
-            <div id="ks-item-${b.id}" style="padding:3px 5px; border-radius:4px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); display:flex; justify-content:space-between; align-items:center;">
-              <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${b.icon} ${b.nama}</span>
-              <span id="ks-check-${b.id}" style="font-size:10px; color:#94a3b8;">○</span>
-            </div>
-          `).join("")}
+        <!-- Daftar 12 Perabot & Status -->
+        <div style="margin-bottom:8px;" role="status">
+          <div style="font-weight:600; color:var(--hud-muted); font-size:12px; margin-bottom:4px;" role="status">DAFTAR 12 PERABOT:</div>
+          <div id="ks-tpu-grid-benda" style="max-height:130px; overflow-y:auto; display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:12px;">
+            ${BENDA_TPU.map(b => `
+              <div id="ks-item-${b.id}" style="padding:3px 5px; border-radius:4px; background:var(--hud-surface); border:1px solid var(--hud-control); display:flex; justify-content:space-between; align-items:center;">
+                <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" role="status">${b.icon} ${b.nama}</span>
+                <span id="ks-check-${b.id}" style="font-size:12px; color:var(--hud-muted);">○</span>
+              </div>
+            `).join("")}
+          </div>
         </div>
-      </div>
 
-      <!-- Log Aktivitas -->
-      <div style="border-top:1px solid rgba(255,255,255,0.1); padding-top:6px;">
-        <div style="font-size:10px; color:#64748b; margin-bottom:2px;">LOG AKTIVITAS:</div>
-        <div id="ks-tpu-log-list" style="font-family:monospace; font-size:10px; color:#cbd5e1; max-height:60px; overflow-y:auto;">
-          <span style="color:#64748b;">Belum ada aktivitas</span>
+        <!-- Log Aktivitas -->
+        <div style="border-top:1px solid var(--hud-control); padding-top:6px;" role="status">
+          <div style="font-size:12px; color:var(--hud-muted); margin-bottom:2px;" role="status">LOG AKTIVITAS:</div>
+          <div id="ks-tpu-log-list" style=" font-size:12px; color:var(--hud-muted); max-height:60px; overflow-y:auto;">
+            <span style="color:var(--hud-muted);" role="status">Belum ada aktivitas</span>
+          </div>
         </div>
       </div>
     `;
@@ -465,6 +451,13 @@
       };
     }
 
+    const body = tpuHudContainer.querySelector("#ks-tpu-body");
+    const toggle = tpuHudContainer.querySelector("#ks-tpu-min");
+    toggle.onclick = () => {
+      body.hidden = !body.hidden;
+      toggle.ariaExpanded = String(!body.hidden);
+    };
+
     // Make Draggable
     setupDraggable(tpuHudContainer, "ks_tpu_hud_pos");
 
@@ -477,8 +470,8 @@
     let isDragging = false;
     let startX = 0, startY = 0, initialLeft = 0, initialTop = 0;
 
-    el.addEventListener("mousedown", (e) => {
-      if (e.target.tagName === "BUTTON" || e.target.closest("button")) return;
+    el.querySelector("#ks-tpu-drag-handle").addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("button")) return;
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -541,8 +534,8 @@
     // 1. Update Jam Badge
     const jamBadge = tpuHudContainer.querySelector("#ks-tpu-jam-badge");
     if (jamBadge) {
-      jamBadge.style.background = jam.isAngker ? "#16a34a" : "#dc2626";
-      jamBadge.textContent = jam.isAngker ? "🟢 JAM ANGKER" : "🔴 DILUAR JAM";
+      jamBadge.dataset.live = String(jam.isAngker);
+      jamBadge.textContent = jam.isAngker ? "Jam angker" : "Di luar jam";
     }
 
     // 2. Update Waktu Server & Sisa
@@ -556,7 +549,7 @@
     // 3. Update Tombol Auto & Mode
     const btnAuto = tpuHudContainer.querySelector("#ks-btn-auto-geledah");
     if (btnAuto) {
-      btnAuto.style.background = tpuState.autoGeledah ? "#ef4444" : "#8b5cf6";
+      btnAuto.dataset.action = tpuState.autoGeledah ? "stop" : "";
       btnAuto.textContent = tpuState.autoGeledah ? "⏹ STOP AUTO" : "▶ AUTO-GELEDAH 12";
     }
 
@@ -774,8 +767,9 @@
     }
 
     // Watcher untuk mendeteksi kapan modal TPU dibuka
-    const observer = new MutationObserver(() => {
-      updateTpuHud();
+    const observer = new MutationObserver((mutations) => {
+      // Rendering the HUD also changes the DOM. Only react to changes outside the HUD.
+      if (mutations.some(({ target }) => !tpuHudContainer?.contains(target))) updateTpuHud();
     });
     if (document.body) {
       observer.observe(document.body, { childList: true, subtree: true });

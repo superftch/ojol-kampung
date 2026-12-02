@@ -23,6 +23,7 @@ EXTENSION_DIR = ROOT / "tools" / "chrome-diving-radar"
 
 EXTENSION_FILES = (
     "manifest.json",
+    "hud.css",
     "content.js",
     "presence.js",
     "diving-avoid.js",

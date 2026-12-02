@@ -1,10 +1,9 @@
-// KampungSebelah - Asisten Lapangan Airsoft (v1.0.0)
-// HUD informasi untuk /airsoft: sisa waktu tiket, keadaan lapangan, ronde/skor/peluru,
-// pengingat tiket hampir habis & laga mulai, serta riwayat menang/kalah.
+// KampungSebelah - Asisten & Radar Sniper Airsoft (v2.0.0)
+// HUD informasi & radar/sniper 3D untuk /airsoft (mirip Berburu):
+// sisa waktu tiket, keadaan lapangan, ronde/skor/peluru, pengingat, riwayat,
+// serta Radar Lawan/Sasaran, cek LOS rintangan, ESP 2D, Chams 3D, Auto-Bidik, & Auto-Tembak.
 //
-// Sengaja TIDAK ada bidik otomatis, tembak otomatis, anti-diam, atau pembelian tiket otomatis:
-// airsoft adalah laga PvP lawan warga lain (server realtime yang memutuskan kena), tanpa
-// hadiah koin. Modul ini hanya membaca DOM halaman dan GET /api/airsoft (data loket).
+// Modul ini tidak melakukan pembelian tiket, pembuatan token WS, atau pembayaran QRIS.
 // Bukti endpoint & data-testid: docs/http-endpoints.md bagian "Bukti Lapangan Airsoft".
 
 (function (root, factory) {
@@ -26,7 +25,8 @@
     rondeDetik: 120,
     magasin: 30,
     isiUlangMs: 2000,
-    diamOutDetik: 45
+    diamOutDetik: 45,
+    jarakMaks: 60
   });
 
   const TEAM_NAMES = ["Merah", "Biru"];
@@ -177,6 +177,54 @@
   }
 
   /**
+   * Arah relatif terhadap hadap pemain saat ini (airsoft: h = atan2(dz, dx), +Z = kanan).
+   */
+  function computeRelativeDirection(relAngle) {
+    const a = toNum(relAngle, 0);
+    if (Math.abs(a) < Math.PI / 4) return "⬆ Depan";
+    if (Math.abs(a) > (3 * Math.PI) / 4) return "⬇ Belakang";
+    return a > 0 ? "➡ Kanan" : "⬅ Kiri";
+  }
+
+  /**
+   * Pilih target terbaik: utamakan yang punya Line-of-Sight (LOS) dan dalam jarak tembak, lalu terdekat.
+   */
+  function selectBestTarget(targets, maxRange = AIRSOFT_RULES.jarakMaks) {
+    if (!Array.isArray(targets) || targets.length === 0) return null;
+    const valid = targets.filter((t) => t && t.hidup !== false && toNum(t.dist, Infinity) <= maxRange);
+    if (valid.length === 0) return null;
+    const sorted = valid.slice().sort((a, b) => {
+      if (!!a.los !== !!b.los) return a.los ? -1 : 1;
+      return toNum(a.dist, Infinity) - toNum(b.dist, Infinity);
+    });
+    return sorted[0];
+  }
+
+  /**
+   * Putuskan aksi tempur otomatis dari snapshot 3D + konfigurasi.
+   */
+  function decideAirsoftCombat(snap3d, cfg = {}) {
+    if (!snap3d || !snap3d.ready || snap3d.st !== "main" || !snap3d.hidup || snap3d.fase === "siap") {
+      return { action: "idle", target: null, reason: "siaga" };
+    }
+    if (cfg.autoReload && !snap3d.reloading && toNum(snap3d.peluru, 0) <= 0) {
+      return { action: "reload", target: null, reason: "peluru_habis" };
+    }
+    const target = selectBestTarget(snap3d.targets, AIRSOFT_RULES.jarakMaks);
+    if (!target) {
+      return { action: "idle", target: null, reason: "tidak_ada_target" };
+    }
+    const zona = cfg.aimZona === "kepala" ? "kepala" : "dada";
+    if (cfg.autoAim && target.los) {
+      if (cfg.autoShoot && !snap3d.reloading && toNum(snap3d.peluru, 0) > 0) {
+        return { action: "aim_shoot", target, zona, reason: "tembak_los" };
+      }
+      return { action: "aim", target, zona, reason: "bidik_los" };
+    }
+    return { action: "idle", target, reason: target.los ? "manual" : "terhalang" };
+  }
+
+  /**
    * Baca keadaan halaman airsoft dari DOM (data-testid dari bundle 41vz3nrt05-e7.js).
    * `doc` cukup punya querySelector (memudahkan tes dengan objek palsu).
    */
@@ -228,7 +276,18 @@
     const VISIBLE_KEY = "ks_airsoft_hud_visible";
     const LOKET_POLL_MS = 60000;
 
-    let cfg = { pollLoket: true, warnMinutes: 5, beep: true, notifyStart: true };
+    let cfg = {
+      pollLoket: true,
+      warnMinutes: 5,
+      beep: true,
+      notifyStart: true,
+      esp2d: false,
+      chams3d: false,
+      autoAim: false,
+      autoShoot: false,
+      autoReload: true,
+      aimZona: "dada"
+    };
     try {
       const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
       if (saved && typeof saved === "object") cfg = { ...cfg, ...saved };
@@ -252,6 +311,32 @@
     let lastMulai = null;
     let baseTitle = null;
     let titleTimer = 0;
+    let injectorLoaded = false;
+    let snap3d = null;
+    let lastAimSent = null;
+    let lastShootSent = false;
+
+    function sendCmd(detail) {
+      window.dispatchEvent(new CustomEvent("ks_airsoft_cmd", { detail }));
+    }
+
+    function ensureInjected() {
+      if (injectorLoaded || !isAirsoftPath(location.pathname)) return;
+      if (typeof chrome === "undefined" || !chrome.runtime?.getURL) return;
+      injectorLoaded = true;
+      try {
+        const s = document.createElement("script");
+        s.src = chrome.runtime.getURL("airsoft-inject.js");
+        s.onload = function () {
+          this.remove();
+          sendCmd({ action: "setVisual", esp2d: !!cfg.esp2d, chams3d: !!cfg.chams3d });
+        };
+        (document.head || document.documentElement).appendChild(s);
+      } catch (e) {
+        injectorLoaded = false;
+        console.warn("[AirsoftRadar] Failed to inject airsoft-inject.js:", e);
+      }
+    }
 
     function saveCfg() {
       try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg)); } catch {}
@@ -354,41 +439,61 @@
       if (hud || !document.body) return;
       hud = document.createElement("div");
       hud.id = "ks-airsoft-hud";
-      hud.style.cssText = `
-        position:fixed;top:90px;right:18px;width:270px;z-index:999998;
-        background:rgba(15,23,42,0.9);backdrop-filter:blur(10px);
-        border:1px solid rgba(248,113,113,0.35);border-radius:12px;
-        box-shadow:0 10px 30px rgba(0,0,0,0.45);color:#f8fafc;
-        font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-        font-size:12px;overflow:hidden;display:none;
-      `;
+      hud.className = "ks-hud";
+      hud.setAttribute?.("aria-labelledby", "ks-airsoft-hud-title");
+      hud.setAttribute?.("role", "region");
+      hud.style.cssText = "position:fixed;--hud-top:min(90px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 18px);width:300px;z-index:999998;display:none;";
       // Klik di HUD tidak boleh ikut menembak / mengunci pointer di kanvas game.
       ["pointerdown", "mousedown", "click", "touchstart"].forEach((ev) =>
         hud.addEventListener(ev, (e) => e.stopPropagation())
       );
       hud.innerHTML = `
-        <div id="ks-as-header" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:rgba(239,68,68,0.16);border-bottom:1px solid rgba(248,113,113,0.25);cursor:move;user-select:none;">
-          <span style="font-weight:bold;color:#fca5a5;">🥽 Asisten Airsoft</span>
-          <div style="display:flex;gap:4px;">
-            <button id="ks-as-min" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">_</button>
-            <button id="ks-as-close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-weight:bold;">×</button>
+        <header id="ks-as-header" class="ks-hud__header">
+          <div class="ks-hud__heading">
+            <h2 id="ks-airsoft-hud-title" class="ks-hud__title">Radar Airsoft</h2>
           </div>
-        </div>
-        <div id="ks-as-body" style="padding:9px 10px;">
+          <div class="ks-hud__tools">
+            <button id="ks-as-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-as-body" aria-expanded="true"></button>
+            <button id="ks-as-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
+          </div>
+        </header>
+        <div id="ks-as-body" class="ks-hud__body">
           <div id="ks-as-tiket" style="font-weight:bold;color:#facc15;margin-bottom:4px;">🎟 Tiket: -</div>
-          <div id="ks-as-ruang" style="color:#cbd5e1;margin-bottom:6px;">-</div>
-          <div id="ks-as-laga" style="font-family:monospace;font-size:11px;background:rgba(0,0,0,0.3);padding:5px 7px;border-radius:5px;margin-bottom:6px;line-height:1.45;">-</div>
-          <div id="ks-as-rekap" style="color:#94a3b8;font-size:11px;margin-bottom:6px;">-</div>
-          <div style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#cbd5e1;margin-bottom:6px;">
+          <div id="ks-as-ruang" style="color:var(--hud-muted);margin-bottom:6px;">-</div>
+          <div id="ks-as-laga" style="font-size:12px;background:var(--hud-surface);padding:5px 7px;border-radius:5px;margin-bottom:6px;line-height:1.45;" role="status">-</div>
+          <div style="border-top:1px solid var(--hud-control);padding-top:6px;margin-bottom:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span style="font-weight:bold;color:#4ade80;font-size:12px;">🎯 Radar & Sniper 3D</span>
+              <span id="ks-as-3d-status" style="font-size:12px;color:var(--hud-muted);">Menunggu arena...</span>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 6px;font-size:12px;color:var(--hud-muted);margin-bottom:5px;">
+              <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-esp2d" style="margin:0;"> ESP 2D</label>
+              <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-chams3d" style="margin:0;"> Chams 3D</label>
+              <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoaim" style="margin:0;"> Auto-Bidik</label>
+              <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoshoot" style="margin:0;"> Auto-Tembak</label>
+              <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoreload" style="margin:0;"> Auto-Reload</label>
+              <label style="display:flex;gap:4px;align-items:center;">Target:
+                <select id="ks-as-zona">
+                  <option value="dada">Dada</option>
+                  <option value="kepala">Kepala</option>
+                </select>
+              </label>
+            </div>
+            <div id="ks-as-radar-list" style="max-height:115px;overflow-y:auto;background:var(--hud-surface);border-radius:5px;padding:4px 6px;font-size:12px;line-height:1.45;color:var(--hud-muted);">
+              Belum ada target terdeteksi.
+            </div>
+          </div>
+          <div id="ks-as-rekap" style="color:var(--hud-muted);font-size:12px;margin-bottom:6px;">-</div>
+          <div style="display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--hud-muted);margin-bottom:6px;">
             <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-poll" style="margin:0;"> Pantau loket (GET tiap 60 dtk)</label>
             <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-start" style="margin:0;"> Ingatkan saat laga akan mulai</label>
             <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-beep" style="margin:0;"> Bunyi pengingat</label>
             <label style="display:flex;gap:6px;align-items:center;">Ingatkan tiket sisa
-              <input type="number" id="ks-as-warn" min="0" max="60" style="width:42px;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:4px;padding:1px 3px;"> menit</label>
+              <input type="number" id="ks-as-warn" min="0" max="60" style="width:42px;background:var(--hud-surface);color:var(--hud-text);border:1px solid var(--hud-control);border-radius:4px;padding:1px 3px;"> menit</label>
           </div>
           <div style="display:flex;gap:6px;">
-            <button id="ks-as-refresh" style="flex:1;padding:6px;border:1px solid rgba(255,255,255,0.15);border-radius:6px;background:rgba(255,255,255,0.06);color:#f8fafc;font-size:11px;cursor:pointer;">🔄 Cek loket</button>
-            <button id="ks-as-reset" style="padding:6px 8px;border:1px solid rgba(255,255,255,0.15);border-radius:6px;background:rgba(255,255,255,0.06);color:#f8fafc;font-size:11px;cursor:pointer;">Hapus riwayat</button>
+            <button type="button" id="ks-as-refresh" style="flex:1;cursor:pointer;" class="ks-hud__primary">🔄 Cek loket</button>
+            <button type="button" id="ks-as-reset" style="cursor:pointer;">Hapus riwayat</button>
           </div>
         </div>
       `;
@@ -400,6 +505,48 @@
       $("ks-as-start").checked = !!cfg.notifyStart;
       $("ks-as-beep").checked = !!cfg.beep;
       $("ks-as-warn").value = String(cfg.warnMinutes);
+      $("ks-as-esp2d").checked = !!cfg.esp2d;
+      $("ks-as-chams3d").checked = !!cfg.chams3d;
+      $("ks-as-autoaim").checked = !!cfg.autoAim;
+      $("ks-as-autoshoot").checked = !!cfg.autoShoot;
+      $("ks-as-autoreload").checked = !!cfg.autoReload;
+      $("ks-as-zona").value = cfg.aimZona === "kepala" ? "kepala" : "dada";
+
+      $("ks-as-esp2d").onchange = (e) => {
+        cfg.esp2d = !!e.target.checked;
+        saveCfg();
+        sendCmd({ action: "setVisual", esp2d: cfg.esp2d, chams3d: !!cfg.chams3d });
+      };
+      $("ks-as-chams3d").onchange = (e) => {
+        cfg.chams3d = !!e.target.checked;
+        saveCfg();
+        sendCmd({ action: "setVisual", esp2d: !!cfg.esp2d, chams3d: cfg.chams3d });
+      };
+      $("ks-as-autoaim").onchange = (e) => {
+        cfg.autoAim = !!e.target.checked;
+        saveCfg();
+        if (!cfg.autoAim) {
+          lastAimSent = null;
+          lastShootSent = false;
+          sendCmd({ action: "stopAim" });
+        }
+      };
+      $("ks-as-autoshoot").onchange = (e) => {
+        cfg.autoShoot = !!e.target.checked;
+        saveCfg();
+        if (!cfg.autoShoot && lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+      };
+      $("ks-as-autoreload").onchange = (e) => {
+        cfg.autoReload = !!e.target.checked;
+        saveCfg();
+      };
+      $("ks-as-zona").onchange = (e) => {
+        cfg.aimZona = e.target.value === "kepala" ? "kepala" : "dada";
+        saveCfg();
+      };
       $("ks-as-poll").onchange = (e) => { cfg.pollLoket = !!e.target.checked; saveCfg(); };
       $("ks-as-start").onchange = (e) => { cfg.notifyStart = !!e.target.checked; saveCfg(); };
       $("ks-as-beep").onchange = (e) => { cfg.beep = !!e.target.checked; saveCfg(); };
@@ -419,7 +566,7 @@
       $("ks-as-min").onclick = () => {
         minimized = !minimized;
         $("ks-as-body").style.display = minimized ? "none" : "block";
-        $("ks-as-min").textContent = minimized ? "□" : "_";
+        $("ks-as-min").ariaExpanded = String(!minimized);
       };
       $("ks-as-close").onclick = () => {
         setVisible(false);
@@ -465,11 +612,92 @@
       $("ks-as-rekap").textContent = r.total
         ? `Riwayat: ${r.menang}M ${r.kalah}K ${r.seri}S (win ${r.winRate}%)` + (last ? ` · terakhir ${last.hasil} ${last.sk ? last.sk.join(":") : ""}` : "")
         : "Riwayat: belum ada laga tercatat";
+      renderRadar();
+    }
+
+    function renderRadar() {
+      if (!hud || hud.style.display === "none") return;
+      const $ = (id) => hud.querySelector(`#${id}`);
+      const statusEl = $("ks-as-3d-status");
+      const listEl = $("ks-as-radar-list");
+      if (!statusEl || !listEl) return;
+
+      if (!snap3d || !snap3d.ready) {
+        statusEl.textContent = "Menunggu arena...";
+        statusEl.style.color = "#94a3b8";
+        listEl.textContent = "Masuk laga atau latihan untuk melihat radar 3D.";
+        return;
+      }
+
+      statusEl.textContent = snap3d.mode === "latihan"
+        ? `Latihan (${snap3d.targets.length} sasaran)`
+        : `Laga · ${snap3d.st} (${snap3d.targets.length} lawan)`;
+      statusEl.style.color = snap3d.st === "main" ? "#4ade80" : "#facc15";
+
+      if (!snap3d.targets || snap3d.targets.length === 0) {
+        listEl.textContent = snap3d.mode === "latihan" ? "Semua sasaran jatuh." : "Belum ada lawan aktif.";
+        return;
+      }
+
+      const best = selectBestTarget(snap3d.targets, AIRSOFT_RULES.jarakMaks);
+      listEl.innerHTML = snap3d.targets.slice(0, 6).map((t) => {
+        const dir = computeRelativeDirection(t.relAngle);
+        const dist = Math.round(t.dist);
+        const losBadge = t.los
+          ? '<span style="color:#4ade80;">[LOS]</span>'
+          : '<span style="color:#f59e0b;">[HALANG]</span>';
+        const jkBadge = t.jongkok ? " [JK]" : "";
+        const lockBadge = best && best.id === t.id && cfg.autoAim ? ' <span style="color:#f87171;">🎯</span>' : "";
+        return `<div>${esc(t.nama)} · ${dist}m ${esc(dir)} ${losBadge}${jkBadge}${lockBadge}</div>`;
+      }).join("");
+    }
+
+    function handle3dSnapshot(nextSnap) {
+      snap3d = nextSnap;
+      if (!isAirsoftPath(location.pathname)) return;
+      const decision = decideAirsoftCombat(snap3d, cfg);
+
+      if (decision.action === "reload") {
+        if (lastAimSent !== null) {
+          lastAimSent = null;
+          sendCmd({ action: "stopAim" });
+        }
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+        sendCmd({ action: "reload" });
+      } else if (decision.action === "aim_shoot") {
+        lastAimSent = decision.target.id;
+        sendCmd({ action: "aim", targetId: decision.target.id, zona: decision.zona });
+        if (!lastShootSent) {
+          lastShootSent = true;
+          sendCmd({ action: "shoot", value: true });
+        }
+      } else if (decision.action === "aim") {
+        lastAimSent = decision.target.id;
+        sendCmd({ action: "aim", targetId: decision.target.id, zona: decision.zona });
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+      } else {
+        if (lastAimSent !== null) {
+          lastAimSent = null;
+          sendCmd({ action: "stopAim" });
+        }
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+      }
+      renderRadar();
     }
 
     function tick() {
       const onPage = isAirsoftPath(location.pathname);
       if (!onPage) return;
+      ensureInjected();
       const snap = readSnapshot(document);
       if (snap) {
         if (snap.myTeam != null) lastMyTeam = snap.myTeam;
@@ -521,6 +749,8 @@
 
     function boot() {
       createHUD();
+      ensureInjected();
+      window.addEventListener("ks_airsoft_state", (e) => handle3dSnapshot(e.detail));
       if (typeof chrome !== "undefined" && chrome.storage?.local) {
         chrome.storage.local.get([VISIBLE_KEY], (res) => setVisible(res?.[VISIBLE_KEY] !== false));
         chrome.storage.onChanged.addListener((changes, area) => {
@@ -557,6 +787,9 @@
     matchOutcome,
     recordMatch,
     summarizeHistory,
-    readSnapshot
+    readSnapshot,
+    computeRelativeDirection,
+    selectBestTarget,
+    decideAirsoftCombat
   };
 });

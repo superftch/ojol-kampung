@@ -1673,7 +1673,7 @@
         }
         if (btnToggle) {
           btnToggle.textContent = autoEnabled ? "⏹️ STOP Auto-Main [F]" : "⚽ MULAI Auto-Main [F]";
-          btnToggle.style.background = autoEnabled ? "#dc2626" : "#16a34a";
+          btnToggle.dataset.action = autoEnabled ? "stop" : "";
         }
       }
 
@@ -1721,55 +1721,56 @@
         if (hud) return hud;
         hud = document.createElement("div");
         hud.id = "ks-futsal-hud";
-        hud.style.cssText = [
-          "position:fixed",
-          "top:68px",
-          "right:14px",
-          "width:244px",
-          "z-index:2147483640",
-          "background:rgba(10,18,34,0.86)",
-          "backdrop-filter:blur(10px)",
-          "border:1px solid rgba(56,189,248,0.35)",
-          "border-radius:12px",
-          "padding:10px",
-          "color:#e2e8f0",
-          "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif",
-          "font-size:12px",
-          "box-shadow:0 10px 28px rgba(0,0,0,0.45)",
-          "display:none",
-          "user-select:none"
-        ].join(";");
+        hud.className = "ks-hud";
+        hud.role = "region";
+        hud.setAttribute("aria-labelledby", "ks-futsal-title");
+        hud.style.cssText = "position:fixed;--hud-top:min(68px,18dvh);top:var(--hud-top);right:var(--hud-gutter,14px);width:280px;z-index:2147483640;display:none;";
 
-        const header = document.createElement("div");
-        header.style.cssText = "display:flex;align-items:center;justify-content:space-between;cursor:move;margin-bottom:8px;";
-        header.innerHTML = `<strong style="color:#4ade80;font-size:13px;">⚽ Sepak Bola Pro</strong><span style="font-size:10px;color:#94a3b8;">[F] Toggle</span>`;
-        hud.appendChild(header);
+        const header = document.createElement("header");
+        header.className = "ks-hud__header";
+        header.innerHTML = `
+          <div class="ks-hud__heading">
+            <h2 id="ks-futsal-title" class="ks-hud__title">Radar Futsal</h2>
+            <span class="ks-hud__meta">F · Mulai/hentikan</span>
+          </div>
+          <button type="button" class="ks-hud__icon" aria-label="Lipat atau buka panel" aria-controls="ks-futsal-body" aria-expanded="true"></button>
+        `;
+        const body = document.createElement("div");
+        body.id = "ks-futsal-body";
+        body.className = "ks-hud__body";
+        const collapse = header.querySelector("button");
+        collapse.onclick = () => {
+          body.hidden = !body.hidden;
+          collapse.ariaExpanded = String(!body.hidden);
+        };
+        hud.append(header, body);
 
         scoreEl = document.createElement("div");
         scoreEl.style.cssText = "display:flex;justify-content:space-between;font-weight:700;margin-bottom:6px;font-size:12px;color:#f8fafc;";
         scoreEl.textContent = "Skor 0 - 0 · 0:00";
-        hud.appendChild(scoreEl);
+        body.appendChild(scoreEl);
 
         radarCanvas = document.createElement("canvas");
         radarCanvas.width = 220;
         radarCanvas.height = 114;
         radarCanvas.style.cssText = "width:100%;height:auto;border-radius:6px;border:1px solid rgba(255,255,255,0.18);display:block;margin-bottom:8px;background:#14532d;";
-        hud.appendChild(radarCanvas);
+        body.appendChild(radarCanvas);
 
         const stamWrap = document.createElement("div");
         stamWrap.style.cssText = "height:5px;background:rgba(255,255,255,0.14);border-radius:99px;overflow:hidden;margin-bottom:6px;";
         staminaBarEl = document.createElement("div");
-        staminaBarEl.style.cssText = "height:100%;width:100%;background:#22c55e;transition:width 80ms linear;";
+        staminaBarEl.style.cssText = "height:100%;width:100%;background:#22c55e;";
         stamWrap.appendChild(staminaBarEl);
-        hud.appendChild(stamWrap);
+        body.appendChild(stamWrap);
 
         statusEl = document.createElement("div");
         statusEl.style.cssText = "font-size:11px;color:#cbd5e1;margin-bottom:8px;min-height:16px;";
         statusEl.textContent = "Siap bermain";
-        hud.appendChild(statusEl);
+        body.appendChild(statusEl);
 
         modeSelect = document.createElement("select");
-        modeSelect.style.cssText = "width:100%;margin-bottom:7px;padding:5px 7px;border-radius:6px;background:#1e293b;color:#f8fafc;border:1px solid rgba(255,255,255,0.18);font-size:11px;";
+        modeSelect.style.cssText = "width:100%;margin-bottom:8px;";
+        modeSelect.ariaLabel = "Mode futsal";
         modeSelect.innerHTML = [
           `<option value="solo">⚡ Mode: Solo Gocek (Individualis)</option>`,
           `<option value="team">🤝 Mode: Tim (Oper & Tembak)</option>`,
@@ -1787,11 +1788,12 @@
           }
           if (mode === "radar" && autoEnabled) setAutoEnabled(false);
         };
-        hud.appendChild(modeSelect);
+        body.appendChild(modeSelect);
 
         btnToggle = document.createElement("button");
         btnToggle.type = "button";
-        btnToggle.style.cssText = "width:100%;padding:7px;border:none;border-radius:7px;font-weight:700;color:#fff;cursor:pointer;background:#16a34a;font-size:12px;";
+        btnToggle.className = "ks-hud__primary";
+        btnToggle.style.width = "100%";
         btnToggle.textContent = "⚽ MULAI Auto-Main [F]";
         btnToggle.onclick = () => {
           if (mode === "radar") {
@@ -1803,7 +1805,7 @@
           }
           setAutoEnabled(!autoEnabled);
         };
-        hud.appendChild(btnToggle);
+        body.appendChild(btnToggle);
 
         const downloadTelemetryJson = (btnEl, defaultLabel) => {
           const payload = JSON.stringify(buildTelemetryPayload(), null, 2);
@@ -1827,10 +1829,10 @@
 
         const btnCopyLiveLog = document.createElement("button");
         btnCopyLiveLog.type = "button";
-        btnCopyLiveLog.style.cssText = "width:100%;margin-top:6px;padding:4px 6px;border:1px solid rgba(148,163,184,0.3);border-radius:6px;background:rgba(30,41,59,0.85);color:#cbd5e1;cursor:pointer;font-size:10.5px;font-weight:600;";
-        btnCopyLiveLog.textContent = "💾 Download Log Debug";
-        btnCopyLiveLog.onclick = () => downloadTelemetryJson(btnCopyLiveLog, "💾 Download Log Debug");
-        hud.appendChild(btnCopyLiveLog);
+        btnCopyLiveLog.style.cssText = "width:100%;margin-top:8px;";
+        btnCopyLiveLog.textContent = "Unduh log debug";
+        btnCopyLiveLog.onclick = () => downloadTelemetryJson(btnCopyLiveLog, "Unduh log debug");
+        body.appendChild(btnCopyLiveLog);
 
         debugBoxEl = document.createElement("div");
         debugBoxEl.style.cssText = "display:none;margin-top:8px;padding:7px;border-radius:7px;background:rgba(15,23,42,0.9);border:1px solid rgba(250,204,21,0.35);font-size:10.5px;line-height:1.45;color:#fef08a;";
@@ -1838,12 +1840,12 @@
         debugTextEl.style.cssText = "margin:0 0 6px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:#e2e8f0;";
         btnCopyDebug = document.createElement("button");
         btnCopyDebug.type = "button";
-        btnCopyDebug.style.cssText = "width:100%;padding:5px;border:none;border-radius:5px;background:#334155;color:#f8fafc;cursor:pointer;font-size:10.5px;font-weight:600;";
-        btnCopyDebug.textContent = "💾 Download Telemetry JSON";
-        btnCopyDebug.onclick = () => downloadTelemetryJson(btnCopyDebug, "💾 Download Telemetry JSON");
+        btnCopyDebug.style.width = "100%";
+        btnCopyDebug.textContent = "Unduh telemetri JSON";
+        btnCopyDebug.onclick = () => downloadTelemetryJson(btnCopyDebug, "Unduh telemetri JSON");
         debugBoxEl.appendChild(debugTextEl);
         debugBoxEl.appendChild(btnCopyDebug);
-        hud.appendChild(debugBoxEl);
+        body.appendChild(debugBoxEl);
 
         document.body.appendChild(hud);
         makeDraggable(hud, header);
