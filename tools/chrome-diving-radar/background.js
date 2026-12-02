@@ -47,10 +47,19 @@ function setMancingProtection(tabId, active, restoreTab = true) {
   return update;
 }
 
+// Server lobby yang diizinkan (sama dengan host_permissions): alamat dari halaman tidak bisa diarahkan ke server lain.
+function isAllowedLobbyUrl(raw, protocols) {
+  let u;
+  try { u = new URL(String(raw || "")); } catch (_) { return false; }
+  if (!protocols.includes(u.protocol) || !u.pathname.startsWith("/api/mancing-lobby")) return false;
+  if (u.hostname === "ojol.jnck.pl") return u.protocol === "https:" || u.protocol === "wss:";
+  return u.hostname === "localhost" || u.hostname === "127.0.0.1";
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "ks_mancing_lobby_req") {
     const url = String(message.url || "");
-    if (!/^https?:\/\/[^/]+\/api\/mancing-lobby/.test(url)) {
+    if (sender.id !== chrome.runtime.id || !isAllowedLobbyUrl(url, ["https:", "http:"])) {
       sendResponse({ ok: false, status: 400, error: "URL lobby tidak valid" });
       return false;
     }
@@ -85,4 +94,87 @@ chrome.tabs.onRemoved.addListener((tabId) => setMancingProtection(tabId, false, 
 chrome.tabs.onReplaced.addListener((_newTabId, oldTabId) => setMancingProtection(oldTabId, false, false));
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === "loading" || change.discarded) return setMancingProtection(tabId, false);
+});
+
+// Realtime lobby mancing: content script membuka Port, background memegang WebSocket ke server lobby
+// (halaman game bisa memblokir koneksi lintas origin lewat CSP). Port putus => WebSocket ditutup, dan
+// content script kembali ke polling REST. Aktivitas WebSocket/Port menjaga service worker tetap hidup (Chrome 116+).
+const LOBBY_WS_PORT = "ks_mancing_lobby_ws";
+const LOBBY_WS_PATH_RE = /^\/api\/mancing-lobby\/ws\/[A-Z0-9]{1,16}$/;
+const LOBBY_WS_KEEPALIVE_MS = 20000;
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== LOBBY_WS_PORT) return;
+  if (port.sender?.frameId !== 0) {
+    port.disconnect();
+    return;
+  }
+  let ws = null;
+  let keepalive = null;
+  const post = (msg) => {
+    try { port.postMessage(msg); } catch (_) {}
+  };
+  const closeWs = () => {
+    if (keepalive) { clearInterval(keepalive); keepalive = null; }
+    if (!ws) return;
+    const old = ws;
+    ws = null;
+    try { old.close(); } catch (_) {}
+  };
+
+  port.onMessage.addListener((msg) => {
+    if (msg?.type === "open") {
+      const url = String(msg.url || "");
+      let pathOk = false;
+      try { pathOk = LOBBY_WS_PATH_RE.test(new URL(url).pathname); } catch (_) {}
+      if (!pathOk || !isAllowedLobbyUrl(url, ["wss:", "ws:"])) {
+        post({ type: "ws_close", code: 4400, reason: "URL WebSocket lobby tidak valid" });
+        return;
+      }
+      closeWs();
+      let sock;
+      try {
+        sock = new WebSocket(url);
+      } catch (err) {
+        post({ type: "ws_close", code: 4000, reason: err?.message || "Gagal membuka WebSocket" });
+        return;
+      }
+      ws = sock;
+      sock.onopen = () => {
+        if (ws !== sock) return;
+        post({ type: "ws_open" });
+        // Ping dari background (tidak ikut di-throttle seperti timer tab tersembunyi): menjaga service worker
+        // tetap hidup & server menganggap peserta masih tersambung.
+        if (keepalive) clearInterval(keepalive);
+        keepalive = setInterval(() => {
+          if (ws === sock && sock.readyState === WebSocket.OPEN) {
+            try { sock.send(JSON.stringify({ type: "ping", reqId: "bg" })); } catch (_) {}
+          }
+        }, LOBBY_WS_KEEPALIVE_MS);
+      };
+      sock.onmessage = (ev) => {
+        if (ws !== sock) return;
+        let data = null;
+        try { data = JSON.parse(ev.data); } catch (_) { return; }
+        post({ type: "ws_message", data });
+      };
+      sock.onclose = (ev) => {
+        if (ws === sock) {
+          ws = null;
+          if (keepalive) { clearInterval(keepalive); keepalive = null; }
+        }
+        post({ type: "ws_close", code: ev.code, reason: ev.reason || "" });
+      };
+      sock.onerror = () => {};
+      return;
+    }
+    if (msg?.type === "send") {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify(msg.data ?? {})); } catch (_) {}
+      }
+      return;
+    }
+    if (msg?.type === "close") closeWs();
+  });
+  port.onDisconnect.addListener(closeWs);
 });

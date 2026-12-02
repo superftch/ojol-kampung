@@ -1,21 +1,47 @@
-"""In-memory Mancing Crew Host Lobby coordinator for Pilot & Numpang extension clients."""
+"""In-memory Mancing Crew Host Lobby coordinator for Pilot & Numpang extension clients.
+
+Keamanan & ketahanan (audit 2 Des 2026):
+- Host menerima ``hostToken`` saat membuat lobby; tamu menerima ``memberToken`` saat mengambil kursi.
+  Semua aksi Host (heartbeat, undang, ACC/kick, tutup) dan aksi tamu atas namanya wajib membawa token.
+- Nama dibandingkan tanpa beda huruf besar/kecil; satu nama hanya bisa dipakai pemegang tokennya.
+- Kick menahan nama tsb ``KICK_BAN_SEC`` detik sehingga heartbeat tamu tidak langsung mengambil kursi lagi.
+- Lobby penuh: tamu masuk antrean (FIFO) dan otomatis naik saat kursi kosong.
+- Lobby kedaluwarsa disimpan ``LOBBY_GRACE_SEC`` detik; Host yang kembali dengan token yang sama memulihkan tamunya.
+- Koneksi WebSocket yang masih terbuka dihitung sebagai tanda hidup (tab tersembunyi tidak kehilangan kursi).
+- Daftar publik tidak membagikan posisi; posisi hanya dikirim ke peserta lobby.
+"""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import secrets
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field, ValidationError
 
 router = APIRouter(prefix="/api/mancing-lobby", tags=["mancing-lobby"])
 
 LOBBY_TTL_SEC = 10.0
 MEMBER_TTL_SEC = 45.0
-MIN_EXTENSION_VERSION = "2.11.0"
+LOBBY_GRACE_SEC = 90.0
+KICK_BAN_SEC = 600.0
+MIN_EXTENSION_VERSION = "2.18.0"
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_TOKEN_MIN_LEN = 20
 _LOBBIES: dict[str, dict[str, Any]] = {}
+# Lobby yang Host-nya hilang sementara (refresh/putus): bisa dipulihkan Host dengan token yang sama.
+_GRAVEYARD: dict[str, tuple[dict[str, Any], float]] = {}
+# Realtime: koneksi WebSocket per kode lobby. REST tetap jadi jalur cadangan (fallback).
+_SUBSCRIBERS: dict[str, set[WebSocket]] = {}
+# Identitas tiap koneksi WebSocket: (kode, "host" | "guest", kunci nama)
+_WS_IDENTITY: dict[WebSocket, tuple[str, str, str]] = {}
+WS_IDLE_SWEEP_SEC = 5.0
+WS_MAX_SUBSCRIBERS_PER_LOBBY = 24
+
+_NOT_FOUND = "Lobby tidak ditemukan atau sudah tutup."
 
 
 def _parse_version(version: str | None) -> tuple[int, ...]:
@@ -50,50 +76,74 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _prune_expired(now: float) -> None:
-    expired_codes = [
-        code for code, lob in _LOBBIES.items() if now - lob["updated_mono"] > LOBBY_TTL_SEC
-    ]
-    for code in expired_codes:
-        _LOBBIES.pop(code, None)
+def _key(name: str | None) -> str:
+    return str(name or "").strip().lower()
 
-    for lob in _LOBBIES.values():
+
+def _new_token() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def _valid_token(token: str | None) -> bool:
+    return isinstance(token, str) and len(token) >= _TOKEN_MIN_LEN
+
+
+def _same_token(expected: str | None, given: str | None) -> bool:
+    return bool(expected) and isinstance(given, str) and secrets.compare_digest(expected, given)
+
+
+def _forbidden(detail: str) -> HTTPException:
+    return HTTPException(status_code=403, detail=detail)
+
+
+def _ws_alive(code: str, role: str, key: str | None = None) -> bool:
+    return any(
+        ident[0] == code and ident[1] == role and (key is None or ident[2] == key)
+        for ident in _WS_IDENTITY.values()
+    )
+
+
+def _prune_expired(now: float) -> tuple[list[str], list[str]]:
+    """Hapus lobby/tamu kedaluwarsa. Mengembalikan (kode lobby tutup, kode lobby yang anggotanya berubah)."""
+    for code, (_lob, dead_at) in list(_GRAVEYARD.items()):
+        if now - dead_at > LOBBY_GRACE_SEC:
+            _GRAVEYARD.pop(code, None)
+
+    expired_codes: list[str] = []
+    for code, lob in list(_LOBBIES.items()):
+        if _ws_alive(code, "host"):
+            lob["updated_mono"] = now  # Host masih tersambung realtime walau tab tersembunyi
+            continue
+        if now - lob["updated_mono"] > LOBBY_TTL_SEC:
+            expired_codes.append(code)
+            _GRAVEYARD[code] = (_LOBBIES.pop(code), now)
+
+    changed_codes: list[str] = []
+    for code, lob in _LOBBIES.items():
         members = lob["members"]
-        stale = [name for name, m in members.items() if now - m["updated_mono"] > MEMBER_TTL_SEC]
-        for name in stale:
-            members.pop(name, None)
+        stale: list[str] = []
+        for key, member in members.items():
+            if _ws_alive(code, "guest", key):
+                member["updated_mono"] = now
+            elif now - member["updated_mono"] > MEMBER_TTL_SEC:
+                stale.append(key)
+        for key in stale:
+            members.pop(key, None)
+        for key, until in list(lob["kicked"].items()):
+            if now > until:
+                lob["kicked"].pop(key, None)
+        if stale:
+            _promote_waiting(lob)
+            changed_codes.append(code)
+    return expired_codes, changed_codes
 
 
 def _generate_code() -> str:
     for _ in range(20):
         code = "".join(secrets.choice(_ALPHABET) for _ in range(5))
-        if code not in _LOBBIES:
+        if code not in _LOBBIES and code not in _GRAVEYARD:
             return code
     return secrets.token_hex(3).upper()
-
-
-def _serialize_lobby(lob: dict[str, Any], now: float) -> dict[str, Any]:
-    return {
-        "code": lob["code"],
-        "hostName": lob["hostName"],
-        "shipName": lob["shipName"],
-        "maxSeats": lob["maxSeats"],
-        "status": lob["status"],
-        "spot": lob["spot"],
-        "passengers": lob["passengers"],
-        "members": [
-            {
-                "name": m["name"],
-                "aboard": m["aboard"],
-                "accepted": bool(m.get("accepted", False)),
-                "invitedByHost": bool(m.get("invitedByHost", False)),
-                "pos": m["pos"],
-                "ageSec": round(max(0.0, now - m["updated_mono"]), 1),
-            }
-            for m in lob["members"].values()
-        ],
-        "ageSec": round(max(0.0, now - lob["updated_mono"]), 1),
-    }
 
 
 def _guest_capacity(lob: dict[str, Any]) -> int:
@@ -102,26 +152,126 @@ def _guest_capacity(lob: dict[str, Any]) -> int:
 
 
 def _occupied_guests(lob: dict[str, Any], exclude: str | None = None) -> set[str]:
-    """Nama tamu (lowercase) yang sudah memakai kursi: di-ACC, sudah di kapal, atau penumpang in-game."""
-    skip = (exclude or "").strip().lower()
-    names = {
-        str(m.get("name", "")).strip().lower()
-        for m in lob["members"].values()
-        if m.get("accepted") or m.get("aboard")
-    }
-    names.update(str(p).strip().lower() for p in lob.get("passengers") or [])
+    """Kunci nama tamu yang memakai kursi: dapat kursi, sudah di kapal, atau penumpang in-game."""
+    names = {key for key, m in lob["members"].items() if m.get("accepted") or m.get("aboard")}
+    names.update(_key(p) for p in lob.get("passengers") or [])
     names.discard("")
-    names.discard(skip)
+    names.discard(_key(exclude))
     return names
 
 
-def _ensure_seat_available(lob: dict[str, Any], guest_name: str) -> None:
-    capacity = _guest_capacity(lob)
-    if len(_occupied_guests(lob, exclude=guest_name)) >= capacity:
+def _seat_available(lob: dict[str, Any], guest_key: str) -> bool:
+    return len(_occupied_guests(lob, exclude=guest_key)) < _guest_capacity(lob)
+
+
+def _ensure_seat_available(lob: dict[str, Any], guest_key: str) -> None:
+    if not _seat_available(lob, guest_key):
+        capacity = _guest_capacity(lob)
         raise HTTPException(
             status_code=409,
             detail=f"Kapal penuh ({capacity}/{capacity} kursi tamu). Turunkan/batalkan tamu lain dulu.",
         )
+
+
+def _waiting_queue(lob: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted(
+        (m for m in lob["members"].values() if m.get("waiting")), key=lambda m: m["joinedSeq"]
+    )
+
+
+def _promote_waiting(lob: dict[str, Any]) -> None:
+    """Antrean FIFO: tamu terdepan otomatis dapat kursi saat ada yang kosong."""
+    for member in _waiting_queue(lob):
+        if not _seat_available(lob, member["key"]):
+            break
+        member["waiting"] = False
+        member["accepted"] = True
+
+
+def _serialize_lobby(lob: dict[str, Any], now: float, *, private: bool) -> dict[str, Any]:
+    queue = {m["key"]: idx + 1 for idx, m in enumerate(_waiting_queue(lob))}
+    members = []
+    for member in lob["members"].values():
+        item: dict[str, Any] = {
+            "name": member["name"],
+            "aboard": member["aboard"],
+            "accepted": bool(member.get("accepted")),
+            "waiting": bool(member.get("waiting")),
+            "queuePos": queue.get(member["key"]),
+            "invitedByHost": bool(member.get("invitedByHost")),
+            "ageSec": round(max(0.0, now - member["updated_mono"]), 1),
+        }
+        if private:
+            item["pos"] = member.get("pos")
+        members.append(item)
+    data: dict[str, Any] = {
+        "code": lob["code"],
+        "hostName": lob["hostName"],
+        "shipName": lob["shipName"],
+        "maxSeats": lob["maxSeats"],
+        "status": lob["status"],
+        "passengers": lob["passengers"],
+        "members": members,
+        "ageSec": round(max(0.0, now - lob["updated_mono"]), 1),
+    }
+    if private:
+        data["spot"] = lob["spot"]
+    return data
+
+
+async def _send_safe(ws: WebSocket, message: dict[str, Any]) -> bool:
+    try:
+        await ws.send_json(message)
+        return True
+    except Exception:  # koneksi putus/ditutup: buang subscriber
+        return False
+
+
+async def _broadcast(code: str, exclude: WebSocket | None = None) -> None:
+    """Kirim snapshot lobby terbaru (atau 'closed') ke semua peserta yang tersambung WebSocket."""
+    subs = _SUBSCRIBERS.get(code)
+    if not subs:
+        return
+    lob = _LOBBIES.get(code)
+    message: dict[str, Any] = (
+        {"type": "lobby", "lobby": _serialize_lobby(lob, _now(), private=True)}
+        if lob is not None
+        else {"type": "closed", "code": code, "grace": code in _GRAVEYARD}
+    )
+    targets = [ws for ws in list(subs) if ws is not exclude]
+    results = await asyncio.gather(*(_send_safe(ws, message) for ws in targets))
+    for ws, ok in zip(targets, results, strict=True):
+        if not ok:
+            subs.discard(ws)
+
+
+async def _kick_ws(code: str, key: str) -> None:
+    """Beri tahu & putuskan koneksi realtime tamu yang dikeluarkan Host."""
+    for ws, ident in list(_WS_IDENTITY.items()):
+        if ident[0] == code and ident[1] == "guest" and ident[2] == key:
+            await _send_safe(ws, {"type": "kicked", "code": code})
+            _WS_IDENTITY.pop(ws, None)
+            _SUBSCRIBERS.get(code, set()).discard(ws)
+            with contextlib.suppress(Exception):
+                await ws.close(code=4403)
+
+
+async def _prune_and_notify(now: float) -> None:
+    expired, changed = _prune_expired(now)
+    for code in [*expired, *changed]:
+        await _broadcast(code)
+
+
+def _get_lobby(code: str) -> dict[str, Any]:
+    lob = _LOBBIES.get(code)
+    if lob is None:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return lob
+
+
+def _require_host(lob: dict[str, Any], token: str | None) -> None:
+    if not _same_token(lob.get("hostToken"), token):
+        raise _forbidden("Token Host tidak valid untuk lobby ini.")
 
 
 class SpotModel(BaseModel):
@@ -131,6 +281,7 @@ class SpotModel(BaseModel):
 
 class HostLobbyPayload(BaseModel):
     code: str | None = Field(default=None, max_length=16)
+    hostToken: str | None = Field(default=None, max_length=128)
     hostName: str = Field(..., min_length=1, max_length=64)
     shipName: str | None = Field(default=None, max_length=64)
     maxSeats: int = Field(default=4, ge=1, le=10)
@@ -142,6 +293,7 @@ class HostLobbyPayload(BaseModel):
 
 class JoinLobbyPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
+    memberToken: str | None = Field(default=None, max_length=128)
     aboard: bool = False
     pos: SpotModel | None = None
     clientVersion: str | None = Field(default=None, max_length=32)
@@ -150,23 +302,27 @@ class JoinLobbyPayload(BaseModel):
 class LeaveLobbyPayload(BaseModel):
     role: str = Field(default="guest", pattern="^(host|guest)$")
     name: str | None = Field(default=None, max_length=64)
+    hostToken: str | None = Field(default=None, max_length=128)
+    memberToken: str | None = Field(default=None, max_length=128)
 
 
 class InviteLobbyPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
+    hostToken: str | None = Field(default=None, max_length=128)
 
 
 class DecideLobbyPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     accept: bool = True
+    hostToken: str | None = Field(default=None, max_length=128)
 
 
 @router.get("")
 async def list_lobbies(v: str | None = None) -> dict[str, Any]:
-    """List active Mancing Pilot lobbies."""
+    """List active Mancing Pilot lobbies (tanpa posisi pemain)."""
     now = _now()
-    _prune_expired(now)
-    items = [_serialize_lobby(lob, now) for lob in _LOBBIES.values()]
+    await _prune_and_notify(now)
+    items = [_serialize_lobby(lob, now, private=False) for lob in _LOBBIES.values()]
     items.sort(key=lambda item: item["ageSec"])
     return {
         "ok": True,
@@ -176,19 +332,28 @@ async def list_lobbies(v: str | None = None) -> dict[str, Any]:
     }
 
 
-@router.post("/host")
-async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
-    """Create or heartbeat a Pilot host lobby."""
+def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
     _require_supported_version(payload.clientVersion)
-    now = _now()
-    _prune_expired(now)
-
     raw_code = (payload.code or "").strip().upper()
-    if raw_code and (raw_code in _LOBBIES or (len(raw_code) == 5 and raw_code.isalnum())):
+    lob = _LOBBIES.get(raw_code) if raw_code else None
+    if lob is not None:
+        _require_host(lob, payload.hostToken)
+        code = raw_code
+    elif raw_code and raw_code in _GRAVEYARD:
+        grave_lob, _dead_at = _GRAVEYARD[raw_code]
+        _require_host(grave_lob, payload.hostToken)
+        lob = _LOBBIES[raw_code] = _GRAVEYARD.pop(raw_code)[0]  # pulihkan beserta tamunya
         code = raw_code
     else:
-        code = _generate_code()
-    lob = _LOBBIES.setdefault(code, {"code": code, "members": {}})
+        reuse = len(raw_code) == 5 and raw_code.isalnum() and _valid_token(payload.hostToken)
+        code = raw_code if reuse else _generate_code()
+        lob = _LOBBIES[code] = {
+            "code": code,
+            "hostToken": payload.hostToken if reuse else _new_token(),
+            "members": {},
+            "kicked": {},
+            "seq": 0,
+        }
 
     lob["hostName"] = payload.hostName.strip()
     lob["shipName"] = (payload.shipName or "").strip() or None
@@ -197,121 +362,351 @@ async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
     lob["spot"] = payload.spot.model_dump() if payload.spot else None
     lob["passengers"] = [p.strip() for p in payload.passengers if p.strip()]
     lob["updated_mono"] = now
+    _promote_waiting(lob)
 
-    return {"ok": True, "code": code, "lobby": _serialize_lobby(lob, now)}
+    return {
+        "ok": True,
+        "code": code,
+        "hostToken": lob["hostToken"],
+        "lobby": _serialize_lobby(lob, now, private=True),
+    }
+
+
+@router.post("/host")
+async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
+    """Create or heartbeat a Pilot host lobby."""
+    now = _now()
+    await _prune_and_notify(now)
+    result = _op_host(payload, now)
+    await _broadcast(result["code"])
+    return result
 
 
 @router.get("/{code}")
 async def get_lobby(code: str) -> dict[str, Any]:
-    """Fetch a single Mancing lobby by room code."""
+    """Fetch a single Mancing lobby by room code (tanpa posisi pemain)."""
     now = _now()
-    _prune_expired(now)
-    lob = _LOBBIES.get(code.strip().upper())
-    if lob is None:
-        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
-    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+    await _prune_and_notify(now)
+    return {
+        "ok": True,
+        "lobby": _serialize_lobby(_get_lobby(code.strip().upper()), now, private=False),
+    }
+
+
+def _op_join(code: str, payload: JoinLobbyPayload, now: float) -> dict[str, Any]:
+    _require_supported_version(payload.clientVersion)
+    lob = _get_lobby(code)
+    guest_name = payload.name.strip()
+    key = _key(guest_name)
+    if key == _key(lob.get("hostName")):
+        raise _forbidden("Nama tamu sama dengan Host lobby.")
+    if key in lob["kicked"]:
+        raise _forbidden("Kamu dikeluarkan Host dari lobby ini.")
+
+    existing = lob["members"].get(key)
+    if (
+        existing is not None
+        and existing.get("token")
+        and not _same_token(existing["token"], payload.memberToken)
+    ):
+        raise _forbidden("Nama ini sudah dipakai tamu lain di lobby ini.")
+
+    if existing is None:
+        lob["seq"] += 1
+        existing = {
+            "name": guest_name,
+            "key": key,
+            "accepted": False,
+            "waiting": False,
+            "invitedByHost": False,
+            "joinedSeq": lob["seq"],
+        }
+        lob["members"][key] = existing
+    if not existing.get("token"):
+        # Token dari sesi lama (server restart/lobby dipulihkan) dipakai ulang agar tamu tetap dikenali
+        existing["token"] = (
+            payload.memberToken if _valid_token(payload.memberToken) else _new_token()
+        )
+
+    passengers = {_key(p) for p in lob.get("passengers") or []}
+    # "Di kapal" hanya dipercaya bila Host juga melaporkan nama ini sebagai penumpang in-game
+    existing["aboard"] = bool(payload.aboard and key in passengers)
+    existing["pos"] = payload.pos.model_dump() if payload.pos else None
+    existing["updated_mono"] = now
+
+    if not (existing.get("accepted") or existing["aboard"]):
+        queue_ahead = [m for m in _waiting_queue(lob) if m["joinedSeq"] < existing["joinedSeq"]]
+        if not queue_ahead and _seat_available(lob, key):
+            existing["accepted"] = True
+            existing["waiting"] = False
+        else:
+            existing["waiting"] = True
+    else:
+        existing["accepted"] = True
+        existing["waiting"] = False
+
+    return {
+        "ok": True,
+        "memberToken": existing["token"],
+        "lobby": _serialize_lobby(lob, now, private=True),
+    }
 
 
 @router.post("/{code}/join")
 async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
-    """Register or heartbeat a Numpang guest; joining claims a seat immediately (first come, first served)."""
-    _require_supported_version(payload.clientVersion)
+    """Register or heartbeat a Numpang guest; siapa cepat dia dapat kursi, sisanya antre."""
     now = _now()
-    _prune_expired(now)
-    lob = _LOBBIES.get(code.strip().upper())
-    if lob is None:
-        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
-
-    guest_name = payload.name.strip()
-    existing = lob["members"].get(guest_name, {})
-    # Tanpa ACC Host: siapa cepat dia dapat kursi. Tamu yang sudah duduk tetap boleh heartbeat walau penuh.
-    already_seated = bool(existing.get("accepted") or existing.get("aboard"))
-    if not already_seated and not payload.aboard:
-        _ensure_seat_available(lob, guest_name)
-    lob["members"][guest_name] = {
-        "name": guest_name,
-        "aboard": payload.aboard,
-        "accepted": True,
-        "invitedByHost": bool(existing.get("invitedByHost", False)),
-        "pos": payload.pos.model_dump() if payload.pos else None,
-        "updated_mono": now,
-    }
-    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+    await _prune_and_notify(now)
+    norm_code = code.strip().upper()
+    result = _op_join(norm_code, payload, now)
+    await _broadcast(norm_code)
+    return result
 
 
 @router.post("/{code}/invite")
 async def invite_lobby(code: str, payload: InviteLobbyPayload) -> dict[str, Any]:
-    """Send an extension-level invite from Host to a friend after lobby is created."""
+    """Host mengundang pemain (tidak memakai kursi sampai tamu join)."""
     now = _now()
-    _prune_expired(now)
-    lob = _LOBBIES.get(code.strip().upper())
-    if lob is None:
-        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
+    await _prune_and_notify(now)
+    norm_code = code.strip().upper()
+    lob = _get_lobby(norm_code)
+    _require_host(lob, payload.hostToken)
 
     guest_name = payload.name.strip()
-    existing = lob["members"].get(guest_name, {})
-    if not (existing.get("accepted") or existing.get("aboard")):
-        _ensure_seat_available(lob, guest_name)
-    lob["members"][guest_name] = {
-        "name": guest_name,
-        "aboard": bool(existing.get("aboard", False)),
-        "accepted": bool(existing.get("accepted", False)),
-        "invitedByHost": True,
-        "pos": existing.get("pos"),
-        "updated_mono": now,
-    }
-    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+    key = _key(guest_name)
+    lob["kicked"].pop(key, None)  # undangan Host mencabut kick sebelumnya
+    existing = lob["members"].get(key)
+    if existing is None or not (existing.get("accepted") or existing.get("aboard")):
+        _ensure_seat_available(lob, key)
+    if existing is None:
+        lob["seq"] += 1
+        lob["members"][key] = {
+            "name": guest_name,
+            "key": key,
+            "token": None,
+            "aboard": False,
+            "accepted": False,
+            "waiting": False,
+            "invitedByHost": True,
+            "joinedSeq": lob["seq"],
+            "pos": None,
+            "updated_mono": now,
+        }
+    else:
+        existing["invitedByHost"] = True
+        existing["updated_mono"] = now
+    await _broadcast(norm_code)
+    return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
 
 
 @router.post("/{code}/decide")
 async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]:
-    """Accept or reject an extension-level lobby invite/join request."""
+    """Host: beri kursi (accept) atau keluarkan tamu (reject = kick sementara)."""
     now = _now()
-    _prune_expired(now)
-    lob = _LOBBIES.get(code.strip().upper())
-    if lob is None:
-        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
+    await _prune_and_notify(now)
+    norm_code = code.strip().upper()
+    lob = _get_lobby(norm_code)
+    _require_host(lob, payload.hostToken)
 
-    guest_name = payload.name.strip()
-    member = lob["members"].get(guest_name)
+    key = _key(payload.name)
+    member = lob["members"].get(key)
     if not payload.accept:
-        lob["members"].pop(guest_name, None)
-        return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+        lob["members"].pop(key, None)
+        lob["kicked"][key] = now + KICK_BAN_SEC
+        _promote_waiting(lob)
+        await _kick_ws(norm_code, key)
+        await _broadcast(norm_code)
+        return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
 
-    already_seated = member is not None and (member.get("accepted") or member.get("aboard"))
-    if not already_seated:
-        _ensure_seat_available(lob, guest_name)
-
+    if member is None or not (member.get("accepted") or member.get("aboard")):
+        _ensure_seat_available(lob, key)
     if member is None:
-        member = {
-            "name": guest_name,
+        lob["seq"] += 1
+        member = lob["members"][key] = {
+            "name": payload.name.strip(),
+            "key": key,
+            "token": None,
             "aboard": False,
             "invitedByHost": False,
+            "joinedSeq": lob["seq"],
             "pos": None,
-            "accepted": True,
-            "updated_mono": now,
         }
-        lob["members"][guest_name] = member
-    else:
-        member["accepted"] = True
-        member["updated_mono"] = now
-    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+    member["accepted"] = True
+    member["waiting"] = False
+    member["updated_mono"] = now
+    await _broadcast(norm_code)
+    return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
 
 
 @router.post("/{code}/leave")
 async def leave_lobby(code: str, payload: LeaveLobbyPayload) -> dict[str, Any]:
-    """Close a lobby (host) or remove a guest from it."""
+    """Close a lobby (host, wajib hostToken) or remove a guest (wajib memberToken bila sudah join)."""
     now = _now()
-    _prune_expired(now)
+    await _prune_and_notify(now)
     norm_code = code.strip().upper()
     lob = _LOBBIES.get(norm_code)
     if lob is None:
+        grave = _GRAVEYARD.get(norm_code)
+        if (
+            payload.role == "host"
+            and grave
+            and _same_token(grave[0].get("hostToken"), payload.hostToken)
+        ):
+            _GRAVEYARD.pop(norm_code, None)
         return {"ok": True, "closed": True}
 
     if payload.role == "host":
+        _require_host(lob, payload.hostToken)
         _LOBBIES.pop(norm_code, None)
+        _GRAVEYARD.pop(norm_code, None)
+        await _broadcast(norm_code)
         return {"ok": True, "closed": True}
 
-    if payload.name:
-        lob["members"].pop(payload.name.strip(), None)
-    return {"ok": True, "closed": False, "lobby": _serialize_lobby(lob, now)}
+    key = _key(payload.name)
+    member = lob["members"].get(key)
+    if member is not None:
+        if member.get("token") and not _same_token(member["token"], payload.memberToken):
+            raise _forbidden("Token tamu tidak valid.")
+        lob["members"].pop(key, None)
+        _promote_waiting(lob)
+    await _broadcast(norm_code)
+    return {"ok": True, "closed": False, "lobby": _serialize_lobby(lob, now, private=False)}
+
+
+def _ws_result(op: str, req_id: Any, status: int, data: dict[str, Any]) -> dict[str, Any]:
+    """Bentuk balasan sama dengan respons REST ({ok,status,data}) agar klien memakai handler yang sama."""
+    return {
+        "type": "result",
+        "op": op,
+        "reqId": req_id,
+        "ok": 200 <= status < 300,
+        "status": status,
+        "data": data,
+    }
+
+
+def _ws_identify(code: str, token: str | None) -> tuple[str, str, str] | None:
+    lob = _LOBBIES.get(code)
+    if lob is None or not token:
+        return None
+    if _same_token(lob.get("hostToken"), token):
+        return (code, "host", _key(lob.get("hostName")))
+    for key, member in lob["members"].items():
+        if member.get("token") and _same_token(member["token"], token):
+            return (code, "guest", key)
+    return None
+
+
+async def _sweep_loop() -> None:
+    """Sapu lobby kedaluwarsa berkala selama ada koneksi, agar 'closed' terkirim tanpa menunggu request lain."""
+    while True:
+        await asyncio.sleep(WS_IDLE_SWEEP_SEC)
+        await _prune_and_notify(_now())
+
+
+@router.websocket("/ws/{code}")
+async def lobby_websocket(
+    websocket: WebSocket, code: str, v: str | None = None, token: str | None = None
+) -> None:
+    """Kanal realtime lobby khusus peserta (wajib token Host/tamu).
+
+    Pesan klien: {"type":"ping"} | {"type":"host","payload":HostLobbyPayload} | {"type":"join","payload":JoinLobbyPayload}.
+    Pesan server: lobby | closed | kicked | result | pong | error.
+    """
+    norm_code = code.strip().upper()
+    await websocket.accept()
+    if not _is_version_supported(v):
+        await _send_safe(
+            websocket, {"type": "error", "status": 426, "detail": "Versi extension tidak didukung."}
+        )
+        await websocket.close(code=4426)
+        return
+    await _prune_and_notify(_now())
+    identity = _ws_identify(norm_code, token)
+    if identity is None:
+        status = 404 if norm_code not in _LOBBIES else 403
+        await _send_safe(
+            websocket,
+            {
+                "type": "error",
+                "status": status,
+                "detail": "Token lobby tidak valid atau lobby tutup.",
+            },
+        )
+        await websocket.close(code=4000 + status)
+        return
+    subs = _SUBSCRIBERS.setdefault(norm_code, set())
+    if len(subs) >= WS_MAX_SUBSCRIBERS_PER_LOBBY:
+        await _send_safe(
+            websocket, {"type": "error", "status": 429, "detail": "Terlalu banyak koneksi lobby."}
+        )
+        await websocket.close(code=4429)
+        return
+    subs.add(websocket)
+    _WS_IDENTITY[websocket] = identity
+    role = identity[1]
+    sweeper: asyncio.Task[None] | None = None
+    try:
+        now = _now()
+        await _send_safe(
+            websocket,
+            {"type": "lobby", "lobby": _serialize_lobby(_LOBBIES[norm_code], now, private=True)},
+        )
+        sweeper = asyncio.create_task(_sweep_loop())
+        while True:
+            message = await websocket.receive_json()
+            if not isinstance(message, dict):
+                continue
+            kind = message.get("type")
+            req_id = message.get("reqId")
+            if kind == "ping":
+                await _send_safe(websocket, {"type": "pong", "reqId": req_id})
+                continue
+            if kind not in ("host", "join") or (kind == "host") != (role == "host"):
+                await _send_safe(
+                    websocket,
+                    _ws_result(str(kind), req_id, 400, {"detail": "Tipe pesan tidak dikenal."}),
+                )
+                continue
+            now = _now()
+            await _prune_and_notify(now)
+            try:
+                raw_payload = (
+                    message.get("payload") if isinstance(message.get("payload"), dict) else {}
+                )
+                if kind == "host":
+                    host_payload = HostLobbyPayload.model_validate(
+                        {**raw_payload, "code": norm_code}
+                    )
+                    result = _op_host(host_payload, now)
+                else:
+                    result = _op_join(norm_code, JoinLobbyPayload.model_validate(raw_payload), now)
+            except HTTPException as exc:
+                await _send_safe(
+                    websocket, _ws_result(kind, req_id, exc.status_code, {"detail": exc.detail})
+                )
+                continue
+            except ValidationError as exc:
+                await _send_safe(
+                    websocket,
+                    _ws_result(
+                        kind,
+                        req_id,
+                        422,
+                        {"detail": exc.errors(include_url=False, include_context=False)},
+                    ),
+                )
+                continue
+            await _send_safe(websocket, _ws_result(kind, req_id, 200, result))
+            await _broadcast(norm_code, exclude=websocket)
+    except (WebSocketDisconnect, ValueError):
+        pass  # ValueError: frame bukan JSON valid
+    finally:
+        if sweeper is not None:
+            sweeper.cancel()
+        _WS_IDENTITY.pop(websocket, None)
+        subs.discard(websocket)
+        if not subs:
+            _SUBSCRIBERS.pop(norm_code, None)
+        with contextlib.suppress(Exception):
+            await websocket.close()

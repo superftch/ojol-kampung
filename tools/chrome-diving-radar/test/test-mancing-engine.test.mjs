@@ -1509,7 +1509,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /const foreignBoats = getForeignOtherBoats\(\);/);
 
     // Wiring
-    assert.match(src, /if \(numpang\.aboard\) \{\s*stopAutopilot\(\);[^\n]*\n\s*pickupArrived = false;\s*const stab = evaluateBoatStability\(shipMotionSamples, performance\.now\(\)\);\s*if \(!stab\.stable\)/);
+    // Penumpang: tunggu Host lobby mulai mancing (status "mancing"), lalu tetap cek kapal stabil sebelum melempar
+    assert.match(src, /if \(numpang\.aboard\) \{\s*stopAutopilot\(\);[^\n]*\n\s*pickupArrived = false;[\s\S]{0,1600}?lob\.status !== "mancing"[\s\S]{0,600}?const stab = evaluateBoatStability\(shipMotionSamples, performance\.now\(\)\);\s*if \(!stab\.stable\)/);
     assert.match(src, /maybeReinvitePinnedCrew\(\);\n  \}/);
     assert.match(src, /unpinCrewByName\(btn\.dataset\.crewNama/);
     assert.match(src, /pinnedCrew: mancingConfig\.pinnedCrew/);

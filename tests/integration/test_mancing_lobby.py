@@ -7,135 +7,173 @@ from fastapi.testclient import TestClient
 
 from app.web import mancing_lobby
 
+VER = mancing_lobby.MIN_EXTENSION_VERSION
+
 
 def _client() -> TestClient:
     mancing_lobby._LOBBIES.clear()
+    mancing_lobby._GRAVEYARD.clear()
+    mancing_lobby._SUBSCRIBERS.clear()
+    mancing_lobby._WS_IDENTITY.clear()
     app = FastAPI()
     app.include_router(mancing_lobby.router)
     return TestClient(app)
 
 
+def _host(client: TestClient, name: str = "Kapten", max_seats: int = 4, **extra):
+    res = client.post(
+        "/api/mancing-lobby/host",
+        json={"hostName": name, "maxSeats": max_seats, "clientVersion": VER, **extra},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    return body["code"], body["hostToken"]
+
+
+def _join(client: TestClient, code: str, name: str, token: str | None = None, **extra):
+    payload = {"name": name, "clientVersion": VER, **extra}
+    if token:
+        payload["memberToken"] = token
+    return client.post(f"/api/mancing-lobby/{code}/join", json=payload)
+
+
+def _members_of(body: dict) -> dict[str, dict]:
+    return {m["name"]: m for m in body["lobby"]["members"]}
+
+
+def _members_now(code: str) -> dict[str, dict]:
+    lob = mancing_lobby._LOBBIES[code]
+    snap = mancing_lobby._serialize_lobby(lob, mancing_lobby._now(), private=True)
+    return {m["name"]: m for m in snap["members"]}
+
+
 def test_host_join_list_and_leave_lobby():
     client = _client()
-
-    # 1. Pilot creates a host lobby
-    res_host = client.post(
-        "/api/mancing-lobby/host",
-        json={
-            "hostName": "KaptenBudi",
-            "shipName": "Kapal Nelayan",
-            "maxSeats": 4,
-            "status": "berlayar",
-            "spot": {"x": 12, "z": -500},
-            "passengers": [],
-            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
-        },
+    code, host_token = _host(
+        client, "KaptenBudi", shipName="Kapal Nelayan", status="berlayar", spot={"x": 12, "z": -500}
     )
-    assert res_host.status_code == 200
-    body = res_host.json()
-    assert body["ok"] is True
-    code = body["code"]
     assert len(code) == 5
-    assert body["lobby"]["hostName"] == "KaptenBudi"
-    assert body["lobby"]["spot"] == {"x": 12, "z": -500}
+    assert len(host_token) >= 20
 
-    # 2. List active lobbies
-    res_list = client.get("/api/mancing-lobby")
-    assert res_list.status_code == 200
-    assert len(res_list.json()["lobbies"]) == 1
-    assert res_list.json()["lobbies"][0]["code"] == code
+    # Daftar publik tidak membagikan posisi Host/tamu
+    listed = client.get("/api/mancing-lobby").json()["lobbies"]
+    assert [lob["code"] for lob in listed] == [code]
+    assert "spot" not in listed[0]
 
-    # 3. Numpang guest connects to lobby -> langsung dapat kursi (tanpa ACC Host)
-    res_join = client.post(
-        f"/api/mancing-lobby/{code}/join",
-        json={
-            "name": "KruSiti",
-            "aboard": False,
-            "pos": {"x": 0, "z": -46},
-            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
-        },
-    )
+    res_join = _join(client, code, "KruSiti", pos={"x": 0, "z": -46})
     assert res_join.status_code == 200
-    members = res_join.json()["lobby"]["members"]
-    assert len(members) == 1
-    assert members[0]["name"] == "KruSiti"
-    assert members[0]["accepted"] is True
+    body = res_join.json()
+    siti_token = body["memberToken"]
+    assert body["lobby"]["spot"] == {"x": 12, "z": -500}  # peserta melihat posisi
+    assert _members_of(body)["KruSiti"]["accepted"] is True
+    assert "pos" not in client.get("/api/mancing-lobby").json()["lobbies"][0]["members"][0]
 
-    # 3b. Host invites another friend from extension after lobby opens
+    # Nama dipakai tanpa/dengan token yang salah ditolak (tanpa beda huruf besar/kecil)
+    assert _join(client, code, "krusiti").status_code == 403
+    assert _join(client, code, "KruSiti", "x" * 30).status_code == 403
+    assert _join(client, code, "KruSiti", siti_token).status_code == 200
+
+    # Host mengundang (wajib hostToken)
+    assert (
+        client.post(f"/api/mancing-lobby/{code}/invite", json={"name": "KruBudi"}).status_code
+        == 403
+    )
     res_invite = client.post(
-        f"/api/mancing-lobby/{code}/invite",
-        json={"name": "KruBudi"},
+        f"/api/mancing-lobby/{code}/invite", json={"name": "KruBudi", "hostToken": host_token}
     )
     assert res_invite.status_code == 200
-    inv_members = {m["name"]: m for m in res_invite.json()["lobby"]["members"]}
-    assert inv_members["KruBudi"]["invitedByHost"] is True
-    assert inv_members["KruBudi"]["accepted"] is False
+    budi = _members_of(res_invite.json())["KruBudi"]
+    assert budi["invitedByHost"] is True
+    assert budi["accepted"] is False
 
-    # 3c. Extension ACC sets accepted=True and heartbeats preserve it
-    res_acc = client.post(
-        f"/api/mancing-lobby/{code}/decide",
-        json={"name": "KruSiti", "accept": True},
+    # Tamu keluar sendiri wajib memberToken
+    res_no_token = client.post(
+        f"/api/mancing-lobby/{code}/leave", json={"role": "guest", "name": "KruSiti"}
     )
-    assert res_acc.status_code == 200
-    acc_members = {m["name"]: m for m in res_acc.json()["lobby"]["members"]}
-    assert acc_members["KruSiti"]["accepted"] is True
-
-    res_hb = client.post(
-        f"/api/mancing-lobby/{code}/join",
-        json={
-            "name": "KruSiti",
-            "aboard": False,
-            "pos": {"x": 0, "z": -46},
-            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
-        },
-    )
-    assert res_hb.status_code == 200
-    hb_members = {m["name"]: m for m in res_hb.json()["lobby"]["members"]}
-    assert hb_members["KruSiti"]["accepted"] is True
-
-    # 3d. Rejecting removes member
-    res_rej = client.post(
-        f"/api/mancing-lobby/{code}/decide",
-        json={"name": "KruBudi", "accept": False},
-    )
-    assert res_rej.status_code == 200
-    assert [m["name"] for m in res_rej.json()["lobby"]["members"]] == ["KruSiti"]
-
-    # 4. Guest leaves lobby
+    assert res_no_token.status_code == 403
     res_leave_guest = client.post(
         f"/api/mancing-lobby/{code}/leave",
-        json={"role": "guest", "name": "KruSiti"},
+        json={"role": "guest", "name": "KruSiti", "memberToken": siti_token},
     )
     assert res_leave_guest.status_code == 200
-    assert res_leave_guest.json()["closed"] is False
-    assert res_leave_guest.json()["lobby"]["members"] == []
+    assert list(_members_now(code)) == ["KruBudi"]
 
-    # 5. Host closes lobby
-    res_leave_host = client.post(
-        f"/api/mancing-lobby/{code}/leave",
-        json={"role": "host"},
+    # Hanya Host pemegang token yang bisa menutup lobby
+    assert client.post(f"/api/mancing-lobby/{code}/leave", json={"role": "host"}).status_code == 403
+    res_close = client.post(
+        f"/api/mancing-lobby/{code}/leave", json={"role": "host", "hostToken": host_token}
     )
-    assert res_leave_host.status_code == 200
-    assert res_leave_host.json()["closed"] is True
+    assert res_close.json()["closed"] is True
     assert client.get(f"/api/mancing-lobby/{code}").status_code == 404
 
 
-def test_lobby_without_host_heartbeat_expires_in_10_seconds():
-    assert mancing_lobby.LOBBY_TTL_SEC == 10.0
+def test_host_code_cannot_be_hijacked():
     client = _client()
-    res_host = client.post(
+    code, host_token = _host(client, "KaptenAsli")
+    res = client.post(
+        "/api/mancing-lobby/host",
+        json={"code": code, "hostName": "Pembajak", "clientVersion": VER},
+    )
+    assert res.status_code == 403
+    assert client.get(f"/api/mancing-lobby/{code}").json()["lobby"]["hostName"] == "KaptenAsli"
+    res_ok = client.post(
         "/api/mancing-lobby/host",
         json={
-            "hostName": "KaptenOrphan",
-            "maxSeats": 4,
-            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
+            "code": code,
+            "hostToken": host_token,
+            "hostName": "KaptenAsli",
+            "clientVersion": VER,
         },
     )
-    code = res_host.json()["code"]
-    # Simulate > 10s elapsed without host heartbeat
+    assert res_ok.status_code == 200
+
+
+def test_expired_lobby_is_restored_with_guests_within_grace():
+    assert mancing_lobby.LOBBY_TTL_SEC == 10.0
+    client = _client()
+    code, host_token = _host(client, "KaptenOrphan")
+    guest_token = _join(client, code, "TamuSetia").json()["memberToken"]
+
     mancing_lobby._LOBBIES[code]["updated_mono"] -= 10.5
     assert client.get(f"/api/mancing-lobby/{code}").status_code == 404
     assert client.get("/api/mancing-lobby").json()["lobbies"] == []
+    assert code in mancing_lobby._GRAVEYARD
+
+    # Host refresh: kembali dengan token yang sama -> tamu masih ada
+    res = client.post(
+        "/api/mancing-lobby/host",
+        json={
+            "code": code,
+            "hostToken": host_token,
+            "hostName": "KaptenOrphan",
+            "clientVersion": VER,
+        },
+    )
+    assert res.status_code == 200
+    assert _members_of(res.json())["TamuSetia"]["accepted"] is True
+    assert _join(client, code, "TamuSetia", guest_token).status_code == 200
+
+
+def test_lobby_recreated_after_server_restart_keeps_tokens():
+    client = _client()
+    code, host_token = _host(client, "KaptenRestart")
+    guest_token = _join(client, code, "TamuRestart").json()["memberToken"]
+
+    mancing_lobby._LOBBIES.clear()  # simulasi server restart
+    mancing_lobby._GRAVEYARD.clear()
+    res = client.post(
+        "/api/mancing-lobby/host",
+        json={
+            "code": code,
+            "hostToken": host_token,
+            "hostName": "KaptenRestart",
+            "clientVersion": VER,
+        },
+    )
+    assert res.json()["code"] == code
+    rejoin = _join(client, code, "TamuRestart", guest_token)
+    assert rejoin.status_code == 200
+    assert rejoin.json()["memberToken"] == guest_token
 
 
 def test_lobby_rejects_outdated_extension_version():
@@ -154,55 +192,185 @@ def test_lobby_rejects_outdated_extension_version():
 
     res_list_old = client.get("/api/mancing-lobby?v=2.9.0")
     assert res_list_old.status_code == 200
-    assert res_list_old.json()["minVersion"] == mancing_lobby.MIN_EXTENSION_VERSION
+    assert res_list_old.json()["minVersion"] == VER
     assert res_list_old.json()["versionOk"] is False
 
 
-def test_accept_blocked_when_guest_seats_full():
+def test_join_queue_is_first_come_first_served():
     client = _client()
-    code = client.post(
-        "/api/mancing-lobby/host",
-        json={
-            "hostName": "KaptenPenuh",
-            "maxSeats": 3,  # 2 kursi tamu
-            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
-        },
-    ).json()["code"]
+    code, host_token = _host(client, "KaptenCepat", max_seats=3)  # 2 kursi tamu
 
-    for name in ("Tamu1", "Tamu2"):
-        assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": name, "accept": True}).status_code == 200
+    t1 = _join(client, code, "Cepat1").json()["memberToken"]
+    _join(client, code, "Cepat2")
+    telat = _join(client, code, "Telat")
+    assert telat.status_code == 200
+    telat_token = telat.json()["memberToken"]
+    m = _members_of(telat.json())
+    assert m["Telat"]["waiting"] is True
+    assert m["Telat"]["accepted"] is False
+    assert m["Telat"]["queuePos"] == 1
+    _join(client, code, "Telat2")
+    assert _members_now(code)["Telat2"]["queuePos"] == 2
 
-    res_full = client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu3", "accept": True})
-    assert res_full.status_code == 409
-    assert client.post(f"/api/mancing-lobby/{code}/invite", json={"name": "Tamu3"}).status_code == 409
+    # Heartbeat tamu yang sudah duduk tetap diterima walau penuh
+    assert _join(client, code, "Cepat1", t1).status_code == 200
 
-    # Re-ACC tamu yang sudah duduk tetap boleh, dan setelah satu tamu keluar kursi kembali tersedia
-    assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu1", "accept": True}).status_code == 200
-    client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu2", "accept": False})
-    assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu3", "accept": True}).status_code == 200
+    # Satu tamu keluar -> antrean terdepan otomatis dapat kursi
+    client.post(
+        f"/api/mancing-lobby/{code}/leave",
+        json={"role": "guest", "name": "Cepat1", "memberToken": t1},
+    )
+    members = _members_now(code)
+    assert members["Telat"]["accepted"] is True
+    assert members["Telat"]["waiting"] is False
+    assert members["Telat2"]["waiting"] is True
+    assert members["Telat2"]["queuePos"] == 1
+    assert _join(client, code, "Telat", telat_token).status_code == 200
+
+    # Undang Host saat penuh tetap ditolak
+    res_invite = client.post(
+        f"/api/mancing-lobby/{code}/invite", json={"name": "Baru", "hostToken": host_token}
+    )
+    assert res_invite.status_code == 409
 
 
-def test_join_first_come_first_served_until_full():
+def test_kick_is_sticky_until_host_invites_again():
     client = _client()
-    code = client.post(
-        "/api/mancing-lobby/host",
-        json={"hostName": "KaptenCepat", "maxSeats": 3, "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION},
-    ).json()["code"]
+    code, host_token = _host(client, "KaptenTegas")
+    token = _join(client, code, "Nakal").json()["memberToken"]
 
-    def join(name: str, aboard: bool = False):
-        return client.post(
-            f"/api/mancing-lobby/{code}/join",
-            json={"name": name, "aboard": aboard, "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION},
+    res_kick = client.post(
+        f"/api/mancing-lobby/{code}/decide",
+        json={"name": "nakal", "accept": False, "hostToken": host_token},
+    )
+    assert res_kick.status_code == 200
+    assert _members_of(res_kick.json()) == {}
+    # Heartbeat berikutnya tidak mengambil kursi lagi
+    assert _join(client, code, "Nakal", token).status_code == 403
+    assert _join(client, code, "Nakal").status_code == 403
+
+    # Tanpa hostToken tidak bisa mengeluarkan orang
+    res_fake = client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "x", "accept": False})
+    assert res_fake.status_code == 403
+
+    client.post(
+        f"/api/mancing-lobby/{code}/invite", json={"name": "Nakal", "hostToken": host_token}
+    )
+    assert _join(client, code, "Nakal").status_code == 200
+
+
+def test_aboard_claim_requires_host_passenger_list():
+    client = _client()
+    code, _host_token = _host(client, "KaptenJeli", max_seats=2)  # 1 kursi tamu
+    _join(client, code, "Duduk")
+    sneaky = _join(client, code, "Penyusup", aboard=True)
+    assert sneaky.status_code == 200
+    m = _members_of(sneaky.json())
+    assert m["Penyusup"]["aboard"] is False
+    assert m["Penyusup"]["waiting"] is True
+
+
+def _ws_url(code: str, token: str, ver: str = VER) -> str:
+    return f"/api/mancing-lobby/ws/{code}?v={ver}&token={token}"
+
+
+def test_websocket_pushes_lobby_updates_and_handles_heartbeats():
+    client = _client()
+    code, host_token = _host(client, "KaptenWs", max_seats=3)
+    guest_token = _join(client, code, "TamuWs").json()["memberToken"]
+
+    with client.websocket_connect(_ws_url(code, host_token)) as host_ws:
+        first = host_ws.receive_json()
+        assert first["type"] == "lobby"
+        assert first["lobby"]["code"] == code
+
+        with client.websocket_connect(_ws_url(code, guest_token)) as guest_ws:
+            assert guest_ws.receive_json()["type"] == "lobby"
+
+            # Join REST dari pemain lain -> semua peserta menerima push
+            _join(client, code, "Lain1")
+            pushed = host_ws.receive_json()
+            assert [m["name"] for m in pushed["lobby"]["members"]] == ["TamuWs", "Lain1"]
+            guest_ws.receive_json()
+
+            # Heartbeat tamu lewat WebSocket
+            guest_ws.send_json(
+                {
+                    "type": "join",
+                    "reqId": 1,
+                    "payload": {"name": "TamuWs", "memberToken": guest_token, "clientVersion": VER},
+                }
+            )
+            result = guest_ws.receive_json()
+            assert result["type"] == "result"
+            assert result["ok"] is True
+            assert result["reqId"] == 1
+            host_ws.receive_json()
+
+            # Tamu tidak boleh mengirim heartbeat Host
+            guest_ws.send_json({"type": "host", "reqId": 2, "payload": {"hostName": "x"}})
+            assert guest_ws.receive_json()["status"] == 400
+
+            # Heartbeat Host lewat WebSocket
+            host_ws.send_json(
+                {
+                    "type": "host",
+                    "reqId": 3,
+                    "payload": {
+                        "hostName": "KaptenWs",
+                        "hostToken": host_token,
+                        "status": "mancing",
+                        "maxSeats": 3,
+                        "clientVersion": VER,
+                    },
+                }
+            )
+            host_result = host_ws.receive_json()
+            assert host_result["ok"] is True
+            assert host_result["data"]["code"] == code
+            assert guest_ws.receive_json()["lobby"]["status"] == "mancing"
+
+            guest_ws.send_json({"type": "ping", "reqId": 5})
+            assert guest_ws.receive_json() == {"type": "pong", "reqId": 5}
+
+            # Host menutup lobby -> tamu menerima 'closed'
+            client.post(
+                f"/api/mancing-lobby/{code}/leave", json={"role": "host", "hostToken": host_token}
+            )
+            closed = guest_ws.receive_json()
+            assert closed["type"] == "closed"
+            assert closed["code"] == code
+
+
+def test_websocket_requires_participant_token_and_notifies_kick():
+    client = _client()
+    code, host_token = _host(client, "KaptenAman")
+    guest_token = _join(client, code, "TamuDitendang").json()["memberToken"]
+
+    with client.websocket_connect(_ws_url(code, "salah" * 6)) as ws:
+        assert ws.receive_json()["status"] == 403
+
+    with client.websocket_connect(_ws_url(code, guest_token)) as guest_ws:
+        guest_ws.receive_json()
+        client.post(
+            f"/api/mancing-lobby/{code}/decide",
+            json={"name": "TamuDitendang", "accept": False, "hostToken": host_token},
         )
+        assert guest_ws.receive_json() == {"type": "kicked", "code": code}
 
-    assert join("Cepat1").status_code == 200
-    assert join("Cepat2").status_code == 200
-    assert join("Telat").status_code == 409
-    # Heartbeat tamu yang sudah dapat kursi tetap diterima walau lobby penuh
-    assert join("Cepat1").status_code == 200
-    members = {m["name"]: m for m in client.get(f"/api/mancing-lobby/{code}").json()["lobby"]["members"]}
-    assert set(members) == {"Cepat1", "Cepat2"}
-    assert all(m["accepted"] for m in members.values())
 
-    client.post(f"/api/mancing-lobby/{code}/leave", json={"role": "guest", "name": "Cepat2"})
-    assert join("Telat").status_code == 200
+def test_websocket_connection_keeps_hidden_host_alive():
+    client = _client()
+    code, host_token = _host(client, "KaptenTabTersembunyi")
+    with client.websocket_connect(_ws_url(code, host_token)) as host_ws:
+        host_ws.receive_json()
+        mancing_lobby._LOBBIES[code]["updated_mono"] -= 30
+        assert client.get(f"/api/mancing-lobby/{code}").status_code == 200
+
+
+def test_websocket_rejects_outdated_version():
+    client = _client()
+    with client.websocket_connect("/api/mancing-lobby/ws/ABCDE?v=1.0.0") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "error"
+        assert msg["status"] == 426
