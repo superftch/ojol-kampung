@@ -22,6 +22,8 @@ export interface KickState {
   jy: number;
   targetX?: number;
   targetZ?: number;
+  /** Lama tahan rencana (detik) — power terkunci untuk bidik ulang. */
+  holdSec: number;
 }
 
 export function createSmoothState(): SmoothState {
@@ -29,7 +31,7 @@ export function createSmoothState(): SmoothState {
 }
 
 export function createKickState(): KickState {
-  return { active: false, role: null, kind: null, releaseAt: 0, cooldownUntil: 0, jx: 0, jy: 0 };
+  return { active: false, role: null, kind: null, releaseAt: 0, cooldownUntil: 0, jx: 0, jy: 0, holdSec: 0 };
 }
 
 /** Lupakan arah/target sebelumnya (auto dimatikan). */
@@ -122,11 +124,24 @@ export function beginKick(k: KickState, decision: FutsalDecision, joy: { jx: num
   k.role = decision.role;
   k.kind = decision.kick;
   k.releaseAt = now + (decision.chargeMs || 140);
+  k.holdSec = (decision.chargeMs || 140) / 1000;
   k.targetX = decision.targetX;
   k.targetZ = decision.targetZ;
   k.jx = joy.jx;
   k.jy = joy.jy;
   return { action: "input", jx: k.jx, jy: k.jy, kencang: false, tendang: true, jenis: decision.kick };
+}
+
+/** Sisa waktu tahan tendangan aktif (detik). */
+export function kickRemainingSec(k: KickState, now: number): number {
+  return k.active ? Math.max(0, (k.releaseAt - now) / 1000) : 0;
+}
+
+/** Hentikan tendangan aktif tanpa melepas tembakan (bola sudah hilang). */
+export function abortKick(k: KickState, now: number): FutsalCommand {
+  k.active = false;
+  k.cooldownUntil = now + 180;
+  return { action: "release" };
 }
 
 /** Sisa cooldown rebut (detik) untuk mesin keputusan. */

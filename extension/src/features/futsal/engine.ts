@@ -88,6 +88,8 @@ export interface FutsalDecision {
   shotType?: string;
   distToGoal?: number;
   goalProb?: number;
+  /** Rencana tembakan lengkap (untuk bidik ulang & telemetri). */
+  shotPlan?: ShotPlan;
   repositionActive?: boolean;
   sideSign?: number;
 }
@@ -1325,7 +1327,8 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
         kick: "tembak",
         chargeMs: plan.chargeMs,
         targetX: goalTarget.x,
-        targetZ: plan.targetZ
+        targetZ: plan.targetZ,
+        shotPlan: plan
       };
     }
 

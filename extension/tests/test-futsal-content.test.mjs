@@ -7,7 +7,8 @@ import {
   DEFAULT_SETTINGS, findMe, formatScoreLine, mergeSyncedSettings, parseFutsalMode, parseFutsalState, staminaLevel
 } from "../src/features/futsal/snapshot.ts";
 import {
-  createMatchStats, debugSummaryLines, formatDebugSummary, recordJoystick, recordKick, recordMatchTick, buildTelemetryPayload
+  createMatchStats, debugSummaryLines, formatDebugSummary, recordJoystick, recordKick, recordMatchTick, buildTelemetryPayload,
+  noteChargeAbort, noteKickSkipped, noteShotReaim
 } from "../src/features/futsal/stats.ts";
 import {
   beginKick, createKickState, createSmoothState, smoothDecisionMove, stepActiveKick, tackleCooldownSec
@@ -87,7 +88,8 @@ test("futsal stats: tembakan, gol, stun, jitter, dan ringkasan lag", () => {
 
   recordKick(s, state, me, { role: "shoot", distToGoal: 8, shotType: "Lob", chargeMs: 300, targetZ: 1.234, jx: 0.5, jy: 0 }, 2000);
   assert.equal(s.shots, 1);
-  assert.deepEqual(s.pendingShot, { list: "shotsDetail", index: 0, shooter: "me", firedAtMs: 2000 });
+  assert.deepEqual(s.pendingShot, { list: "shotsDetail", index: 0, shooter: "me", firedAtMs: 2000, releasedAtMs: null });
+  assert.equal(s.shotsDetail[0].outcome, "charging");
   assert.equal(s.shotsDetail[0].oppGkZ, 0);
   assert.equal(s.shotsDetail[0].targetZ, 1.23);
 
@@ -109,11 +111,63 @@ test("futsal stats: tembakan, gol, stun, jitter, dan ringkasan lag", () => {
   assert.equal(sum.skor, "1-0");
   assert.equal(sum.conversionPct, 100);
   assert.equal(sum.serverLag.maxTickMs, 100);
-  assert.equal(debugSummaryLines(sum).length, 5);
+  assert.equal(debugSummaryLines(sum).length, 6);
 
   const payload = buildTelemetryPayload("solo", s, [{ t: 1, event: "x" }], goal);
   assert.equal(payload.latestState.pemain.length, 3);
   assert.equal(buildTelemetryPayload("solo", s, [], null).latestState, null);
+});
+
+test("futsal stats: tembakan sendiri dilacak dari charge, lepas, sampai outcome", () => {
+  const withBall = (bola, extra = []) => parseFutsalState(rawState({
+    bola: { lindungT: 0, ...bola },
+    pemain: [...rawState().pemain.map((p) => (p.id === 1 ? { ...p, x: 14.5, z: 0.4 } : p)), ...extra]
+  }));
+  const opp = { id: 7, tim: 1, kiper: false, x: 16, z: 1.2, vx: -3, vz: 0, stamina: 1 };
+  const plan = {
+    holdSec: 0.44, chargeMs: 440, targetZ: -1.1, speed: 19.7, spreadDeg: 2.2, goalProb: 0.8, keeperProb: 0.95,
+    onTargetProb: 0.97, tackleRisk: 0.15, laneClear: true, guaranteed: false, releaseX: 16.3, releaseZ: 0.1,
+    gkX: 19, gkZ: 0.05, distToGoal: 5.5
+  };
+
+  // 1) Lepas normal → laju & arah bola nyata tercatat, lalu kiper menangkap.
+  const s = createMatchStats(0);
+  const owned = withBall({ x: 15, z: 0.4, vx: 3, vz: 0, pemilik: 1 }, [opp]);
+  const me = findMe(owned);
+  recordMatchTick(s, owned, me, { nowMs: 1000, perfNow: 0 });
+  recordKick(s, owned, me, { role: "shoot", distToGoal: 5.5, shotType: "Top Corner", chargeMs: 440, targetZ: -1.1, goalProb: 0.8, plan, jx: 0.9, jy: 0 }, 1000);
+  assert.equal(s.shotsDetail[0].plan.tackleRisk, 0.15);
+  assert.equal(s.shotsDetail[0].start.nearestOpp[0].id, 7);
+  noteShotReaim(s, -1.2, 0.83);
+  assert.deepEqual([s.shotsDetail[0].reaims, s.shotsDetail[0].finalTargetZ, s.shotReaims], [1, -1.2, 1]);
+  const released = withBall({ x: 16.4, z: 0.1, vx: 12, vz: -3, pemilik: -1 }, [opp]);
+  recordMatchTick(s, released, findMe(released), { nowMs: 1460, perfNow: 16 });
+  const flying = withBall({ x: 17.5, z: -0.2, vx: 18.5, vz: -4.2, pemilik: -1 }, [opp]);
+  recordMatchTick(s, flying, findMe(flying), { nowMs: 1520, perfNow: 32 });
+  const rel = s.shotsDetail[0].release;
+  assert.equal(rel.holdActualMs, 460);
+  assert.equal(rel.ballSpeed, 19);
+  assert.ok(Math.abs(rel.projGoalZ - (-0.2 + (2.5 / 18.5) * -4.2)) < 0.01);
+  assert.ok(Math.abs(rel.aimErrZ - (rel.projGoalZ + 1.2)) < 0.011);
+  const saved = withBall({ x: 19, z: 0, vx: 0, vz: 0, pemilik: 6 }, [opp]);
+  recordMatchTick(s, saved, findMe(saved), { nowMs: 1700, perfNow: 48 });
+  assert.equal(s.shotsDetail[0].outcome, "gk_save");
+  assert.equal(s.shotsDetail[0].resolveMs, 700);
+
+  // 2) Bola direbut bek sebelum lepas → lost_in_charge (bukan "blocked").
+  const s2 = createMatchStats(0);
+  recordMatchTick(s2, owned, me, { nowMs: 1000, perfNow: 0 });
+  recordKick(s2, owned, me, { role: "shoot", distToGoal: 5.5, shotType: "Top Corner", chargeMs: 440, targetZ: -1.1, goalProb: 0.8, plan, jx: 0.9, jy: 0 }, 1000);
+  const stolen = withBall({ x: 15.6, z: 0.8, vx: -2, vz: 0, pemilik: 7 }, [opp]);
+  recordMatchTick(s2, stolen, findMe(stolen), { nowMs: 1250, perfNow: 16 });
+  assert.equal(s2.shotsDetail[0].outcome, "lost_in_charge");
+  assert.equal(s2.shotsDetail[0].lostTo, 7);
+  assert.equal(s2.shotsDetail[0].release, null);
+  noteChargeAbort(s2);
+  noteKickSkipped(s2, "stale");
+  const sum = formatDebugSummary(s2);
+  assert.deepEqual(sum.shooting.outcomes, { lost_in_charge: 1 });
+  assert.deepEqual([sum.shooting.chargeAborts, sum.shooting.kicksSkipped.stale, sum.shooting.predictedGoals], [1, 1, 0.8]);
 });
 
 test("futsal control: penghalusan arah dan fase tahan/lepas tendangan", () => {

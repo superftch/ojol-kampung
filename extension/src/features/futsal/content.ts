@@ -4,10 +4,12 @@
 // penghalusan/tendangan di control.ts; HUD di hud.ts. File ini hanya orkestrasi runtime.
 // futsal/page.ts (dunia halaman) mengirim ks_futsal_state dan menerima ks_futsal_cmd.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
-import { computeFutsalDecision, createBallProtectionTracker, updateBallProtectionTracker, worldDirToJoystick } from "./engine.ts";
 import {
-  beginKick, createKickState, createSmoothState, idleSmoothState, resetSmoothState, smoothDecisionMove, stepActiveKick,
-  tackleCooldownSec, type FutsalCommand
+  clamp, computeFutsalDecision, createBallProtectionTracker, reaimShot, updateBallProtectionTracker, worldDirToJoystick
+} from "./engine.ts";
+import {
+  abortKick, beginKick, createKickState, createSmoothState, idleSmoothState, kickRemainingSec, resetSmoothState, smoothDecisionMove,
+  stepActiveKick, tackleCooldownSec, type FutsalCommand
 } from "./control.ts";
 import { createFutsalHud, type FutsalHud } from "./hud.ts";
 import {
@@ -15,8 +17,8 @@ import {
   type FutsalSettings
 } from "./snapshot.ts";
 import {
-  buildTelemetryPayload, createMatchStats, debugSummaryLines, formatDebugSummary, recordJoystick, recordKick, recordMatchTick,
-  round1, round2, type DebugLogEntry
+  buildTelemetryPayload, createMatchStats, debugSummaryLines, formatDebugSummary, noteChargeAbort, noteKickSkipped, noteShotReaim,
+  recordJoystick, recordKick, recordMatchTick, round1, round2, type DebugLogEntry
 } from "./stats.ts";
 
 const MODE_KEY = "ks_futsal_mode";
@@ -377,7 +379,9 @@ export function start(): () => void {
           tickMs: matchStats.lastTickGapMs,
           staleMs: matchStats.lastStaleMs,
           kencang: Boolean(decision.kencang),
+          charging: kickState.active ? kickState.role : null,
           kick: decision.kick,
+          goalProb: decision.goalProb ?? null,
           chargeMs: decision.chargeMs || 0,
           shotType: decision.shotType || null,
           distToGoal: decision.distToGoal ?? null,
@@ -410,11 +414,37 @@ export function start(): () => void {
 
       // Kelola fase tahan & lepas tendangan/operan (kunci arah bidikan selama charge)
       if (kickState.active) {
-        sendCmd(stepActiveKick(kickState, state.bola, state.arahLayar, now));
+        const bola = state.bola;
+        if (kickState.role === "shoot" && me && bola) {
+          // Bola direbut di tengah charge: lepas tombol, jangan menendang angin.
+          if (bola.pemilik >= 0 && bola.pemilik !== me.id) {
+            noteChargeAbort(matchStats);
+            pushDebugLog("charge_abort", { sisa: state.sisa !== null ? round1(state.sisa) : null, owner: bola.pemilik });
+            sendCmd(abortKick(kickState, now));
+            return;
+          }
+          // Bidik ulang dari posisi bola & kiper terbaru (power terkunci; arah dibaca game saat lepas).
+          if (bola.pemilik === me.id && matchStats.lastStaleMs < 120) {
+            const re = reaimShot(state, me, bola, kickState.holdSec, kickRemainingSec(kickState, now), kickState.targetZ ?? 0, {
+              lagSec: clamp((matchStats.lastTickGapMs + matchStats.lastStaleMs - 16) / 1000, 0, 0.14) + 0.03
+            });
+            if (re) {
+              kickState.targetZ = re.targetZ;
+              noteShotReaim(matchStats, re.targetZ, re.goalProb);
+            }
+          }
+        }
+        sendCmd(stepActiveKick(kickState, bola, state.arahLayar, now));
         return;
       }
 
-      if (decision.kick && now >= kickState.cooldownUntil) {
+      const needsBall = decision.role === "shoot" || decision.role === "pass";
+      if (decision.kick && now >= kickState.cooldownUntil && needsBall && state.bola?.pemilik !== state.myId) {
+        noteKickSkipped(matchStats, "no_ball");
+      } else if (decision.kick && now >= kickState.cooldownUntil && needsBall && matchStats.lastStaleMs >= 120) {
+        // Snapshot macet: keputusan dari data basi, tunggu data segar.
+        noteKickSkipped(matchStats, "stale");
+      } else if (decision.kick && now >= kickState.cooldownUntil) {
         recordKick(matchStats, state, me, {
           role: decision.role,
           distToGoal: decision.distToGoal,
@@ -422,6 +452,7 @@ export function start(): () => void {
           chargeMs: decision.chargeMs,
           targetZ: decision.targetZ,
           goalProb: decision.goalProb,
+          plan: decision.shotPlan,
           jx: joy.jx,
           jy: joy.jy
         }, Date.now());

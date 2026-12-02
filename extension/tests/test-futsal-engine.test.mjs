@@ -949,3 +949,41 @@ test("never shoots diagonally through an off-line keeper blocking the cross-goal
     assert.equal(dec.role, "juke", "jukes to create a clean angle when GK blocks cross-goal lane");
   }
 });
+
+test("planShot: nearby defender raises tackle risk and favours a short charge", () => {
+  const me = { id: 1, tim: 0, x: 14.6, z: 0.2, stamina: 0.9 };
+  const gk = { id: 5, tim: 1, kiper: true, x: 18.9, z: 0.1, vx: 0, vz: 0 };
+  const open = futsal.planShot({ pemain: [me, gk] }, me, { x: 15, z: 0.2 });
+  const chaser = { id: 7, tim: 1, x: 16.4, z: 2.4, vx: -2, vz: -2 };
+  const pressed = futsal.planShot({ pemain: [me, gk, chaser] }, me, { x: 15, z: 0.2 });
+  assert.equal(open.tackleRisk, 0);
+  assert.ok(pressed.tackleRisk > 0, "defender 2.6m away can lunge into a long charge");
+  assert.ok(pressed.holdSec <= open.holdSec, `pressure should not lengthen charge (${pressed.holdSec} vs ${open.holdSec})`);
+  const longRisk = futsal.chargeTackleRisk([chaser], 15, 0.2, 17, 0.1, 0.78);
+  const shortRisk = futsal.chargeTackleRisk([chaser], 15, 0.2, 15.6, 0.2, 0.17);
+  assert.ok(longRisk > shortRisk, "longer exposure = higher steal risk");
+  assert.equal(futsal.chargeTackleRisk([{ ...chaser, jedaRebut: 2 }], 15, 0.2, 15.6, 0.2, 0.17), 0, "tackle cooldown means no threat");
+});
+
+test("reaimShot switches to the open corner when the keeper shifts mid-charge", () => {
+  const me = { id: 1, tim: 0, x: 15.4, z: 0, stamina: 0.9 };
+  const gkLeft = { id: 5, tim: 1, kiper: true, x: 19.0, z: -0.9, vx: 0, vz: 0 };
+  const re = futsal.reaimShot({ pemain: [me, gkLeft] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
+  assert.ok(re.targetZ > 0.5, `keeper on -Z side → aim +Z, got ${re.targetZ}`);
+  const gkRight = { ...gkLeft, z: 0.9 };
+  const stay = futsal.reaimShot({ pemain: [me, gkRight] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
+  assert.ok(stay.targetZ < -0.5, `keeper on +Z side → stay on -Z, got ${stay.targetZ}`);
+  const gkMid = { ...gkLeft, z: 0 };
+  const keep = futsal.reaimShot({ pemain: [me, gkMid] }, me, { x: 15.8, z: 0 }, 0.44, 0.05, -1.1);
+  assert.equal(keep.targetZ, -1.1, "hysteresis: no flip-flop between equally good corners");
+});
+
+test("pocketGoalProb rates a central 4.6m pocket above a tight wing spot", () => {
+  const me = { id: 1, tim: 0, x: 12, z: 3, stamina: 0.9 };
+  const gk = { id: 5, tim: 1, kiper: true, x: 18.8, z: 0.3, vx: 0, vz: 0 };
+  const state = { pemain: [me, gk] };
+  const central = futsal.pocketGoalProb(state, me, 15.4, 0.6);
+  const wing = futsal.pocketGoalProb(state, me, 17.5, 4.5);
+  assert.ok(central > wing, `central ${central} should beat wing ${wing}`);
+  assert.ok(central >= 0.85, `central pocket should be near-certain, got ${central}`);
+});
