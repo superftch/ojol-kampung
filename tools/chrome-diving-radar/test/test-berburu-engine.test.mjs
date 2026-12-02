@@ -67,7 +67,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, kokang: 1 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, peluru: 0 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, teropong: false } }, goodTarget), false);
-    assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, bidik: 0.96 } }, goodTarget), false);
+    assert.equal(berburu.canAutoShoot({ ...baseSnap, state: { ...baseSnap.state, bidik: 0.93 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot({ ...baseSnap, me: { v: 1.5 } }, goodTarget), false);
     assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, los: false }), false);
     assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, energiSampai: 0.4 }), false);
@@ -418,6 +418,20 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(berburu.shouldCrouchForStealth(bushSnap, bushSnap.animals[0], "high-roi"), true);
     const dBush = berburu.decideAutoHuntAction(bushSnap, "high-roi");
     assert.equal(dBush.walkOpts.crouch, true);
+
+    // Mortally wounded (sekarat) animal should not be shot again
+    const sekaratSnap = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true },
+      animals: [
+        { i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 22, dist: 22, hidup: true, sekarat: true, los: true, energiSampai: 0.85, energiKepala: 0.5, keadaan: "kabur" },
+        { i: 2, jenis: "celeng", nama: "Celeng", x: 10, z: 22, dist: 24, hidup: true, sekarat: false, los: true, energiSampai: 0.85, energiKepala: 0.5, keadaan: "tenang" }
+      ]
+    };
+    const dSekarat = berburu.decideAutoHuntAction(sekaratSnap, "high-roi", 1);
+    assert.equal(dSekarat.type, "aim_shoot");
+    assert.equal(dSekarat.target.i, 2);
   });
 
   await t.test("berburu-inject exposes aimErr, laju, and aimLockedId telemetry", () => {

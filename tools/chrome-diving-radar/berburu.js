@@ -300,7 +300,7 @@
   }
 
   function isShootableNow(animal) {
-    if (!animal || !animal.hidup || !animal.los) return false;
+    if (!animal || !animal.hidup || animal.sekarat || !animal.los) return false;
     if ((animal.energiSampai || 0) < (animal.energiKepala || 0.3)) return false;
     if ((animal.dist ?? 999) > getMaxShootDist(animal)) return false;
     if (animal.keadaan === "kabur" && (animal.dist ?? 999) > 14) return false;
@@ -406,7 +406,7 @@
     if (!snapshot?.ready || !snapshot.state || !target || !target.hidup) return false;
     const st = snapshot.state;
     if (st.jatuh || st.kokang != null || (st.peluru || 0) <= 0) return false;
-    if (!st.teropong || (st.bidik || 0) < 0.98 || (snapshot.me?.v || 0) > 0.05) return false;
+    if (!st.teropong || (st.bidik || 0) < 0.95 || (snapshot.me?.v || 0) > 0.05) return false;
     if (!target.los) return false;
     if (target.keadaan === "kabur" && (target.dist || 999) > 14) return false;
     if (typeof target.laju === "number" && target.laju > 3.2 && (target.dist || 999) > 14) return false;
@@ -1253,7 +1253,13 @@
         if (decision.type === "dodge" && now - uiState.lastDodgeAt > 1500) {
           uiState.lastDodgeAt = now;
           sendCmd({ action: "stopWalk" });
-          sendCmd({ action: "dodge", dir: Math.random() < 0.5 ? 1 : -1, durationMs: 900 });
+          sendCmd({
+            action: "dodge",
+            dir: Math.random() < 0.5 ? 1 : -1,
+            durationMs: 900,
+            targetX: decision.target?.x,
+            targetZ: decision.target?.z
+          });
         } else if (decision.type === "ambil") {
           sendCmd({ action: "stopWalk" });
           sendCmd({ action: "stopAim" });
@@ -1284,7 +1290,7 @@
         const boar = snap.animals.find((a) => a.keadaan === "seruduk" && a.dist < 14);
         if (boar && now - uiState.lastDodgeAt > 1600) {
           uiState.lastDodgeAt = now;
-          sendCmd({ action: "dodge", dir: Math.random() < 0.5 ? 1 : -1, durationMs: 900 });
+          sendCmd({ action: "dodge", dir: Math.random() < 0.5 ? 1 : -1, durationMs: 900, targetX: boar.x, targetZ: boar.z });
         }
       }
 

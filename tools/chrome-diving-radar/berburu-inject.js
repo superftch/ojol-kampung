@@ -316,6 +316,7 @@
         waspada: s.waspada || 0,
         laju: Math.round(speed * 100) / 100,
         hidup: s.keadaan !== "mati",
+        sekarat: s.tunda != null && s.tunda > 0,
         seruduk: !!s.a?.seruduk,
         energiKepala: s.a?.energi_kepala || 0.3,
         energiSampai: Math.round(aimHead.energy * 100) / 100,
@@ -737,8 +738,12 @@
     if (openScope && typeof inst.setBidik === "function" && !inst.mauBidik) {
       inst.setBidik(true);
     }
-    if (holdBreath && typeof inst.setTahan === "function" && inst.bidik > 0.93) {
-      inst.setTahan(true);
+    if (typeof inst.setTahan === "function") {
+      if (inst.senapan?.mengokang) {
+        if (inst.tahan) inst.setTahan(false);
+      } else if (holdBreath && inst.bidik > 0.93) {
+        inst.setTahan(true);
+      }
     }
     return true;
   }
@@ -1335,12 +1340,24 @@
         if (typeof inst.setTahan === "function") inst.setTahan(!!cmd.value);
         break;
       case "dodge":
-        // Sidestep left/right to avoid charging boar
+        // Sidestep left/right perpendicular to threat while avoiding trees
         if (inst.input) {
-          inst.input.sx = cmd.dir || 1;
+          if (typeof cmd.targetX === "number" && typeof cmd.targetZ === "number" && inst.me) {
+            inst.yaw = Math.atan2(cmd.targetX - inst.me.x, cmd.targetZ - inst.me.z);
+          }
+          let dir = cmd.dir || 1;
+          if (typeof inst.bebas === "function" && inst.me) {
+            const perpYaw = inst.yaw + (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+            const nx = inst.me.x + Math.sin(perpYaw) * 2.2;
+            const nz = inst.me.z + Math.cos(perpYaw) * 2.2;
+            if (!inst.bebas(nx, nz)) dir = -dir;
+          }
+          if (typeof inst.setLari === "function") inst.setLari(true);
+          inst.input.sx = dir;
           inst.input.sy = 0;
           setTimeout(() => {
             if (inst.input) inst.input.sx = 0;
+            if (typeof inst.setLari === "function") inst.setLari(false);
           }, cmd.durationMs || 900);
         }
         break;
