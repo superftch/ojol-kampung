@@ -389,6 +389,7 @@
       const AVOID = window.__KS_DIVING_AVOID;
       const rocks = sc.dunia && Array.isArray(sc.dunia.batuBesar) ? sc.dunia.batuBesar : null;
       const floorFn = sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null;
+      const reachMap = new Map();
       const realList = sc.kerang.map(item => {
         const k = item.k || {};
         const d = typeof k.d === "number" ? k.d : Math.abs(item.y || 0);
@@ -396,6 +397,7 @@
         const reachable = !AVOID || typeof AVOID.isShellReachable !== "function" || !rocks
           ? true
           : AVOID.isShellReachable({ x: k.x ?? 0, y: shellY, z: k.z ?? 0 }, rocks, floorFn);
+        if (Number.isInteger(k.i)) reachMap.set(k.i, reachable);
 
         return {
           i: k.i,
@@ -407,6 +409,7 @@
           unreachable: !reachable
         };
       });
+      window.__KS_SHELL_REACHABLE = reachMap;
 
       lastOpenedSignature = sc.kerang.map(k => k.dibuka ? "1" : "0").join("");
       if (sc !== lastShellScene) {
@@ -955,11 +958,14 @@
     if (!fishHunt.enabled && !fishHunt.antiRugiActive) fishHunt.target = null;
   });
 
-  // 4b-2. Wallhack Ikan: 2D ESP Overlay + 3D Chams (default OFF)
+  // 4b-2. Wallhack Ikan & Kerang: 2D ESP Overlay + 3D Chams (default OFF)
   const fishWallhackState = {
     esp2d: false,
     chams3d: false,
     filter: "all"
+  };
+  const shellWallhackState = {
+    esp2d: false
   };
 
   function matchesFishWallhack(fish, filterMode) {
@@ -1061,8 +1067,70 @@
     return "#c084fc";
   }
 
+  function renderShellEsp2D(sc, ctx, w, h) {
+    if (!shellWallhackState.esp2d || !sc || !Array.isArray(sc.kerang)) return;
+    const activeShellId = autopilot.active && autopilot.target && !autopilot.target.fishOnly
+      ? autopilot.target.i
+      : null;
+    const reachMap = window.__KS_SHELL_REACHABLE instanceof Map ? window.__KS_SHELL_REACHABLE : null;
+
+    for (let i = 0; i < sc.kerang.length; i++) {
+      const item = sc.kerang[i];
+      if (!item || item.dibuka) continue;
+      const k = item.k || {};
+      const sx = k.x ?? 0;
+      const sy = (typeof item.y === "number" ? item.y : -(k.d || 1)) + 0.3;
+      const sz = k.z ?? 0;
+
+      const pCenter = projectFishWorldToScreen(sc, { x: sx, y: sy, z: sz }, w, h);
+      const pTop = projectFishWorldToScreen(sc, { x: sx, y: sy + 0.5, z: sz }, w, h);
+      if (!pCenter && !pTop) continue;
+
+      const anchor = pCenter || pTop;
+      const dist = Math.round(Math.hypot(sx - sc.p.x, sy - sc.p.y, sz - sc.p.z));
+      const d = typeof k.d === "number" ? k.d : Math.abs(item.y || 0);
+      const isTarget = activeShellId !== null && activeShellId === k.i;
+      const isUnreachable = reachMap ? reachMap.get(k.i) === false : false;
+
+      let color = "#64748b";
+      let icon = "🐚";
+      if (isUnreachable) color = "#ef4444";
+      else if (isTarget) color = "#38bdf8";
+      else if (d >= 40) { color = "#c084fc"; icon = "💎"; }
+      else if (d >= 18) { color = "#facc15"; icon = "🟡"; }
+
+      const boxH = pCenter && pTop
+        ? Math.max(16, Math.min(120, Math.abs(pCenter.y - pTop.y) * 2.1))
+        : Math.max(14, Math.min(90, 520 / Math.max(3, dist)));
+      const boxW = boxH * 1.25;
+      const bx = anchor.x - boxW / 2;
+      const by = anchor.y - boxH / 2;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isTarget ? 2.2 : 1.5;
+      ctx.strokeRect(bx, by, boxW, boxH);
+
+      ctx.fillStyle = isUnreachable ? "#ef4444" : (dist <= 3.2 ? "#4ade80" : color);
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const suffix = isUnreachable ? " [BATU]" : isTarget ? " [TARGET]" : "";
+      const label = `${icon} #${k.i} · ${dist}m${suffix}`;
+      ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const lx = anchor.x - tw / 2 - 4;
+      const ly = by - 17;
+      ctx.fillStyle = "rgba(6, 17, 26, 0.78)";
+      ctx.fillRect(lx, ly, tw + 8, 15);
+      ctx.fillStyle = color;
+      ctx.fillText(label, lx + 4, ly + 11);
+    }
+  }
+
   function renderFishEsp2D(sc) {
-    if (!fishWallhackState.esp2d || !sc || !sc.cam || !sc.p || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
+    const anyEsp = fishWallhackState.esp2d || shellWallhackState.esp2d;
+    if (!anyEsp || !sc || !sc.cam || !sc.p) {
       hideFishEspCanvas();
       return;
     }
@@ -1076,6 +1144,14 @@
 
     if (typeof sc.cam.updateMatrixWorld === "function") {
       sc.cam.updateMatrixWorld();
+    }
+
+    if (shellWallhackState.esp2d) {
+      renderShellEsp2D(sc, ctx, w, h);
+    }
+
+    if (!fishWallhackState.esp2d || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
+      return;
     }
 
     const activeTargetId = fishHunt.enabled && fishHunt.target ? fishHunt.target.i : null;
@@ -1225,7 +1301,7 @@
 
   let fishWallhackRafRunning = false;
   function renderFishWallhackLoop() {
-    const active = fishWallhackState.esp2d || fishWallhackState.chams3d;
+    const active = fishWallhackState.esp2d || fishWallhackState.chams3d || shellWallhackState.esp2d;
     const sc = window.__KS_SCENE_INSTANCE;
     renderFishEsp2D(sc);
     syncFishChams3D(sc);
@@ -1244,7 +1320,18 @@
     const sc = window.__KS_SCENE_INSTANCE;
     renderFishEsp2D(sc);
     syncFishChams3D(sc);
-    if ((fishWallhackState.esp2d || fishWallhackState.chams3d) && !fishWallhackRafRunning && typeof requestAnimationFrame === "function") {
+    if ((fishWallhackState.esp2d || fishWallhackState.chams3d || shellWallhackState.esp2d) && !fishWallhackRafRunning && typeof requestAnimationFrame === "function") {
+      fishWallhackRafRunning = true;
+      requestAnimationFrame(renderFishWallhackLoop);
+    }
+  });
+
+  window.addEventListener("ks_shell_wallhack_config", (e) => {
+    const d = e.detail || {};
+    if (typeof d.esp2d === "boolean") shellWallhackState.esp2d = d.esp2d;
+    const sc = window.__KS_SCENE_INSTANCE;
+    renderFishEsp2D(sc);
+    if ((fishWallhackState.esp2d || fishWallhackState.chams3d || shellWallhackState.esp2d) && !fishWallhackRafRunning && typeof requestAnimationFrame === "function") {
       fishWallhackRafRunning = true;
       requestAnimationFrame(renderFishWallhackLoop);
     }

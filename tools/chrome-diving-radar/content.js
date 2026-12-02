@@ -551,6 +551,7 @@
   let antiRugiEnabled = false;
   let fishEsp2dEnabled = false;
   let fishChams3dEnabled = false;
+  let shellEsp2dEnabled = false;
   let fishWallhackFilter = "all"; // "all" | "tombak" | "tangan" | "mahal"
   let route3DEnabled = true;
   let swimSpeedMult = 1;
@@ -693,6 +694,14 @@
         esp2d: fishEsp2dEnabled,
         chams3d: fishChams3dEnabled,
         filter: fishWallhackFilter
+      }
+    }));
+  }
+
+  function broadcastShellWallhackConfig() {
+    window.dispatchEvent(new CustomEvent("ks_shell_wallhack_config", {
+      detail: {
+        esp2d: shellEsp2dEnabled
       }
     }));
   }
@@ -1487,9 +1496,12 @@
 
         <!-- TAB 3: KERANG -->
         <div id="ks-diving-panel-shells" style="display: none;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
             <span style="font-size:11.5px; color:var(--hud-muted);">Cetek (&lt;18m): 100% kosong</span>
-            <button type="button" id="ks-reset-opened-btn" style="cursor: pointer;">🔄 Reset Kerang</button>
+            <div style="display: flex; gap: 4px; align-items: center;">
+              <button type="button" id="ks-shell-esp2d" aria-pressed="false" style="cursor: pointer;">👁️ ESP: OFF</button>
+              <button type="button" id="ks-reset-opened-btn" style="cursor: pointer;">🔄 Reset Kerang</button>
+            </div>
           </div>
           <div id="ks-kerang-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; max-height: 300px; overflow-y: auto;"></div>
         </div>
@@ -1578,15 +1590,18 @@
     switchDivingTab(activeDivingTab);
 
     function updateFilterButtons() {
-      const btnRare = document.getElementById("ks-filter-rare");
-      const btnPri = document.getElementById("ks-filter-priority");
-      const btnPot = document.getElementById("ks-filter-potensial");
-      const btnAll = document.getElementById("ks-filter-all");
-
-      if (btnRare) btnRare.ariaPressed = String(currentFilterMode === "langka");
-      if (btnPri) btnPri.ariaPressed = String(currentFilterMode === "prioritas_300");
-      if (btnPot) btnPot.ariaPressed = String(currentFilterMode === "potensial");
-      if (btnAll) btnAll.ariaPressed = String(currentFilterMode === "all");
+      const btns = [
+        [document.getElementById("ks-filter-rare"), "langka"],
+        [document.getElementById("ks-filter-priority"), "prioritas_300"],
+        [document.getElementById("ks-filter-potensial"), "potensial"],
+        [document.getElementById("ks-filter-all"), "all"]
+      ];
+      for (const [btn, mode] of btns) {
+        if (!btn) continue;
+        const pressed = String(currentFilterMode === mode);
+        btn.ariaPressed = pressed;
+        btn.setAttribute?.("aria-pressed", pressed);
+      }
     }
 
     function setFilterMode(mode) {
@@ -1596,6 +1611,17 @@
       } catch (e) {}
       preloadOptimalRoute();
       updateFilterButtons();
+      if (isAutopilotRunning && !activeShell?.fishOnly) {
+        const next = getNextNearestShell();
+        if (next) {
+          setSelectedKerang(next);
+          const autoOpen = document.getElementById("ks-auto-open-check")?.checked ?? true;
+          const autoChain = document.getElementById("ks-auto-chain-check")?.checked ?? true;
+          sendAutopilotCommand("start", next, autoOpen, autoChain);
+        } else {
+          sendAutopilotCommand("stop");
+        }
+      }
       renderList();
     }
 
@@ -1743,6 +1769,17 @@
         fishEsp2dBtn.textContent = `👁️ ESP 2D: ${fishEsp2dEnabled ? "ON" : "OFF"}`;
         fishEsp2dBtn.ariaPressed = String(fishEsp2dEnabled);
         broadcastFishWallhackConfig();
+      };
+    }
+    const shellEsp2dBtn = document.getElementById("ks-shell-esp2d");
+    if (shellEsp2dBtn) {
+      shellEsp2dBtn.textContent = `👁️ ESP: ${shellEsp2dEnabled ? "ON" : "OFF"}`;
+      shellEsp2dBtn.ariaPressed = String(shellEsp2dEnabled);
+      shellEsp2dBtn.onclick = () => {
+        shellEsp2dEnabled = !shellEsp2dEnabled;
+        shellEsp2dBtn.textContent = `👁️ ESP: ${shellEsp2dEnabled ? "ON" : "OFF"}`;
+        shellEsp2dBtn.ariaPressed = String(shellEsp2dEnabled);
+        broadcastShellWallhackConfig();
       };
     }
     const fishChams3dBtn = document.getElementById("ks-fish-chams3d");

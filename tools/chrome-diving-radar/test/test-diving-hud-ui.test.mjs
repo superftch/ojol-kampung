@@ -554,3 +554,37 @@ test("HUD: tombol ESP 2D dan Chams 3D ikan default OFF dan mengirim ks_fish_wall
   assert.equal(env.get("ks-fish-wh-flt-all").ariaPressed, "false");
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "mahal" });
 });
+
+test("HUD: tombol ESP kerang default OFF dan mengirim ks_shell_wallhack_config saat diklik", () => {
+  const env = makeEnv({});
+  const shellEvents = [];
+  env.win.addEventListener("ks_shell_wallhack_config", (ev) => shellEvents.push(ev.detail));
+
+  const btn = env.get("ks-shell-esp2d");
+  assert.ok(btn, "tombol #ks-shell-esp2d harus ada di HUD");
+  assert.equal(btn.ariaPressed, "false");
+  btn.onclick();
+  assert.equal(btn.ariaPressed, "true");
+  assert.match(btn.textContent, /ESP: ON/);
+  assert.deepEqual({ ...shellEvents.at(-1) }, { esp2d: true });
+});
+
+test("HUD: ganti preset saat Auto Jalan aktif langsung mengganti target autopilot ke preset baru", () => {
+  const env = makeEnv({});
+  const cmds = [];
+  env.win.addEventListener("ks_autopilot_command", (ev) => cmds.push(ev.detail));
+
+  // Mulai auto jalan di mode default (langka)
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  assert.equal(cmds.at(-1).action, "start");
+  assert.ok(cmds.at(-1).target.d >= 40, "Target awal harus kerang langka (>=40m)");
+  env.send("ks_autopilot_status", { active: true, target: cmds.at(-1).target });
+
+  // Ganti preset ke 'all' (Semua) saat autopilot masih aktif -> harus langsung kirim start baru
+  const prevCount = cmds.length;
+  env.get("ks-filter-all").onclick();
+  assert.equal(env.get("ks-filter-all").ariaPressed, "true");
+  assert.equal(env.get("ks-filter-rare").ariaPressed, "false");
+  assert.ok(cmds.length > prevCount, "Harus mengirim ulang command start saat preset diganti");
+  assert.equal(cmds.at(-1).action, "start");
+});
