@@ -350,3 +350,73 @@ test("game-bridge runtime: stop() dari start() melepas listener, interval, fetch
   assert.deepEqual(JSON.parse(JSON.stringify(ship.posisi())), { x: 1, z: -50, h: 2 }, "metode game tetap berfungsi setelah stop");
   assert.equal(updates.length, before, "hook pass-through: tidak ada siaran setelah stop");
 });
+
+test("diving-scene: berlian chams (oktahedron) dan ukurannya", () => {
+  const out = new Float32Array(scene.DIAMOND_VERTICES * 3 * 2);
+  const c = { x: 10, y: -5, z: -20 };
+  const next = scene.writeDiamond(out, 0, c, 1, 2);
+  assert.equal(next, scene.DIAMOND_VERTICES);
+  const ys = [];
+  for (let i = 0; i < next; i++) ys.push(out[i * 3 + 1]);
+  assert.equal(Math.max(...ys), -3, "puncak atas = c.y + halfH");
+  assert.equal(Math.min(...ys), -7, "puncak bawah = c.y - halfH");
+  assert.equal(scene.writeDiamond(out, 2 * scene.DIAMOND_VERTICES, c, 1, 2), 2 * scene.DIAMOND_VERTICES, "kapasitas penuh: tidak ditulis");
+
+  const near = scene.chamsDiamondSize(1, 2);
+  const far = scene.chamsDiamondSize(1, 120);
+  assert.ok(far.halfW > near.halfW, "ikan jauh: berlian lebih besar agar tetap terlihat");
+  assert.ok(scene.chamsDiamondSize(1, 10_000).halfW <= 3);
+  assert.equal(near.halfH, near.halfW * 1.5);
+});
+
+test("diving-wallhack: chams 3D menggambar berlian untuk ikan tanpa model game dan hilang saat dimatikan", async (t) => {
+  const { createDivingWallhack, hexColorNumber } = await import("../src/features/game-bridge/diving-wallhack.ts");
+  class Attr { constructor(arr) { this.array = arr; this.needsUpdate = false; } }
+  class Geom {
+    constructor() { this.attrs = {}; this.range = null; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    getAttribute(k) { return this.attrs[k] ?? new Attr(new Float32Array(3)); }
+    setDrawRange(s, c) { this.range = [s, c]; }
+  }
+  class Mat { constructor(o = {}) { Object.assign(this, o); } }
+  class Mesh { constructor(geometry, material) { this.geometry = geometry; this.material = material; this.parent = null; } }
+  const root = { children: [], add(m) { m.parent = root; this.children.push(m); }, remove(m) { m.parent = null; this.children = this.children.filter((c) => c !== m); } };
+  const fish = (i, id, x, z, extra = {}) => ({ t: { i, panjang: 0.8 }, j: { id, cara: "tombak", nama: id }, g: null, pos: { x, y: -10, z }, kaburT: 0, sudah: false, diambil: false, ...extra });
+  const sc = {
+    scene: root,
+    p: { x: 0, y: -5, z: 0 },
+    tangkapan: {
+      tali: { geometry: new Geom() },
+      batang: new Mesh(new Geom(), new Mat()),
+      ekor: [fish(0, "barakuda", 0, -90), fish(1, "selar", 30, -60), fish(2, "kakap", 5, -5, { sudah: true })]
+    }
+  };
+  const listeners = new Map();
+  const disposers = [];
+  const life = {
+    disposed: false,
+    listen: (_t, type, fn) => { listeners.set(type, fn); return () => {}; },
+    add: (fn) => { disposers.push(fn); return fn; }
+  };
+  // Global DOM minimal untuk overlay ESP 2D (tidak dipakai chams); dihapus lagi di akhir tes.
+  const stubs = { window: {}, document: { getElementById: () => null }, HTMLCanvasElement: class {} };
+  const added = Object.keys(stubs).filter((k) => !(k in globalThis));
+  for (const k of added) globalThis[k] = stubs[k];
+  t.after(() => { for (const k of added) delete globalThis[k]; });
+  createDivingWallhack(life, { scene: () => sc, activeShellId: () => null, activeFishId: () => 1, reachable: () => null });
+
+  listeners.get("ks_fish_wallhack_config")({ detail: { chams3d: true } });
+  const visible = root.children.filter((m) => m.visible);
+  assert.equal(visible.length, 2, "satu mesh per warna: barakuda (oranye) dan target (hijau); ikan sudah ditangkap dilewati");
+  for (const m of visible) {
+    assert.equal(m.material.depthTest, false, "menembus batu");
+    assert.equal(m.material.fog, false, "tidak tertutup kabut laut");
+    assert.deepEqual(m.geometry.range, [0, 24]);
+  }
+  assert.ok(visible.some((m) => m.material.color === hexColorNumber("#4ade80")), "target berwarna hijau");
+
+  listeners.get("ks_fish_wallhack_config")({ detail: { chams3d: false } });
+  assert.equal(root.children.filter((m) => m.visible).length, 0);
+  for (const fn of disposers) fn();
+  assert.equal(root.children.length, 0, "mesh dilepas saat lifecycle selesai");
+});

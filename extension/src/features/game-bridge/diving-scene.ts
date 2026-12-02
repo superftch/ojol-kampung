@@ -365,6 +365,106 @@ export function computeTeleportPosition(tx: number, ty: number, tz: number, env:
 }
 
 // ---------------------------------------------------------------------------------------------
+// Mesh overlay milik extension di scene Three.js game (garis rute, chams)
+
+export interface OverlayMeshOpts { maxVertices: number; color: number; opacity: number }
+
+/**
+ * Buat mesh segitiga yang digambar menembus dinding (depthTest mati, tanpa kabut). Konstruktor
+ * Three.js diambil dari objek tombak game (sc.tangkapan.batang/tali) karena halaman tidak
+ * mengekspos modul THREE. Mesh sudah ditambahkan ke sc.scene dan tersembunyi.
+ */
+export function createSceneOverlayMesh(sc: Obj, opts: OverlayMeshOpts): { mesh: Obj; arr: Float32Array } | null {
+  const tangkapan = isObj(sc.tangkapan) ? sc.tangkapan : null;
+  if (!isObj(sc.scene) || !tangkapan || !isObj(tangkapan.tali) || !isObj(tangkapan.batang)) return null;
+  try {
+    const refLine = tangkapan.tali;
+    const refMesh = tangkapan.batang;
+    const refGeom = isObj(refLine.geometry) ? refLine.geometry : null;
+    const refPosAttr = refGeom ? callMethod(refGeom, "getAttribute", "position") : null;
+    const refMat = isObj(refMesh.material) ? refMesh.material : null;
+    if (!refGeom || !isObj(refPosAttr) || !refMat) return null;
+    const MeshCtor = refMesh.constructor;
+    const GeomCtor = refGeom.constructor;
+    const AttrCtor = refPosAttr.constructor;
+    const MatCtor = refMat.constructor;
+    if (typeof MeshCtor !== "function" || typeof GeomCtor !== "function" || typeof AttrCtor !== "function" || typeof MatCtor !== "function") return null;
+
+    const arr = new Float32Array(opts.maxVertices * 3);
+    const geom: unknown = Reflect.construct(GeomCtor, []);
+    callMethod(geom, "setAttribute", "position", Reflect.construct(AttrCtor, [arr, 3]));
+    const mat: unknown = Reflect.construct(MatCtor, [{
+      color: opts.color,
+      emissive: opts.color,
+      side: 2,
+      transparent: true,
+      opacity: opts.opacity,
+      depthTest: false,
+      depthWrite: false,
+      fog: false
+    }]);
+    const mesh: unknown = Reflect.construct(MeshCtor, [geom, mat]);
+    if (!isObj(mesh)) return null;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 999;
+    mesh.visible = false;
+    callMethod(sc.scene, "add", mesh);
+    return { mesh, arr };
+  } catch {
+    return null;
+  }
+}
+
+/** Tampilkan `vertexCount` vertex pertama mesh overlay (0 = sembunyikan). */
+export function commitOverlayMesh(mesh: Obj, vertexCount: number): void {
+  if (vertexCount <= 0) {
+    mesh.visible = false;
+    return;
+  }
+  callMethod(mesh.geometry, "setDrawRange", 0, vertexCount);
+  const posAttr = callMethod(mesh.geometry, "getAttribute", "position");
+  if (isObj(posAttr)) posAttr.needsUpdate = true;
+  mesh.visible = true;
+}
+
+export const DIAMOND_VERTICES = 24;
+const DIAMOND_FACES: readonly (readonly [number, number, number])[] = [
+  [0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4],
+  [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]
+];
+
+/**
+ * Tulis oktahedron (berlian 3D, 8 segitiga) berpusat di `c` ke `out` mulai vertex `at`.
+ * Mengembalikan indeks vertex berikutnya, atau `at` bila kapasitas `out` tidak cukup.
+ */
+export function writeDiamond(out: Float32Array, at: number, c: Vec3, halfW: number, halfH: number): number {
+  if ((at + DIAMOND_VERTICES) * 3 > out.length) return at;
+  const corners: readonly Vec3[] = [
+    { x: c.x + halfW, y: c.y, z: c.z }, { x: c.x - halfW, y: c.y, z: c.z },
+    { x: c.x, y: c.y, z: c.z + halfW }, { x: c.x, y: c.y, z: c.z - halfW },
+    { x: c.x, y: c.y + halfH, z: c.z }, { x: c.x, y: c.y - halfH, z: c.z }
+  ];
+  let o = at * 3;
+  for (const face of DIAMOND_FACES) {
+    for (const idx of face) {
+      const v = corners[idx];
+      if (!v) continue;
+      out[o++] = v.x;
+      out[o++] = v.y;
+      out[o++] = v.z;
+    }
+  }
+  return at + DIAMOND_VERTICES;
+}
+
+/** Ukuran berlian chams: sebanding panjang ikan, membesar dengan jarak supaya tetap terbaca. */
+export function chamsDiamondSize(panjang: unknown, dist: number): { halfW: number; halfH: number } {
+  const base = Math.max(0.35, (typeof panjang === "number" && panjang > 0 ? panjang : 0.5) * 0.55);
+  const halfW = Math.min(3, Math.max(base, dist * 0.018));
+  return { halfW, halfH: halfW * 1.5 };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Waypoint jalur 3D (A*) dengan cache
 
 export interface DivePathCache {

@@ -1,12 +1,21 @@
-// Wallhack ikan & kerang diving: overlay ESP 2D di atas canvas game dan "chams" 3D (material ikan
-// digambar menembus dinding). Default mati; diatur lewat ks_fish_wallhack_config /
+// Wallhack ikan & kerang diving: overlay ESP 2D di atas canvas game dan "chams" 3D: berlian
+// berwarna di setiap ikan yang digambar menembus batu, plus model ikan game (bila sudah dibuat)
+// ikut menembus dinding. Game hanya membuat/menampilkan model ikan dalam radius pandang 16-42 m,
+// jadi penanda berlian adalah satu-satunya cara ikan jauh tetap terlihat. Default mati; diatur lewat ks_fish_wallhack_config /
 // ks_shell_wallhack_config. Objek scene (kamera, mesh, material) berasal dari engine game.
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import divingHunt from "../diving/hunt.ts";
 import { callMethod, isObj, isVec3, numOr, type Obj, type Vec3 } from "./guards.ts";
-import { scenePos, sceneFishEntries, sceneKerang } from "./diving-scene.ts";
+import {
+  chamsDiamondSize, commitOverlayMesh, createSceneOverlayMesh, DIAMOND_VERTICES, scenePos, sceneFishEntries, sceneKerang,
+  writeDiamond
+} from "./diving-scene.ts";
 
 const OVERLAY_ID = "ks-diving-fish-esp-overlay";
+const CHAMS_MAX_FISH_PER_COLOR = 96;
+
+/** Warna hex CSS ESP → angka warna Three.js. */
+export const hexColorNumber = (hex: string): number => Number.parseInt(hex.replace("#", ""), 16) || 0xffffff;
 
 export interface WallhackDeps {
   scene(): unknown;
@@ -98,6 +107,7 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
   const origObjProps = new WeakMap<object, { renderOrder: unknown; frustumCulled: unknown }>();
   const origMatProps = new WeakMap<object, MatSaved>();
   const modifiedNodes = new Set<Obj>();
+  const chamsMeshes = new Map<string, { mesh: Obj; arr: Float32Array }>();
   let rafRunning = false;
 
   const anyActive = () => fishState.esp2d || fishState.chams3d || shellState.esp2d;
@@ -308,12 +318,57 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
     for (const node of Array.from(modifiedNodes)) restoreNode(node);
   }
 
+  function chamsMesh(sc: Obj, color: string): { mesh: Obj; arr: Float32Array } | null {
+    const hit = chamsMeshes.get(color);
+    if (hit && hit.mesh.parent === sc.scene) return hit;
+    if (hit) callMethod(hit.mesh.parent, "remove", hit.mesh);
+    const made = createSceneOverlayMesh(sc, {
+      maxVertices: CHAMS_MAX_FISH_PER_COLOR * DIAMOND_VERTICES,
+      color: hexColorNumber(color),
+      opacity: 0.8
+    });
+    if (made) chamsMeshes.set(color, made);
+    else chamsMeshes.delete(color);
+    return made;
+  }
+
+  function hideChamsMarkers(): void {
+    for (const { mesh } of chamsMeshes.values()) mesh.visible = false;
+  }
+
+  function removeChamsMarkers(): void {
+    for (const { mesh } of chamsMeshes.values()) callMethod(mesh.parent, "remove", mesh);
+    chamsMeshes.clear();
+  }
+
+  /** Berlian tembus-dinding untuk semua ikan yang lolos filter, dikelompokkan per warna. */
+  function syncChamsMarkers(sc: Obj, ekor: unknown[]): void {
+    const p = scenePos(sc);
+    const activeTargetId = deps.activeFishId();
+    const counts = new Map<string, number>();
+    for (const e of ekor) {
+      if (!isObj(e) || !isObj(e.t) || !isObj(e.j) || !isVec3(e.pos)) continue;
+      if (!matchesFilter(e, fishState.filter)) continue;
+      const color = fishEspColor(e.kaburT, e.j.id, activeTargetId !== null && activeTargetId === e.t.i);
+      const made = chamsMesh(sc, color);
+      if (!made) continue;
+      const dist = p ? Math.hypot(e.pos.x - p.x, e.pos.y - p.y, e.pos.z - p.z) : 10;
+      const { halfW, halfH } = chamsDiamondSize(e.t.panjang, dist);
+      const center = { x: e.pos.x, y: e.pos.y + halfH * 0.6, z: e.pos.z };
+      counts.set(color, writeDiamond(made.arr, counts.get(color) ?? 0, center, halfW, halfH));
+    }
+    for (const [color, { mesh }] of chamsMeshes) commitOverlayMesh(mesh, counts.get(color) ?? 0);
+  }
+
   function syncChams(scRaw: unknown): void {
+    const sc = isObj(scRaw) ? scRaw : null;
     const ekor = sceneFishEntries(scRaw);
-    if (!fishState.chams3d || !ekor) {
+    if (!fishState.chams3d || !sc || !ekor) {
       if (modifiedNodes.size > 0) restoreAll();
+      hideChamsMarkers();
       return;
     }
+    syncChamsMarkers(sc, ekor);
     const activeNodes = new Set<Obj>();
     for (const e of ekor) {
       if (!isObj(e) || !isObj(e.g) || typeof e.g.traverse !== "function") continue;
@@ -370,6 +425,7 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
 
   life.add(() => {
     restoreAll();
+    removeChamsMarkers();
     document.getElementById(OVERLAY_ID)?.remove();
   });
 }

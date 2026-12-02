@@ -11,7 +11,7 @@ import divingShark from "../diving/shark.ts";
 import { exposeDivingDump, getInstance, initDivingData, setRealKerang, setShellReachable, type DivingData } from "./globals.ts";
 import { callMethod, clamp, isFiniteNum, isNum, isObj, isVec3, r1, type Obj, type Vec3 } from "./guards.ts";
 import {
-  applyScenePose, buildRealKerangList, computeLiveAction, createManualOverride, computeTeleportPosition, countCaught, createDivePathCache,
+  applyScenePose, buildRealKerangList, commitOverlayMesh, computeLiveAction, createManualOverride, computeTeleportPosition, countCaught, createDivePathCache, createSceneOverlayMesh,
   extractFishList, findShellItem, fishPathDistance, isOpeningRangeInsideRock, nearestRockGap, parseAutopilotCommand, parseAutopilotTarget,
   parseEnabledFlag, parseFishHuntConfig, parseStoredSwimSpeed, parseSwimSpeed, pearlShellIndex, resetDivePathCache,
   resolvePlannedDiveWaypoint, sceneDay, sceneFishEntries, sceneFloorFn, sceneKerang, scenePos, sceneRocks, sceneRocksRaw, sceneSurfaceY, shellOpenSignature,
@@ -204,45 +204,11 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
   function ensureRouteLine(sc: Obj): Obj | null {
     if (routeLine.line && routeLine.line.parent === sc.scene) return routeLine.line;
-    const tangkapan = isObj(sc.tangkapan) ? sc.tangkapan : null;
-    if (!isObj(sc.scene) || !tangkapan || !isObj(tangkapan.tali) || !isObj(tangkapan.batang)) return null;
-    try {
-      const refLine = tangkapan.tali;
-      const refMesh = tangkapan.batang;
-      const refGeom = isObj(refLine.geometry) ? refLine.geometry : null;
-      const refPosAttr = refGeom ? callMethod(refGeom, "getAttribute", "position") : null;
-      const refMat = isObj(refMesh.material) ? refMesh.material : null;
-      if (!refGeom || !isObj(refPosAttr) || !refMat) return null;
-      const MeshCtor = refMesh.constructor;
-      const GeomCtor = refGeom.constructor;
-      const AttrCtor = refPosAttr.constructor;
-      const MatCtor = refMat.constructor;
-      if (typeof MeshCtor !== "function" || typeof GeomCtor !== "function" || typeof AttrCtor !== "function" || typeof MatCtor !== "function") return null;
-
-      const arr = new Float32Array(routeLine.maxVertices * 3);
-      const geom: unknown = Reflect.construct(GeomCtor, []);
-      callMethod(geom, "setAttribute", "position", Reflect.construct(AttrCtor, [arr, 3]));
-      const mat: unknown = Reflect.construct(MatCtor, [{
-        color: 0xff2d2d,
-        emissive: 0xff2d2d,
-        side: 2,
-        transparent: true,
-        opacity: 0.88,
-        depthTest: false
-      }]);
-      const mesh: unknown = Reflect.construct(MeshCtor, [geom, mat]);
-      if (!isObj(mesh)) return null;
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 999;
-      mesh.visible = false;
-      callMethod(sc.scene, "add", mesh);
-
-      routeLine.line = mesh;
-      routeLine.arr = arr;
-      return mesh;
-    } catch {
-      return null;
-    }
+    const made = createSceneOverlayMesh(sc, { maxVertices: routeLine.maxVertices, color: 0xff2d2d, opacity: 0.88 });
+    if (!made) return null;
+    routeLine.line = made.mesh;
+    routeLine.arr = made.arr;
+    return made.mesh;
   }
 
   function routeShellTarget(): SelectedShell | null {
@@ -275,14 +241,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     });
 
     const vertexCount = divingRoute.buildRouteRibbonVertices(pts, routeLine.halfWidth, arr, routeLine.maxVertices);
-    if (vertexCount < 12) {
-      mesh.visible = false;
-      return;
-    }
-    callMethod(mesh.geometry, "setDrawRange", 0, vertexCount);
-    const posAttr = callMethod(mesh.geometry, "getAttribute", "position");
-    if (isObj(posAttr)) posAttr.needsUpdate = true;
-    mesh.visible = true;
+    commitOverlayMesh(mesh, vertexCount < 12 ? 0 : vertexCount);
   }
 
   // ---- Renang cepat (1x / 1.5x / 2x / 3x) & teleport instan -------------------------------
