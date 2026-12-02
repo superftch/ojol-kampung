@@ -565,7 +565,7 @@
       let minimized = false;
       $("ks-as-min").onclick = () => {
         minimized = !minimized;
-        $("ks-as-body").style.display = minimized ? "none" : "block";
+        $("ks-as-body").style.display = minimized ? "none" : "";
         $("ks-as-min").ariaExpanded = String(!minimized);
       };
       $("ks-as-close").onclick = () => {

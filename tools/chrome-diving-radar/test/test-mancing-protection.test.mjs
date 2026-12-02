@@ -19,7 +19,7 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
       get: async (key) => structuredClone({ [key]: storage[key] }),
       set: async (entries) => Object.assign(storage, structuredClone(entries))
     } },
-    runtime: { onMessage: event("message") },
+    runtime: { onMessage: event("message"), onConnect: event("connect") },
     tabs: {
       get: async (id) => ({ autoDiscardable: discardable.get(id) }),
       update: async (id, options) => {

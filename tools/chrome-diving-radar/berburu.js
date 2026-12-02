@@ -459,7 +459,7 @@
           </div>
         </header>
         <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;flex-direction:column;gap:8px;">
-          <div id="ks-berburu-alert" style="display:none;background:var(--hud-surface);color:#fff;padding:6px 8px;border-radius:6px;font-weight:700;text-align:center;"></div>
+          <div id="ks-berburu-alert" class="ks-hud__alert" role="alert" style="display:none;"></div>
           <div style="display:flex;align-items:center;gap:10px;background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:10px;padding:7px;">
             <canvas id="ks-berburu-radar" width="116" height="116" style="flex-shrink:0;border-radius:50%;background:var(--hud-surface);border:1px solid var(--hud-control);"></canvas>
             <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;">
@@ -470,38 +470,35 @@
               <div id="ks-berburu-autostatus" style="font-size:12px;color:#4ade80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" aria-live="polite">Mode: Manual</div>
             </div>
           </div>
-          <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;padding:6px 8px;font-size:12px;line-height:1.4;color:#a7f3d0;">
-            <b>💰 Cuan Resmi:</b> Celeng <b>13k</b> (5p) · Babi <b>8k</b> (3p) · Ayam <b>2.5k</b> (2p) · Tupai <b>0.8k</b> · Tikus <b>0.6k</b>
-          </div>
           <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;overflow:hidden;">
             <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:700;">
               <span>📋 Rencana &amp; Estimasi Profit</span>
-              <span id="ks-bb-plan-badge" style="color:#4ade80;">+44.5k</span>
+              <span id="ks-bb-plan-badge" style="color:var(--hud-success);">+44.5k</span>
             </button>
             <div id="ks-bb-plan-body" style="padding:8px;display:none;flex-direction:column;gap:6px;border-top:1px solid var(--hud-control);">
               <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
                 ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button type="button" class="ks-bb-preset" data-preset="${p.id}" style="cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.label}</button>`).join("")}
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:12px;">
-                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;grid-column:span 2;">
+                <label class="ks-hud__field" style="grid-column:span 2;">
                   <span>🐗 Celeng (13k, max 2)</span>
-                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${uiState.planDraft.celeng}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
+                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${uiState.planDraft.celeng}" class="ks-bb-num">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
-                  <span>🐗 Babi</span>
-                  <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${uiState.planDraft.babi}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
+                <label class="ks-hud__field">
+                  <span>🐗 Babi (8k)</span>
+                  <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${uiState.planDraft.babi}" class="ks-bb-num">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
-                  <span>🐔 Ayam</span>
-                  <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${uiState.planDraft.ayam}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
+                <label class="ks-hud__field">
+                  <span>🐔 Ayam (2.5k)</span>
+                  <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${uiState.planDraft.ayam}" class="ks-bb-num">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
-                  <span>🐿️ Tupai</span>
-                  <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${uiState.planDraft.tupai}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
+                <label class="ks-hud__field">
+                  <span>🐿️ Tupai (0.8k)</span>
+                  <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${uiState.planDraft.tupai}" class="ks-bb-num">
                 </label>
-                <label style="display:flex;align-items:center;justify-content:space-between;background:var(--hud-surface);padding:3px 6px;border-radius:5px;">
-                  <span>🐀 Tikus</span>
-                  <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${uiState.planDraft.tikus}" style="width:38px;background:var(--hud-surface);color:#fff;border:1px solid var(--hud-control);border-radius:4px;padding:1px 4px;text-align:center;font-size:12px;">
+                <label class="ks-hud__field">
+                  <span>🐀 Tikus (0.6k)</span>
+                  <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${uiState.planDraft.tikus}" class="ks-bb-num">
                 </label>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--hud-muted);">
@@ -529,14 +526,14 @@
             <button type="button" class="ks-bb-flt" data-flt="ayam" style="cursor:pointer;">🐔 Ayam</button>
             <button type="button" class="ks-bb-flt" data-flt="all" style="cursor:pointer;">Semua</button>
           </div>
-          <button type="button" id="ks-bb-autohunt" style="width:100%;cursor:pointer;font-weight:700;" class="ks-hud__primary">🤖 Auto-Jalan & Buru: OFF</button>
+          <button type="button" id="ks-bb-autohunt" class="ks-hud__primary" aria-pressed="false">🤖 Auto-Jalan & Buru: OFF</button>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button type="button" id="ks-bb-autoaim" style="cursor:pointer;font-weight:600;">🎯 Auto-Bidik: OFF</button>
-            <button type="button" id="ks-bb-autoshoot" style="cursor:pointer;font-weight:600;">🔫 Auto-Tembak: OFF</button>
-            <button type="button" id="ks-bb-autoambil" style="cursor:pointer;font-weight:600;">📦 Auto-Ambil: ON</button>
-            <button type="button" id="ks-bb-stopwalk" style="cursor:pointer;font-weight:600;">⏹ Stop Jalan</button>
-            <button type="button" id="ks-bb-esp2d" style="cursor:pointer;font-weight:600;">👁️ ESP 2D: OFF</button>
-            <button type="button" id="ks-bb-chams3d" style="cursor:pointer;font-weight:600;">🩻 Chams 3D: OFF</button>
+            <button type="button" id="ks-bb-autoaim" aria-pressed="false">🎯 Auto-Bidik: OFF</button>
+            <button type="button" id="ks-bb-autoshoot" aria-pressed="false">🔫 Auto-Tembak: OFF</button>
+            <button type="button" id="ks-bb-autoambil" aria-pressed="true">📦 Auto-Ambil: ON</button>
+            <button type="button" id="ks-bb-stopwalk">⏹ Stop Jalan</button>
+            <button type="button" id="ks-bb-esp2d" aria-pressed="false">👁️ ESP 2D: OFF</button>
+            <button type="button" id="ks-bb-chams3d" aria-pressed="false">🩻 Chams 3D: OFF</button>
           </div>
           <div id="ks-berburu-list" style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;"></div>
         </div>
@@ -731,6 +728,7 @@
         uiState.autoHunt = !uiState.autoHunt;
         btnHunt.textContent = `🤖 Auto-Jalan & Buru: ${uiState.autoHunt ? "ON" : "OFF"}`;
         btnHunt.ariaPressed = String(uiState.autoHunt);
+        btnHunt.dataset.action = uiState.autoHunt ? "stop" : "";
 
         if (!uiState.autoHunt) {
           sendCmd({ action: "stopWalk" });
@@ -788,6 +786,7 @@
             uiState.autoHunt = false;
             btnHunt.textContent = "🤖 Auto-Jalan & Buru: OFF";
             btnHunt.ariaPressed = "false";
+            btnHunt.dataset.action = "";
 
             uiState.autoStatus = "Dihentikan manual (WASD)";
           }
@@ -937,7 +936,7 @@
       const displayList = [...corpses, ...living].slice(0, 8);
 
       if (displayList.length === 0) {
-        listEl.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:8px;">Tidak ada satwa pada filter ini.</div>`;
+        listEl.innerHTML = `<div class="ks-hud__meta" style="text-align:center;padding:8px;">Tidak ada satwa pada filter ini.</div>`;
         return;
       }
 

@@ -979,13 +979,10 @@
       return keys.map(k => {
         const meta = NEED_META[k];
         return `
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;">
-            <input type="checkbox" id="ks-keb-chk-${k}" style="margin:0;cursor:pointer;" />
-            <span style="width:82px;font-size:10px;color:#cbd5e1;white-space:nowrap;">${meta.icon} ${meta.label}</span>
-            <div style="flex:1;height:6px;background:rgba(255,255,255,0.08);border-radius:3px;overflow:hidden;">
-              <div id="ks-keb-bar-${k}" style="width:0%;height:100%;background:#10b981;transition:width 0.3s;"></div>
-            </div>
-            <span id="ks-keb-val-${k}" style="width:30px;text-align:right;font-size:10px;font-weight:bold;color:#10b981;">--%</span>
+          <div class="ks-hud__meter ks-keb-meter" data-level="none">
+            <label class="ks-hud__meter-label"><input type="checkbox" id="ks-keb-chk-${k}" title="Isi otomatis ${meta.label}" /> ${meta.icon} ${meta.label}</label>
+            <span id="ks-keb-val-${k}" class="ks-hud__meter-value">--%</span>
+            <div class="ks-hud__meter-track"><div id="ks-keb-bar-${k}" class="ks-hud__meter-fill"></div></div>
           </div>
         `;
       }).join("");
@@ -997,11 +994,13 @@
       const statusText = document.getElementById("ks-keb-status");
       if (!badge || !btnStart) return;
 
-      badge.textContent = kebConfig.enabled ? "ON" : "OFF";
+      badge.textContent = kebConfig.enabled ? "Aktif" : "Nonaktif";
       badge.dataset.live = String(kebConfig.enabled);
 
-      btnStart.textContent = kebConfig.enabled ? "⏹ HENTIKAN AUTO-KEBUTUHAN" : "▶ MULAI AUTO-KEBUTUHAN";
+      btnStart.textContent = kebConfig.enabled ? "⏹ Berhenti" : "▶ Mulai Pantau";
       btnStart.dataset.action = kebConfig.enabled ? "stop" : "";
+      const hudEl = document.getElementById("ks-kebutuhan-hud");
+      if (hudEl) hudEl.dataset.run = kebConfig.enabled ? "on" : "off";
 
       if (statusText) statusText.textContent = kebStats.statusMessage;
 
@@ -1014,18 +1013,18 @@
         const barEl = document.getElementById(`ks-keb-bar-${k}`);
         if (!valEl || !barEl) continue;
 
+        const meter = barEl.closest?.(".ks-hud__meter");
         if (typeof val !== "number") {
           valEl.textContent = "--%";
           barEl.style.width = "0%";
+          if (meter) meter.dataset.level = "none";
           continue;
         }
         const clamped = Math.max(0, Math.min(100, Math.round(val)));
         const thr = getThresholdForNeed(k, kebConfig);
-        const color = clamped <= thr ? "#ef4444" : (clamped <= thr + 15 ? "#f59e0b" : "#10b981");
         valEl.textContent = `${clamped}%`;
-        valEl.style.color = color;
         barEl.style.width = `${clamped}%`;
-        barEl.style.background = color;
+        if (meter) meter.dataset.level = clamped <= thr ? "crit" : clamped <= thr + 15 ? "warn" : "ok";
       }
     }
 
@@ -1050,32 +1049,22 @@
             <button id="ks-keb-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
         </header>
-        <div id="ks-keb-body" class="ks-hud__body">
-          <div style="font-size:12px;font-weight:bold;color:var(--hud-accent);margin-bottom:4px;">🚗 KEBUTUHAN OJOL</div>
-          <div style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
+        <div id="ks-keb-body" class="ks-hud__body ks-hud__stack">
+          <div id="ks-keb-status" class="ks-hud__status" role="status">Siap pantau kebutuhan</div>
+          <div class="ks-hud__section ks-hud__meters" aria-label="Kebutuhan ojol">
             ${renderMeterRows(OJOL_NEEDS)}
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:12px;font-weight:bold;color:#34d399;">🧍 KEBUTUHAN KARAKTER</span>
-            <label style="font-size:12px;color:var(--hud-muted);">
-              Min: <input id="ks-keb-thr" type="number" min="10" max="95" value="${kebConfig.defaultCharThreshold}" style="width:36px;background:var(--hud-surface);color:var(--hud-text);border:1px solid var(--hud-control);border-radius:4px;padding:1px 3px;font-size:12px;" />%
+          <div class="ks-hud__section ks-hud__meters" aria-label="Kebutuhan karakter">
+            ${renderMeterRows(CHARACTER_NEEDS)}
+            <label class="ks-hud__field" for="ks-keb-thr">Isi saat di bawah (%)
+              <input id="ks-keb-thr" type="number" min="10" max="95" value="${kebConfig.defaultCharThreshold}" style="width:64px;" />
             </label>
           </div>
-          <div style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;margin-bottom:8px;">
-            ${renderMeterRows(CHARACTER_NEEDS)}
+          <div class="ks-hud__actions ks-hud__actions--tools" style="grid-template-columns:1fr auto;">
+            <button type="button" id="ks-keb-btn-start" class="ks-hud__primary">▶ Mulai Pantau</button>
+            <button type="button" id="ks-keb-btn-now" class="ks-hud__icon-btn" title="Cek & penuhi sekarang" aria-label="Cek dan penuhi sekarang">🔄</button>
           </div>
-          <div id="ks-keb-status" style="font-size:12px;background:var(--hud-surface);padding:5px 7px;border-radius:5px;margin-bottom:8px;color:var(--hud-text);" role="status">
-            Siap pantau kebutuhan
-          </div>
-          <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <button type="button" id="ks-keb-btn-start" style="flex:1;font-weight:bold;cursor:pointer;" class="ks-hud__primary">
-              ▶ MULAI AUTO-KEBUTUHAN
-            </button>
-            <button type="button" id="ks-keb-btn-now" title="Cek & Penuhi Sekarang" style="cursor:pointer;" aria-label="Cek dan penuhi sekarang">
-              🔄
-            </button>
-          </div>
-          <div id="ks-keb-log-list" style="height:56px;overflow-y:auto;background:var(--hud-surface);border-radius:4px;padding:4px 6px;font-size:12px;color:var(--hud-muted);line-height:1.35;">
+          <div id="ks-keb-log-list" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite">
             <div>[Sistem] Auto-Kebutuhan siap.</div>
           </div>
         </div>
@@ -1121,7 +1110,7 @@
       const minBtn = document.getElementById("ks-keb-min");
       minBtn.onclick = () => {
         minimized = !minimized;
-        document.getElementById("ks-keb-body").style.display = minimized ? "none" : "block";
+        document.getElementById("ks-keb-body").style.display = minimized ? "none" : "";
         minBtn.ariaExpanded = String(!minimized);
       };
 

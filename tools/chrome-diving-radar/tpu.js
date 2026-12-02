@@ -342,63 +342,43 @@
         </div>
         <button id="ks-tpu-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-tpu-body" aria-expanded="true"></button>
       </header>
-      <div id="ks-tpu-body" class="ks-hud__body">
-        <!-- Info Waktu & Transparansi Pusaka -->
-        <div style="background:var(--hud-surface); border-radius:6px; padding:6px 8px; margin-bottom:8px; line-height:1.4;" role="status">
-          <div style="display:flex; justify-content:space-between; margin-bottom:2px;" role="status">
-            <span style="color:var(--hud-muted);" role="status">Waktu Server:</span>
-            <span id="ks-tpu-waktu-server" style="color:var(--hud-text); font-weight:600;">--:-- WIB</span>
+      <div id="ks-tpu-body" class="ks-hud__body ks-hud__stack">
+        <div class="ks-hud__stats">
+          <div class="ks-hud__stat">
+            <span class="ks-hud__stat-label">Jam server</span>
+            <span id="ks-tpu-waktu-server" class="ks-hud__stat-value">--:-- WIB</span>
           </div>
-          <div style="display:flex; justify-content:space-between; margin-bottom:2px;" role="status">
-            <span style="color:var(--hud-muted);" role="status">Sisa Benda:</span>
-            <span id="ks-tpu-sisa-benda" style="color:var(--hud-accent); font-weight:600;">12 / 12 Benda</span>
-          </div>
-          <div style="color:var(--hud-muted); font-size:12px; margin-top:4px;" role="status">
-            ⚡ <b>Pusaka Server RNG (1:200)</b>: Lokasi tidak ada di client/scene sebelum tombol ditekan. Semua 12 benda punya peluang sama!
+          <div class="ks-hud__stat">
+            <span class="ks-hud__stat-label">Sisa benda</span>
+            <span id="ks-tpu-sisa-benda" class="ks-hud__stat-value">12 / 12 Benda</span>
           </div>
         </div>
 
-        <!-- Tombol Kontrol Auto-Geledah & Mode -->
-        <div style="display:flex; gap:6px; margin-bottom:8px;" role="status">
-          <button type="button" id="ks-btn-auto-geledah" style="flex:1.2;    font-weight:700; cursor:pointer;" class="ks-hud__primary">
-            ▶ AUTO-GELEDAH 12
-          </button>
-          <button type="button" id="ks-btn-mode-tpu" title="Klik untuk beralih mode Kilat (Instant Warp) atau Jalan (Navigasi Alami)" style="flex:0.9;    font-weight:600; cursor:pointer;">
-            ⚡ Kilat
-          </button>
-          <button type="button" id="ks-btn-reset-tpu" title="Reset daftar periksa 12 benda" style="cursor:pointer;">
-            🔄 Reset
-          </button>
-        </div>
-
-        <!-- Benda Terdekat -->
-        <div style="background:var(--hud-surface); border:1px solid var(--hud-control); border-radius:6px; padding:6px 8px; margin-bottom:8px;" role="status">
-          <div id="ks-tpu-terdekat-nama" style="font-weight:600; color:var(--hud-text); margin-bottom:2px;">📍 Terdekat: -</div>
-          <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--hud-muted);" role="status">
-            <span role="status">Jarak: <b id="ks-tpu-terdekat-jarak">-</b> <span id="ks-tpu-siap-geledah" style="color:#4ade80; display:none;">(✅ Siap Geledah)</span></span>
-            <span id="ks-tpu-terdekat-status" style="color:#facc15;">Belum Diperiksa</span>
+        <div class="ks-hud__status" role="status">
+          <div id="ks-tpu-terdekat-nama">📍 Terdekat: -</div>
+          <div class="ks-hud__row ks-hud__meta">
+            <span><b id="ks-tpu-terdekat-jarak">-</b> <span id="ks-tpu-siap-geledah" style="color:var(--hud-success);display:none;">· siap geledah</span></span>
+            <span id="ks-tpu-terdekat-status">Belum Diperiksa</span>
           </div>
         </div>
 
-        <!-- Daftar 12 Perabot & Status -->
-        <div style="margin-bottom:8px;" role="status">
-          <div style="font-weight:600; color:var(--hud-muted); font-size:12px; margin-bottom:4px;" role="status">DAFTAR 12 PERABOT:</div>
-          <div id="ks-tpu-grid-benda" style="max-height:130px; overflow-y:auto; display:grid; grid-template-columns:1fr 1fr; gap:4px; font-size:12px;">
-            ${BENDA_TPU.map(b => `
-              <div id="ks-item-${b.id}" style="padding:3px 5px; border-radius:4px; background:var(--hud-surface); border:1px solid var(--hud-control); display:flex; justify-content:space-between; align-items:center;">
-                <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" role="status">${b.icon} ${b.nama}</span>
-                <span id="ks-check-${b.id}" style="font-size:12px; color:var(--hud-muted);">○</span>
-              </div>
-            `).join("")}
-          </div>
+        <div class="ks-hud__actions" style="grid-template-columns:1fr 1fr;">
+          <button type="button" id="ks-btn-auto-geledah" class="ks-hud__primary">▶ Geledah 12 Benda</button>
+          <button type="button" id="ks-btn-mode-tpu" title="Kilat: pindah instan. Jalan: navigasi alami.">⚡ Kilat</button>
+          <button type="button" id="ks-btn-reset-tpu" title="Reset daftar periksa 12 benda">🔄 Reset</button>
         </div>
 
-        <!-- Log Aktivitas -->
-        <div style="border-top:1px solid var(--hud-control); padding-top:6px;" role="status">
-          <div style="font-size:12px; color:var(--hud-muted); margin-bottom:2px;" role="status">LOG AKTIVITAS:</div>
-          <div id="ks-tpu-log-list" style=" font-size:12px; color:var(--hud-muted); max-height:60px; overflow-y:auto;">
-            <span style="color:var(--hud-muted);" role="status">Belum ada aktivitas</span>
-          </div>
+        <div id="ks-tpu-grid-benda" class="ks-tpu-grid" aria-label="Checklist perabot">
+          ${BENDA_TPU.map(b => `
+            <div id="ks-item-${b.id}" class="ks-tpu-item">
+              <span>${b.icon} ${b.nama}</span>
+              <span id="ks-check-${b.id}" aria-hidden="true">○</span>
+            </div>
+          `).join("")}
+        </div>
+
+        <div id="ks-tpu-log-list" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite">
+          <span>Belum ada aktivitas</span>
         </div>
       </div>
     `;
@@ -509,7 +489,7 @@
     const logList = tpuHudContainer.querySelector("#ks-tpu-log-list");
     if (logList) {
       if (tpuState.logs.length === 0) {
-        logList.innerHTML = "<span style='color:#64748b;'>Belum ada aktivitas</span>";
+        logList.innerHTML = "<span>Belum ada aktivitas</span>";
       } else {
         logList.innerHTML = tpuState.logs.map(l => `<div>${l}</div>`).join("");
       }
@@ -550,7 +530,7 @@
     const btnAuto = tpuHudContainer.querySelector("#ks-btn-auto-geledah");
     if (btnAuto) {
       btnAuto.dataset.action = tpuState.autoGeledah ? "stop" : "";
-      btnAuto.textContent = tpuState.autoGeledah ? "⏹ STOP AUTO" : "▶ AUTO-GELEDAH 12";
+      btnAuto.textContent = tpuState.autoGeledah ? "⏹ Berhenti" : "▶ Geledah 12 Benda";
     }
 
     const btnMode = tpuHudContainer.querySelector("#ks-btn-mode-tpu");
@@ -585,10 +565,10 @@
     const terdekatStatus = tpuHudContainer.querySelector("#ks-tpu-terdekat-status");
     if (terdekatStatus) {
       if (terdekat && terdekat.sudah) {
-        terdekatStatus.style.color = "#4ade80";
+        terdekatStatus.style.color = "var(--hud-success)";
         terdekatStatus.textContent = "Sudah Diperiksa";
       } else {
-        terdekatStatus.style.color = "#facc15";
+        terdekatStatus.style.color = "var(--hud-warning)";
         terdekatStatus.textContent = "Belum Diperiksa";
       }
     }
@@ -602,18 +582,7 @@
       const sudah = tpuState.sudahDigeledah.has(b.id);
       const isTarget = tpuState.currentTargetId === b.id;
 
-      if (isTarget) {
-        itemEl.style.background = "rgba(168, 85, 247, 0.35)";
-        itemEl.style.border = "1px solid #c084fc";
-      } else if (sudah) {
-        itemEl.style.background = "rgba(34, 197, 94, 0.15)";
-        itemEl.style.border = "1px solid rgba(34,197,94,0.3)";
-      } else {
-        itemEl.style.background = "rgba(255,255,255,0.05)";
-        itemEl.style.border = "1px solid rgba(255,255,255,0.08)";
-      }
-
-      checkEl.style.color = sudah ? "#4ade80" : "#94a3b8";
+      itemEl.dataset.state = isTarget ? "target" : sudah ? "done" : "";
       checkEl.textContent = sudah ? "✓" : "○";
     }
   }

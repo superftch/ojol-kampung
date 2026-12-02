@@ -1362,7 +1362,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /if \(mancingConfig\.crewMode === "numpang"\) \{\s*mancingConfig\.strategiUmpan = "numpang";/);
     assert.match(src, /applyTemplatePreset\("numpang"\)/);
     // Auto-terima ajakan juga berjalan sebelum Start
-    assert.match(src, /mancingConfig\.crewMode === "numpang" && !mancingConfig\.autoMancing && \(fase === "jalan" \|\| fase === "diam"\)\) \{\s*autoAcceptAjakan\(\);/);
+    assert.match(src, /mancingConfig\.crewMode === "numpang" && !mancingConfig\.autoMancing && \(fase === "jalan" \|\| fase === "diam"\)\) \{\s*const numpang = readNumpangState\(\);\s*if \(!numpang\.aboard\) \{[\s\S]{0,600}?const naikOtomatis = autoAcceptAjakan\(\);/);
     assert.match(src, /VALID_CREW_MODES = new Set\(\["pilot", "numpang"\]\)/);
 
     const docs = fs.readFileSync(path.resolve(extDir, "../../docs/http-endpoints.md"), "utf-8");
@@ -1642,8 +1642,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(aboard.kaptenNama, "Budi");
 
     // Gate: tidak melempar dari perahu sendiri & autopilot dilewati saat Numpang
-    assert.match(src, /4b-4\. Profil Numpang[\s\S]*?if \(!numpang\.aboard\) \{\s*if \(autoAcceptAjakan\(\)\) return;[\s\S]*?return;/);
-    assert.match(src, /mancingConfig\.autoNavigasi && mancingConfig\.strategiUmpan !== "numpang"/);
+    assert.match(src, /4b-4\. Profil Numpang[\s\S]*?if \(!numpang\.aboard\) \{[\s\S]{0,1200}?if \(autoAcceptAjakan\(\)\) return;[\s\S]*?return;/);
+    assert.match(src, /mancingConfig\.autoNavigasi && mancingConfig\.crewMode !== "numpang" && mancingConfig\.strategiUmpan !== "numpang"/);
     assert.match(src, /function autoAcceptAjakan\(\) \{\s*if \(mancingConfig\.crewMode !== "numpang"\) return false;[\s\S]*?naturalClick\(st\.btnNaik\)/);
   });
 
@@ -1680,14 +1680,15 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /id="ks-justgo-mode-lempar"/);
     assert.match(src, /VALID_STRATEGIES\s*=\s*new Set\(\["",\s*"just-go",\s*"cumi",\s*"ternak-ikan",\s*"laut-lepas",\s*"numpang"\]\)/);
     assert.doesNotMatch(src, /id="ks-tpl-numpang"/, "Numpang is chosen via Mode Kapal, not the template grid");
-    assert.match(src, /id="ks-crew-pilot"/);
-    assert.match(src, /id="ks-crew-numpang"/);
+    // Tombol Pilot/Numpang lama diganti panel Lobby (lihat test-mancing-lobby.test.mjs)
+    assert.doesNotMatch(src, /id="ks-crew-pilot"/);
+    assert.match(src, /id="ks-crew-lobby-box"/);
     assert.match(src, /Plan Numpang \(Naik Bareng\)/);
     assert.match(src, /id="ks-tpl-laut-lepas"/);
     assert.match(src, /Plan Laut Lepas \(Endgame · \$\{getDesiredRodCount\(\)\} joran\)/);
     assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"lobby",\s*"ikan",\s*"history",\s*"settings"\]\)/);
     assert.match(src, /Plan Gas Aja/);
-    assert.match(src, />Home<\/button>/);
+    assert.match(src, />Ringkasan<\/button>/);
     assert.match(src, />Gas Aja<\/button>/);
     assert.match(src, /2\. Ke &gt;30m \(5\/5\)/);
     assert.match(src, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");

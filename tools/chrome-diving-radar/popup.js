@@ -1,133 +1,33 @@
-// Tetap Online: presence.js polling GET /api/chat?toa=0 di semua fitur (default aktif; kunci belum ada = aktif).
-const btnTogglePresence = document.getElementById("btn-toggle-presence");
-function renderPresenceToggle(enabled) {
-  if (!btnTogglePresence) return;
-  btnTogglePresence.textContent = enabled
-    ? "🟢 Tetap Online (toa): Aktif (Klik untuk Matikan)"
-    : "⚪ Tetap Online (toa): Mati (Klik untuk Aktifkan)";
-  btnTogglePresence.style.background = enabled ? "#16a34a" : "#334155";
-}
-
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_presence_toa_enabled"], (res) => {
-    renderPresenceToggle(res?.ks_presence_toa_enabled !== false);
-  });
-}
-
-if (btnTogglePresence) {
-  btnTogglePresence.onclick = () => {
-    chrome.storage.local.get(["ks_presence_toa_enabled"], (res) => {
-      const next = res?.ks_presence_toa_enabled === false;
-      chrome.storage.local.set({ ks_presence_toa_enabled: next }, () => {
-        renderPresenceToggle(next);
-      });
+// Switch baris HUD/presence. defaultOn: kunci belum ada di storage dianggap aktif.
+function bindSwitch(id, key, { defaultOn = false, on = "Tampil", off = "Sembunyi" } = {}) {
+  const el = document.getElementById(id);
+  if (!el || !chrome.storage?.local) return;
+  const read = (res) => (defaultOn ? res?.[key] !== false : Boolean(res?.[key]));
+  const render = (value) => {
+    el.setAttribute("aria-checked", String(value));
+    const state = el.querySelector(".state");
+    if (state) state.textContent = value ? on : off;
+  };
+  chrome.storage.local.get([key], (res) => render(read(res)));
+  el.onclick = () => {
+    chrome.storage.local.get([key], (res) => {
+      const next = !read(res);
+      chrome.storage.local.set({ [key]: next }, () => render(next));
     });
   };
 }
 
-const btnToggleKerja = document.getElementById("btn-toggle-kerja-hud");
-function renderKerjaToggle(visible) {
-  if (!btnToggleKerja) return;
-  btnToggleKerja.textContent = visible
-    ? "🏢 Panel Auto-Kerja: Tampil (Klik untuk Hide)"
-    : "🏢 Panel Auto-Kerja: Tersembunyi (Klik untuk Open)";
-  btnToggleKerja.style.background = visible ? "#16a34a" : "#334155";
-}
+// Tetap Online: presence.js polling GET /api/chat?toa=0 di semua fitur (default aktif).
+bindSwitch("btn-toggle-presence", "ks_presence_toa_enabled", { defaultOn: true, on: "Aktif", off: "Mati" });
+bindSwitch("btn-toggle-kerja-hud", "ks_kerja_hud_visible");
+bindSwitch("btn-toggle-minigame-hud", "ks_minigame_hud_visible");
+bindSwitch("btn-toggle-kebutuhan-hud", "ks_kebutuhan_hud_visible");
+bindSwitch("btn-toggle-ojol-hud", "ks_ojol_hud_visible");
+// Asisten Airsoft: HUD tampil secara default di /airsoft.
+bindSwitch("btn-toggle-airsoft-hud", "ks_airsoft_hud_visible", { defaultOn: true });
 
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_kerja_hud_visible"], (res) => {
-    renderKerjaToggle(Boolean(res?.ks_kerja_hud_visible));
-  });
-}
-
-if (btnToggleKerja) {
-  btnToggleKerja.onclick = () => {
-    chrome.storage.local.get(["ks_kerja_hud_visible"], (res) => {
-      const next = !res?.ks_kerja_hud_visible;
-      chrome.storage.local.set({ ks_kerja_hud_visible: next }, () => {
-        renderKerjaToggle(next);
-      });
-    });
-  };
-}
-
-const btnToggleMg = document.getElementById("btn-toggle-minigame-hud");
-function renderMgToggle(visible) {
-  if (!btnToggleMg) return;
-  btnToggleMg.textContent = visible
-    ? "🎮 Panel Auto-Farm Minigame: Tampil (Klik untuk Hide)"
-    : "🎮 Panel Auto-Farm Minigame: Tersembunyi (Klik untuk Open)";
-  btnToggleMg.style.background = visible ? "#0284c7" : "#334155";
-}
-
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_minigame_hud_visible"], (res) => {
-    renderMgToggle(Boolean(res?.ks_minigame_hud_visible));
-  });
-}
-
-if (btnToggleMg) {
-  btnToggleMg.onclick = () => {
-    chrome.storage.local.get(["ks_minigame_hud_visible"], (res) => {
-      const next = !res?.ks_minigame_hud_visible;
-      chrome.storage.local.set({ ks_minigame_hud_visible: next }, () => {
-        renderMgToggle(next);
-      });
-    });
-  };
-}
-
-const btnToggleKeb = document.getElementById("btn-toggle-kebutuhan-hud");
-function renderKebToggle(visible) {
-  if (!btnToggleKeb) return;
-  btnToggleKeb.textContent = visible
-    ? "🧼 Panel Auto-Kebutuhan: Tampil (Klik untuk Hide)"
-    : "🧼 Panel Auto-Kebutuhan: Tersembunyi (Klik untuk Open)";
-  btnToggleKeb.style.background = visible ? "#059669" : "#334155";
-}
-
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_kebutuhan_hud_visible"], (res) => {
-    renderKebToggle(Boolean(res?.ks_kebutuhan_hud_visible));
-  });
-}
-
-if (btnToggleKeb) {
-  btnToggleKeb.onclick = () => {
-    chrome.storage.local.get(["ks_kebutuhan_hud_visible"], (res) => {
-      const next = !res?.ks_kebutuhan_hud_visible;
-      chrome.storage.local.set({ ks_kebutuhan_hud_visible: next }, () => {
-        renderKebToggle(next);
-      });
-    });
-  };
-}
-
-const btnToggleOjol = document.getElementById("btn-toggle-ojol-hud");
-function renderOjolToggle(visible) {
-  if (!btnToggleOjol) return;
-  btnToggleOjol.textContent = visible
-    ? "🚗 Panel Auto-Ojol: Tampil (Klik untuk Hide)"
-    : "🚗 Panel Auto-Ojol: Tersembunyi (Klik untuk Open)";
-  btnToggleOjol.style.background = visible ? "#0284c7" : "#334155";
-}
-
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_ojol_hud_visible"], (res) => {
-    renderOjolToggle(Boolean(res?.ks_ojol_hud_visible));
-  });
-}
-
-if (btnToggleOjol) {
-  btnToggleOjol.onclick = () => {
-    chrome.storage.local.get(["ks_ojol_hud_visible"], (res) => {
-      const next = !res?.ks_ojol_hud_visible;
-      chrome.storage.local.set({ ks_ojol_hud_visible: next }, () => {
-        renderOjolToggle(next);
-      });
-    });
-  };
-}
+const versionEl = document.getElementById("popup-version");
+if (versionEl && chrome.runtime?.getManifest) versionEl.textContent = `v${chrome.runtime.getManifest().version}`;
 
 document.getElementById("btn-open-ojol").onclick = () => {
   if (chrome.storage?.local) {
@@ -253,33 +153,6 @@ if (btnOpenFutsalLatihan) {
   };
 }
 
-// Asisten Airsoft: HUD tampil secara default di /airsoft (kunci belum ada = tampil).
-const btnToggleAirsoft = document.getElementById("btn-toggle-airsoft-hud");
-function renderAirsoftToggle(visible) {
-  if (!btnToggleAirsoft) return;
-  btnToggleAirsoft.textContent = visible
-    ? "🥽 Panel Asisten Airsoft: Tampil (Klik untuk Hide)"
-    : "🥽 Panel Asisten Airsoft: Tersembunyi (Klik untuk Open)";
-  btnToggleAirsoft.style.background = visible ? "#b91c1c" : "#334155";
-}
-
-if (chrome.storage?.local) {
-  chrome.storage.local.get(["ks_airsoft_hud_visible"], (res) => {
-    renderAirsoftToggle(res?.ks_airsoft_hud_visible !== false);
-  });
-}
-
-if (btnToggleAirsoft) {
-  btnToggleAirsoft.onclick = () => {
-    chrome.storage.local.get(["ks_airsoft_hud_visible"], (res) => {
-      const next = res?.ks_airsoft_hud_visible === false;
-      chrome.storage.local.set({ ks_airsoft_hud_visible: next }, () => {
-        renderAirsoftToggle(next);
-      });
-    });
-  };
-}
-
 const btnOpenAirsoft = document.getElementById("btn-open-airsoft");
 if (btnOpenAirsoft) {
   btnOpenAirsoft.onclick = () => {
@@ -287,7 +160,7 @@ if (btnOpenAirsoft) {
   };
 }
 
-const POPUP_TABS = ["quick", "panels", "info"];
+const POPUP_TABS = ["quick", "panels"];
 function switchPopupTab(tabId) {
   if (!POPUP_TABS.includes(tabId)) return;
   try { localStorage.setItem("ks_popup_active_tab", tabId); } catch (_) {}
@@ -296,7 +169,8 @@ function switchPopupTab(tabId) {
     const panel = document.getElementById(`popup-panel-${id}`);
     const active = id === tabId;
     if (btn) btn.setAttribute("aria-selected", String(active));
-    if (panel) panel.style.display = active ? "block" : "none";
+    if (btn) btn.tabIndex = active ? 0 : -1;
+    if (panel) panel.hidden = !active;
   }
 }
 for (const id of POPUP_TABS) {

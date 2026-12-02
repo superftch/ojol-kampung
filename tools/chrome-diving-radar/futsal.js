@@ -1672,7 +1672,7 @@
           sendCmd({ action: "release" });
         }
         if (btnToggle) {
-          btnToggle.textContent = autoEnabled ? "⏹️ STOP Auto-Main [F]" : "⚽ MULAI Auto-Main [F]";
+          btnToggle.textContent = autoEnabled ? "⏹ Berhenti [F]" : "⚽ Mulai Main [F]";
           btnToggle.dataset.action = autoEnabled ? "stop" : "";
         }
       }
@@ -1731,13 +1731,12 @@
         header.innerHTML = `
           <div class="ks-hud__heading">
             <h2 id="ks-futsal-title" class="ks-hud__title">Radar Futsal</h2>
-            <span class="ks-hud__meta">F · Mulai/hentikan</span>
           </div>
           <button type="button" class="ks-hud__icon" aria-label="Lipat atau buka panel" aria-controls="ks-futsal-body" aria-expanded="true"></button>
         `;
         const body = document.createElement("div");
         body.id = "ks-futsal-body";
-        body.className = "ks-hud__body";
+        body.className = "ks-hud__body ks-hud__stack";
         const collapse = header.querySelector("button");
         collapse.onclick = () => {
           body.hidden = !body.hidden;
@@ -1746,35 +1745,37 @@
         hud.append(header, body);
 
         scoreEl = document.createElement("div");
-        scoreEl.style.cssText = "display:flex;justify-content:space-between;font-weight:700;margin-bottom:6px;font-size:12px;color:#f8fafc;";
+        scoreEl.className = "ks-futsal-score";
+        scoreEl.setAttribute("aria-live", "polite");
         scoreEl.textContent = "Skor 0 - 0 · 0:00";
         body.appendChild(scoreEl);
 
         radarCanvas = document.createElement("canvas");
         radarCanvas.width = 220;
         radarCanvas.height = 114;
-        radarCanvas.style.cssText = "width:100%;height:auto;border-radius:6px;border:1px solid rgba(255,255,255,0.18);display:block;margin-bottom:8px;background:#14532d;";
+        radarCanvas.style.cssText = "width:100%;height:auto;border-radius:8px;border:1px solid rgba(255,255,255,0.18);display:block;background:#14532d;";
         body.appendChild(radarCanvas);
 
         const stamWrap = document.createElement("div");
-        stamWrap.style.cssText = "height:5px;background:rgba(255,255,255,0.14);border-radius:99px;overflow:hidden;margin-bottom:6px;";
-        staminaBarEl = document.createElement("div");
-        staminaBarEl.style.cssText = "height:100%;width:100%;background:#22c55e;";
-        stamWrap.appendChild(staminaBarEl);
+        stamWrap.className = "ks-hud__meter";
+        stamWrap.dataset.level = "ok";
+        stamWrap.innerHTML = `<span class="ks-hud__meter-label">⚡ Stamina</span><span class="ks-hud__meter-value"></span><div class="ks-hud__meter-track"><div class="ks-hud__meter-fill" style="width:100%"></div></div>`;
+        staminaBarEl = stamWrap.querySelector(".ks-hud__meter-fill");
         body.appendChild(stamWrap);
 
         statusEl = document.createElement("div");
-        statusEl.style.cssText = "font-size:11px;color:#cbd5e1;margin-bottom:8px;min-height:16px;";
+        statusEl.className = "ks-hud__status";
+        statusEl.setAttribute("role", "status");
         statusEl.textContent = "Siap bermain";
         body.appendChild(statusEl);
 
         modeSelect = document.createElement("select");
-        modeSelect.style.cssText = "width:100%;margin-bottom:8px;";
+        modeSelect.style.cssText = "width:100%;";
         modeSelect.ariaLabel = "Mode futsal";
         modeSelect.innerHTML = [
-          `<option value="solo">⚡ Mode: Solo Gocek (Individualis)</option>`,
-          `<option value="team">🤝 Mode: Tim (Oper & Tembak)</option>`,
-          `<option value="radar">👁️ Mode: Radar Saja</option>`
+          `<option value="solo">⚡ Solo Gocek</option>`,
+          `<option value="team">🤝 Tim (Oper & Tembak)</option>`,
+          `<option value="radar">👁️ Radar Saja</option>`
         ].join("");
         modeSelect.value = mode;
         modeSelect.onchange = () => {
@@ -1794,7 +1795,7 @@
         btnToggle.type = "button";
         btnToggle.className = "ks-hud__primary";
         btnToggle.style.width = "100%";
-        btnToggle.textContent = "⚽ MULAI Auto-Main [F]";
+        btnToggle.textContent = "⚽ Mulai Main [F]";
         btnToggle.onclick = () => {
           if (mode === "radar") {
             mode = "solo";
@@ -1829,13 +1830,13 @@
 
         const btnCopyLiveLog = document.createElement("button");
         btnCopyLiveLog.type = "button";
-        btnCopyLiveLog.style.cssText = "width:100%;margin-top:8px;";
+        btnCopyLiveLog.style.cssText = "width:100%;min-height:28px;font-size:11px;color:var(--hud-muted);";
         btnCopyLiveLog.textContent = "Unduh log debug";
         btnCopyLiveLog.onclick = () => downloadTelemetryJson(btnCopyLiveLog, "Unduh log debug");
         body.appendChild(btnCopyLiveLog);
 
         debugBoxEl = document.createElement("div");
-        debugBoxEl.style.cssText = "display:none;margin-top:8px;padding:7px;border-radius:7px;background:rgba(15,23,42,0.9);border:1px solid rgba(250,204,21,0.35);font-size:10.5px;line-height:1.45;color:#fef08a;";
+        debugBoxEl.style.cssText = "display:none;padding:7px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(250,204,21,0.35);font-size:11px;line-height:1.45;color:#fef08a;";
         debugTextEl = document.createElement("pre");
         debugTextEl.style.cssText = "margin:0 0 6px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:#e2e8f0;";
         btnCopyDebug = document.createElement("button");
@@ -1961,7 +1962,12 @@
         if (me && staminaBarEl) {
           const pct = Math.round(clamp(me.stamina ?? 1, 0, 1) * 100);
           staminaBarEl.style.width = `${pct}%`;
-          staminaBarEl.style.background = pct < 30 ? "#ef4444" : "#22c55e";
+          const stamMeter = staminaBarEl.parentElement?.parentElement;
+          if (stamMeter) {
+            stamMeter.dataset.level = pct < 30 ? "crit" : pct < 50 ? "warn" : "ok";
+            const v = stamMeter.querySelector(".ks-hud__meter-value");
+            if (v) v.textContent = `${Math.round(pct)}%`;
+          }
         }
 
         // Reset statistik jika match baru dimulai ulang

@@ -1,270 +1,276 @@
 <!DOCTYPE html>
-<html>
+<html lang="id">
 <head>
   <meta charset="utf-8">
   <title>KampungSebelah Helper</title>
   <style>
+    :root {
+      --ground: #0f1218;
+      --surface: #181c26;
+      --raised: #222836;
+      --hover: #2d3548;
+      --line: rgba(255, 255, 255, 0.08);
+      --control: rgba(148, 163, 184, 0.25);
+      --text: #f3f4f6;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --success: #4ade80;
+      color-scheme: dark;
+    }
     * { box-sizing: border-box; }
     body {
       width: 340px;
-      max-height: 540px;
+      max-height: 560px;
       margin: 0;
-      padding: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-      background: linear-gradient(180deg, #12151d 0%, #0d0f15 100%);
-      color: #f3f4f6;
-      font-size: 12px;
+      font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
       font-variant-numeric: tabular-nums;
+      background: var(--ground);
+      color: var(--text);
       display: flex;
       flex-direction: column;
       overflow: hidden;
     }
+    button, select, input { font: inherit; color: inherit; }
+    button:focus-visible, select:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
     .header {
-      padding: 10px 12px;
-      background: rgba(255, 255, 255, 0.03);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px 8px;
       flex-shrink: 0;
     }
-    .header-title {
-      font-size: 13.5px;
-      font-weight: 800;
-      color: #f3f4f6;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .pill {
-      font-size: 9.5px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(56, 189, 248, 0.14);
-      border: 1px solid rgba(56, 189, 248, 0.36);
-      color: #7dd3fc;
-    }
-    .tabs-wrap {
-      padding: 8px 10px 0;
-      flex-shrink: 0;
-    }
+    .title { margin: 0; font-size: 14px; font-weight: 750; }
+    .version { color: var(--muted); font-size: 11px; }
+
     .tabs {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: 1fr 1fr;
       gap: 3px;
+      margin: 0 10px;
       padding: 3px;
       border-radius: 10px;
-      background: #181c26;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      flex-shrink: 0;
     }
     .tab-btn {
-      padding: 6px 4px;
+      min-height: 30px;
       border-radius: 7px;
       border: 1px solid transparent;
       background: transparent;
-      color: #94a3b8;
-      font-size: 11px;
+      color: var(--muted);
+      font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease;
     }
-    .tab-btn:hover { background: #2d3548; color: #f3f4f6; }
+    .tab-btn:hover { color: var(--text); }
     .tab-btn[aria-selected="true"] {
-      background: #222836;
+      background: var(--raised);
       border-color: rgba(56, 189, 248, 0.35);
-      color: #f3f4f6;
+      color: var(--text);
     }
-    .content {
-      padding: 10px;
-      overflow-y: auto;
-      flex: 1;
-    }
+
+    .content { padding: 10px; overflow-y: auto; flex: 1; display: grid; gap: 8px; align-content: start; }
     .content::-webkit-scrollbar { width: 5px; }
     .content::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; }
-    .card {
-      background: #181c26;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+    .panel { display: grid; gap: 8px; }
+    .panel[hidden] { display: none; }
+
+    .group {
+      background: var(--surface);
+      border: 1px solid var(--line);
       border-radius: 10px;
-      padding: 9px 10px;
-      margin-bottom: 8px;
+      padding: 4px;
     }
-    .card-title {
-      font-weight: 700;
-      margin-bottom: 5px;
-      font-size: 12px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .card-body {
-      font-size: 11.5px;
-      line-height: 1.45;
-      color: #94a3b8;
-    }
-    .badge {
-      display: inline-block;
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 700;
-    }
-    .badge-rare { background: #7c3aed; color: #fff; }
-    .badge-common { background: #d97706; color: #fff; }
-    .btn {
-      display: block;
-      width: 100%;
-      text-align: center;
-      padding: 8px 10px;
-      background: #0284c7;
-      color: #fff;
-      text-decoration: none;
+    .group--pad { padding: 8px; display: grid; gap: 8px; }
+
+    .games { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .game {
+      display: grid;
+      justify-items: center;
+      gap: 2px;
+      min-height: 58px;
+      padding: 7px 4px;
       border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--raised);
       font-size: 11.5px;
       font-weight: 600;
-      border: 1px solid rgba(255, 255, 255, 0.1);
       cursor: pointer;
-      transition: filter 0.15s ease, transform 0.08s ease;
     }
-    .btn:hover { filter: brightness(1.1); }
-    .btn:active { transform: scale(0.985); }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
+    .game > span:first-child { font-size: 20px; line-height: 1.1; }
+    .game:hover { background: var(--hover); border-color: var(--control); }
+    .game:active { transform: scale(0.98); }
+
+    .btn {
+      min-height: 32px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--control);
+      background: var(--raised);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
     }
+    .btn:hover { background: var(--hover); }
+    .btn--primary { background: #0e7490; border-color: transparent; }
+    .btn--primary:hover { background: #0891b2; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      min-height: 40px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      text-align: start;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .switch-row + .switch-row { border-top: 1px solid var(--line); border-radius: 0; }
+    .switch-row:hover { background: rgba(255, 255, 255, 0.03); }
+    .switch-row .state { margin-inline-start: auto; color: var(--muted); font-size: 11px; font-weight: 500; }
+    .switch-row[aria-checked="true"] .state { color: var(--success); }
+    .switch {
+      position: relative;
+      flex: none;
+      width: 32px;
+      height: 18px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.3);
+      transition: background 0.15s ease;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #e5e7eb;
+      transition: transform 0.15s ease;
+    }
+    .switch-row[aria-checked="true"] .switch { background: #16a34a; }
+    .switch-row[aria-checked="true"] .switch::after { transform: translateX(14px); }
+
+    .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
+    .field { display: grid; gap: 3px; color: var(--muted); font-size: 11.5px; }
     select {
       width: 100%;
-      margin-top: 3px;
-      padding: 5px 6px;
-      border-radius: 6px;
-      background: #222836;
-      color: #f3f4f6;
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      font-size: 11px;
+      min-height: 30px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: var(--raised);
+      border: 1px solid var(--control);
+      color: var(--text);
+      font-size: 12px;
+    }
+    .check { display: flex; align-items: center; gap: 6px; align-self: end; min-height: 30px; cursor: pointer; }
+    .check input { accent-color: var(--accent); margin: 0; }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="header-title">
-      <span>🧭 KampungSebelah</span>
-      <span class="pill">HELPER</span>
-    </div>
+  <header class="header">
+    <h1 class="title">🧭 KampungSebelah</h1>
+    <span class="version" id="popup-version"></span>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Menu">
+    <button type="button" id="popup-tab-quick" class="tab-btn" role="tab" aria-selected="true" aria-controls="popup-panel-quick">Main</button>
+    <button type="button" id="popup-tab-panels" class="tab-btn" role="tab" aria-selected="false" aria-controls="popup-panel-panels">Panel HUD</button>
   </div>
 
-  <div class="tabs-wrap">
-    <div class="tabs" role="tablist">
-      <button type="button" id="popup-tab-quick" class="tab-btn" role="tab" aria-selected="true">Aksi Cepat</button>
-      <button type="button" id="popup-tab-panels" class="tab-btn" role="tab" aria-selected="false">Panel &amp; Futsal</button>
-      <button type="button" id="popup-tab-info" class="tab-btn" role="tab" aria-selected="false">Panduan</button>
-    </div>
-  </div>
-
-  <div class="content">
-    <!-- TAB 1: AKSI CEPAT -->
-    <div id="popup-panel-quick" style="display: block;">
-      <button class="btn" id="btn-toggle-presence" style="background: #16a34a; margin-bottom: 8px;">🟢 Tetap Online (toa): Aktif</button>
-
-      <div class="card">
-        <div class="card-title" style="color: #7dd3fc;">🚀 Buka Halaman Game</div>
-        <div class="grid-2">
-          <button class="btn" id="btn-open-diving">🤿 Diving</button>
-          <button class="btn" id="btn-open-mancing" style="background: #059669;">🎣 Mancing</button>
-          <button class="btn" id="btn-open-mancing-mini" style="background: #0d9488; grid-column: span 2;">📌 Mancing Mini Window (460×680)</button>
-          <button class="btn" id="btn-open-ojol" style="background: #e07a2e;">🚗 Auto Ojol</button>
-          <button class="btn" id="btn-open-tpu" style="background: #7c3aed;">👻 TPU</button>
-          <button class="btn" id="btn-open-berburu" style="background: #15803d;">🎯 Berburu</button>
-          <button class="btn" id="btn-open-airsoft" style="background: #b91c1c;">🥽 Airsoft</button>
-          <button class="btn" id="btn-open-futsal" style="background: #ca8a04;">⚽ Futsal</button>
-          <button class="btn" id="btn-open-futsal-latihan" style="background: #b45309;">🤖 Latihan Bot</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 2: PANEL HUD & FUTSAL -->
-    <div id="popup-panel-panels" style="display: none;">
-      <div class="card">
-        <div class="card-title" style="color: #7dd3fc;">🧩 Tampilkan / Sembunyikan Panel HUD</div>
-        <div style="display: flex; flex-direction: column; gap: 6px;">
-          <button class="btn" id="btn-toggle-kerja-hud" style="background: #334155;">🏢 Panel Auto-Kerja: Tersembunyi</button>
-          <button class="btn" id="btn-toggle-minigame-hud" style="background: #334155;">🎮 Panel Auto-Farm Minigame: Tersembunyi</button>
-          <button class="btn" id="btn-toggle-kebutuhan-hud" style="background: #334155;">🧼 Panel Auto-Kebutuhan: Tersembunyi</button>
-          <button class="btn" id="btn-toggle-ojol-hud" style="background: #334155;">🚗 Panel Auto-Ojol: Tersembunyi</button>
-          <button class="btn" id="btn-toggle-airsoft-hud" style="background: #334155;">🥽 Panel Asisten Airsoft: Tampil</button>
-        </div>
+  <main class="content">
+    <section id="popup-panel-quick" class="panel" role="tabpanel" aria-labelledby="popup-tab-quick">
+      <div class="group">
+        <button type="button" class="switch-row" id="btn-toggle-presence" role="switch" aria-checked="true">
+          <span>🟢 Tetap Online</span><span class="state">Aktif</span><span class="switch" aria-hidden="true"></span>
+        </button>
       </div>
 
-      <div class="card">
-        <div class="card-title" style="color: #facc15;">⚽ Pengaturan Futsal Pro</div>
-        <div class="grid-2" style="font-size: 11px;">
-          <label style="color: #cbd5e1;">
-            Mode Main
+      <div class="group group--pad">
+        <div class="games">
+          <button type="button" class="game" id="btn-open-diving"><span aria-hidden="true">🤿</span><span>Diving</span></button>
+          <button type="button" class="game" id="btn-open-mancing"><span aria-hidden="true">🎣</span><span>Mancing</span></button>
+          <button type="button" class="game" id="btn-open-ojol"><span aria-hidden="true">🛵</span><span>Ojol</span></button>
+          <button type="button" class="game" id="btn-open-tpu"><span aria-hidden="true">👻</span><span>TPU</span></button>
+          <button type="button" class="game" id="btn-open-berburu"><span aria-hidden="true">🎯</span><span>Berburu</span></button>
+          <button type="button" class="game" id="btn-open-airsoft"><span aria-hidden="true">🥽</span><span>Airsoft</span></button>
+        </div>
+        <button type="button" class="btn" id="btn-open-mancing-mini">📌 Mancing jendela mini</button>
+      </div>
+
+      <div class="group group--pad">
+        <div class="row-2">
+          <button type="button" class="btn btn--primary" id="btn-open-futsal">⚽ Futsal</button>
+          <button type="button" class="btn" id="btn-open-futsal-latihan">🤖 Latihan Bot</button>
+        </div>
+        <div class="fields">
+          <label class="field">Mode
             <select id="futsal-mode">
               <option value="solo">⚡ Solo Gocek</option>
               <option value="team">🤝 Tim (Oper)</option>
               <option value="radar">👁️ Radar Saja</option>
             </select>
           </label>
-          <label style="color: #cbd5e1;">
-            Ukuran Latihan
+          <label class="field">Ukuran latihan
             <select id="futsal-pertim">
               <option value="4">5 vs 5 (4+GK)</option>
               <option value="2">2 vs 2</option>
               <option value="1">1 vs 1</option>
             </select>
           </label>
-          <label style="color: #cbd5e1;">
-            Tingkat Bot
+          <label class="field">Bot
             <select id="futsal-tingkat">
               <option value="sulit">🔥 Sulit</option>
               <option value="sedang">⚖️ Sedang</option>
               <option value="mudah">🌱 Mudah</option>
             </select>
           </label>
-          <label style="display: flex; align-items: center; gap: 6px; color: #cbd5e1; padding-top: 16px; cursor: pointer;">
+          <label class="check">
             <input type="checkbox" id="futsal-autostart" checked>
-            Auto-Main [F]
+            Auto-main [F]
           </label>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- TAB 3: PANDUAN FITUR -->
-    <div id="popup-panel-info" style="display: none;">
-      <div class="card">
-        <div class="card-title">🤿 Diving Radar &amp; Auto-Pilot</div>
-        <div class="card-body">
-          • <span class="badge badge-rare">≥ 40m</span> Mutiara Langka (300 koin) · <span class="badge badge-common">≥ 18m</span> Biasa (100 koin)<br>
-          • Rute 3D merah, Berenang Cepat / Teleport, Buru Ikan &amp; Kabur Hiu
-        </div>
+    <section id="popup-panel-panels" class="panel" role="tabpanel" aria-labelledby="popup-tab-panels" hidden>
+      <div class="group">
+        <button type="button" class="switch-row" id="btn-toggle-kerja-hud" role="switch" aria-checked="false">
+          <span>🏢 Auto Kerja</span><span class="state">Sembunyi</span><span class="switch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="switch-row" id="btn-toggle-minigame-hud" role="switch" aria-checked="false">
+          <span>🎮 Auto Minigame</span><span class="state">Sembunyi</span><span class="switch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="switch-row" id="btn-toggle-kebutuhan-hud" role="switch" aria-checked="false">
+          <span>🧼 Auto Kebutuhan</span><span class="state">Sembunyi</span><span class="switch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="switch-row" id="btn-toggle-ojol-hud" role="switch" aria-checked="false">
+          <span>🛵 Auto Ojol</span><span class="state">Sembunyi</span><span class="switch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="switch-row" id="btn-toggle-airsoft-hud" role="switch" aria-checked="true">
+          <span>🥽 Asisten Airsoft</span><span class="state">Tampil</span><span class="switch" aria-hidden="true"></span>
+        </button>
       </div>
-      <div class="card">
-        <div class="card-title">🎣 Auto-Mancing Pro</div>
-        <div class="card-body">
-          • Auto Lempar, Sentak (&lt; 100ms), Smart Tension, &amp; Jual/Kulkas
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title" style="color: #38bdf8;">🚗 Auto-Ojol (Mode Kendarai)</div>
-        <div class="card-body">
-          • Max Omzet, <span class="badge" style="background: #0284c7; color: #fff;">Tanpa Batas 12 Jam</span>, Auto-Solve Captcha
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title" style="color: #c084fc;">👻 TPU &amp; Pusaka Mbah Rukmi</div>
-        <div class="card-body">
-          • Tracker Jam Angker (23.00–03.00 WIB) &amp; Auto-Geledah 12 Perabot
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title" style="color: #4ade80;">🎯 Berburu · ⚽ Futsal · 🏢 Kerja · 🧼 Kebutuhan</div>
-        <div class="card-body">
-          • Sniper balistik, Futsal [F], Auto-Kerja, Auto-Kebutuhan, Minigame (Cap 3 Koin/Hari), &amp; Asisten Airsoft
-        </div>
-      </div>
-    </div>
-  </div>
+    </section>
+  </main>
 
   <script src="popup.js"></script>
 </body>

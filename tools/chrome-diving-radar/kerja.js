@@ -765,7 +765,7 @@
       const el = document.getElementById("ks-kerja-logs");
       if (!el) return;
       el.innerHTML = logs
-        .map((line) => `<div style="margin-bottom:2px;color:#cbd5e1;font-size:10.5px;word-break:break-word;">${escapeHtml(line)}</div>`)
+        .map((line) => `<div>${escapeHtml(line)}</div>`)
         .join("");
     }
 
@@ -1456,8 +1456,8 @@
       const btnStart = document.getElementById("ks-kerja-btn-start");
       if (btnStart) {
         btnStart.textContent = isRunning
-          ? "⏹ STOP AUTO-KERJA"
-          : (pausedForVerify ? "▶ LANJUT AUTO-KERJA" : "▶ MULAI AUTO-KERJA");
+          ? "⏹ Berhenti"
+          : (pausedForVerify ? "▶ Lanjut Kerja" : "▶ Mulai Kerja");
         btnStart.dataset.action = isRunning ? "stop" : pausedForVerify ? "wait" : "";
       }
 
@@ -1472,7 +1472,7 @@
           const jamTxt = lastKantor.jam?.from && lastKantor.jam?.to
             ? `${lastKantor.jam.from}–${lastKantor.jam.to} WIB`
             : "";
-          jobEl.innerHTML = `<b style="color:#f8fafc;">${escapeHtml(fac)}</b>${prof ? ` · <span style="color:#94a3b8;">${escapeHtml(prof)}</span>` : ""}${jamTxt ? ` <span style="color:#38bdf8;font-size:10px;">(${escapeHtml(jamTxt)})</span>` : ""}`;
+          jobEl.innerHTML = `<b>${escapeHtml(fac)}</b>${prof ? ` · <span class="ks-hud__meta">${escapeHtml(prof)}</span>` : ""}${jamTxt ? ` <span class="ks-hud__meta">${escapeHtml(jamTxt)}</span>` : ""}`;
           if (s) {
             const sesiTxt = s.sesi.enabled
               ? ` · Sesi <b>${s.sesi.beresCount}/${s.sesi.jumlah}</b>${s.sesi.absenEnabled ? ` (Absen ${s.sesi.absenDone}/${s.sesi.jumlah})` : ""}`
@@ -1485,7 +1485,7 @@
           }
         } else if (activeJobMode === "malam" && lastMalam) {
           const lamps = Array.isArray(lastMalam.lampuMati) ? lastMalam.lampuMati.length : 0;
-          jobEl.innerHTML = `<b style="color:#c4b5fd;">Kerja Malam / Pekerjaan Umum</b>`;
+          jobEl.innerHTML = `<b>Kerja Malam</b>`;
           progressEl.innerHTML = `💡 Lampu mati: <b>${lamps}</b> · Status: <b>${lastMalam.buka ? "Buka" : "Tutup"}</b>`;
         } else {
           jobEl.textContent = "Belum terdeteksi pekerjaan aktif";
@@ -1504,8 +1504,10 @@
       const statusEl = document.getElementById("ks-kerja-status");
       if (statusEl) {
         statusEl.textContent = currentStatusText;
-        statusEl.style.color = pausedForVerify ? "#fbbf24" : "#93c5fd";
+        statusEl.style.color = pausedForVerify ? "var(--hud-warning)" : "";
       }
+      const hudEl = document.getElementById("ks-kerja-hud");
+      if (hudEl) hudEl.dataset.run = isRunning ? "on" : "off";
     }
 
     function setupDraggable(el, handle, storageKey) {
@@ -1575,67 +1577,38 @@
             <button id="ks-kerja-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
         </header>
-        <div id="ks-kerja-body" class="ks-hud__body">
-          <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;padding:7px 8px;margin-bottom:8px;">
-            <div id="ks-kerja-job" style="font-size:12px;margin-bottom:3px;">Memuat pekerjaan...</div>
-            <div id="ks-kerja-progress" style="font-size:12px;color:var(--hud-muted);">-</div>
-            <div id="ks-kerja-session" style="font-size:12px;color:var(--hud-muted);margin-top:3px;">Sesi ini: 0 urusan · +0 poin · +0.00 koin</div>
+        <div id="ks-kerja-body" class="ks-hud__body ks-hud__stack">
+          <div class="ks-hud__section" style="display:grid;gap:2px;">
+            <div id="ks-kerja-job">Memuat pekerjaan...</div>
+            <div id="ks-kerja-progress" class="ks-hud__meta">-</div>
+            <div id="ks-kerja-session" class="ks-hud__meta">Sesi ini: 0 urusan · +0 poin · +0.00 koin</div>
           </div>
 
-          <div id="ks-kerja-status" style="
-            font-size:12px;color:#93c5fd;margin-bottom:8px;padding:5px 7px;
-            background:var(--hud-surface);border-radius:6px;border:1px solid var(--hud-control);
-          " role="status">Siap — klik Refresh atau Mulai Auto-Kerja</div>
+          <div id="ks-kerja-status" class="ks-hud__status" role="status">Siap — klik Refresh atau Mulai</div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;font-size:12px;margin-bottom:8px;">
-            <label style="grid-column:1 / -1;display:flex;align-items:center;gap:5px;cursor:pointer;color:#4ade80;font-weight:600;" title="Jalankan tombol UI kantor asli agar karakter 3D berjalan ke tiap meja/pos.">
-              <input type="checkbox" id="ks-kerja-opt-walk" ${kerjaConfig.walkInUi ? "checked" : ""} style="margin:0;">
-              <span>🚶 Mode 3D Jalan (UI Kantor)</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-urusan" ${kerjaConfig.autoUrusan ? "checked" : ""} style="margin:0;">
-              <span>Auto Urusan</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-kejadian" ${kerjaConfig.autoKejadian ? "checked" : ""} style="margin:0;">
-              <span>Auto Kejadian</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-bersama" ${kerjaConfig.autoBersama ? "checked" : ""} style="margin:0;">
-              <span>Auto Bersama</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-absen" ${kerjaConfig.autoSesiAbsen ? "checked" : ""} style="margin:0;">
-              <span>Auto Absen Sesi</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-stop" ${kerjaConfig.stopWhenDone ? "checked" : ""} style="margin:0;">
-              <span>Stop saat selesai</span>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--hud-text);">
-              <input type="checkbox" id="ks-kerja-opt-wait" ${kerjaConfig.autoWaitSchedule ? "checked" : ""} style="margin:0;">
-              <span>Tunggu sesi/buka</span>
-            </label>
+          <div class="ks-hud__actions ks-hud__actions--tools">
+            <button type="button" id="ks-kerja-btn-start" class="ks-hud__primary">▶ Mulai Kerja</button>
+            <button type="button" id="ks-kerja-btn-refresh" class="ks-hud__icon-btn" title="Perbarui status kantor" aria-label="Perbarui status kerja">🔄</button>
+            <button type="button" id="ks-kerja-btn-open" class="ks-hud__icon-btn" title="Buka ruang Kantor di game" aria-label="Buka ruang kantor">🏢</button>
           </div>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;color:var(--hud-muted);">
-            <label for="ks-kerja-target-poin" style="white-space:nowrap;">Target poin (opsional):</label>
-            <input type="number" id="ks-kerja-target-poin" min="1" max="999" placeholder="Default kantor"
-              value="${escapeHtml(kerjaConfig.customTargetPoin)}"
-              style="width:110px;padding:3px 6px;border-radius:5px;background:var(--hud-surface);color:var(--hud-text);border:1px solid var(--hud-control);font-size:12px;">
-          </div>
+          <details class="ks-hud__section">
+            <summary>Opsi</summary>
+            <div class="ks-hud__options">
+              <label class="ks-hud__wide" title="Jalankan tombol UI kantor asli agar karakter 3D berjalan ke tiap meja/pos."><input type="checkbox" id="ks-kerja-opt-walk" ${kerjaConfig.walkInUi ? "checked" : ""} style="margin:0;"><span>🚶 Jalan 3D di kantor</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-urusan" ${kerjaConfig.autoUrusan ? "checked" : ""} style="margin:0;"><span>Urusan</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-kejadian" ${kerjaConfig.autoKejadian ? "checked" : ""} style="margin:0;"><span>Kejadian</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-bersama" ${kerjaConfig.autoBersama ? "checked" : ""} style="margin:0;"><span>Kerja bersama</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-absen" ${kerjaConfig.autoSesiAbsen ? "checked" : ""} style="margin:0;"><span>Absen sesi</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-stop" ${kerjaConfig.stopWhenDone ? "checked" : ""} style="margin:0;"><span>Stop saat selesai</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-wait" ${kerjaConfig.autoWaitSchedule ? "checked" : ""} style="margin:0;"><span>Tunggu jam buka</span></label>
+            </div>
+            <label class="ks-hud__field" for="ks-kerja-target-poin">Target poin
+              <input type="number" id="ks-kerja-target-poin" min="1" max="999" placeholder="Bawaan kantor" value="${escapeHtml(kerjaConfig.customTargetPoin)}">
+            </label>
+          </details>
 
-          <div style="display:flex;gap:6px;margin-bottom:8px;">
-            <button type="button" id="ks-kerja-btn-start" style="flex:1;font-weight:bold;
-              cursor:pointer;" class="ks-hud__primary">▶ MULAI AUTO-KERJA</button>
-            <button type="button" id="ks-kerja-btn-refresh" title="Refresh status /api/kantor" style="cursor:pointer;" aria-label="Perbarui status kerja">🔄</button>
-            <button type="button" id="ks-kerja-btn-open" title="Buka ruang Kantor di game" style="cursor:pointer;" aria-label="Buka ruang kantor">🏢</button>
-          </div>
-
-          <div id="ks-kerja-logs" style="
-            max-height:110px;overflow-y:auto;padding:6px;border-radius:6px;
-            background:var(--hud-surface);border:1px solid var(--hud-control);
-          "></div>
+          <div id="ks-kerja-logs" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite"></div>
         </div>
       `;
 
@@ -1695,7 +1668,7 @@
       const minBtn = document.getElementById("ks-kerja-min");
       minBtn.onclick = () => {
         minimized = !minimized;
-        document.getElementById("ks-kerja-body").style.display = minimized ? "none" : "block";
+        document.getElementById("ks-kerja-body").style.display = minimized ? "none" : "";
         minBtn.ariaExpanded = String(!minimized);
       };
 

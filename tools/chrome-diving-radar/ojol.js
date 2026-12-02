@@ -1040,136 +1040,51 @@
             <button id="ks-ojol-close-hud" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
           </div>
         </header>
-        <div id="ks-ojol-body" class="ks-hud__body">
-          <!-- Feature Card: Khusus Mode Kendarai 3D -->
-          <div style="
-            background:var(--hud-surface);
-            border:1px solid var(--hud-control);
-            border-radius: 8px;
-            padding: 9px 11px;
-            margin-bottom: 10px;
-            font-size:12px;
-            color:#bae6fd;
-            line-height: 1.45;
-          ">
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px;">
-              <b style="color:var(--hud-accent); font-size:12px;">🏍️ Mode Kendarai 3D</b>
-              <span style="background:var(--hud-surface); color:#34d399; font-size:12px; font-weight: bold; padding: 1px 6px; border-radius: 4px;">Tanpa Batas Kuota</span>
-            </div>
-            • 🎮 Autopilot WASD, Rute 3D & Simpang Belok/Putar<br>
-            • ♾️ Bebas Limit Kuota Narik (<code style="color:#7dd3fc;">kendara.tanpaBatas: true</code>)<br>
-            • ⛽ Auto-Kebutuhan Otomatis (SPBU, Bengkel, Kuota)<br>
-            • 🛡️ Proteksi Anti-Cek Kilat (&gt;2.5s) & Auto-Solve SVG
-          </div>
+        <div id="ks-ojol-body" class="ks-hud__body ks-hud__stack">
+          <div id="ks-ojol-status-text" class="ks-hud__status" role="status">Siap narik ojol</div>
 
-          <!-- Kebutuhan Meters Card with Auto-Refill -->
-          <div style="
-            background:var(--hud-surface);
-            border:1px solid var(--hud-control);
-            border-radius: 8px;
-            padding: 8px 10px;
-            margin-bottom: 10px;
-          ">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: bold; font-size:12px; color:var(--hud-muted);">📊 Kebutuhan Ojol</span>
-              <label style="display: flex; align-items: center; gap: 4px; font-size:12px; color:var(--hud-accent); cursor: pointer;">
-                <input type="checkbox" id="ks-ojol-chk-auto-kebutuhan" style="cursor: pointer; margin: 0;" />
-                <span>Auto-Beli</span>
-              </label>
+          <div class="ks-hud__stats">
+            <div class="ks-hud__stat">
+              <span class="ks-hud__stat-label">Order</span>
+              <span id="ks-ojol-stat-count" class="ks-hud__stat-value">0</span>
             </div>
-            <!-- Bensin Bar -->
-            <div style="margin-bottom: 6px;">
-              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
-                <span style="color:var(--hud-muted);">⛽ Bensin</span>
-                <span id="ks-ojol-val-bensin" style="font-weight: bold; color:#10b981;">--%</span>
-              </div>
-              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-bensin" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
-              </div>
-            </div>
-            <!-- Kondisi Bar -->
-            <div style="margin-bottom: 6px;">
-              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
-                <span style="color:var(--hud-muted);">🔧 Kondisi Mesin</span>
-                <span id="ks-ojol-val-kondisi" style="font-weight: bold; color:#10b981;">--%</span>
-              </div>
-              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-kondisi" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
-              </div>
-            </div>
-            <!-- Kuota Bar -->
-            <div>
-              <div style="display: flex; justify-content: space-between; font-size:12px; margin-bottom: 2px;">
-                <span style="color:var(--hud-muted);">📶 Kuota HP</span>
-                <span id="ks-ojol-val-kuota" style="font-weight: bold; color:#10b981;">--%</span>
-              </div>
-              <div style="width: 100%; height: 5px; background:var(--hud-surface); border-radius: 3px; overflow: hidden;">
-                <div id="ks-ojol-bar-kuota" style="width: 0%; height: 100%; background:var(--hud-surface); transition: width 0.3s;"></div>
-              </div>
+            <div class="ks-hud__stat">
+              <span class="ks-hud__stat-label">Omzet</span>
+              <span id="ks-ojol-stat-koin" class="ks-hud__stat-value" data-tone="coin">+0.0 🪙</span>
             </div>
           </div>
 
-          <!-- Main Status Indicator -->
-          <div style="margin-bottom: 10px;">
-            <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 3px;">Status Bot:</div>
-            <div id="ks-ojol-status-text" style="
-              font-weight: bold;
-              color:var(--hud-text);
-              font-size:12px;
-              background:var(--hud-surface);
-              padding: 6px 8px;
-              border-radius: 6px;
-              border:1px solid var(--hud-control);
-            " role="status">Siap narik ojol</div>
+          <div class="ks-hud__section ks-hud__meters">
+              <div class="ks-hud__meter" id="ks-ojol-meter-bensin" data-level="none">
+                <span class="ks-hud__meter-label">⛽ Bensin</span>
+                <span id="ks-ojol-val-bensin" class="ks-hud__meter-value">--%</span>
+                <div class="ks-hud__meter-track"><div id="ks-ojol-bar-bensin" class="ks-hud__meter-fill"></div></div>
+              </div>
+              <div class="ks-hud__meter" id="ks-ojol-meter-kondisi" data-level="none">
+                <span class="ks-hud__meter-label">🔧 Mesin</span>
+                <span id="ks-ojol-val-kondisi" class="ks-hud__meter-value">--%</span>
+                <div class="ks-hud__meter-track"><div id="ks-ojol-bar-kondisi" class="ks-hud__meter-fill"></div></div>
+              </div>
+              <div class="ks-hud__meter" id="ks-ojol-meter-kuota" data-level="none">
+                <span class="ks-hud__meter-label">📶 Kuota</span>
+                <span id="ks-ojol-val-kuota" class="ks-hud__meter-value">--%</span>
+                <div class="ks-hud__meter-track"><div id="ks-ojol-bar-kuota" class="ks-hud__meter-fill"></div></div>
+              </div>
+            <label class="ks-hud__row" style="justify-content:flex-start;gap:6px;">
+              <input type="checkbox" id="ks-ojol-chk-auto-kebutuhan" style="margin:0;" />
+              <span>Isi otomatis saat menipis</span>
+            </label>
           </div>
 
-          <!-- Live Stats Grid -->
-          <div style="
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-            margin-bottom: 12px;
-          ">
-            <div style="background:var(--hud-surface); padding: 8px; border-radius: 6px; border:1px solid var(--hud-control);">
-              <div style="font-size:12px; color:var(--hud-muted);">Order Selesai</div>
-              <div id="ks-ojol-stat-count" style="font-size:12px; font-weight: bold; color:var(--hud-accent);">0</div>
-            </div>
-            <div style="background:var(--hud-surface); padding: 8px; border-radius: 6px; border:1px solid var(--hud-control);">
-              <div style="font-size:12px; color:var(--hud-muted);">Total Omzet</div>
-              <div id="ks-ojol-stat-koin" style="font-size:12px; font-weight: bold; color:#fbbf24;">+0.0 🪙</div>
-            </div>
+          <div class="ks-hud__meta">Rute: <span id="ks-ojol-last-route" style="color:var(--hud-text);">-</span></div>
+
+          <div class="ks-hud__actions">
+            <button type="button" id="ks-ojol-btn-start" class="ks-hud__primary">▶ Mulai Narik</button>
+            <button type="button" id="ks-ojol-btn-open-panel">🛵 Lembar Ojol</button>
+            <a href="http://localhost:6080" target="_blank" id="ks-ojol-btn-web-dashboard" class="ks-hud__link" rel="noopener">⚙️ Dashboard</a>
           </div>
 
-          <!-- Last Order Info -->
-          <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 12px;">
-            Rute Terakhir: <span id="ks-ojol-last-route" style="color:var(--hud-muted);">-</span>
-          </div>
-
-          <!-- Toggle / Action Button -->
-          <button type="button" id="ks-ojol-btn-start" style="width: 100%;
-            font-weight: bold;
-            cursor: pointer;
-            margin-bottom: 8px;" class="ks-hud__primary">▶ MULAI AUTO-OJOL</button>
-
-          <button type="button" id="ks-ojol-btn-open-panel" style="width: 100%;
-            font-weight: 500;
-            cursor: pointer;
-            margin-bottom: 6px;">🛵 Buka Lembar Ojol (Kerja › Ojol)</button>
-
-          <a href="http://localhost:6080" target="_blank" id="ks-ojol-btn-web-dashboard" class="ks-hud__link" rel="noopener" style="display:grid;place-items:center;text-align:center;text-decoration:none;width:100%;margin-bottom:10px;">⚙️ Buka Web Dashboard (Auto Kebutuhan)</a>
-
-          <!-- Log stream -->
-          <div style="font-size:12px; color:var(--hud-muted); margin-bottom: 4px; font-weight: bold;">LOG AKTIVITAS:</div>
-          <div id="ks-ojol-log-list" style="
-            height: 65px;
-            overflow-y: auto;
-            background:var(--hud-surface);
-            border-radius: 4px;
-            padding: 4px 6px;
-            font-size:12px;
-            color:var(--hud-muted);
-            line-height: 1.35;
-          ">
+          <div id="ks-ojol-log-list" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite">
             <div>[Sistem] Auto-Ojol siap.</div>
           </div>
         </div>
@@ -1206,7 +1121,7 @@
       const toggleMin = document.getElementById("ks-ojol-toggle-min");
       toggleMin.onclick = () => {
         minimized = !minimized;
-        document.getElementById("ks-ojol-body").style.display = minimized ? "none" : "block";
+        document.getElementById("ks-ojol-body").style.display = minimized ? "none" : "";
         toggleMin.ariaExpanded = String(!minimized);
       };
 
@@ -1359,20 +1274,17 @@
         if (typeof val !== "number" || isNaN(val)) {
           valElem.textContent = "--%";
           barElem.style.width = "0%";
+          const meter = barElem.closest?.(".ks-hud__meter");
+          if (meter) meter.dataset.level = "none";
           return;
         }
         const clamped = Math.max(0, Math.min(100, Math.round(val)));
         valElem.textContent = `${clamped}%`;
         barElem.style.width = `${clamped}%`;
 
-        let color = "#10b981";
-        if (clamped <= criticalThreshold) {
-          color = "#ef4444";
-        } else if (clamped <= warningThreshold) {
-          color = "#f59e0b";
-        }
-        valElem.style.color = color;
-        barElem.style.background = color;
+        const level = clamped <= criticalThreshold ? "crit" : clamped <= warningThreshold ? "warn" : "ok";
+        const meter = barElem.closest?.(".ks-hud__meter");
+        if (meter) meter.dataset.level = level;
       }
 
       const bars = ojolStats.bars || {};
@@ -1381,17 +1293,19 @@
       updateMeter("ks-ojol-val-kuota", "ks-ojol-bar-kuota", bars.kuota, ojolConfig.minKuota || 16, 30);
 
       if (ojolConfig.autoOjol) {
-        badge.textContent = "ON";
+        badge.textContent = "Narik";
         badge.dataset.live = "true";
 
-        btnStart.textContent = "⏹ HENTIKAN AUTO-OJOL";
+        btnStart.textContent = "⏹ Berhenti";
         btnStart.dataset.action = "stop";
+        if (hudElement) hudElement.dataset.run = "on";
       } else {
-        badge.textContent = "OFF";
+        badge.textContent = "Nonaktif";
         badge.dataset.live = "false";
 
-        btnStart.textContent = "▶ MULAI AUTO-OJOL";
+        btnStart.textContent = "▶ Mulai Narik";
         btnStart.dataset.action = "";
+        if (hudElement) hudElement.dataset.run = "off";
       }
 
       statusText.textContent = ojolStats.statusMessage;
