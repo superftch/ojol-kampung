@@ -15,6 +15,8 @@ def _client() -> TestClient:
     mancing_lobby._GRAVEYARD.clear()
     mancing_lobby._SUBSCRIBERS.clear()
     mancing_lobby._WS_IDENTITY.clear()
+    mancing_lobby._WS_ALIVE.clear()
+    mancing_lobby._RATE.clear()
     app = FastAPI()
     app.include_router(mancing_lobby.router)
     return TestClient(app)
@@ -339,7 +341,7 @@ def test_websocket_pushes_lobby_updates_and_handles_heartbeats():
             assert result["type"] == "result"
             assert result["ok"] is True
             assert result["reqId"] == 1
-            host_ws.receive_json()
+            # Heartbeat tanpa perubahan tidak disiarkan ke Host (pesan berikutnya Host = hasil miliknya)
 
             # Tamu tidak boleh mengirim heartbeat Host
             guest_ws.send_json({"type": "host", "reqId": 2, "payload": {"hostName": "x"}})
@@ -408,3 +410,85 @@ def test_websocket_rejects_outdated_version():
         msg = ws.receive_json()
         assert msg["type"] == "error"
         assert msg["status"] == 426
+
+
+def test_snapshot_rev_only_changes_when_content_changes():
+    client = _client()
+    code, host_token = _host(client, "KaptenRev")
+    base = {"hostName": "KaptenRev", "maxSeats": 4, "clientVersion": VER}
+    first = client.post(
+        "/api/mancing-lobby/host", json={**base, "code": code, "hostToken": host_token}
+    )
+    lobby_id, rev = first.json()["lobby"]["lobbyId"], first.json()["lobby"]["rev"]
+    assert lobby_id and rev >= 1
+    same = client.post(
+        "/api/mancing-lobby/host", json={**base, "code": code, "hostToken": host_token}
+    )
+    assert same.json()["lobby"]["rev"] == rev, "heartbeat identik tidak menaikkan rev"
+    changed = client.post(
+        "/api/mancing-lobby/host",
+        json={**base, "code": code, "hostToken": host_token, "status": "jemput"},
+    )
+    assert changed.json()["lobby"]["rev"] == rev + 1
+    assert changed.json()["lobby"]["lobbyId"] == lobby_id
+
+
+def test_meet_point_and_speed_are_private():
+    client = _client()
+    code, host_token = _host(client, "KaptenTemu")
+    _join(client, code, "TamuCepat", speed=7.3, pos={"x": 10, "z": -300})
+    res = client.post(
+        "/api/mancing-lobby/host",
+        json={
+            "code": code,
+            "hostToken": host_token,
+            "hostName": "KaptenTemu",
+            "clientVersion": VER,
+            "meet": {"x": 12.4, "z": -350.6, "name": "TamuCepat"},
+        },
+    )
+    private = res.json()["lobby"]
+    assert private["meet"] == {"x": 12, "z": -351, "name": "TamuCepat"}
+    assert _members_of(res.json())["TamuCepat"]["speed"] == 7.5
+    public = client.get(f"/api/mancing-lobby/{code}").json()["lobby"]
+    assert "meet" not in public
+    assert "speed" not in public["members"][0]
+
+
+def test_websocket_protocol2_authenticates_with_first_message():
+    client = _client()
+    code, host_token = _host(client, "KaptenAuth")
+    url = f"/api/mancing-lobby/ws/{code}?v={VER}&p=2"
+    with client.websocket_connect(url) as ws:
+        ws.send_json({"type": "auth", "token": host_token})
+        assert ws.receive_json()["type"] == "lobby"
+    with client.websocket_connect(url) as ws:
+        ws.send_json({"type": "auth", "token": "salah" * 6})
+        assert ws.receive_json()["status"] == 403
+
+
+def test_rate_limit_blocks_lobby_spam(monkeypatch):
+    client = _client()
+    monkeypatch.setitem(mancing_lobby.RATE_LIMITS, "create", (2, 60.0))
+    _host(client, "Spam1")
+    _host(client, "Spam2")
+    res = client.post("/api/mancing-lobby/host", json={"hostName": "Spam3", "clientVersion": VER})
+    assert res.status_code == 429
+
+
+def test_max_lobbies_cap(monkeypatch):
+    client = _client()
+    monkeypatch.setattr(mancing_lobby, "MAX_LOBBIES", 1)
+    _host(client, "Satu")
+    res = client.post("/api/mancing-lobby/host", json={"hostName": "Dua", "clientVersion": VER})
+    assert res.status_code == 429
+
+
+def test_ws_alive_index_tracks_connections():
+    client = _client()
+    code, host_token = _host(client, "KaptenIndex")
+    with client.websocket_connect(_ws_url(code, host_token)) as ws:
+        ws.receive_json()
+        assert mancing_lobby._ws_alive(code, "host")
+    assert not mancing_lobby._ws_alive(code, "host")
+    assert mancing_lobby._WS_ALIVE == {}

@@ -7,8 +7,20 @@ export const DEFAULT_LOBBY_SERVER = "https://ojol.jnck.pl";
 export const LOBBY_SESSION_KEY = "ks_mancing_lobby_session";
 /** Tamu menunggu Host yang terputus (refresh/server restart) selama ini sebelum menyerah. */
 export const LOBBY_GUEST_GRACE_MS = 30000;
-/** Interval heartbeat REST (juga dipakai selama WebSocket tersambung sebagai pemicu). */
+/** Interval tick heartbeat; lewat REST heartbeat dikirim tiap tick. */
 export const LOBBY_HEARTBEAT_MS = 4000;
+/**
+ * Selama WebSocket tersambung, server sudah menghitung koneksi sebagai tanda hidup: heartbeat rutin
+ * cukup tiap 15 dtk (perubahan status penting tetap dikirim instan).
+ */
+export const LOBBY_WS_HEARTBEAT_MS = 15000;
+/** Daftar lobby disegarkan otomatis selama tab Lobby terbuka & belum bergabung. */
+export const LOBBY_AUTO_SCAN_MS = 10000;
+
+/** Heartbeat rutin perlu dikirim sekarang? (instan selalu; WebSocket tiap 15 dtk; REST tiap tick). */
+export function heartbeatDue(socketOpen: boolean, lastSentAt: number, now: number): boolean {
+  return !socketOpen || !lastSentAt || now - lastSentAt >= LOBBY_WS_HEARTBEAT_MS - 250;
+}
 
 export type LobbyRole = "host" | "guest";
 
@@ -23,6 +35,8 @@ export interface LobbySnapshot {
   maxSeats?: unknown;
   members?: unknown;
   passengers?: unknown;
+  lobbyId?: unknown;
+  rev?: unknown;
   [key: string]: unknown;
 }
 
@@ -39,9 +53,82 @@ export interface LobbyResponse {
 export const normalizeLobbyBaseUrl = (serverUrl: unknown): string =>
   String(serverUrl || DEFAULT_LOBBY_SERVER).trim().replace(/\/+$/, "");
 
-export function lobbyWsUrl(baseUrl: string, code: string, extensionVersion: string, protocol: number, token: string): string {
+/** URL WebSocket lobby. Protokol 2: token TIDAK di URL (tercatat di log proxy), tapi di pesan auth pertama. */
+export function lobbyWsUrl(baseUrl: string, code: string, extensionVersion: string, protocol: number): string {
   const base = baseUrl.replace(/^http(s?):\/\//i, (_m, sec: string) => (sec ? "wss://" : "ws://"));
-  return `${base}/api/mancing-lobby/ws/${encodeURIComponent(code)}?v=${encodeURIComponent(extensionVersion)}&p=${protocol}&token=${encodeURIComponent(token || "")}`;
+  return `${base}/api/mancing-lobby/ws/${encodeURIComponent(code)}?v=${encodeURIComponent(extensionVersion)}&p=${protocol}`;
+}
+
+export const lobbyWsAuthMessage = (token: string) => ({ type: "auth", token });
+
+// ---- Urutan snapshot ----
+
+export interface SnapshotVersion {
+  lobbyId: string;
+  rev: number;
+}
+
+export function snapshotVersion(lobby: LobbySnapshot | null | undefined): SnapshotVersion | null {
+  const rev = Number(lobby?.rev);
+  if (typeof lobby?.lobbyId !== "string" || !lobby.lobbyId || !Number.isFinite(rev)) return null;
+  return { lobbyId: lobby.lobbyId, rev };
+}
+
+/**
+ * Snapshot basi = lobby yang sama (lobbyId sama) dengan rev lebih kecil dari yang sudah dipakai.
+ * lobbyId berbeda (lobby dibuat ulang / server restart) atau tanpa versi (server lama) selalu diterima.
+ */
+export function isStaleSnapshot(current: SnapshotVersion | null, next: LobbySnapshot | null | undefined): boolean {
+  const v = snapshotVersion(next);
+  if (!current || !v || v.lobbyId !== current.lobbyId) return false;
+  return v.rev < current.rev;
+}
+
+// ---- Notifikasi perubahan penting ----
+
+export type LobbyNotice =
+  | { kind: "seat"; message: string }
+  | { kind: "member-joined"; message: string }
+  | { kind: "invited"; message: string };
+
+interface NoticeMember {
+  name?: unknown;
+  accepted?: unknown;
+  waiting?: unknown;
+  invitedByHost?: unknown;
+}
+
+const memberMap = (lobby: LobbySnapshot | null | undefined) => {
+  const out = new Map<string, NoticeMember>();
+  for (const m of Array.isArray(lobby?.members) ? (lobby.members as Array<NoticeMember | null>) : []) {
+    const key = String(m?.name || "").trim().toLowerCase();
+    if (key && m) out.set(key, m);
+  }
+  return out;
+};
+
+/** Perubahan yang layak diberi bunyi/notifikasi (tab sering tersembunyi saat menunggu). */
+export function lobbyNotices(prev: LobbySnapshot | null | undefined, next: LobbySnapshot | null | undefined, role: LobbyRole | null, myName: string): LobbyNotice[] {
+  if (!next || !prev || String(prev.code || "") !== String(next.code || "")) return [];
+  const before = memberMap(prev);
+  const after = memberMap(next);
+  const out: LobbyNotice[] = [];
+  if (role === "host") {
+    for (const [key, m] of after) {
+      if (!before.has(key) && !m.invitedByHost) out.push({ kind: "member-joined", message: `${String(m.name)} minta gabung lobby` });
+    }
+  } else if (role === "guest") {
+    const me = myName.trim().toLowerCase();
+    const was = before.get(me);
+    const now = after.get(me);
+    if (now?.accepted && !was?.accepted) out.push({ kind: "seat", message: "Kursi didapat! Host akan menjemput." });
+  }
+  return out;
+}
+
+/** Undangan baru di daftar lobby hasil scan (belum bergabung). */
+export function newInviteCodes(prevCodes: ReadonlySet<string>, invites: Array<{ code: string }>): string[] {
+  return invites.map((l) => l.code).filter((c) => c && !prevCodes.has(c));
 }
 
 /** Kursi tamu = maxSeats (termasuk kapten) - 1. Terpakai = di-ACC / di kapal / penumpang in-game. */
@@ -95,7 +182,12 @@ export interface HeartbeatContext {
 const roundedPos = (ship: HeartbeatContext["ship"]) =>
   typeof ship.x === "number" && typeof ship.z === "number" ? { x: Math.round(ship.x), z: Math.round(ship.z) } : null;
 
-export function buildHostHeartbeatPayload(ctx: HeartbeatContext, session: { code: string; hostToken: string }, status: string) {
+export function buildHostHeartbeatPayload(
+  ctx: HeartbeatContext,
+  session: { code: string; hostToken: string },
+  status: string,
+  meet: { x: number; z: number; name: string } | null = null
+) {
   const penumpang = Array.isArray(ctx.kru?.penumpang) ? ctx.kru.penumpang.map((p) => p?.nama).filter(Boolean) : [];
   return {
     code: session.code || null,
@@ -106,17 +198,20 @@ export function buildHostHeartbeatPayload(ctx: HeartbeatContext, session: { code
     status,
     spot: roundedPos(ctx.ship),
     passengers: penumpang,
+    meet: meet ? { x: Math.round(meet.x), z: Math.round(meet.z), name: meet.name } : null,
     clientVersion: ctx.extensionVersion,
     clientProtocol: ctx.protocol
   };
 }
 
-export function buildGuestHeartbeatPayload(ctx: HeartbeatContext, memberToken: string, aboard: boolean) {
+export function buildGuestHeartbeatPayload(ctx: HeartbeatContext, memberToken: string, aboard: boolean, speed: number | null = null) {
   return {
     name: ctx.myName,
     memberToken: memberToken || null,
     aboard,
     pos: roundedPos(ctx.ship),
+    // Kecepatan jelajah (dibulatkan 0.5) untuk titik temu jemput; null bila belum pernah melaju
+    speed: typeof speed === "number" && Number.isFinite(speed) && speed > 0 ? Math.round(speed * 2) / 2 : null,
     clientVersion: ctx.extensionVersion,
     clientProtocol: ctx.protocol
   };

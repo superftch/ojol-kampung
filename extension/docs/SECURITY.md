@@ -19,7 +19,9 @@ Tipe TypeScript bukan validasi: data yang melewati batas konteks bertipe `unknow
 - **Validasi sender**: handler menerima hanya frame utama halaman game (dan path fitur yang relevan);
   `chrome.runtime.id` dicek untuk proxy lobby.
 - **URL keluar dibatasi**: proxy lobby hanya ke `isAllowedLobbyUrl` (https `ojol.jnck.pl`, atau
-  localhost) dengan path `/api/mancing-lobby`; WebSocket dengan regex path kode lobby. Fetch OTA
+  localhost) dengan path `/api/mancing-lobby`; WebSocket dengan regex path kode lobby. Sejak
+  protokol lobby 2, token Host/tamu tidak dikirim di URL WebSocket (bisa tercatat di log proxy)
+  tetapi di pesan pertama `{type:"auth"}`. Fetch OTA
   memakai `credentials: "omit"`, `redirect: "error"`, dan timeout.
 - **Payload dari halaman**: `ks_diving_track_open` dinormalisasi (`parseShellOpenPayload`) sebelum
   dikirim ke backend; backend juga memvalidasi.

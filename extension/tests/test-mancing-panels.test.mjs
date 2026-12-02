@@ -22,7 +22,7 @@ test("hud: markup memuat id unik untuk setiap tab & panel, URL server lobby di-e
   assert.match(html, /id="ks-lobby-server-url" value="https:\/\/x\.test\/&quot;&gt;&lt;img src=x onerror=1&gt;"/);
 });
 
-const member = (name, extra = {}) => ({ name, accepted: false, aboard: false, waiting: false, invitedByHost: false, queuePos: 0, pos: null, ...extra });
+const member = (name, extra = {}) => ({ name, accepted: false, aboard: false, waiting: false, invitedByHost: false, queuePos: 0, pos: null, speed: null, ...extra });
 
 test("lobby-panel: parseLobbyView menormalkan snapshot server tak tepercaya", () => {
   assert.equal(lobbyPanel.parseLobbyView(null), null);
@@ -33,8 +33,16 @@ test("lobby-panel: parseLobbyView menormalkan snapshot server tak tepercaya", ()
   });
   assert.deepEqual(view, {
     code: "AB12", hostName: "Budi", shipName: "", status: "mancing", maxSeats: 3, spot: { x: 10, z: -300 },
-    members: [member("Ani", { accepted: true, queuePos: 2, pos: { x: 5, z: -90 } }), member("")], passengers: ["Ani", "5"]
+    members: [member("Ani", { accepted: true, queuePos: 2, pos: { x: 5, z: -90 } }), member("")], passengers: ["Ani", "5"],
+    meet: null
   });
+  // Titik temu & kecepatan dari server divalidasi
+  const withMeet = lobbyPanel.parseLobbyView({ code: "M", meet: { x: 5, z: -9, name: "Ani" }, members: [{ name: "Ani", speed: 6.5 }, { name: "B", speed: "9" }] });
+  assert.deepEqual(withMeet.meet, { x: 5, z: -9, name: "Ani" });
+  assert.deepEqual(withMeet.members.map((m) => m.speed), [6.5, null]);
+  assert.equal(lobbyPanel.parseLobbyView({ meet: { x: 1, z: 2, name: "" } }).meet, null, "titik temu tanpa nama ditolak");
+  assert.deepEqual(lobbyPanel.meetFor(withMeet, " ani "), { x: 5, z: -9, name: "Ani" });
+  assert.equal(lobbyPanel.meetFor(withMeet, "Budi"), null);
   assert.deepEqual(lobbyPanel.parseLobbyList([null, { code: "X" }]).map((l) => l.code), ["X"]);
   assert.deepEqual(lobbyPanel.parseCrewSeats([{ id: 7, nama: "Ani" }, "x", null]), [{ id: "7", nama: "Ani" }]);
 });
@@ -302,4 +310,35 @@ test("plan: Numpang & Laut Lepas hanya membaca status yang relevan", () => {
   assert.deepEqual(steps(laut), ["1✓", "2✓", "3✓", "4›"]);
   const notReady = plan.renderPlanHtml(planInput({ strategi: "laut-lepas", readiness: () => ({ ready: false, isNumpang: false, joranOk: false, kapalOk: false, kapalNama: "" }) }));
   assert.match(notReady, /Kapal nelayan \/ Kapal besar \+ Joran samudra/);
+});
+
+test("lobby-panel: render ulang tidak mereset pilihan Undang & titik temu tampil", () => {
+  const els = new Map();
+  const mk = () => ({ textContent: "", innerHTML: "", title: "", disabled: false, style: { display: "", color: "", background: "", opacity: "" } });
+  for (const id of ["ks-lobby-host-info", "ks-lobby-guest-info", "ks-lobby-invites"]) els.set(id, mk());
+  let writes = 0;
+  const hostInfo = els.get("ks-lobby-host-info");
+  let html = "";
+  Object.defineProperty(hostInfo, "innerHTML", { get: () => html, set: (v) => { html = v; writes++; } });
+  const select = { value: "", options: [{ value: "Ani" }, { value: "Budi" }] };
+  const root = { getElementById: (id) => (id === "ks-lobby-invite-select" ? (html.includes("ks-lobby-invite-select") ? select : null) : els.get(id) ?? null) };
+  const lobby = lobbyPanel.parseLobbyView({ code: "K9", maxSeats: 6, members: [] });
+  const input = baseInput({ state: baseState({ active: true, role: "host", code: "K9", lobby }), seaNames: ["Ani", "Budi"] });
+  lobbyPanel.renderLobbyPanel(root, input);
+  assert.equal(writes, 1);
+  select.value = "Budi"; // pengguna memilih Budi
+  lobbyPanel.renderLobbyPanel(root, input); // snapshot sama datang lagi
+  assert.equal(writes, 1, "HTML sama: tidak ditulis ulang");
+  // Snapshot berubah (tamu baru): HTML ditulis ulang, browser mereset select -> pilihan dipulihkan
+  const lobby2 = lobbyPanel.parseLobbyView({ code: "K9", maxSeats: 6, members: [{ name: "Cici" }], meet: { x: 3, z: -4, name: "Cici" } });
+  Object.defineProperty(hostInfo, "innerHTML", { get: () => html, set: (v) => { html = v; writes++; select.value = "Ani"; } });
+  lobbyPanel.renderLobbyPanel(root, { ...input, state: baseState({ active: true, role: "host", code: "K9", lobby: lobby2 }) });
+  assert.equal(writes, 2);
+  assert.equal(select.value, "Budi");
+  assert.match(html, /Titik temu dengan <b>Cici<\/b> · \(3, -4\)/);
+
+  const guest = lobbyPanel.renderJoinedGuestHtml(baseInput({ myName: "cici" }), lobbyPanel.parseLobbyView({
+    code: "K9", hostName: "Kapten", maxSeats: 6, members: [{ name: "Cici", accepted: true }], meet: { x: 3, z: -4, name: "Cici" }
+  }));
+  assert.match(guest, /Bertemu Host di tengah · titik temu \(3, -4\)/);
 });

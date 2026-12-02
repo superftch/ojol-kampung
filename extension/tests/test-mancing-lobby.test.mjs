@@ -49,9 +49,11 @@ test("mancing-lobby: aturan murni (kursi, sesi, URL WebSocket, payload heartbeat
 
   assert.equal(rules.normalizeLobbyBaseUrl(" https://ojol.jnck.pl// "), "https://ojol.jnck.pl");
   assert.equal(rules.normalizeLobbyBaseUrl(""), rules.DEFAULT_LOBBY_SERVER);
-  assert.equal(rules.lobbyWsUrl("https://ojol.jnck.pl", "AB 1", "3.0.0", LOBBY_PROTOCOL_VERSION, "t/k"),
-    `wss://ojol.jnck.pl/api/mancing-lobby/ws/AB%201?v=3.0.0&p=${LOBBY_PROTOCOL_VERSION}&token=t%2Fk`);
-  assert.match(rules.lobbyWsUrl("http://localhost:8000", "X", "1", 1, ""), /^ws:\/\/localhost:8000\//);
+  // Protokol 2: token tidak lagi di URL (tercatat di log proxy), tapi di pesan auth pertama
+  assert.equal(rules.lobbyWsUrl("https://ojol.jnck.pl", "AB 1", "3.0.0", LOBBY_PROTOCOL_VERSION),
+    `wss://ojol.jnck.pl/api/mancing-lobby/ws/AB%201?v=3.0.0&p=${LOBBY_PROTOCOL_VERSION}`);
+  assert.match(rules.lobbyWsUrl("http://localhost:8000", "X", "1", 1), /^ws:\/\/localhost:8000\//);
+  assert.deepEqual(rules.lobbyWsAuthMessage("t/k"), { type: "auth", token: "t/k" });
 
   const ctx = {
     myName: "Kapten",
@@ -62,15 +64,21 @@ test("mancing-lobby: aturan murni (kursi, sesi, URL WebSocket, payload heartbeat
   };
   assert.deepEqual(rules.buildHostHeartbeatPayload(ctx, { code: "AB12", hostToken: "h" }, "mancing"), {
     code: "AB12", hostToken: "h", hostName: "Kapten", shipName: "Jukung", maxSeats: 3, status: "mancing",
-    spot: { x: 11, z: -20 }, passengers: ["Ani"], clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
+    spot: { x: 11, z: -20 }, passengers: ["Ani"], meet: null, clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
   });
+  assert.deepEqual(
+    rules.buildHostHeartbeatPayload(ctx, { code: "AB12", hostToken: "h" }, "jemput", { x: 10.6, z: -20.2, name: "Ani" }).meet,
+    { x: 11, z: -20, name: "Ani" }
+  );
   assert.deepEqual(rules.buildHostHeartbeatPayload({ ...ctx, kru: null, ship: {} }, { code: "", hostToken: "" }, "jalan"), {
     code: null, hostToken: null, hostName: "Kapten", shipName: null, maxSeats: 2, status: "jalan",
-    spot: null, passengers: [], clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
+    spot: null, passengers: [], meet: null, clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
   });
   assert.deepEqual(rules.buildGuestHeartbeatPayload(ctx, "m", true), {
-    name: "Kapten", memberToken: "m", aboard: true, pos: { x: 11, z: -20 }, clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
+    name: "Kapten", memberToken: "m", aboard: true, pos: { x: 11, z: -20 }, speed: null, clientVersion: "3.0.0", clientProtocol: LOBBY_PROTOCOL_VERSION
   });
+  assert.equal(rules.buildGuestHeartbeatPayload(ctx, "m", false, 7.3).speed, 7.5, "kecepatan dibulatkan 0.5");
+  assert.equal(rules.buildGuestHeartbeatPayload(ctx, "m", false, Number.NaN).speed, null);
 });
 
 test("mancing-lobby: balasan heartbeat Host/tamu & scan ditafsirkan sesuai kode status", () => {
@@ -268,4 +276,65 @@ test("mancing-lobby: verifikasi tamu (nama + posisi) & tambah teman hanya untuk 
   assert.equal(planBoatFriendAction(["Palsu"], data, {}, 1000, new Set(["palsu"])).type, "search");
   const incoming = { ...data, incoming: [{ id: "r1", nickname: "Palsu" }] };
   assert.equal(planBoatFriendAction(["Palsu"], incoming, {}, 1000, new Set()).type, "accept", "permintaan masuk tetap diterima");
+});
+
+test("mancing-lobby: WebSocket mengirim auth pertama; kick (4403) tidak mematikan WebSocket lobby berikutnya", () => {
+  const timers = fakeTimers();
+  const ports = [];
+  const target = { active: true, code: "AB12", token: "tok-1" };
+  const socket = createLobbySocket({
+    target: () => target,
+    url: (code) => `wss://x/api/mancing-lobby/ws/${code}`,
+    authMessage: (token) => ({ type: "auth", token }),
+    connect: () => { const p = fakePort(); ports.push(p); return p; },
+    onOpen() {}, onServerMessage() {}, onStatusChange() {}, timers
+  });
+  socket.ensure();
+  ports[0].message({ type: "ws_open" });
+  assert.deepEqual(ports[0].posted[1], { type: "send", data: { type: "auth", token: "tok-1" } }, "auth sebelum pesan lain");
+
+  // Dikeluarkan Host: tidak sambung ulang ke kode+token yang sama ...
+  ports[0].message({ type: "ws_close", code: 4403 });
+  assert.equal(timers.pending.size, 0);
+  socket.ensure();
+  assert.equal(ports.length, 1);
+  assert.equal(socket.isDisabled(), false, "4403 bukan penolakan protokol");
+  // ... tapi lobby lain (kode/token baru) tetap memakai realtime
+  target.code = "CD34";
+  target.token = "tok-2";
+  socket.ensure();
+  assert.equal(ports.length, 2);
+
+  // 4426: protokol ditolak sampai reset() (mis. lobby baru / server diganti)
+  ports[1].message({ type: "ws_close", code: 4426 });
+  assert.equal(socket.isDisabled(), true);
+  socket.ensure();
+  assert.equal(ports.length, 2);
+  socket.reset();
+  socket.ensure();
+  assert.equal(ports.length, 3);
+});
+
+test("mancing-lobby: urutan snapshot, jadwal heartbeat, dan notifikasi", () => {
+  // Snapshot basi (rev lebih kecil, lobby sama) dibuang; lobby baru / server lama selalu diterima
+  const cur = { lobbyId: "L1", rev: 5 };
+  assert.equal(rules.isStaleSnapshot(cur, { lobbyId: "L1", rev: 4 }), true);
+  assert.equal(rules.isStaleSnapshot(cur, { lobbyId: "L1", rev: 5 }), false, "rev sama = idempoten");
+  assert.equal(rules.isStaleSnapshot(cur, { lobbyId: "L2", rev: 1 }), false, "lobby dibuat ulang");
+  assert.equal(rules.isStaleSnapshot(cur, { code: "X" }), false, "server lama tanpa rev");
+  assert.equal(rules.isStaleSnapshot(null, { lobbyId: "L1", rev: 0 }), false);
+
+  // WebSocket terbuka: heartbeat rutin tiap 15 dtk; REST: tiap tick
+  assert.equal(rules.heartbeatDue(false, 1000, 2000), true);
+  assert.equal(rules.heartbeatDue(true, 1000, 5000), false);
+  assert.equal(rules.heartbeatDue(true, 1000, 1000 + rules.LOBBY_WS_HEARTBEAT_MS), true);
+  assert.equal(rules.heartbeatDue(true, 0, 5), true, "belum pernah kirim");
+
+  const prev = { code: "K", members: [{ name: "Ani", waiting: true }] };
+  const next = { code: "K", members: [{ name: "Ani", accepted: true }, { name: "Budi" }, { name: "Cici", invitedByHost: true }] };
+  assert.deepEqual(rules.lobbyNotices(prev, next, "guest", "ani").map((n) => n.kind), ["seat"]);
+  assert.deepEqual(rules.lobbyNotices(prev, next, "host", "Kapten").map((n) => n.message), ["Budi minta gabung lobby"]);
+  assert.deepEqual(rules.lobbyNotices(null, next, "guest", "Ani"), [], "snapshot pertama tidak berbunyi");
+  assert.deepEqual(rules.lobbyNotices({ ...prev, code: "Z" }, next, "guest", "Ani"), [], "lobby berganti");
+  assert.deepEqual(rules.newInviteCodes(new Set(["A"]), [{ code: "A" }, { code: "B" }]), ["B"]);
 });

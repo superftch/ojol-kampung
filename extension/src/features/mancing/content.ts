@@ -36,9 +36,10 @@ import {
 } from "./crew.ts";
 import { PIER_OBSTACLE, getBoatSafeBounds, clampPointToSafeBounds, findSafeWaypointForDepth, getReachableRamaiSpots, type DepthTarget, type SafeBounds, type SeaSpot } from "./sea.ts";
 import { roundCoin, parseListedPrice, estimateFishPrice, isTrashLabel, decideSmartLootAction, evaluateStopRule } from "./loot.ts";
-import { DEFAULT_LOBBY_SERVER, LOBBY_SERVER_KEY } from "./lobby-rules.ts";
+import { DEFAULT_LOBBY_SERVER, LOBBY_AUTO_SCAN_MS, LOBBY_SERVER_KEY, lobbyGuestSeats, type LobbyNotice } from "./lobby-rules.ts";
 import { createLobbyController } from "./lobby-controller.ts";
-import { renderLobbyPanel as renderLobbyPanelView, type LobbyMemberView } from "./lobby-panel.ts";
+import { meetFor, renderLobbyPanel as renderLobbyPanelView, type LobbyMemberView } from "./lobby-panel.ts";
+import { createSpeedTracker, planRendezvous, stabilizeMeet, type Point } from "./rendezvous.ts";
 import {
   errorMessage, parseFriendSearch, parseKruLogEntries, parseMeNickname, parseTemanData, parseTemanList, rec,
   type JsonRecord
@@ -468,6 +469,31 @@ function boot(life: Lifecycle): void {
   }
 
   // ---- Host Lobby Server (Pilot <-> Numpang lewat server lobby): controller di ./lobby-controller.ts ----
+  // Kecepatan jelajah kapal sendiri (puncak laju realtime) untuk titik temu jemput "bertemu di tengah".
+  const cruiseTracker = createSpeedTracker();
+
+  function lobbyChime(): void {
+    try {
+      if (typeof AudioContext !== "function") return;
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 740;
+      gain.gain.value = 0.06;
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.frequency.setValueAtTime(988, ctx.currentTime + 0.12);
+      osc.stop(ctx.currentTime + 0.26);
+      osc.onended = () => { ctx.close().catch(() => {}); };
+    } catch { /* AudioContext diblokir */ }
+  }
+
+  function lobbyNotify(notice: LobbyNotice): void {
+    lobbyChime();
+    const title = notice.kind === "seat" ? "🪑 Kursi Lobby Didapat" : notice.kind === "invited" ? "📨 Undangan Lobby" : "👋 Tamu Lobby Baru";
+    updateStatusMsg(title, notice.message, "#5eead4");
+  }
+
   const lobbyCtl = createLobbyController({
     life, crewState, mancingConfig, gameApi, pinnedInviteAt,
     profile: () => pancingProfile,
@@ -504,7 +530,9 @@ function boot(life: Lifecycle): void {
     renderCrewPanel: () => renderCrewPanel(),
     updateStatusMsg: (title, detail, color) => updateStatusMsg(title, detail, color),
     saveMancingSettings: () => saveMancingSettings(),
-    storageError: (err) => storageError(err)
+    storageError: (err) => storageError(err),
+    cruiseSpeed: () => cruiseTracker.value(),
+    notify: (notice) => lobbyNotify(notice)
   });
   const lobbyState = lobbyCtl.state;
   const lobbySocket = lobbyCtl.socket;
@@ -513,7 +541,7 @@ function boot(life: Lifecycle): void {
     getMyCrewName, maybeInstantHeartbeat: maybeLobbyInstantHeartbeat, restoreSession: restoreLobbySession,
     startHost: startHostLobby, join: joinServerLobby, stop: stopServerLobby, scan: scanServerLobbies,
     stopHeartbeat: stopLobbyHeartbeat, invite: inviteFriendToLobby, decide: decideLobbyMember,
-    autoInviteGuests: autoInviteLobbyGuests
+    autoInviteGuests: autoInviteLobbyGuests, setMeetPoint: setLobbyMeetPoint
   } = lobbyCtl;
   function renderLobbyPanel() {
     renderLobbyPanelView(document, {
@@ -1271,6 +1299,7 @@ function boot(life: Lifecycle): void {
     if (!update) return;
     const prevTitik = liveShipData.titik;
     liveShipData = update.ship;
+    cruiseTracker.sample(liveShipData.laju, performance.now());
     if (liveShipData.titik !== prevTitik && liveShipData.titik.length > 0) {
 
       cachedTitik = liveShipData.titik;
@@ -1675,7 +1704,18 @@ function boot(life: Lifecycle): void {
   function guestShouldWaitForHost() {
     const lob = lobbyState.active && lobbyState.role === "guest" ? lobbyState.lobby : null;
     if (!lob || lob.status !== "jemput" || !lob.spot || !liveShipData.synced) return false;
+    // Mode titik temu: tamu terus melaju ke titik temu (Host tidak datang sampai ke posisi tamu)
+    if (meetFor(lob, getMyCrewName())) return false;
     return Math.hypot(lob.spot.x - liveShipData.x, lob.spot.z - liveShipData.z) <= GUEST_WAIT_FOR_HOST_M;
+  }
+
+  // Titik jemput dijepit ke perairan aman kapal Host dan menjauhi dermaga.
+  function clampPickupPoint(p: Point): Point {
+    const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
+    const x = Math.max(b.safeX0, Math.min(b.safeX1, p.x));
+    let z = Math.max(b.safeZ0, Math.min(b.safeZ1, p.z));
+    if (x > PIER_OBSTACLE.xMin && x < PIER_OBSTACLE.xMax && z > PIER_OBSTACLE.zMin) z = PIER_OBSTACLE.clearZ;
+    return { x, z };
   }
 
   // Target jemput Host: posisi tamu terdekat yang dilaporkan ke lobby (dijepit ke perairan aman, menjauhi dermaga);
@@ -1689,11 +1729,29 @@ function boot(life: Lifecycle): void {
       if (!best || d < best.d) best = { d, x: pos.x, z: pos.z, name: m.name };
     }
     if (!best) return { ...PICKUP_POINT, name: null };
-    const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
-    let x = Math.max(b.safeX0, Math.min(b.safeX1, best.x));
-    let z = Math.max(b.safeZ0, Math.min(b.safeZ1, best.z));
-    if (x > PIER_OBSTACLE.xMin && x < PIER_OBSTACLE.xMax && z > PIER_OBSTACLE.zMin) z = PIER_OBSTACLE.clearZ;
-    return { x, z, name: best.name };
+    return { ...clampPickupPoint(best), name: best.name };
+  }
+
+  // Sejak tamu pertama (kursi lobby terpakai >= MEET_MIN_GUESTS): Host & tamu bertemu di titik tengah yang
+  // dibagi sesuai kecepatan jelajah masing-masing. Titik dikirim ke tamu lewat heartbeat (`meet`).
+  let hostMeet: { x: number; z: number; name: string; etaSec: number | null } | null = null;
+  function planHostMeet(pending: LobbyMemberView[]) {
+    const lobby = lobbyState.lobby;
+    if (!lobby || !liveShipData.synced) return null;
+    const plan = planRendezvous({
+      host: { x: liveShipData.x, z: liveShipData.z },
+      hostSpeed: cruiseTracker.value(),
+      pending: pending.map(m => ({ name: m.name, pos: m.pos, speed: m.speed })),
+      seatedGuests: lobbyGuestSeats({ maxSeats: lobby.maxSeats, members: lobby.members, passengers: lobby.passengers }).used,
+      clamp: clampPickupPoint
+    });
+    hostMeet = plan && plan.midway ? stabilizeMeet(hostMeet, { x: plan.x, z: plan.z, name: plan.name, etaSec: plan.etaSec }) : null;
+    setLobbyMeetPoint(hostMeet ? { x: hostMeet.x, z: hostMeet.z, name: hostMeet.name } : null);
+    return plan;
+  }
+  function clearHostMeet() {
+    hostMeet = null;
+    setLobbyMeetPoint(null);
   }
 
   function sailToPickup(detail: string, target: { x: number; z: number } = PICKUP_POINT) {
@@ -1713,10 +1771,23 @@ function boot(life: Lifecycle): void {
     return "sailing";
   }
 
+  // Tamu dengan titik temu dari Host: melaju ke titik itu (Host datang dari arah berlawanan).
+  function sailToGuestMeet(meet: Point) {
+    const res = sailToPickup(`Bertemu Host di tengah · titik temu (${Math.round(meet.x)}, ${Math.round(meet.z)})`, meet);
+    if (res === "sailing") {
+      const d = Math.round(Math.hypot(meet.x - liveShipData.x, meet.z - liveShipData.z));
+      updateStatusMsg(`🎯 Menuju Titik Temu · ${d}m`, "Host juga melaju ke titik ini · ajakan in-game diterima otomatis begitu kapalnya terlihat.", "#5eead4");
+    } else if (res === "arrived") {
+      updateStatusMsg("🎯 Di Titik Temu", "Menunggu kapal Host tiba & ajakan in-game...", "#5eead4");
+    }
+    return res;
+  }
+
   const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false, timedOutNames: new Set() };
   function pilotPickupStep() {
     const active = pilotPickupStepInner();
     hostPickupActive = active;
+    if (!active) clearHostMeet();
     return active;
   }
   function pilotPickupStepInner() {
@@ -1751,6 +1822,7 @@ function boot(life: Lifecycle): void {
     const awaitingInGame = pendingLobbyGuests.filter(m => terkirimKapal.has(lowerName(m.name)));
     if (awaitingInGame.length) {
       stopAutopilot();
+      clearHostMeet();
       pilotPickup.arrivedAt = 0;
       updateStatusMsg(
         `📨 Menunggu ACC In-Game · ${awaitingInGame.map(m => m.name).join(", ")}`,
@@ -1778,15 +1850,22 @@ function boot(life: Lifecycle): void {
     if (nearLobbyGuests.length) {
       // Kru terlihat di dekat: diam di sini & kirim ajakan in-game (tidak perlu ke titik jemput)
       stopAutopilot();
+      clearHostMeet();
       autoInviteLobbyGuests(lobbyState.lobby);
     } else {
-      const target = getHostPickupTarget(pendingLobbyGuests);
-      res = sailToPickup(
-        target.name
-          ? `Menuju posisi ${target.name} (kapal harus saling terlihat agar bisa diajak in-game)`
-          : `Menjemput kru lobby ${names} di titik jemput (posisi tamu belum diketahui)`,
-        target
-      );
+      const plan = planHostMeet(pendingLobbyGuests);
+      if (hostMeet) {
+        const eta = hostMeet.etaSec !== null ? ` · ±${hostMeet.etaSec}s` : "";
+        res = sailToPickup(`Bertemu ${hostMeet.name} di tengah (dibagi sesuai kecepatan kapal)${eta}`, hostMeet);
+      } else {
+        const target = plan ? { x: plan.x, z: plan.z, name: plan.name } : getHostPickupTarget(pendingLobbyGuests);
+        res = sailToPickup(
+          target.name
+            ? `Menuju posisi ${target.name} (kapal harus saling terlihat agar bisa diajak in-game)`
+            : `Menjemput kru lobby ${names} di titik jemput (posisi tamu belum diketahui)`,
+          target
+        );
+      }
     }
     if (res === "arrived") {
       if (!pilotPickup.arrivedAt) pilotPickup.arrivedAt = nowP;
@@ -2462,6 +2541,11 @@ function boot(life: Lifecycle): void {
     if (lobbyGuestInfo) lobbyGuestInfo.addEventListener("click", handleGuestLobbyClick);
     renderLobbyPanel();
     restoreLobbySession();
+    // Daftar lobby & undangan segar otomatis selama tab Lobby terbuka, terlihat, dan belum bergabung
+    life.interval(() => {
+      if (mancingConfig.activeTab !== "lobby" || document.hidden || lobbyState.active) return;
+      void scanServerLobbies(true);
+    }, LOBBY_AUTO_SCAN_MS);
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
     if (justGoUmpanSel) {
@@ -3306,7 +3390,10 @@ function boot(life: Lifecycle): void {
           return Boolean(mem?.accepted);
         })();
         const naikOtomatis = autoAcceptAjakan();
-        if (!naikOtomatis && acceptedGuest && mancingConfig.autoNavigasi && guestShouldWaitForHost()) {
+        const myMeet = acceptedGuest ? meetFor(lobbyState.lobby, getMyCrewName()) : null;
+        if (!naikOtomatis && myMeet && mancingConfig.autoNavigasi) {
+          sailToGuestMeet(myMeet);
+        } else if (!naikOtomatis && acceptedGuest && mancingConfig.autoNavigasi && guestShouldWaitForHost()) {
           stopAutopilot();
           updateStatusMsg("🛟 Host Menuju Posisimu", "Host sedang menjemput & sudah dekat · diam di tempat sampai ajakan in-game muncul...", "#38bdf8");
         } else if (!naikOtomatis && acceptedGuest && mancingConfig.autoNavigasi) {
@@ -3681,6 +3768,11 @@ function boot(life: Lifecycle): void {
             }
           }
           if (autoAcceptAjakan()) return;
+          const myMeet = lobbyState.active && lobbyState.role === "guest" ? meetFor(lobbyState.lobby, getMyCrewName()) : null;
+          if (myMeet) {
+            sailToGuestMeet(myMeet);
+            return;
+          }
           if (guestShouldWaitForHost()) {
             stopAutopilot();
             updateStatusMsg("🛟 Host Menuju Posisimu", "Host sedang menjemput & sudah dekat · diam di tempat sampai ajakan in-game muncul...", "#38bdf8");

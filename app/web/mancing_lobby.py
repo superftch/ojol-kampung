@@ -9,18 +9,34 @@ Keamanan & ketahanan (audit 2 Des 2026):
 - Lobby kedaluwarsa disimpan ``LOBBY_GRACE_SEC`` detik; Host yang kembali dengan token yang sama memulihkan tamunya.
 - Koneksi WebSocket yang masih terbuka dihitung sebagai tanda hidup (tab tersembunyi tidak kehilangan kursi).
 - Daftar publik tidak membagikan posisi; posisi hanya dikirim ke peserta lobby.
+
+Audit 3 Des 2026:
+- State hanya di memori proses ini. Server WAJIB dijalankan satu proses (``app/main.py`` memanggil
+  ``uvicorn.run`` tanpa ``workers``); beberapa worker akan memecah lobby antarproses.
+- Snapshot membawa ``lobbyId`` (acak per lobby) + ``rev`` (naik hanya bila isi berubah) agar klien bisa
+  membuang snapshot basi; broadcast hanya dikirim bila ``rev`` berubah (heartbeat diam tidak menyiarkan).
+- Satu penyapu (sweeper) global selama ada koneksi WebSocket, bukan satu per koneksi.
+- Protokol 2: token WebSocket dikirim di pesan pertama ``{"type":"auth"}`` (tidak lagi di URL). Token di
+  query tetap diterima untuk klien protokol 1.
+- Batas laju per IP + batas jumlah lobby aktif.
+- Host boleh mengirim ``meet`` (titik temu jemput) dan tamu ``speed`` (kecepatan jelajah kapal) untuk
+  penjemputan "bertemu di tengah".
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
+import json
 import secrets
 import time
+from collections import deque
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
+from starlette.requests import HTTPConnection
 
 router = APIRouter(prefix="/api/mancing-lobby", tags=["mancing-lobby"])
 
@@ -31,7 +47,7 @@ KICK_BAN_SEC = 600.0
 # Kompatibilitas lobby memakai versi PROTOKOL lobby, bukan versi extension: rilis extension (patch/minor/major)
 # tidak pernah memblokir lobby. Naikkan LOBBY_PROTOCOL_VERSION + MIN_LOBBY_PROTOCOL hanya bila format pesan
 # REST/WebSocket lobby berubah tidak kompatibel (dan di extension: extension/src/features/mancing/lobby-protocol.ts).
-LOBBY_PROTOCOL_VERSION = 1
+LOBBY_PROTOCOL_VERSION = 2
 MIN_LOBBY_PROTOCOL = 1
 # Extension lama yang belum mengirim versi protokol: dipetakan dari versi extension (>= 2.18.0 = protokol 1).
 # Nilai ini dibekukan; jangan dinaikkan untuk rilis berikutnya.
@@ -45,8 +61,23 @@ _GRAVEYARD: dict[str, tuple[dict[str, Any], float]] = {}
 _SUBSCRIBERS: dict[str, set[WebSocket]] = {}
 # Identitas tiap koneksi WebSocket: (kode, "host" | "guest", kunci nama)
 _WS_IDENTITY: dict[WebSocket, tuple[str, str, str]] = {}
+# Hitungan koneksi hidup per (kode, peran, kunci nama | None) agar cek "masih tersambung" O(1).
+_WS_ALIVE: dict[tuple[str, str, str | None], int] = {}
 WS_IDLE_SWEEP_SEC = 5.0
 WS_MAX_SUBSCRIBERS_PER_LOBBY = 24
+WS_AUTH_TIMEOUT_SEC = 5.0
+_SWEEPER: asyncio.Task[None] | None = None
+
+MAX_LOBBIES = 300
+# Batas laju per IP: (jumlah, jendela detik). Heartbeat normal = 1 per 4 dtk per klien.
+RATE_LIMITS: dict[str, tuple[int, float]] = {
+    "create": (6, 60.0),
+    "write": (240, 60.0),
+    "read": (120, 60.0),
+    "ws": (30, 60.0),
+}
+_RATE: dict[tuple[str, str], deque[float]] = {}
+_RATE_MAX_KEYS = 20000
 
 _NOT_FOUND = "Lobby tidak ditemukan atau sudah tutup."
 
@@ -113,11 +144,66 @@ def _forbidden(detail: str) -> HTTPException:
     return HTTPException(status_code=403, detail=detail)
 
 
+def _client_ip(conn: HTTPConnection) -> str:
+    """IP klien. Header X-Forwarded-For hanya dipercaya bila koneksi datang dari proxy lokal/privat."""
+    host = conn.client.host if conn.client else "unknown"
+    try:
+        trusted_proxy = (
+            ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
+        )
+    except ValueError:
+        trusted_proxy = False
+    if trusted_proxy:
+        forwarded = conn.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return host
+
+
+def _rate_ok(ip: str, bucket: str, now: float) -> bool:
+    limit, window = RATE_LIMITS[bucket]
+    if len(_RATE) > _RATE_MAX_KEYS:
+        for key, hits in list(_RATE.items()):
+            if not hits or now - hits[-1] > window:
+                _RATE.pop(key, None)
+    hits = _RATE.setdefault((ip, bucket), deque())
+    while hits and now - hits[0] > window:
+        hits.popleft()
+    if len(hits) >= limit:
+        return False
+    hits.append(now)
+    return True
+
+
+def _rate_limit(conn: HTTPConnection, bucket: str) -> None:
+    if not _rate_ok(_client_ip(conn), bucket, _now()):
+        raise HTTPException(
+            status_code=429, detail="Terlalu banyak permintaan lobby. Coba lagi sebentar."
+        )
+
+
 def _ws_alive(code: str, role: str, key: str | None = None) -> bool:
-    return any(
-        ident[0] == code and ident[1] == role and (key is None or ident[2] == key)
-        for ident in _WS_IDENTITY.values()
-    )
+    return _WS_ALIVE.get((code, role, key), 0) > 0
+
+
+def _ws_register(ws: WebSocket, identity: tuple[str, str, str]) -> None:
+    _WS_IDENTITY[ws] = identity
+    code, role, key = identity
+    for k in ((code, role, key), (code, role, None)):
+        _WS_ALIVE[k] = _WS_ALIVE.get(k, 0) + 1
+
+
+def _ws_unregister(ws: WebSocket) -> None:
+    identity = _WS_IDENTITY.pop(ws, None)
+    if identity is None:
+        return
+    code, role, key = identity
+    for k in ((code, role, key), (code, role, None)):
+        left = _WS_ALIVE.get(k, 0) - 1
+        if left > 0:
+            _WS_ALIVE[k] = left
+        else:
+            _WS_ALIVE.pop(k, None)
 
 
 def _prune_expired(now: float) -> tuple[list[str], list[str]]:
@@ -220,6 +306,7 @@ def _serialize_lobby(lob: dict[str, Any], now: float, *, private: bool) -> dict[
         }
         if private:
             item["pos"] = member.get("pos")
+            item["speed"] = member.get("speed")
         members.append(item)
     data: dict[str, Any] = {
         "code": lob["code"],
@@ -230,10 +317,33 @@ def _serialize_lobby(lob: dict[str, Any], now: float, *, private: bool) -> dict[
         "passengers": lob["passengers"],
         "members": members,
         "ageSec": round(max(0.0, now - lob["updated_mono"]), 1),
+        "lobbyId": lob.get("lobbyId"),
+        "rev": int(lob.get("rev") or 0),
     }
     if private:
         data["spot"] = lob["spot"]
+        data["meet"] = lob.get("meet")
     return data
+
+
+def _content_sig(lob: dict[str, Any]) -> str:
+    """Isi lobby yang berarti bagi peserta (tanpa umur/rev) untuk mendeteksi perubahan."""
+    snap = _serialize_lobby(lob, 0.0, private=True)
+    snap.pop("ageSec", None)
+    snap.pop("rev", None)
+    for member in snap["members"]:
+        member.pop("ageSec", None)
+    return json.dumps(snap, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _commit(lob: dict[str, Any]) -> bool:
+    """Naikkan ``rev`` bila isi lobby berubah sejak commit terakhir."""
+    sig = _content_sig(lob)
+    if sig == lob.get("sig"):
+        return False
+    lob["sig"] = sig
+    lob["rev"] = int(lob.get("rev") or 0) + 1
+    return True
 
 
 async def _send_safe(ws: WebSocket, message: dict[str, Any]) -> bool:
@@ -245,11 +355,16 @@ async def _send_safe(ws: WebSocket, message: dict[str, Any]) -> bool:
 
 
 async def _broadcast(code: str, exclude: WebSocket | None = None) -> None:
-    """Kirim snapshot lobby terbaru (atau 'closed') ke semua peserta yang tersambung WebSocket."""
+    """Kirim snapshot lobby (hanya bila ``rev`` berubah) atau 'closed' ke peserta WebSocket."""
+    lob = _LOBBIES.get(code)
+    if lob is not None:
+        _commit(lob)
+        if lob.get("sent_rev") == lob["rev"]:
+            return  # heartbeat tanpa perubahan: tidak perlu disiarkan
+        lob["sent_rev"] = lob["rev"]
     subs = _SUBSCRIBERS.get(code)
     if not subs:
         return
-    lob = _LOBBIES.get(code)
     message: dict[str, Any] = (
         {"type": "lobby", "lobby": _serialize_lobby(lob, _now(), private=True)}
         if lob is not None
@@ -267,7 +382,7 @@ async def _kick_ws(code: str, key: str) -> None:
     for ws, ident in list(_WS_IDENTITY.items()):
         if ident[0] == code and ident[1] == "guest" and ident[2] == key:
             await _send_safe(ws, {"type": "kicked", "code": code})
-            _WS_IDENTITY.pop(ws, None)
+            _ws_unregister(ws)
             _SUBSCRIBERS.get(code, set()).discard(ws)
             with contextlib.suppress(Exception):
                 await ws.close(code=4403)
@@ -296,6 +411,12 @@ class SpotModel(BaseModel):
     z: float
 
 
+class MeetModel(BaseModel):
+    x: float
+    z: float
+    name: str = Field(..., min_length=1, max_length=64)
+
+
 class HostLobbyPayload(BaseModel):
     code: str | None = Field(default=None, max_length=16)
     hostToken: str | None = Field(default=None, max_length=128)
@@ -305,6 +426,7 @@ class HostLobbyPayload(BaseModel):
     status: str = Field(default="standby", max_length=64)
     spot: SpotModel | None = None
     passengers: list[str] = Field(default_factory=list, max_length=10)
+    meet: MeetModel | None = None
     clientVersion: str | None = Field(default=None, max_length=32)
     clientProtocol: int | None = Field(default=None, ge=0, le=1000)
 
@@ -314,6 +436,7 @@ class JoinLobbyPayload(BaseModel):
     memberToken: str | None = Field(default=None, max_length=128)
     aboard: bool = False
     pos: SpotModel | None = None
+    speed: float | None = Field(default=None, ge=0, le=1000)
     clientVersion: str | None = Field(default=None, max_length=32)
     clientProtocol: int | None = Field(default=None, ge=0, le=1000)
 
@@ -337,8 +460,11 @@ class DecideLobbyPayload(BaseModel):
 
 
 @router.get("")
-async def list_lobbies(v: str | None = None, p: str | None = None) -> dict[str, Any]:
+async def list_lobbies(
+    request: Request, v: str | None = None, p: str | None = None
+) -> dict[str, Any]:
     """List active Mancing Pilot lobbies (tanpa posisi pemain)."""
+    _rate_limit(request, "read")
     now = _now()
     await _prune_and_notify(now)
     items = [_serialize_lobby(lob, now, private=False) for lob in _LOBBIES.values()]
@@ -353,7 +479,9 @@ async def list_lobbies(v: str | None = None, p: str | None = None) -> dict[str, 
     }
 
 
-def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
+def _op_host(
+    payload: HostLobbyPayload, now: float, conn: HTTPConnection | None = None
+) -> dict[str, Any]:
     _require_supported_version(payload.clientVersion, payload.clientProtocol)
     raw_code = (payload.code or "").strip().upper()
     lob: dict[str, Any] | None = _LOBBIES.get(raw_code) if raw_code else None
@@ -366,11 +494,19 @@ def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
         lob = _LOBBIES[raw_code] = _GRAVEYARD.pop(raw_code)[0]  # pulihkan beserta tamunya
         code = raw_code
     else:
+        if len(_LOBBIES) >= MAX_LOBBIES:
+            raise HTTPException(
+                status_code=429, detail="Server lobby sedang penuh. Coba lagi nanti."
+            )
+        if conn is not None:
+            _rate_limit(conn, "create")
         reuse = len(raw_code) == 5 and raw_code.isalnum() and _valid_token(payload.hostToken)
         code = raw_code if reuse else _generate_code()
         new_lob: dict[str, Any] = {
             "code": code,
             "hostToken": payload.hostToken if reuse else _new_token(),
+            "lobbyId": secrets.token_hex(6),
+            "rev": 0,
             "members": {},
             "kicked": {},
             "seq": 0,
@@ -383,8 +519,14 @@ def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
     lob["status"] = payload.status.strip() or "standby"
     lob["spot"] = payload.spot.model_dump() if payload.spot else None
     lob["passengers"] = [p.strip() for p in payload.passengers if p.strip()]
+    lob["meet"] = (
+        {"x": round(payload.meet.x), "z": round(payload.meet.z), "name": payload.meet.name.strip()}
+        if payload.meet
+        else None
+    )
     lob["updated_mono"] = now
     _promote_waiting(lob)
+    _commit(lob)
 
     return {
         "ok": True,
@@ -395,18 +537,20 @@ def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
 
 
 @router.post("/host")
-async def upsert_host_lobby(payload: HostLobbyPayload) -> dict[str, Any]:
+async def upsert_host_lobby(payload: HostLobbyPayload, request: Request) -> dict[str, Any]:
     """Create or heartbeat a Pilot host lobby."""
+    _rate_limit(request, "write")
     now = _now()
     await _prune_and_notify(now)
-    result = _op_host(payload, now)
+    result = _op_host(payload, now, request)
     await _broadcast(result["code"])
     return result
 
 
 @router.get("/{code}")
-async def get_lobby(code: str) -> dict[str, Any]:
+async def get_lobby(code: str, request: Request) -> dict[str, Any]:
     """Fetch a single Mancing lobby by room code (tanpa posisi pemain)."""
+    _rate_limit(request, "read")
     now = _now()
     await _prune_and_notify(now)
     return {
@@ -454,6 +598,8 @@ def _op_join(code: str, payload: JoinLobbyPayload, now: float) -> dict[str, Any]
     # "Di kapal" hanya dipercaya bila Host juga melaporkan nama ini sebagai penumpang in-game
     existing["aboard"] = bool(payload.aboard and key in passengers)
     existing["pos"] = payload.pos.model_dump() if payload.pos else None
+    # Dibulatkan 0.5 agar fluktuasi kecil tidak memicu broadcast tiap heartbeat
+    existing["speed"] = round(payload.speed * 2) / 2 if payload.speed else None
     existing["updated_mono"] = now
 
     if not (existing.get("accepted") or existing["aboard"]):
@@ -466,6 +612,7 @@ def _op_join(code: str, payload: JoinLobbyPayload, now: float) -> dict[str, Any]
     else:
         existing["accepted"] = True
         existing["waiting"] = False
+    _commit(lob)
 
     return {
         "ok": True,
@@ -475,8 +622,9 @@ def _op_join(code: str, payload: JoinLobbyPayload, now: float) -> dict[str, Any]
 
 
 @router.post("/{code}/join")
-async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
+async def join_lobby(code: str, payload: JoinLobbyPayload, request: Request) -> dict[str, Any]:
     """Register or heartbeat a Numpang guest; siapa cepat dia dapat kursi, sisanya antre."""
+    _rate_limit(request, "write")
     now = _now()
     await _prune_and_notify(now)
     norm_code = code.strip().upper()
@@ -486,8 +634,9 @@ async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
 
 
 @router.post("/{code}/invite")
-async def invite_lobby(code: str, payload: InviteLobbyPayload) -> dict[str, Any]:
+async def invite_lobby(code: str, payload: InviteLobbyPayload, request: Request) -> dict[str, Any]:
     """Host mengundang pemain (tidak memakai kursi sampai tamu join)."""
+    _rate_limit(request, "write")
     now = _now()
     await _prune_and_notify(now)
     norm_code = code.strip().upper()
@@ -517,13 +666,15 @@ async def invite_lobby(code: str, payload: InviteLobbyPayload) -> dict[str, Any]
     else:
         existing["invitedByHost"] = True
         existing["updated_mono"] = now
+    _commit(lob)
     await _broadcast(norm_code)
     return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
 
 
 @router.post("/{code}/decide")
-async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]:
+async def decide_lobby(code: str, payload: DecideLobbyPayload, request: Request) -> dict[str, Any]:
     """Host: beri kursi (accept) atau keluarkan tamu (reject = kick sementara)."""
+    _rate_limit(request, "write")
     now = _now()
     await _prune_and_notify(now)
     norm_code = code.strip().upper()
@@ -536,6 +687,7 @@ async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]
         lob["members"].pop(key, None)
         lob["kicked"][key] = now + KICK_BAN_SEC
         _promote_waiting(lob)
+        _commit(lob)
         await _kick_ws(norm_code, key)
         await _broadcast(norm_code)
         return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
@@ -556,13 +708,15 @@ async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]
     member["accepted"] = True
     member["waiting"] = False
     member["updated_mono"] = now
+    _commit(lob)
     await _broadcast(norm_code)
     return {"ok": True, "lobby": _serialize_lobby(lob, now, private=True)}
 
 
 @router.post("/{code}/leave")
-async def leave_lobby(code: str, payload: LeaveLobbyPayload) -> dict[str, Any]:
+async def leave_lobby(code: str, payload: LeaveLobbyPayload, request: Request) -> dict[str, Any]:
     """Close a lobby (host, wajib hostToken) or remove a guest (wajib memberToken bila sudah join)."""
+    _rate_limit(request, "write")
     now = _now()
     await _prune_and_notify(now)
     norm_code = code.strip().upper()
@@ -591,6 +745,7 @@ async def leave_lobby(code: str, payload: LeaveLobbyPayload) -> dict[str, Any]:
             raise _forbidden("Token tamu tidak valid.")
         lob["members"].pop(key, None)
         _promote_waiting(lob)
+    _commit(lob)
     await _broadcast(norm_code)
     return {"ok": True, "closed": False, "lobby": _serialize_lobby(lob, now, private=False)}
 
@@ -620,10 +775,35 @@ def _ws_identify(code: str, token: str | None) -> tuple[str, str, str] | None:
 
 
 async def _sweep_loop() -> None:
-    """Sapu lobby kedaluwarsa berkala selama ada koneksi, agar 'closed' terkirim tanpa menunggu request lain."""
-    while True:
+    """Satu penyapu global: sapu lobby kedaluwarsa selama masih ada koneksi WebSocket."""
+    while _SUBSCRIBERS:
         await asyncio.sleep(WS_IDLE_SWEEP_SEC)
         await _prune_and_notify(_now())
+
+
+def _ensure_sweeper() -> None:
+    global _SWEEPER
+    loop = asyncio.get_running_loop()
+    if _SWEEPER is not None and not _SWEEPER.done() and _SWEEPER.get_loop() is loop:
+        return
+    _SWEEPER = loop.create_task(_sweep_loop())
+
+
+async def _ws_auth_token(websocket: WebSocket, query_token: str | None) -> str | None:
+    """Protokol 2: token di pesan pertama {"type":"auth","token":...}; protokol 1: token di query."""
+    if query_token:
+        return query_token
+    try:
+        first = await asyncio.wait_for(websocket.receive_json(), timeout=WS_AUTH_TIMEOUT_SEC)
+    except (TimeoutError, WebSocketDisconnect, ValueError):
+        return None
+    if (
+        isinstance(first, dict)
+        and first.get("type") == "auth"
+        and isinstance(first.get("token"), str)
+    ):
+        return first["token"]
+    return None
 
 
 @router.websocket("/ws/{code}")
@@ -636,17 +816,25 @@ async def lobby_websocket(
 ) -> None:
     """Kanal realtime lobby khusus peserta (wajib token Host/tamu).
 
-    Pesan klien: {"type":"ping"} | {"type":"host","payload":HostLobbyPayload} | {"type":"join","payload":JoinLobbyPayload}.
+    Pesan klien: {"type":"auth","token"} (pertama, protokol 2) | {"type":"ping"} |
+    {"type":"host","payload":HostLobbyPayload} | {"type":"join","payload":JoinLobbyPayload}.
     Pesan server: lobby | closed | kicked | result | pong | error.
     """
     norm_code = code.strip().upper()
     await websocket.accept()
+    if not _rate_ok(_client_ip(websocket), "ws", _now()):
+        await _send_safe(
+            websocket, {"type": "error", "status": 429, "detail": "Terlalu banyak koneksi lobby."}
+        )
+        await websocket.close(code=4429)
+        return
     if not _is_version_supported(v, p):
         await _send_safe(
             websocket, {"type": "error", "status": 426, "detail": "Versi extension tidak didukung."}
         )
         await websocket.close(code=4426)
         return
+    token = await _ws_auth_token(websocket, token)
     await _prune_and_notify(_now())
     identity = _ws_identify(norm_code, token)
     if identity is None:
@@ -669,16 +857,17 @@ async def lobby_websocket(
         await websocket.close(code=4429)
         return
     subs.add(websocket)
-    _WS_IDENTITY[websocket] = identity
+    _ws_register(websocket, identity)
     role = identity[1]
-    sweeper: asyncio.Task[None] | None = None
     try:
         now = _now()
+        lob_now = _LOBBIES[norm_code]
+        _commit(lob_now)
         await _send_safe(
             websocket,
-            {"type": "lobby", "lobby": _serialize_lobby(_LOBBIES[norm_code], now, private=True)},
+            {"type": "lobby", "lobby": _serialize_lobby(lob_now, now, private=True)},
         )
-        sweeper = asyncio.create_task(_sweep_loop())
+        _ensure_sweeper()
         while True:
             message = await websocket.receive_json()
             if not isinstance(message, dict):
@@ -687,6 +876,16 @@ async def lobby_websocket(
             req_id = message.get("reqId")
             if kind == "ping":
                 await _send_safe(websocket, {"type": "pong", "reqId": req_id})
+                continue
+            if kind == "auth":
+                continue  # auth ganda (klien sambung ulang) diabaikan
+            if not _rate_ok(_client_ip(websocket), "write", _now()):
+                await _send_safe(
+                    websocket,
+                    _ws_result(
+                        str(kind), req_id, 429, {"detail": "Terlalu banyak permintaan lobby."}
+                    ),
+                )
                 continue
             if kind not in ("host", "join") or (kind == "host") != (role == "host"):
                 await _send_safe(
@@ -704,7 +903,7 @@ async def lobby_websocket(
                     host_payload = HostLobbyPayload.model_validate(
                         {**raw_payload, "code": norm_code}
                     )
-                    result = _op_host(host_payload, now)
+                    result = _op_host(host_payload, now, websocket)
                 else:
                     result = _op_join(norm_code, JoinLobbyPayload.model_validate(raw_payload), now)
             except HTTPException as exc:
@@ -728,9 +927,7 @@ async def lobby_websocket(
     except (WebSocketDisconnect, ValueError):
         pass  # ValueError: frame bukan JSON valid
     finally:
-        if sweeper is not None:
-            sweeper.cancel()
-        _WS_IDENTITY.pop(websocket, None)
+        _ws_unregister(websocket)
         subs.discard(websocket)
         if not subs:
             _SUBSCRIBERS.pop(norm_code, None)

@@ -9,12 +9,14 @@ import type { GameApi } from "./game-api.ts";
 import { LOBBY_PROTOCOL_VERSION } from "./lobby-protocol.ts";
 import {
   DEFAULT_LOBBY_SERVER, LOBBY_HEARTBEAT_MS, LOBBY_SERVER_KEY, LOBBY_SESSION_KEY, buildGuestHeartbeatPayload,
-  buildHostHeartbeatPayload, interpretGuestHeartbeat, interpretHostHeartbeat, interpretLobbyScan,
-  lobbyWsUrl, normalizeLobbyBaseUrl, parseLobbyResponseData, parseLobbySession, responseError, serializeLobbySession,
-  type HeartbeatContext, type LobbyResponse, type LobbyRole, type LobbySession
+  buildHostHeartbeatPayload, heartbeatDue, interpretGuestHeartbeat, interpretHostHeartbeat, interpretLobbyScan,
+  isStaleSnapshot, lobbyNotices, lobbyWsAuthMessage, lobbyWsUrl, newInviteCodes, normalizeLobbyBaseUrl,
+  parseLobbyResponseData, parseLobbySession, responseError, serializeLobbySession, snapshotVersion,
+  type HeartbeatContext, type LobbyNotice, type LobbyResponse, type LobbyRole, type LobbySession, type LobbySnapshot,
+  type SnapshotVersion
 } from "./lobby-rules.ts";
 import { createLobbyRestClient, createLobbySocket, type LobbyRequestSender, type LobbySocketDeps } from "./lobby-transport.ts";
-import { parseLobbyList, parseLobbyView, type LobbyMemberView, type LobbyServerStatus, type LobbyView } from "./lobby-panel.ts";
+import { parseLobbyList, parseLobbyView, pendingInvites, type LobbyMemberView, type LobbyServerStatus, type LobbyView } from "./lobby-panel.ts";
 import type { LiveShip, PancingProfile } from "./profile.ts";
 import type { createDefaultMancingConfig } from "./settings.ts";
 
@@ -36,6 +38,8 @@ export interface LobbyState {
   memberToken: string;
   /** Tamu: lobby hilang sementara (Host refresh/server restart) -> coba ulang dulu. */
   reconnectSince: number;
+  /** Host: titik temu jemput yang sedang dipakai (dikirim ke tamu lewat heartbeat). */
+  meet: { x: number; z: number; name: string } | null;
 }
 
 /** Bagian state kru yang dibaca/diubah lobby (objek milik content.ts, dioper by reference). */
@@ -68,6 +72,10 @@ export interface LobbyControllerDeps {
   updateStatusMsg(title: string, detail: string, color: string): void;
   saveMancingSettings(): void;
   storageError(err: unknown): void;
+  /** Kecepatan jelajah kapal sendiri (untuk titik temu jemput), null bila belum diketahui. */
+  cruiseSpeed?(): number | null;
+  /** Bunyi/notifikasi untuk perubahan penting (kursi didapat, tamu baru, undangan baru). */
+  notify?(notice: LobbyNotice): void;
 }
 
 export function createLobbyController(deps: LobbyControllerDeps) {
@@ -97,8 +105,21 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     timer: null,
     hostToken: "",    // rahasia Host dari server (wajib untuk heartbeat/undang/kick/tutup)
     memberToken: "",  // rahasia tamu dari server (mengikat nama ke klien ini)
-    reconnectSince: 0 // tamu: lobby hilang sementara (Host refresh/server restart) -> coba ulang dulu
+    reconnectSince: 0, // tamu: lobby hilang sementara (Host refresh/server restart) -> coba ulang dulu
+    meet: null
   };
+  /** Versi snapshot terakhir yang dipakai (lobbyId + rev) untuk membuang snapshot basi. */
+  let snapshotVer: SnapshotVersion | null = null;
+  let lastRawSnapshot: LobbySnapshot | null = null;
+  /** reqId terakhir yang dikirim per operasi WebSocket; balasan lebih lama diabaikan. */
+  const lastReqId: Record<string, number> = {};
+  let lastHeartbeatAt = 0;
+  let knownInviteCodes = new Set<string>();
+
+  function resetSnapshotOrder(): void {
+    snapshotVer = null;
+    lastRawSnapshot = null;
+  }
 
   const getExtensionVersion = deps.extensionVersion;
 
@@ -138,8 +159,9 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     lobbyState.memberToken = saved.role === "guest" ? saved.token : "";
     lobbyState.reconnectSince = 0;
     lobbyState.error = null;
+    resetSnapshotOrder();
     stopLobbyHeartbeat();
-    await heartbeatLobby();
+    await heartbeatLobby(true);
     if (lobbyState.active) {
       startLobbyHeartbeat();
       if (lobbyState.role === "guest" && !mancingConfig.autoMancing) {
@@ -216,7 +238,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (!lobbyState.active || lobbyState.role !== "host" || !lobbyState.code || !name) return;
     const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/invite`, "POST", { name, hostToken: lobbyState.hostToken });
     if (res.ok && res.data?.lobby) {
-      lobbyState.lobby = parseLobbyView(res.data.lobby);
+      acceptSnapshot(res.data.lobby);
       lobbyState.error = null;
       syncBoatFriends(true);
     } else {
@@ -230,7 +252,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (!code || !name || lobbyState.role !== "host" || !lobbyState.hostToken) return;
     const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(code)}/decide`, "POST", { name, accept, hostToken: lobbyState.hostToken });
     if (res.ok && res.data?.lobby) {
-      if (lobbyState.active && lobbyState.code === code) lobbyState.lobby = parseLobbyView(res.data.lobby);
+      if (lobbyState.active && lobbyState.code === code) acceptSnapshot(res.data.lobby);
       lobbyState.error = null;
       if (accept) syncBoatFriends(true);
     } else {
@@ -248,9 +270,10 @@ export function createLobbyController(deps: LobbyControllerDeps) {
   const lobbyToken = () => (lobbyState.role === "host" ? lobbyState.hostToken : lobbyState.memberToken);
   const lobbySocket = createLobbySocket({
     target: () => ({ active: lobbyState.active, code: lobbyState.code, token: lobbyToken() }),
-    url: (code) => lobbyWsUrl(getLobbyBaseUrl(), code, getExtensionVersion(), LOBBY_PROTOCOL_VERSION, lobbyToken()),
+    url: (code) => lobbyWsUrl(getLobbyBaseUrl(), code, getExtensionVersion(), LOBBY_PROTOCOL_VERSION),
+    authMessage: (token) => lobbyWsAuthMessage(token),
     connect: deps.connectLobbyPort,
-    onOpen: () => heartbeatLobby(), // segarkan status kita lewat kanal realtime
+    onOpen: () => heartbeatLobby(true), // segarkan status kita lewat kanal realtime
     onServerMessage: (data) => handleLobbyWsMessage(data),
     onStatusChange: () => renderLobbyPanel()
   });
@@ -259,10 +282,24 @@ export function createLobbyController(deps: LobbyControllerDeps) {
   let lobbyInstantAt = 0;
   let lobbyMemberSig = "";
 
-  function applyLobbySnapshot(raw: unknown): void {
+  /** Pakai snapshot bila milik lobby aktif dan tidak basi; true bila dipakai. */
+  function acceptSnapshot(raw: unknown): boolean {
     const lobby = parseLobbyView(raw);
-    if (!lobby || !lobbyState.active || lobby.code.toUpperCase() !== lobbyState.code) return;
+    if (!lobby || !lobbyState.active || lobby.code.toUpperCase() !== lobbyState.code) return false;
+    const snap = raw as LobbySnapshot;
+    if (isStaleSnapshot(snapshotVer, snap)) return false;
+    const prev = lastRawSnapshot;
+    snapshotVer = snapshotVersion(snap) ?? snapshotVer;
+    lastRawSnapshot = snap;
     lobbyState.lobby = lobby;
+    for (const notice of lobbyNotices(prev, snap, lobbyState.role, getMyCrewName())) deps.notify?.(notice);
+    return true;
+  }
+
+  function applyLobbySnapshot(raw: unknown): void {
+    if (!acceptSnapshot(raw)) return;
+    const lobby = lobbyState.lobby;
+    if (!lobby) return;
     const sig = lobby.members.map(m => normName(m.name)).sort().join(",");
     const isNewMember = sig !== lobbyMemberSig && sig.split(",").some(n => n && !lobbyMemberSig.split(",").includes(n));
     lobbyMemberSig = sig;
@@ -280,7 +317,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     } else if (data.type === "closed") {
       if (str(data.code).toUpperCase() !== lobbyState.code) return;
       if (lobbyState.role === "host") {
-        heartbeatLobby(); // lobby kedaluwarsa di server: daftarkan ulang (tamu ikut dipulihkan)
+        heartbeatLobby(true); // lobby kedaluwarsa di server: daftarkan ulang (tamu ikut dipulihkan)
       } else if (data.grace) {
         applyGuestHeartbeatResult({ ok: false, status: 404, data: { detail: "Host terputus sementara." } });
         renderLobbyPanel();
@@ -293,6 +330,9 @@ export function createLobbyController(deps: LobbyControllerDeps) {
       leaveGuestLobbyLocally("Kamu dikeluarkan Host dari lobby ini.");
       renderLobbyPanel();
     } else if (data.type === "result") {
+      const op = str(data.op);
+      // Balasan untuk permintaan yang sudah tersusul permintaan lebih baru: abaikan (hasilnya basi)
+      if (Number(data.reqId) < (lastReqId[op] || 0)) return;
       const res: LobbyResponse = { ok: Boolean(data.ok), status: Number(data.status) || 0, data: parseLobbyResponseData(data.data) };
       if (data.op === "host" && lobbyState.role === "host") applyHostHeartbeatResult(res);
       else if (data.op === "join" && lobbyState.role === "guest") applyGuestHeartbeatResult(res);
@@ -332,10 +372,12 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     } else if (outcome.kind === "code-taken") {
       // Kode sudah dipakai Host lain (token beda): buat lobby baru dengan kode baru
       lobbySocket.disconnect(false);
+      lobbySocket.reset();
       lobbyState.code = "";
       lobbyState.hostToken = "";
+      resetSnapshotOrder();
       saveLobbySession();
-      life.timeout(() => heartbeatLobby(), 0);
+      life.timeout(() => heartbeatLobby(true), 0);
     }
   }
 
@@ -348,9 +390,11 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     lobbyState.lobby = null;
     lobbyState.memberToken = "";
     lobbyState.reconnectSince = 0;
+    resetSnapshotOrder();
     saveLobbySession();
     stopLobbyHeartbeat();
     lobbySocket.disconnect(false);
+    lobbySocket.reset();
     mancingConfig.crewMode = "pilot";
     saveMancingSettings();
     renderCrewPanel();
@@ -377,10 +421,17 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     }
   }
 
-  async function heartbeatLobby(): Promise<void> {
-
+  /**
+   * force=false (tick interval): lewat WebSocket cukup tiap LOBBY_WS_HEARTBEAT_MS karena koneksi
+   * terbuka sudah dihitung tanda hidup; lewat REST tiap tick. force=true: status penting berubah.
+   */
+  async function heartbeatLobby(force = false): Promise<void> {
     if (!lobbyState.active) {
       lobbySocket.disconnect(false);
+      return;
+    }
+    if (force !== true && !heartbeatDue(lobbySocket.isOpen(), lastHeartbeatAt, Date.now())) {
+      lobbySocket.ensure();
       return;
     }
     const myName = await ensureMyCrewName();
@@ -388,13 +439,20 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     const role = lobbyState.role;
     const ctx = heartbeatContext(myName);
     const payload = role === "host"
-      ? buildHostHeartbeatPayload(ctx, lobbyState, getHostLobbyStatus())
-      : buildGuestHeartbeatPayload(ctx, lobbyState.memberToken, Boolean(readNumpangState().aboard || crewState.kru?.kapten));
+      ? buildHostHeartbeatPayload(ctx, lobbyState, getHostLobbyStatus(), lobbyState.meet)
+      : buildGuestHeartbeatPayload(ctx, lobbyState.memberToken, Boolean(readNumpangState().aboard || crewState.kru?.kapten), deps.cruiseSpeed?.() ?? null);
     // Realtime: kirim lewat WebSocket (balasan 'result' diproses handleLobbyWsMessage)
-    if (lobbyState.code && lobbySocket.send({ type: role === "host" ? "host" : "join", reqId: lobbySocket.nextRequestId(), payload })) return;
+    const op = role === "host" ? "host" : "join";
+    const reqId = lobbySocket.nextRequestId();
+    if (lobbyState.code && lobbySocket.send({ type: op, reqId, payload })) {
+      lastReqId[op] = reqId;
+      lastHeartbeatAt = Date.now();
+      return;
+    }
     // Fallback REST
     if (lobbyHbBusy) return;
     lobbyHbBusy = true;
+    lastHeartbeatAt = Date.now();
     try {
       if (role === "host") {
         applyHostHeartbeatResult(await lobbyApiRequest("/api/mancing-lobby/host", "POST", payload));
@@ -414,7 +472,8 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     let sig: string;
     if (lobbyState.role === "host") {
       const pen = (crewState.kru?.penumpang || []).map(p => p.nama).filter(Boolean).sort().join(",");
-      sig = `h|${getHostLobbyStatus()}|${pen}|${Number(crewState.kru?.kursi) || 0}`;
+      const m = lobbyState.meet;
+      sig = `h|${getHostLobbyStatus()}|${pen}|${Number(crewState.kru?.kursi) || 0}|${m ? `${m.name}@${m.x},${m.z}` : ""}`;
     } else {
       sig = `g|${Boolean(readNumpangState().aboard || crewState.kru?.kapten)}`;
     }
@@ -423,7 +482,15 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (nowI - lobbyInstantAt < 300) return;
     lobbyInstantSig = sig;
     lobbyInstantAt = nowI;
-    heartbeatLobby();
+    heartbeatLobby(true);
+  }
+
+  /** Host: pasang/hapus titik temu jemput; perubahan ikut heartbeat instan berikutnya. */
+  function setMeetPoint(meet: { x: number; z: number; name: string } | null): void {
+    const cur = lobbyState.meet;
+    if (cur === meet || (cur && meet && cur.name === meet.name && cur.x === meet.x && cur.z === meet.z)) return;
+    lobbyState.meet = meet;
+    maybeLobbyInstantHeartbeat();
   }
 
   async function startHostLobby() {
@@ -448,7 +515,10 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     lobbyState.code = "";
     lobbyState.hostToken = "";
     lobbyState.error = null;
-    await heartbeatLobby();
+    lobbyState.meet = null;
+    resetSnapshotOrder();
+    lobbySocket.reset();
+    await heartbeatLobby(true);
     if (lobbyState.active) startLobbyHeartbeat();
     renderCrewPanel();
   }
@@ -477,7 +547,9 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     lobbyState.code = clean;
     lobbyState.reconnectSince = 0;
     lobbyState.error = null;
-    await heartbeatLobby();
+    resetSnapshotOrder();
+    lobbySocket.reset();
+    await heartbeatLobby(true);
     if (lobbyState.active) {
       startLobbyHeartbeat();
       if (!mancingConfig.autoMancing) {
@@ -505,6 +577,9 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     lobbyState.hostToken = "";
     lobbyState.memberToken = "";
     lobbyState.reconnectSince = 0;
+    lobbyState.meet = null;
+    resetSnapshotOrder();
+    lobbySocket.reset();
     if (prevRole === "guest" && (readNumpangState().aboard || crewState.kru?.kapten)) {
       // Putus lobby saat masih di kapal Host: turun juga in-game agar tidak tertinggal di kapal
       crewAction("turun-self", { aksi: "turun" });
@@ -523,9 +598,11 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     renderCrewPanel();
   }
 
-  async function scanServerLobbies() {
-    lobbyState.serverStatus = "checking";
-    renderLobbyPanel();
+  async function scanServerLobbies(quiet = false) {
+    if (!quiet) {
+      lobbyState.serverStatus = "checking";
+      renderLobbyPanel();
+    }
     await ensureMyCrewName();
     const myVer = getExtensionVersion();
     const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}&p=${LOBBY_PROTOCOL_VERSION}`, "GET");
@@ -535,6 +612,12 @@ export function createLobbyController(deps: LobbyControllerDeps) {
       lobbyState.versionMismatch = null;
       lobbyState.scanned = parseLobbyList(scan.lobbies);
       lobbyState.error = null;
+      const invites = pendingInvites(lobbyState, getMyCrewName());
+      for (const code of newInviteCodes(knownInviteCodes, invites)) {
+        const inv = invites.find((l) => l.code === code);
+        deps.notify?.({ kind: "invited", message: `Undangan lobby dari ${inv?.hostName || "Host"} (${code})` });
+      }
+      knownInviteCodes = new Set(invites.map((l) => l.code));
       syncBoatFriends(false);
     } else if (scan.kind === "version-rejected") {
       lobbyState.serverStatus = "connected";
@@ -564,6 +647,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     scan: scanServerLobbies,
     invite: inviteFriendToLobby,
     decide: decideLobbyMember,
-    autoInviteGuests: autoInviteLobbyGuests
+    autoInviteGuests: autoInviteLobbyGuests,
+    setMeetPoint
   };
 }

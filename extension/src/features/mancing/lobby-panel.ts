@@ -15,6 +15,15 @@ export interface LobbyMemberView {
   queuePos: number;
   /** Posisi kapal tamu yang dilaporkan ke lobby (untuk jemput & verifikasi), bila valid. */
   pos: { x: number; z: number } | null;
+  /** Kecepatan jelajah kapal tamu (untuk titik temu jemput), bila dilaporkan. */
+  speed: number | null;
+}
+
+/** Titik temu jemput yang ditetapkan Host untuk satu tamu. */
+export interface LobbyMeetView {
+  x: number;
+  z: number;
+  name: string;
 }
 
 export interface LobbyView {
@@ -26,6 +35,7 @@ export interface LobbyView {
   spot: { x: number; z: number } | null;
   members: LobbyMemberView[];
   passengers: string[];
+  meet: LobbyMeetView | null;
 }
 
 const rec = (value: unknown): Record<string, unknown> | null =>
@@ -48,7 +58,8 @@ function parseMember(raw: unknown): LobbyMemberView | null {
     waiting: Boolean(m.waiting),
     invitedByHost: Boolean(m.invitedByHost),
     queuePos: Number(m.queuePos) || 0,
-    pos: parsePoint(m.pos)
+    pos: parsePoint(m.pos),
+    speed: typeof m.speed === "number" && Number.isFinite(m.speed) && m.speed > 0 ? m.speed : null
   };
 }
 
@@ -65,8 +76,21 @@ export function parseLobbyView(raw: unknown): LobbyView | null {
     maxSeats: Number(l.maxSeats) || 0,
     spot: spot && Number.isFinite(Number(spot.x)) && Number.isFinite(Number(spot.z)) ? { x: Number(spot.x), z: Number(spot.z) } : null,
     members: (Array.isArray(l.members) ? l.members : []).map(parseMember).filter((m): m is LobbyMemberView => m !== null),
-    passengers: (Array.isArray(l.passengers) ? l.passengers : []).map(text)
+    passengers: (Array.isArray(l.passengers) ? l.passengers : []).map(text),
+    meet: parseMeet(l.meet)
   };
+}
+
+function parseMeet(raw: unknown): LobbyMeetView | null {
+  const p = parsePoint(raw);
+  const name = text(rec(raw)?.name).trim();
+  return p && name ? { x: p.x, z: p.z, name } : null;
+}
+
+/** Titik temu untuk tamu `myName`, bila Host menetapkannya. */
+export function meetFor(lobby: LobbyView | null, myName: string): LobbyMeetView | null {
+  const meet = lobby?.meet;
+  return meet && meet.name.trim().toLowerCase() === myName.trim().toLowerCase() ? meet : null;
 }
 
 export const parseLobbyList = (raw: unknown): LobbyView[] =>
@@ -242,7 +266,10 @@ export function renderHostInfoHtml(input: LobbyPanelInput, lobby: LobbyView): st
           kickBtn(nm));
       }).join("")
     : `<div style="color:#9ca3af;margin-top:4px;">Belum ada tamu. Undang teman atau bagikan kode di atas.</div>`;
-  return `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(state.code)}</span> · Tamu (${mems.length}) · Kursi ${seats.used}/${seats.cap}</div>${inviteHtml}${memHtml}`;
+  const meetHtml = lobby.meet
+    ? `<div style="color:#5eead4;margin-top:4px;">🎯 Titik temu dengan <b>${escapeHtml(lobby.meet.name)}</b> · (${Math.round(lobby.meet.x)}, ${Math.round(lobby.meet.z)})</div>`
+    : "";
+  return `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(state.code)}</span> · Tamu (${mems.length}) · Kursi ${seats.used}/${seats.cap}</div>${meetHtml}${inviteHtml}${memHtml}`;
 }
 
 /** Panel tamu yang sudah bergabung ke lobby. */
@@ -257,7 +284,10 @@ export function renderJoinedGuestHtml(input: LobbyPanelInput, l: LobbyView): str
   if (myMem?.aboard) {
     stateMsg = `<div style="color:#4ade80;">✓ Sudah naik kapal Host!</div>`;
   } else if (myMem?.accepted) {
-    stateMsg = `<div style="color:#7dd3fc;">✓ Dapat kursi! Host menjemput (setelah selesai lemparan) · menunggu ajakan in-game...</div>`;
+    const meet = meetFor(l, input.myName);
+    stateMsg = meet
+      ? `<div style="color:#5eead4;">🎯 Dapat kursi! Bertemu Host di tengah · titik temu (${Math.round(meet.x)}, ${Math.round(meet.z)})</div>`
+      : `<div style="color:#7dd3fc;">✓ Dapat kursi! Host menjemput (setelah selesai lemparan) · menunggu ajakan in-game...</div>`;
   } else if (myMem?.waiting) {
     stateMsg = `<div style="color:#fbbf24;">⏳ Kapal penuh · kamu antre #${myMem.queuePos || "?"} (otomatis dapat kursi saat ada yang turun)</div>`;
   } else if (myMem?.invitedByHost) {
@@ -312,6 +342,7 @@ export function guestInfoView(input: LobbyPanelInput): GuestInfoView {
 interface PanelElement {
   textContent: string | null;
   innerHTML: string;
+  value?: string;
   title: string;
   disabled?: boolean;
   style: { display: string; color: string; background: string; opacity: string };
@@ -322,6 +353,30 @@ export interface LobbyPanelRoot {
 }
 
 const el = (root: LobbyPanelRoot, id: string) => root.getElementById(id) as PanelElement | null;
+
+// HTML terakhir yang ditulis per elemen: render ulang dilewati bila sama, agar dropdown yang
+// sedang dibuka / dipilih tidak ter-reset oleh snapshot lobby yang datang tiap beberapa detik.
+const lastHtml = new WeakMap<object, string>();
+function setHtml(target: PanelElement, html: string): boolean {
+  if (lastHtml.get(target) === html && target.innerHTML !== "") return false;
+  target.innerHTML = html;
+  lastHtml.set(target, html);
+  return true;
+}
+function setText(target: PanelElement, value: string): void {
+  lastHtml.delete(target);
+  target.textContent = value;
+}
+
+/** Tulis panel Host sambil mempertahankan pilihan dropdown "Undang" bila opsinya masih ada. */
+function setHtmlKeepingSelect(root: LobbyPanelRoot, target: PanelElement, html: string, selectId: string): void {
+  const before = el(root, selectId)?.value ?? "";
+  if (!setHtml(target, html) || !before) return;
+  const sel = el(root, selectId) as (PanelElement & { options?: ArrayLike<{ value: string }> }) | null;
+  if (!sel || sel.value === undefined) return;
+  const options = sel.options ? Array.from(sel.options) : [];
+  if (options.length === 0 || options.some((o) => o.value === before)) sel.value = before;
+}
 
 /** Terapkan tampilan tab Lobby ke elemen HUD (id tetap: ks-lobby-*). */
 export function renderLobbyPanel(root: LobbyPanelRoot, input: LobbyPanelInput): void {
@@ -351,7 +406,7 @@ export function renderLobbyPanel(root: LobbyPanelRoot, input: LobbyPanelInput): 
   if (invitesEl) {
     const invites = pendingInvites(state, input.myName);
     invitesEl.style.display = invites.length > 0 ? "block" : "none";
-    invitesEl.innerHTML = invites.length > 0 ? renderInvitesHtml(invites) : "";
+    setHtml(invitesEl, invites.length > 0 ? renderInvitesHtml(invites) : "");
   }
 
   const hosting = state.active && state.role === "host";
@@ -364,13 +419,13 @@ export function renderLobbyPanel(root: LobbyPanelRoot, input: LobbyPanelInput): 
   if (hostInfo) {
     if (state.error && state.role === "host") {
       hostInfo.style.display = "block";
-      hostInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(state.error)}</span>`;
+      setHtml(hostInfo, `<span style="color:#fca5a5;">⚠️ ${escapeHtml(state.error)}</span>`);
     } else if (hosting && state.lobby) {
       hostInfo.style.display = "block";
-      hostInfo.innerHTML = renderHostInfoHtml(input, state.lobby);
+      setHtmlKeepingSelect(root, hostInfo, renderHostInfoHtml(input, state.lobby), "ks-lobby-invite-select");
     } else {
       hostInfo.style.display = "none";
-      hostInfo.innerHTML = "";
+      setHtml(hostInfo, "");
     }
   }
   if (joinBtn) {
@@ -384,7 +439,7 @@ export function renderLobbyPanel(root: LobbyPanelRoot, input: LobbyPanelInput): 
   if (guestInfo) guestInfo.style.display = hosting ? "none" : "";
   if (guestInfo && !hosting) {
     const view = guestInfoView(input);
-    if ("html" in view) guestInfo.innerHTML = view.html;
-    else guestInfo.textContent = view.text;
+    if ("html" in view) setHtml(guestInfo, view.html);
+    else setText(guestInfo, view.text);
   }
 }
