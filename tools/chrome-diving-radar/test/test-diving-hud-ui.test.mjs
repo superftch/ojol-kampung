@@ -588,3 +588,16 @@ test("HUD: ganti preset saat Auto Jalan aktif langsung mengganti target autopilo
   assert.ok(cmds.length > prevCount, "Harus mengirim ulang command start saat preset diganti");
   assert.equal(cmds.at(-1).action, "start");
 });
+
+test("HUD: tab Tracker ada di Diving Radar dan menampilkan panel penemu mutiara", () => {
+  const env = makeEnv({});
+  const tab = env.get("ks-diving-tab-tracker");
+  const panel = env.get("ks-diving-panel-tracker");
+  assert.ok(tab, "tombol tab Tracker harus ada");
+  assert.ok(panel, "panel Tracker harus ada");
+  tab.onclick();
+  assert.equal(panel.style.display, "block");
+  assert.ok(env.get("ks-tracker-summary"), "ringkasan tracker harus ada");
+  assert.ok(env.get("ks-tracker-pearls-list"), "daftar penemu mutiara harus ada");
+  assert.ok(env.get("ks-tracker-recent-list"), "daftar pembukaan terbaru harus ada");
+});

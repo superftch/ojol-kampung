@@ -1388,6 +1388,7 @@
           <button type="button" id="ks-diving-tab-main" class="ks-hud__tab" role="tab" aria-selected="true">Utama</button>
           <button type="button" id="ks-diving-tab-fish" class="ks-hud__tab" role="tab" aria-selected="false">Ikan</button>
           <button type="button" id="ks-diving-tab-shells" class="ks-hud__tab" role="tab" aria-selected="false">Kerang</button>
+          <button type="button" id="ks-diving-tab-tracker" class="ks-hud__tab" role="tab" aria-selected="false">Tracker</button>
           <button type="button" id="ks-diving-tab-settings" class="ks-hud__tab" role="tab" aria-selected="false">Setelan</button>
         </div>
 
@@ -1517,7 +1518,26 @@
           <div id="ks-kerang-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; max-height: 300px; overflow-y: auto;"></div>
         </div>
 
-        <!-- TAB 4: SETELAN -->
+        <!-- TAB 4: TRACKER -->
+        <div id="ks-diving-panel-tracker" style="display: none;">
+          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+              <span style="font-weight: bold; font-size: 12px; color: var(--hud-accent);">📊 Tracker Hari Ini</span>
+              <button type="button" id="ks-tracker-refresh-btn" style="cursor: pointer;">↻ Muat Ulang</button>
+            </div>
+            <div id="ks-tracker-summary" style="font-size: 11.5px; color: var(--hud-muted);">Memuat data tracker...</div>
+          </div>
+          <div class="ks-hud__section" style="margin-bottom: 8px;">
+            <div style="font-weight: bold; font-size: 11.5px; color: #e0f2fe; margin-bottom: 4px;">💎 Penemu Mutiara</div>
+            <div id="ks-tracker-pearls-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 140px; overflow-y: auto; font-size: 11.5px; color: var(--hud-muted);">Belum ada data</div>
+          </div>
+          <div class="ks-hud__section">
+            <div style="font-weight: bold; font-size: 11.5px; color: #e0f2fe; margin-bottom: 4px;">🕒 Pembukaan Terbaru</div>
+            <div id="ks-tracker-recent-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; max-height: 140px; overflow-y: auto; font-size: 11px; color: var(--hud-muted);">Belum ada aktivitas</div>
+          </div>
+        </div>
+
+        <!-- TAB 5: SETELAN -->
         <div id="ks-diving-panel-settings" style="display: none;">
           <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
@@ -1574,7 +1594,7 @@
       document.getElementById("ks-radar-toggle").ariaExpanded = String(!minimized);
     };
 
-    const DIVING_TABS = ["main", "fish", "shells", "settings"];
+    const DIVING_TABS = ["main", "fish", "shells", "tracker", "settings"];
     let activeDivingTab = "main";
     try {
       const savedTab = localStorage.getItem("ks_diving_active_tab");
@@ -1591,6 +1611,9 @@
         const active = id === tabId;
         if (tabBtn) tabBtn.ariaSelected = String(active);
         if (panel) panel.style.display = active ? "block" : "none";
+      }
+      if (tabId === "tracker") {
+        refreshTrackerStats();
       }
     }
 
@@ -1698,6 +1721,10 @@
           refreshShellRoute();
         }
       };
+    }
+    const trackerRefreshBtn = document.getElementById("ks-tracker-refresh-btn");
+    if (trackerRefreshBtn) {
+      trackerRefreshBtn.onclick = () => refreshTrackerStats();
     }
 
     const humanizeCheck = document.getElementById("ks-humanize-check");
@@ -1909,12 +1936,73 @@
   let lastSpeedSample = null;
   let lastEtaUiUpdateAt = 0;
 
+  function renderTrackerPanel() {
+    const sumEl = document.getElementById("ks-tracker-summary");
+    const pearlsEl = document.getElementById("ks-tracker-pearls-list");
+    const recentEl = document.getElementById("ks-tracker-recent-list");
+    if (!sumEl && !pearlsEl && !recentEl) return;
+
+    const st = liveTrackerStats;
+    if (!st) {
+      if (sumEl) sumEl.textContent = "Belum ada data tracker hari ini.";
+      return;
+    }
+
+    if (sumEl) {
+      sumEl.textContent = `Kerang dibuka: ${st.totalOpened || 0} · 💎 300: ${st.langkaFound || 0}/2 · 🟡 100: ${st.biasaFound || 0}/5`;
+    }
+
+    if (pearlsEl) {
+      const pearls = Array.isArray(st.pearlsFound) ? st.pearlsFound : [];
+      if (pearls.length === 0) {
+        pearlsEl.textContent = "Belum ada mutiara tercatat hari ini.";
+      } else {
+        pearlsEl.innerHTML = "";
+        for (const p of pearls) {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;justify-content:space-between;gap:6px;background:rgba(255,255,255,0.04);padding:4px 6px;border-radius:4px;";
+          const left = document.createElement("span");
+          left.textContent = `${p.langka ? "💎 300" : "🟡 100"} · ${p.username || "Anonim"} (#${p.shellIndex})`;
+          left.style.color = p.langka ? "#c084fc" : "#facc15";
+          const right = document.createElement("span");
+          right.textContent = String(p.jamWib || "").slice(0, 8);
+          row.appendChild(left);
+          row.appendChild(right);
+          pearlsEl.appendChild(row);
+        }
+      }
+    }
+
+    if (recentEl) {
+      const recent = Array.isArray(st.recentOpenings) ? [...st.recentOpenings].reverse() : [];
+      if (recent.length === 0) {
+        recentEl.textContent = "Belum ada pembukaan kerang tercatat.";
+      } else {
+        recentEl.innerHTML = "";
+        for (const r of recent) {
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex;justify-content:space-between;gap:6px;";
+          const left = document.createElement("span");
+          const icon = r.isi === "mutiara" ? (r.langka ? "💎" : "🟡") : "🐚";
+          left.textContent = `${icon} ${r.username || "Anonim"} buka #${r.shellIndex} (${r.isi})`;
+          left.style.color = r.isi === "mutiara" ? "#4ade80" : "var(--hud-muted)";
+          const right = document.createElement("span");
+          right.textContent = String(r.jamWib || "").slice(0, 8);
+          row.appendChild(left);
+          row.appendChild(right);
+          recentEl.appendChild(row);
+        }
+      }
+    }
+  }
+
   async function refreshTrackerStats() {
     try {
       if (!chrome?.runtime?.sendMessage) return;
       const stats = await chrome.runtime.sendMessage({ type: "ks_diving_get_stats", hari: today });
       if (stats && typeof stats === "object") {
         liveTrackerStats = stats;
+        renderTrackerPanel();
         updatePotensiStatsUI();
       }
     } catch (_) {}
@@ -1940,6 +2028,7 @@
       }).then((res) => {
         if (res && res.stats) {
           liveTrackerStats = res.stats;
+          renderTrackerPanel();
           updatePotensiStatsUI();
         }
       }).catch(() => {});
