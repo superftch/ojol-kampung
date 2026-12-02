@@ -425,6 +425,13 @@ export function start(): () => void {
       } catch { /* extension dimuat ulang / service worker tidak menjawab */ }
     }
 
+    // Penulisan DOM HUD dari tick 20 Hz: tulis hanya bila isinya berubah.
+    let lastSpawnListEl: HTMLElement | null = null;
+    let lastSpawnListHtml = "";
+    function setTextIfChanged(el: HTMLElement | null, text: string): void {
+      if (el && el.textContent !== text) el.textContent = text;
+    }
+
     life.listen<CustomEvent<unknown>>(window, "ks_diving_tick", (e) => {
       const tick = parseTickDetail(e.detail);
       const pos = tick.position;
@@ -451,21 +458,27 @@ export function start(): () => void {
         liveTangkapan.perHari = tk.perHari ?? liveTangkapan.perHari;
         liveTangkapan.tasCount = tk.tasCount ?? liveTangkapan.tasCount;
         liveTangkapan.tasMaks = tk.tasMaks ?? liveTangkapan.tasMaks;
-        const stEl = byId("ks-fish-hunt-status");
-        if (stEl) {
-          stEl.textContent = `Tangkapan: ${liveTangkapan.hariIni}/${liveTangkapan.perHari} · Tas: ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}`;
-        }
+        setTextIfChanged(byId("ks-fish-hunt-status"),
+          `Tangkapan: ${liveTangkapan.hariIni}/${liveTangkapan.perHari} · Tas: ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}`);
         const listEl = byId("ks-fish-spawn-list");
-        if (listEl && tk.spawns.length > 0) listEl.innerHTML = fishSpawnListHtml(tk.spawns);
+        if (listEl && tk.spawns.length > 0) {
+          // Tick datang 20x/detik: bangun ulang daftar hanya bila HTML-nya berubah (hindari reflow).
+          const html = fishSpawnListHtml(tk.spawns);
+          if (listEl !== lastSpawnListEl || html !== lastSpawnListHtml) {
+            listEl.innerHTML = html;
+            lastSpawnListEl = listEl;
+            lastSpawnListHtml = html;
+          }
+        }
       }
       if (tick.liveAction !== null) {
-        const actEl = byId("ks-diving-live-action");
-        if (actEl) actEl.textContent = tick.liveAction;
+        setTextIfChanged(byId("ks-diving-live-action"), tick.liveAction);
         const livePill = byId("ks-diving-live-pill");
         if (livePill) {
           const isLive = isAutopilotRunning || chainPending;
-          livePill.setAttribute("data-live", isLive ? "true" : "false");
-          livePill.textContent = isLive ? "LIVE" : "IDLE";
+          const live = isLive ? "true" : "false";
+          if (livePill.getAttribute("data-live") !== live) livePill.setAttribute("data-live", live);
+          setTextIfChanged(livePill, isLive ? "LIVE" : "IDLE");
         }
       }
     });

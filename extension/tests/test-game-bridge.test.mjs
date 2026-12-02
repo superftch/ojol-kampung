@@ -333,11 +333,29 @@ test("game-bridge runtime: stop() dari start() melepas listener, interval, fetch
   assert.equal(updates.length, 1);
   assert.equal(updates[0].laju, 0);
 
-  // Tick sinkron menyiarkan ks_diving_tick.
+  // Tick sinkron menyiarkan ks_diving_tick hanya bila ada scene diving di /diving.
   const ticks = [];
   h.win.addEventListener("ks_diving_tick", (e) => ticks.push(e.detail));
-  [...h.timers.values()].find((t) => t.ms === 50).fn();
+  const syncTick = [...h.timers.values()].find((t) => t.ms === 50).fn;
+  h.win.__KS_SCENE_INSTANCE = undefined;
+  syncTick();
+  assert.equal(ticks.length, 0, "tanpa scene: tidak ada siaran");
+  h.win.__KS_SCENE_INSTANCE = vm.runInContext("({ p: { x: 1, y: -2, z: 3 } })", h.ctx);
+  syncTick();
   assert.equal(ticks.length, 1);
+
+  // Pindah rute SPA: instance lama dilepas (tidak dipoll/ditahan dari GC), tick diving berhenti.
+  h.win.location.pathname = "/mancing";
+  syncTick();
+  assert.equal(h.win.__KS_SCENE_INSTANCE, undefined);
+  assert.equal(h.win.__KS_MANCING_INSTANCE, undefined);
+  assert.equal(ticks.length, 1, "di luar /diving: tidak ada ks_diving_tick");
+  // Instance yang masih hidup tertangkap lagi lewat hook pada panggilan berikutnya.
+  ship.posisi();
+  assert.equal(h.win.__KS_MANCING_INSTANCE, ship);
+  syncTick();
+  assert.equal(h.win.__KS_MANCING_INSTANCE, ship, "rute sama: instance tidak dilepas lagi");
+  assert.equal(ticks.length, 1, "kapal mancing sebagai scene tidak memicu tick diving");
   const extra = 2;
   const before = updates.length;
 
@@ -349,6 +367,19 @@ test("game-bridge runtime: stop() dari start() melepas listener, interval, fetch
   assert.equal(h.win.__KS_DIVING_DUMP, undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(ship.posisi())), { x: 1, z: -50, h: 2 }, "metode game tetap berfungsi setelah stop");
   assert.equal(updates.length, before, "hook pass-through: tidak ada siaran setelah stop");
+});
+
+test("game-bridge: pelacak rute SPA dan rute diving", async () => {
+  const page = await import("../src/features/game-bridge/page.ts");
+  const changed = page.createRouteChangeWatch();
+  assert.equal(changed("/diving"), false, "panggilan pertama hanya mencatat");
+  assert.equal(changed("/diving"), false);
+  assert.equal(changed("/mancing"), true);
+  assert.equal(changed("/mancing"), false);
+  assert.equal(changed("/diving"), true);
+  assert.equal(page.isDivingPath("/diving"), true);
+  assert.equal(page.isDivingPath("/diving/x"), true);
+  assert.equal(page.isDivingPath("/mancing"), false);
 });
 
 test("diving-scene: berlian chams (oktahedron) dan ukurannya", () => {

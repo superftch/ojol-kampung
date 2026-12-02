@@ -1180,6 +1180,18 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
   }
 
   // ---- Sinkron data live dari scene -------------------------------------------------------------
+  // Jumlah isi tas dibaca dari DOM; cukup tiap 500 ms (liveTick jalan 20x/detik).
+  const TAS_COUNT_TTL_MS = 500;
+  let tasCountCache = 0;
+  let tasCountAt = -Infinity;
+  function tasCountNow(now: number): number {
+    if (now - tasCountAt >= TAS_COUNT_TTL_MS) {
+      tasCountAt = now;
+      tasCountCache = document.querySelectorAll('[data-testid="diving-tas-jual"]').length;
+    }
+    return tasCountCache;
+  }
+
   function liveTick(sc: Obj): void {
     const p = scenePos(sc);
     if (p) applyScenePose(data, sc, p, "direct_scene");
@@ -1190,7 +1202,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       data.tangkapan = {
         hariIni: countCaught(ekor),
         perHari: divingHunt.CFG.perHari,
-        tasCount: document.querySelectorAll('[data-testid="diving-tas-jual"]').length,
+        tasCount: tasCountNow(now),
         tasMaks: divingHunt.CFG.tasMaks,
         total: ekor.length,
         spawns: divingHunt.summarizeFishSpawns(fishListOf(sc, now))

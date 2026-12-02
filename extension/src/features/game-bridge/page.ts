@@ -11,7 +11,7 @@ import { applyHookPose, applyScenePose, isDivingFiberInstance, scenePos } from "
 import { installDivingRuntime, type DivingRuntime } from "./diving-autopilot.ts";
 import { installFetchObserver } from "./fetch-observer.ts";
 import { collectFiberRefs, FIBER_CANDIDATE_SELECTORS, fiberOf, isVillageFiberInstance } from "./fiber.ts";
-import { getInstance, getMancingData, setInstance, setMancingData, setTpuData } from "./globals.ts";
+import { clearInstances, getInstance, getMancingData, setInstance, setMancingData, setTpuData } from "./globals.ts";
 import { callMethod, isNum, isObj, type Obj } from "./guards.ts";
 import { createNumpangWatcher, installKruLog } from "./kru-log.ts";
 import {
@@ -31,6 +31,25 @@ const FIBER_SCAN_FAST_WINDOW_MS = 6000;
  * selalu ada instance yang belum ketemu karena pemain hanya membuka satu mode. Pindai cepat (50 ms)
  * beberapa detik setelah pindah rute, lalu melambat; tidak memindai saat tab tersembunyi.
  */
+/** Rute halaman diving (scene diving, auto-pilot, dan siaran ks_diving_tick hanya relevan di sini). */
+export function isDivingPath(path: string): boolean {
+  return path.startsWith("/diving");
+}
+
+/** Pelacak rute SPA: true sekali tiap kali pathname berganti (panggilan pertama hanya mencatat). */
+export function createRouteChangeWatch() {
+  let last: string | null = null;
+  return function changed(currentPath: string): boolean {
+    if (last === null) {
+      last = currentPath;
+      return false;
+    }
+    if (currentPath === last) return false;
+    last = currentPath;
+    return true;
+  };
+}
+
 export function createFiberScanSchedule() {
   let lastAt = -Infinity;
   let fastUntil = 0;
@@ -148,11 +167,17 @@ export function start(): () => void {
     }
 
     const fiberScanDue = createFiberScanSchedule();
+    const routeChanged = createRouteChangeWatch();
 
     // 3. Loop sinkron data live (50 ms)
     life.interval(() => {
-      // 3a. Diving scene
-      const sc = getInstance("scene");
+      const path = location.pathname || "";
+      // Pindah rute SPA: lepas instance lama (lihat clearInstances); yang masih hidup tertangkap lagi.
+      if (routeChanged(path)) clearInstances();
+      const onDiving = isDivingPath(path);
+
+      // 3a. Diving scene (hook posisi() juga menangkap kapal mancing sebagai "scene": abaikan di luar /diving)
+      const sc = onDiving ? getInstance("scene") : null;
       if (isObj(sc)) {
         try { diving.liveTick(sc); } catch { /* scene diving berubah bentuk */ }
       }
@@ -176,9 +201,10 @@ export function start(): () => void {
         try { emitTpuData(tpuDataFromInstance(tInst)); } catch { /* scene TPU berubah bentuk */ }
       }
 
-      if (!allHooked() && fiberScanDue(performance.now(), location.pathname || "", document.hidden)) scanReactFiber();
+      if (!allHooked() && fiberScanDue(performance.now(), path, document.hidden)) scanReactFiber();
 
-      window.dispatchEvent(new CustomEvent("ks_diving_tick", { detail: diving.data }));
+      // Hanya HUD diving yang mendengarkan; jangan kloning detail lintas dunia 20x/detik di mode lain.
+      if (isObj(sc)) window.dispatchEvent(new CustomEvent("ks_diving_tick", { detail: diving.data }));
     }, 50);
 
     // Loop navigasi auto-pilot diving (50 ms)

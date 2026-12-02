@@ -44,7 +44,7 @@ function makeWorld({ depth = 30, shellDist = 80, fixedPlayer = false } = {}) {
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     removeEventListener() {},
     dispatchEvent(ev) { for (const fn of (listeners[ev.type] || []).slice()) fn(ev); return true; },
-    location: { href: "https://www.kampungsebelah.com/diving" },
+    location: { href: "https://www.kampungsebelah.com/diving", pathname: "/diving" },
     document: {
       hidden: false, visibilityState: "visible",
       hasFocus: () => true,

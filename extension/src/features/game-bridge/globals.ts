@@ -61,6 +61,17 @@ export function setInstance(kind: InstanceKind, inst: unknown): void {
   }
 }
 
+export const INSTANCE_KINDS: readonly InstanceKind[] = ["scene", "mancing", "tpu", "village"];
+
+/**
+ * Lepas semua instance tersimpan. Dipanggil saat rute SPA berganti: scene yang sudah di-unmount
+ * tidak boleh terus dipoll dan tidak boleh menahan renderer/geometri 3D lamanya dari GC. Instance
+ * yang masih hidup terpasang lagi pada panggilan metode game berikutnya (hook) atau lewat fiber.
+ */
+export function clearInstances(): void {
+  for (const kind of INSTANCE_KINDS) setInstance(kind, undefined);
+}
+
 /** Ring buffer log kru Naik bareng, dibagi antar start() lewat window (bertahan selama halaman). */
 export function kruLogBuffer(): unknown[] {
   const cur = window.__KS_KRU_LOG;
