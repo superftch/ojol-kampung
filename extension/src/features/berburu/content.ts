@@ -6,11 +6,18 @@
 // ks_berburu_state dari dunia halaman (berburu/page.ts) divalidasi parseBerburuSnapshot sebelum dipakai.
 // Seperti sebelumnya, fitur hanya aktif bila halaman pertama kali dimuat di /berburu.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { isValidBerburuConfig } from "../../core/messaging/contract.ts";
 import {
+  applyBerburuConfig,
+  berburuTuning,
   canAutoShoot,
   clampHudPos,
   computeRelativeDirection,
+  createCommandGate,
+  createManualOverride,
   decideAutoHuntAction,
+  decisionLocksTarget,
+  parseDailyQuota,
   isFilterMode,
   parseBerburuSnapshot,
   parseSavedPlan,
@@ -22,6 +29,7 @@ import {
   type FilterMode,
   type HuntingPlan,
   type BerburuAnimal,
+  type CommandChannel,
   type PlanDraft
 } from "./engine.ts";
 import {
@@ -123,6 +131,71 @@ function runRuntime(life: Lifecycle): void {
 
   function sendCmd(detail: BerburuCmdOut): void {
     window.dispatchEvent(new CustomEvent("ks_berburu_cmd", { detail }));
+  }
+
+  // Perintah dari loop otomatis (10Hz) disaring: perintah identik di saluran yang sama tidak dikirim
+  // ulang sampai 1 detik. Perintah manual (tombol, WASD) memakai sendCmd dan mereset gerbang.
+  const autoGate = createCommandGate(1000);
+  const roundHalf = (v: number | undefined): string => (typeof v === "number" ? String(Math.round(v * 2) / 2) : "-");
+
+  function autoCmdKey(cmd: BerburuCmdOut): [CommandChannel, string] | null {
+    switch (cmd.action) {
+      case "walk":
+        return ["move", `walk:${roundHalf(cmd.x)}:${roundHalf(cmd.z)}:${cmd.stopRadius}:${cmd.crouch}:${Boolean(cmd.run)}`];
+      case "stopWalk":
+        return ["move", "stop"];
+      case "aim":
+        return ["aim", `aim:${cmd.satwaId}:${cmd.zona}:${cmd.scope}:${cmd.breath}`];
+      case "stopAim":
+        return ["aim", "stop"];
+      default:
+        return null;
+    }
+  }
+
+  function sendAuto(cmd: BerburuCmdOut): void {
+    const gateKey = autoCmdKey(cmd);
+    if (gateKey && !autoGate.allow(gateKey[0], gateKey[1], Date.now())) return;
+    if (cmd.action === "dodge") autoGate.reset("move");
+    sendCmd(cmd);
+  }
+
+  /** Perintah manual: selalu dikirim, dan loop otomatis mengirim ulang keadaan berikutnya. */
+  function sendManual(cmd: BerburuCmdOut): void {
+    autoGate.reset();
+    sendCmd(cmd);
+  }
+
+  function syncHuntButton(): void {
+    const btn = getHud()?.querySelector<HTMLElement>("#ks-bb-autohunt");
+    if (!btn) return;
+    btn.textContent = toggleText("autoHunt", uiState.autoHunt);
+    btn.ariaPressed = String(uiState.autoHunt);
+    btn.dataset.action = uiState.autoHunt ? "stop" : "";
+  }
+
+  function setAutoHunt(on: boolean, status: string): void {
+    uiState.autoHunt = on;
+    syncHuntButton();
+    if (!on) {
+      sendManual({ action: "stopWalk" });
+      sendManual({ action: "stopAim" });
+    }
+    uiState.autoStatus = status;
+  }
+
+  // WASD/panah menjeda Auto-Buru selama ditekan, lalu lanjut sendiri 1,5 dtk setelah dilepas.
+  const manual = createManualOverride(1500);
+
+  // Config OTA (angka taktik & ekonomi) dari service worker; gagal = tetap pakai nilai bawaan.
+  async function loadBerburuConfig(): Promise<void> {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+    try {
+      const config: unknown = await chrome.runtime.sendMessage({ type: "ks_berburu_get_config" });
+      if (life.disposed || !isValidBerburuConfig(config)) return;
+      applyBerburuConfig(config);
+      renderHud();
+    } catch { /* extension dimuat ulang / service worker tidak menjawab */ }
   }
 
   function clickTestId(testId: string): boolean {
@@ -331,24 +404,15 @@ function runRuntime(life: Lifecycle): void {
     const btnAim = q("#ks-bb-autoaim");
     const btnShoot = q("#ks-bb-autoshoot");
     const btnAmbil = q("#ks-bb-autoambil");
-    const btnStop = q("#ks-bb-stopwalk");
     const btnEsp2d = q("#ks-bb-esp2d");
     const btnChams3d = q("#ks-bb-chams3d");
 
-    const setHuntButton = (): void => {
-      if (!btnHunt) return;
-      btnHunt.textContent = toggleText("autoHunt", uiState.autoHunt);
-      btnHunt.ariaPressed = String(uiState.autoHunt);
-      btnHunt.dataset.action = uiState.autoHunt ? "stop" : "";
-    };
-
     btnHunt?.addEventListener("click", () => {
-      uiState.autoHunt = !uiState.autoHunt;
-      setHuntButton();
-      if (!uiState.autoHunt) {
-        sendCmd({ action: "stopWalk" });
-        sendCmd({ action: "stopAim" });
-        uiState.autoStatus = "Mode: Manual";
+      if (uiState.autoHunt) {
+        setAutoHunt(false, "Mode: Manual");
+      } else {
+        autoGate.reset();
+        setAutoHunt(true, "");
       }
     });
 
@@ -358,7 +422,7 @@ function runRuntime(life: Lifecycle): void {
       btnAim.ariaPressed = String(uiState.autoAim);
       if (!uiState.autoAim) {
         uiState.lockedId = null;
-        sendCmd({ action: "stopAim" });
+        sendManual({ action: "stopAim" });
       }
     });
 
@@ -374,10 +438,6 @@ function runRuntime(life: Lifecycle): void {
       btnAmbil.ariaPressed = String(uiState.autoAmbil);
     });
 
-    btnStop?.addEventListener("click", () => {
-      sendCmd({ action: "stopWalk" });
-    });
-
     btnEsp2d?.addEventListener("click", () => {
       uiState.esp2d = !uiState.esp2d;
       btnEsp2d.textContent = toggleText("esp2d", uiState.esp2d);
@@ -390,18 +450,6 @@ function runRuntime(life: Lifecycle): void {
       btnChams3d.textContent = toggleText("chams3d", uiState.chams3d);
       btnChams3d.ariaPressed = String(uiState.chams3d);
       sendCmd({ action: "setWallhack", esp2d: uiState.esp2d, chams3d: uiState.chams3d, filter: uiState.filter });
-    });
-
-    // Emergency manual override on movement keys
-    life.listen<KeyboardEvent>(window, "keydown", (e) => {
-      if (typeof e.key === "string" && ["w", "a", "s", "d"].includes(e.key.toLowerCase())) {
-        if (uiState.autoHunt) {
-          uiState.autoHunt = false;
-          setHuntButton();
-          uiState.autoStatus = "Dihentikan manual (WASD)";
-        }
-        sendCmd({ action: "stopWalk" });
-      }
     });
   }
 
@@ -464,7 +512,7 @@ function runRuntime(life: Lifecycle): void {
       btn.addEventListener("click", () => {
         const id = Number(btn.dataset.id);
         uiState.lockedId = id;
-        sendCmd({ action: "aim", satwaId: id, zona: "kepala", scope: true, breath: true });
+        sendManual({ action: "aim", satwaId: id, zona: "kepala", scope: true, breath: true });
       });
     });
 
@@ -473,7 +521,7 @@ function runRuntime(life: Lifecycle): void {
         const x = Number(btn.dataset.x);
         const z = Number(btn.dataset.z);
         const isDead = btn.dataset.dead === "true";
-        sendCmd({ action: "walk", x, z, stopRadius: isDead ? 1.8 : 22, crouch: !isDead });
+        sendManual({ action: "walk", x, z, stopRadius: isDead ? 1.8 : 22, crouch: !isDead });
       });
     });
   }
@@ -520,47 +568,57 @@ function runRuntime(life: Lifecycle): void {
 
     // 0b. Full Auto-Hunt state machine
     if (uiState.autoHunt) {
-      const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId);
+      if (manual.isPaused(now)) {
+        if (!manual.isHeld()) uiState.autoStatus = "⏸ Lanjut otomatis sebentar lagi...";
+        return;
+      }
+      const quota = parseDailyQuota(document.querySelector('[data-testid="berburu-buku"]')?.textContent);
+      const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId, { quota });
       uiState.autoStatus = decision.reason;
-      if (decision.target?.i != null) {
+      // Kunci target hanya berpindah ke target buruan; bangkai/satwa yang dihindari tidak mengganti kunci.
+      if (decisionLocksTarget(decision) && decision.target?.i != null) {
         uiState.lockedId = decision.target.i;
       }
-      if (decision.type === "dodge" && now - uiState.lastDodgeAt > 1500) {
-        uiState.lastDodgeAt = now;
-        sendCmd({ action: "stopWalk" });
-        sendCmd({
-          action: "dodge",
-          dir: Math.random() < 0.5 ? 1 : -1,
-          durationMs: 900,
-          targetX: decision.target.x,
-          targetZ: decision.target.z
-        });
+      if (decision.type === "stop") {
+        setAutoHunt(false, decision.reason);
+      } else if (decision.type === "dodge") {
+        if (now - uiState.lastDodgeAt > 1500) {
+          uiState.lastDodgeAt = now;
+          sendAuto({ action: "stopWalk" });
+          sendAuto({
+            action: "dodge",
+            dir: Math.random() < 0.5 ? 1 : -1,
+            durationMs: 900,
+            targetX: decision.target.x,
+            targetZ: decision.target.z
+          });
+        }
       } else if (decision.type === "ambil") {
-        sendCmd({ action: "stopWalk" });
-        sendCmd({ action: "stopAim" });
+        sendAuto({ action: "stopWalk" });
+        sendAuto({ action: "stopAim" });
         tryClickAmbil(now);
       } else if (decision.type === "walk") {
-        sendCmd({ action: "stopAim" });
-        sendCmd({ action: "walk", ...decision.walkOpts });
+        sendAuto({ action: "stopAim" });
+        sendAuto({ action: "walk", ...decision.walkOpts });
       } else if (decision.type === "aim_shoot") {
-        sendCmd({ action: "stopWalk" });
+        sendAuto({ action: "stopWalk" });
         const satwaId = decision.target.i;
-        if (satwaId !== undefined) sendCmd({ action: "aim", satwaId, zona: "kepala", scope: true, breath: true });
+        if (satwaId !== undefined) sendAuto({ action: "aim", satwaId, zona: "kepala", scope: true, breath: true });
         if (canAutoShoot(snap, decision.target) && now - uiState.lastShotAt > 450) {
           if (clickTestId("berburu-tembak")) {
             uiState.lastShotAt = now;
           }
         }
-      } else if (decision.type === "idle") {
-        sendCmd({ action: "stopWalk" });
-        sendCmd({ action: "stopAim" });
+      } else {
+        sendAuto({ action: "stopWalk" });
+        sendAuto({ action: "stopAim" });
       }
       return;
     }
 
     // 1. Anti-Seruduk sidestep
     if (uiState.antiSeruduk) {
-      const boar = animals.find((a) => a.keadaan === "seruduk" && (a.dist ?? NaN) < 14);
+      const boar = animals.find((a) => a.keadaan === "seruduk" && (a.dist ?? NaN) < berburuTuning().dangerRetreatDist);
       if (boar && now - uiState.lastDodgeAt > 1600) {
         uiState.lastDodgeAt = now;
         sendCmd({ action: "dodge", dir: Math.random() < 0.5 ? 1 : -1, durationMs: 900, targetX: boar.x, targetZ: boar.z });
@@ -583,7 +641,7 @@ function runRuntime(life: Lifecycle): void {
       }
       if (target && target.i !== undefined) {
         uiState.lockedId = target.i;
-        sendCmd({ action: "aim", satwaId: target.i, zona: "kepala", scope: true, breath: true });
+        sendAuto({ action: "aim", satwaId: target.i, zona: "kepala", scope: true, breath: true });
         if (uiState.autoShoot && canAutoShoot(snap, target) && now - uiState.lastShotAt > 450) {
           if (clickTestId("berburu-tembak")) {
             uiState.lastShotAt = now;
@@ -591,7 +649,7 @@ function runRuntime(life: Lifecycle): void {
         }
       } else {
         uiState.lockedId = null;
-        sendCmd({ action: "stopAim" });
+        sendAuto({ action: "stopAim" });
       }
     }
   }
@@ -610,6 +668,33 @@ function runRuntime(life: Lifecycle): void {
       sendCmd({ action: "stopAim" });
     }
   });
+
+  // Kendali manual: WASD/panah menjeda Auto-Buru (dan menghentikan jalan manual), Esc mematikannya.
+  // Ketikan di kolom input (mis. form rencana) diabaikan.
+  const isTypingTarget = (target: EventTarget | null): boolean =>
+    typeof HTMLElement !== "undefined" && target instanceof HTMLElement &&
+    (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
+  life.listen<KeyboardEvent>(window, "keydown", (e) => {
+    if (typeof e.key !== "string" || isTypingTarget(e.target)) return;
+    if (e.key === "Escape" && uiState.autoHunt) {
+      manual.releaseAll(0);
+      setAutoHunt(false, "Dihentikan manual (Esc)");
+      return;
+    }
+    if (!manual.press(e.key)) return;
+    sendManual({ action: "stopWalk" });
+    if (uiState.autoHunt) {
+      sendManual({ action: "stopAim" });
+      uiState.autoStatus = "⏸ Manual (WASD). Lanjut otomatis setelah tombol dilepas.";
+    }
+  });
+  life.listen<KeyboardEvent>(window, "keyup", (e) => {
+    if (typeof e.key === "string") manual.release(e.key, Date.now());
+  });
+  life.listen(window, "blur", () => manual.releaseAll(Date.now()));
+
+  void loadBerburuConfig();
 
   if (document.readyState === "loading") {
     life.listen(document, "DOMContentLoaded", createHud);

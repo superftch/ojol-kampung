@@ -2,6 +2,7 @@
 // membangunkan worker tidak terlewat (siklus hidup MV3). State penting ada di chrome.storage.
 import { LOBBY_WS_PORT } from "../core/messaging/contract.ts";
 import { createMessageListener } from "../core/messaging/router.ts";
+import { berburuConfigHandler } from "../features/berburu/background.ts";
 import { divingConfigHandler, divingStatsHandler, divingTrackOpenHandler } from "../features/diving/background.ts";
 import {
   handleLobbyPort,
@@ -14,6 +15,7 @@ chrome.runtime.onMessage.addListener(createMessageListener({
   ks_diving_get_config: divingConfigHandler,
   ks_diving_track_open: divingTrackOpenHandler,
   ks_diving_get_stats: divingStatsHandler,
+  ks_berburu_get_config: berburuConfigHandler,
   ks_mancing_lobby_req: lobbyRequestHandler,
   ks_mancing_protection: mancingProtectionHandler
 }));

@@ -23,13 +23,6 @@ export const SATWA_ECONOMY: Readonly<Record<JenisSatwa, SatwaEconomy>> = {
   "tikus-sawah": { nama: "Tikus sawah", icon: "🐀", jualKoin: 0.6, porsi: 0, kategori: "hama", prioritas: 5 }
 };
 
-/** Data ekonomi satwa, atau undefined untuk jenis tak dikenal (termasuk kunci prototipe). */
-export function satwaEconomy(jenis: unknown): SatwaEconomy | undefined {
-  return typeof jenis === "string" && Object.prototype.hasOwnProperty.call(SATWA_ECONOMY, jenis)
-    ? SATWA_ECONOMY[jenis as JenisSatwa]
-    : undefined;
-}
-
 export const BERBURU_ECONOMY = {
   senapanKoin: 50,
   izinKoin: 5,
@@ -40,6 +33,139 @@ export const BERBURU_ECONOMY = {
   kuotaBabiPerHutan: 5,
   kuotaCelengPerHutan: 2
 } as const;
+
+export type BerburuEconomy = { -readonly [K in keyof typeof BERBURU_ECONOMY]: number };
+
+/**
+ * Angka taktik auto-buru. Nilai bawaan di sini; config OTA (`ks_berburu_get_config`) boleh
+ * menimpa sebagian lewat applyBerburuConfig tanpa rilis ulang extension.
+ */
+export const DEFAULT_BERBURU_TUNING = {
+  /** Jarak tembak maksimum per jenis (m). */
+  shootDistCeleng: 35,
+  shootDistBabi: 32,
+  shootDistDefault: 25,
+  /** Jarak berhenti saat mendekat (m). */
+  approachDangerous: 22,
+  approachDefault: 18,
+  /** Jarak satwa bisa mendengar langkah lari (m), biasa / di semak-air. */
+  hearRange: 44,
+  hearRangeCover: 58,
+  /** Satwa kabur hanya ditembak bila lebih dekat dari ini (m). */
+  fleeShootMaxDist: 14,
+  /** Laju satwa (m/s) yang dianggap terlalu cepat untuk ditembak dari jauh. */
+  fastMoverLaju: 3.2,
+  /** Babi menyeruduk lebih dekat dari ini memicu reaksi (m). */
+  chargeReactDist: 16,
+  /** Babi menyeruduk ditembak (bukan dihindari) bila sejauh minimal ini (m). */
+  chargeShootMinDist: 8,
+  /** Satwa berbahaya yang waspada lebih dekat dari ini membuat kita mundur (m). */
+  dangerRetreatDist: 14,
+  /** Jarak titik mundur dari satwa berbahaya (m). */
+  safeRetreatDist: 22,
+  /** Target yang lebih jauh dari ini boleh didekati sambil lari (m). */
+  runApproachMinDist: 36,
+  /** Batas galat bidik (rad) dan kesiapan teropong untuk auto-tembak. */
+  maxAimErr: 0.008,
+  minBidik: 0.95
+};
+
+export type BerburuTuning = { -readonly [K in keyof typeof DEFAULT_BERBURU_TUNING]: number };
+
+const TUNING_LIMITS: Readonly<Record<keyof BerburuTuning, readonly [number, number]>> = {
+  shootDistCeleng: [5, 120],
+  shootDistBabi: [5, 120],
+  shootDistDefault: [5, 120],
+  approachDangerous: [4, 80],
+  approachDefault: [4, 80],
+  hearRange: [5, 200],
+  hearRangeCover: [5, 200],
+  fleeShootMaxDist: [0, 80],
+  fastMoverLaju: [0, 30],
+  chargeReactDist: [2, 60],
+  chargeShootMinDist: [0, 60],
+  dangerRetreatDist: [2, 60],
+  safeRetreatDist: [4, 80],
+  runApproachMinDist: [0, 200],
+  maxAimErr: [0.0005, 0.1],
+  minBidik: [0.5, 1]
+};
+
+const ECONOMY_LIMITS: Readonly<Record<keyof BerburuEconomy, readonly [number, number]>> = {
+  senapanKoin: [0, 100000],
+  izinKoin: [0, 100000],
+  izinMenit: [1, 1440],
+  peluruIsi: [1, 1000],
+  peluruKoin: [0, 100000],
+  kuotaHarianWarga: [0, 1000],
+  kuotaBabiPerHutan: [0, 1000],
+  kuotaCelengPerHutan: [0, 1000]
+};
+
+let activeTuning: BerburuTuning = { ...DEFAULT_BERBURU_TUNING };
+let activeEconomy: BerburuEconomy = { ...BERBURU_ECONOMY };
+let activeJual: Partial<Record<JenisSatwa, number>> = {};
+
+/** Tuning taktik yang sedang aktif (bawaan + override OTA). */
+export function berburuTuning(): Readonly<BerburuTuning> {
+  return activeTuning;
+}
+
+/** Angka ekonomi yang sedang aktif (bawaan + override OTA). */
+export function berburuEconomy(): Readonly<BerburuEconomy> {
+  return activeEconomy;
+}
+
+/** Override OTA (sudah lolos validasi bentuk di kontrak pesan; di sini dipilih kunci dikenal & di-clamp). */
+export interface BerburuConfigOverrides {
+  tuning?: Readonly<Record<string, number>>;
+  economy?: Readonly<Record<string, number>>;
+  jual?: Readonly<Record<string, number>>;
+}
+
+function pickClamped<T extends Record<string, number>>(
+  base: T,
+  limits: Readonly<Record<keyof T, readonly [number, number]>>,
+  overrides: Readonly<Record<string, number>> | undefined
+): T {
+  const out = { ...base };
+  if (!overrides) return out;
+  for (const key of Object.keys(limits) as Array<keyof T & string>) {
+    if (!Object.prototype.hasOwnProperty.call(overrides, key)) continue;
+    const v = overrides[key];
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    const [lo, hi] = limits[key];
+    (out as Record<string, number>)[key] = Math.min(hi, Math.max(lo, v));
+  }
+  return out;
+}
+
+/** Terapkan config OTA di atas nilai bawaan. Kunci tak dikenal diabaikan, angka di-clamp ke batas wajar. */
+export function applyBerburuConfig(config: BerburuConfigOverrides | null | undefined): void {
+  activeTuning = pickClamped({ ...DEFAULT_BERBURU_TUNING }, TUNING_LIMITS, config?.tuning);
+  activeEconomy = pickClamped({ ...BERBURU_ECONOMY }, ECONOMY_LIMITS, config?.economy);
+  const jual: Partial<Record<JenisSatwa, number>> = {};
+  if (config?.jual) {
+    for (const jenis of Object.keys(SATWA_ECONOMY) as JenisSatwa[]) {
+      const v = Object.prototype.hasOwnProperty.call(config.jual, jenis) ? config.jual[jenis] : undefined;
+      if (typeof v === "number" && Number.isFinite(v)) jual[jenis] = Math.min(100000, Math.max(0, v));
+    }
+  }
+  activeJual = jual;
+}
+
+/** Kembalikan tuning & ekonomi ke nilai bawaan. */
+export function resetBerburuConfig(): void {
+  applyBerburuConfig(null);
+}
+
+/** Data ekonomi satwa, atau undefined untuk jenis tak dikenal (termasuk kunci prototipe). */
+export function satwaEconomy(jenis: unknown): SatwaEconomy | undefined {
+  if (typeof jenis !== "string" || !Object.prototype.hasOwnProperty.call(SATWA_ECONOMY, jenis)) return undefined;
+  const base = SATWA_ECONOMY[jenis as JenisSatwa];
+  const jualKoin = activeJual[jenis as JenisSatwa];
+  return jualKoin === undefined ? base : { ...base, jualKoin };
+}
 
 export interface PlanDraft {
   celeng: number;
@@ -162,8 +288,9 @@ export function evaluateBagProfit(
     counts[key] = (counts[key] || 0) + 1;
   }
 
-  const biayaIzin = pakaiIzin ? BERBURU_ECONOMY.izinKoin : 0;
-  const biayaPeluru = (peluruDipakai / BERBURU_ECONOMY.peluruIsi) * BERBURU_ECONOMY.peluruKoin;
+  const economy = activeEconomy;
+  const biayaIzin = pakaiIzin ? economy.izinKoin : 0;
+  const biayaPeluru = (peluruDipakai / economy.peluruIsi) * economy.peluruKoin;
   const netProfit = roundKoin(omzetKoin - biayaIzin - biayaPeluru);
 
   return {
@@ -238,13 +365,14 @@ export function planHunting(planInput: PlanInput = {}): HuntingPlan {
     : Math.ceil(totalTarget * peluruPerSatwa);
 
   const bagEval = evaluateBagProfit(buruanList, estimasiPeluru, pakaiIzin);
-  const biayaSenapan = beliSenapan ? BERBURU_ECONOMY.senapanKoin : 0;
+  const economy = activeEconomy;
+  const biayaSenapan = beliSenapan ? economy.senapanKoin : 0;
   const totalBiaya = roundKoin(bagEval.biayaIzin + bagEval.biayaPeluru + biayaSenapan);
   const netProfit = roundKoin(bagEval.omzetKoin - totalBiaya);
   const roiPersen = totalBiaya > 0
     ? Math.round((netProfit / totalBiaya) * 100)
     : (bagEval.omzetKoin > 0 ? 100 : 0);
-  const packPeluru = estimasiPeluru > 0 ? Math.ceil(estimasiPeluru / BERBURU_ECONOMY.peluruIsi) : 0;
+  const packPeluru = estimasiPeluru > 0 ? Math.ceil(estimasiPeluru / economy.peluruIsi) : 0;
 
   let recommendedFilter: FilterMode = "high-roi";
   if (celeng > 0 && babi === 0 && ayam === 0 && tupai === 0 && tikus === 0) {
@@ -262,20 +390,20 @@ export function planHunting(planInput: PlanInput = {}): HuntingPlan {
   }
 
   const warnings: string[] = [];
-  const melebihiKuotaCeleng = celeng > BERBURU_ECONOMY.kuotaCelengPerHutan;
-  const melebihiKuotaBabi = babi > BERBURU_ECONOMY.kuotaBabiPerHutan;
-  const melebihiKuotaHarian = totalTarget > BERBURU_ECONOMY.kuotaHarianWarga;
+  const melebihiKuotaCeleng = celeng > economy.kuotaCelengPerHutan;
+  const melebihiKuotaBabi = babi > economy.kuotaBabiPerHutan;
+  const melebihiKuotaHarian = totalTarget > economy.kuotaHarianWarga;
   if (totalTarget === 0) {
     warnings.push("Pilih minimal 1 satwa target.");
   }
   if (melebihiKuotaCeleng) {
-    warnings.push(`Maksimal ${BERBURU_ECONOMY.kuotaCelengPerHutan} Celeng per hutan.`);
+    warnings.push(`Maksimal ${economy.kuotaCelengPerHutan} Celeng per hutan.`);
   }
   if (melebihiKuotaBabi) {
-    warnings.push(`Maksimal ${BERBURU_ECONOMY.kuotaBabiPerHutan} Babi per hutan.`);
+    warnings.push(`Maksimal ${economy.kuotaBabiPerHutan} Babi per hutan.`);
   }
   if (melebihiKuotaHarian) {
-    warnings.push(`Total ${totalTarget} melebihi kuota harian (${BERBURU_ECONOMY.kuotaHarianWarga}).`);
+    warnings.push(`Total ${totalTarget} melebihi kuota harian (${economy.kuotaHarianWarga}).`);
   }
   if (totalTarget > 0 && netProfit < 0) {
     warnings.push("Estimasi rugi! Tambah Celeng/Babi/Ayam atau matikan izin untuk latihan.");
@@ -558,23 +686,24 @@ function getAnimalCalmnessRank(a: BerburuAnimal | null | undefined): number {
 }
 
 function getSafeApproachRadius(animal: BerburuAnimal | null | undefined): number {
-  if (!animal) return 20;
-  if (animal.seruduk || animal.jenis === "celeng" || animal.jenis === "babi-hutan") return 22;
-  return 18;
+  const t = activeTuning;
+  if (!animal) return (t.approachDangerous + t.approachDefault) / 2;
+  if (animal.seruduk || animal.jenis === "celeng" || animal.jenis === "babi-hutan") return t.approachDangerous;
+  return t.approachDefault;
 }
 
 function getMaxShootDist(animal: BerburuAnimal | null | undefined): number {
-  if (!animal) return 25;
-  if (animal.jenis === "celeng") return 35;
-  if (animal.jenis === "babi-hutan") return 32;
-  return 25;
+  const t = activeTuning;
+  if (animal?.jenis === "celeng") return t.shootDistCeleng;
+  if (animal?.jenis === "babi-hutan") return t.shootDistBabi;
+  return t.shootDistDefault;
 }
 
 function isShootableNow(animal: BerburuAnimal | null | undefined): boolean {
   if (!animal || !animal.hidup || animal.sekarat || !animal.los) return false;
   if ((animal.energiSampai || 0) < (animal.energiKepala || 0.3)) return false;
   if ((animal.dist ?? 999) > getMaxShootDist(animal)) return false;
-  if (animal.keadaan === "kabur" && (animal.dist ?? 999) > 14) return false;
+  if (animal.keadaan === "kabur" && (animal.dist ?? 999) > activeTuning.fleeShootMaxDist) return false;
   return true;
 }
 
@@ -683,13 +812,14 @@ export function canAutoShoot(snapshot: BerburuSnapshot | null | undefined, targe
   if (!snapshot?.ready || !snapshot.state || !target || !target.hidup) return false;
   const st = snapshot.state;
   if (st.jatuh || st.kokang != null || (st.peluru || 0) <= 0) return false;
-  if (!st.teropong || (st.bidik || 0) < 0.95 || (snapshot.me?.v || 0) > 0.05) return false;
+  const t = activeTuning;
+  if (!st.teropong || (st.bidik || 0) < t.minBidik || (snapshot.me?.v || 0) > 0.05) return false;
   if (!target.los) return false;
-  if (target.keadaan === "kabur" && (target.dist || 999) > 14) return false;
-  if (typeof target.laju === "number" && target.laju > 3.2 && (target.dist || 999) > 14) return false;
+  if (target.keadaan === "kabur" && (target.dist || 999) > t.fleeShootMaxDist) return false;
+  if (typeof target.laju === "number" && target.laju > t.fastMoverLaju && (target.dist || 999) > t.fleeShootMaxDist) return false;
   if ((target.energiSampai || 0) < (target.energiKepala || 0.3)) return false;
   if (snapshot.me && snapshot.me.aimLockedId !== undefined && snapshot.me.aimLockedId !== target.i) return false;
-  if (typeof target.aimErr === "number" && target.aimErr > 0.008) return false;
+  if (typeof target.aimErr === "number" && target.aimErr > t.maxAimErr) return false;
   return true;
 }
 
@@ -711,14 +841,57 @@ export interface WalkOpts {
   run: boolean;
 }
 
+/**
+ * Tujuan langkah jalan. "approach"/"flank"/"retreat" masih mengejar target yang sama sehingga kunci
+ * target dipertahankan; "danger" (menjauhi satwa berbahaya) dan "corpse" (menuju bangkai) tidak
+ * boleh mengganti kunci target.
+ */
+export type WalkIntent = "approach" | "flank" | "retreat" | "danger" | "corpse";
+
 export type HuntDecision =
   | { type: "idle"; reason: string; target?: undefined }
+  | { type: "stop"; reason: string; target?: undefined }
   | { type: "dodge"; target: BerburuAnimal; reason: string }
   | { type: "ambil"; target: AmbilPrompt; reason: string }
   | { type: "aim_shoot"; target: BerburuAnimal; reason: string }
-  | { type: "walk"; target: BerburuAnimal; walkOpts: WalkOpts; reason: string };
+  | { type: "walk"; target: BerburuAnimal; walkOpts: WalkOpts; intent: WalkIntent; reason: string };
 
-export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, filterMode: string = "high-roi", lockedId: number | null = null): HuntDecision {
+/** Keputusan yang mengunci target (lockedId) di content script. */
+export function decisionLocksTarget(decision: HuntDecision): boolean {
+  if (decision.type === "aim_shoot") return true;
+  return decision.type === "walk" && (decision.intent === "approach" || decision.intent === "flank" || decision.intent === "retreat");
+}
+
+/** Jatah buruan harian yang terbaca dari HUD game (`hariIni` dari `perHari`). */
+export interface DailyQuota {
+  hariIni: number;
+  perHari: number;
+}
+
+/**
+ * Teks chip `berburu-buku` di HUD game saat mode buru: `${hariIni}/${perHari}`. Mode latihan
+ * menampilkan satu angka saja, sehingga null (tidak ada kuota).
+ */
+export function parseDailyQuota(text: unknown): DailyQuota | null {
+  if (typeof text !== "string") return null;
+  const m = /(\d{1,4})\s*\/\s*(\d{1,4})/.exec(text);
+  if (!m) return null;
+  const hariIni = Number(m[1]);
+  const perHari = Number(m[2]);
+  return perHari > 0 ? { hariIni, perHari } : null;
+}
+
+export interface HuntContext {
+  /** Jatah harian dari HUD game; null/undefined = tidak diketahui (tidak membatasi). */
+  quota?: DailyQuota | null;
+}
+
+export function decideAutoHuntAction(
+  snap: BerburuSnapshot | null | undefined,
+  filterMode: string = "high-roi",
+  lockedId: number | null = null,
+  ctx: HuntContext = {}
+): HuntDecision {
   if (!snap?.ready || !snap.state) {
     return { type: "idle", reason: "Menunggu hutan 3D..." };
   }
@@ -727,12 +900,27 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
     return { type: "idle", reason: "🤕 Terjatuh, menunggu pulih..." };
   }
 
+  // 0. Jatah harian penuh: buruan berikutnya tidak bisa diambil, jadi berhenti (hemat peluru).
+  const quota = ctx.quota;
+  if (quota && quota.hariIni >= quota.perHari) {
+    return { type: "stop", reason: `✅ Jatah harian penuh (${quota.hariIni}/${quota.perHari}). Auto-Buru berhenti.` };
+  }
+
+  const t = activeTuning;
   const mapSize = snap.hutan?.luas_m || null;
   const animals = snap.animals || [];
+  const peluru = st.peluru;
+  const hasAmmo = (peluru || 0) > 0;
+  const living = filterAnimals(animals, filterMode).filter((a) => a.hidup);
+  const hearRange = (st.diSemak || st.diAir) ? t.hearRangeCover : t.hearRange;
+  const anyTargetCanHearSprint = living.some((a) => (a.dist ?? 999) <= hearRange);
 
-  // 1. Dodge charging boar nearby
-  const charging = animals.find((a) => a.hidup && a.keadaan === "seruduk" && distOf(a) < 16);
+  // 1. Babi menyeruduk dekat: tembak kepalanya bila masih sempat dibidik, kalau tidak menghindar.
+  const charging = animals.find((a) => a.hidup && a.keadaan === "seruduk" && distOf(a) < t.chargeReactDist);
   if (charging) {
+    if (hasAmmo && isShootableNow(charging) && distOf(charging) >= t.chargeShootMinDist) {
+      return { type: "aim_shoot", target: charging, reason: `🎯 Tembak kepala ${charging.nama} yang menyeruduk (${charging.dist}m)` };
+    }
     return { type: "dodge", target: charging, reason: `⚠️ Menghindar seruduk (${charging.dist}m)` };
   }
 
@@ -742,10 +930,10 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
   }
 
   // 3. Select best living target; shoot immediately if within lethal range & clear LOS (flick across multiple targets)
-  const shootableCount = filterAnimals(animals, filterMode).filter(isShootableNow).length;
+  const shootableCount = living.filter(isShootableNow).length;
   const target = selectBestTarget(animals, filterMode, lockedId);
-  if (target && (st.peluru || 0) > 0 && isShootableNow(target)) {
-    const aligning = typeof target.aimErr === "number" && target.aimErr > 0.008;
+  if (target && hasAmmo && isShootableNow(target)) {
+    const aligning = typeof target.aimErr === "number" && target.aimErr > t.maxAimErr;
     const flickPrefix = shootableCount > 1 ? `⚡ Flick (${shootableCount} target) · ` : "";
     return {
       type: "aim_shoot",
@@ -756,34 +944,44 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
     };
   }
 
-  // 4. Maintain safe distance if a dangerous animal is alert & too close when we cannot shoot yet
+  // 4. Jaga jarak dari satwa berbahaya yang waspada. Lari hanya saat benar-benar menyeruduk;
+  // mundur sambil lari dari satwa yang baru waspada malah membuatnya (dan satwa lain) kabur.
   const dangerNear = animals.find(
     (a) =>
       a.hidup &&
       (a.seruduk || a.jenis === "celeng" || a.jenis === "babi-hutan") &&
-      distOf(a) < 14 &&
+      distOf(a) < t.dangerRetreatDist &&
       (a.keadaan === "waspada" || a.keadaan === "seruduk")
   );
   if (dangerNear && snap.me) {
-    const safePt = computeSafeRetreatPoint(snap.me, dangerNear, 22, mapSize);
+    const safePt = computeSafeRetreatPoint(snap.me, dangerNear, t.safeRetreatDist, mapSize);
+    const run = dangerNear.keadaan === "seruduk";
     return {
       type: "walk",
       target: dangerNear,
-      walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run: true },
+      intent: "danger",
+      walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run },
       reason: `🛡️ Menjaga jarak aman dari ${dangerNear.nama} (${dangerNear.dist}m)`
     };
   }
 
-  // 5. Walk to nearest dead animal (always sprint, no crouch)
+  // 5. Menuju bangkai terdekat. Lari hanya bila tidak ada target hidup yang bisa mendengar.
   const corpses = animals.filter((a) => !a.hidup).sort((a, b) => distOf(a) - distOf(b));
   const c = corpses[0];
   if (c) {
+    const run = !anyTargetCanHearSprint;
     return {
       type: "walk",
       target: c,
-      walkOpts: { x: c.x, z: c.z, stopRadius: 1.6, crouch: false, run: true },
-      reason: `🏃 Menuju bangkai ${c.nama} (${c.dist}m)`
+      intent: "corpse",
+      walkOpts: { x: c.x, z: c.z, stopRadius: 1.6, crouch: false, run },
+      reason: `${run ? "🏃" : "🚶"} Menuju bangkai ${c.nama} (${c.dist}m)`
     };
+  }
+
+  // 5b. Peluru habis (dan tidak ada bangkai tersisa): berhenti, jangan mengejar tanpa akhir.
+  if (typeof peluru === "number" && peluru <= 0) {
+    return { type: "stop", reason: "🔫 Peluru habis. Isi peluru di pondok, lalu nyalakan lagi Auto-Buru." };
   }
 
   if (!target) {
@@ -795,10 +993,6 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
   const maxShootDist = getMaxShootDist(target);
   const needCrouch = shouldCrouchForStealth(snap, target, filterMode);
   const soundLevel = getSoundLevel(st.suara);
-  const hearRange = (st.diSemak || st.diAir) ? 58 : 44;
-  const anyTargetCanHearSprint = filterAnimals(animals, filterMode).some(
-    (a) => a.hidup && (a.dist ?? 999) <= hearRange
-  );
 
   if (distOf(target) <= maxShootDist && !target.los && snap.me) {
     const side = ((target.i ?? NaN) % 2 === 0) ? 1 : -1;
@@ -806,25 +1000,29 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
     return {
       type: "walk",
       target,
+      intent: "flank",
       walkOpts: { x: flankPt.x, z: flankPt.z, stopRadius: 2.0, crouch: needCrouch, run: false },
       reason: `${needCrouch ? "🧎 Mengendap" : "🌲 Cari sudut"} aman ke ${target.nama} (${target.dist}m · ${soundLevel})`
     };
   }
 
   if (distOf(target) < safeRadius - 3 && snap.me) {
+    // Mundur pelan sambil jongkok: target masih dalam jangkauan dengar langkah berdiri.
     const safePt = computeSafeRetreatPoint(snap.me, target, safeRadius, mapSize);
     return {
       type: "walk",
       target,
-      walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run: true },
-      reason: `🛡️ Mundur ke jarak aman (${safeRadius}m) dari ${target.nama}`
+      intent: "retreat",
+      walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: true, run: false },
+      reason: `🧎 Mundur pelan ke jarak aman (${safeRadius}m) dari ${target.nama}`
     };
   }
 
-  const canRun = !needCrouch && !anyTargetCanHearSprint && distOf(target) > 36;
+  const canRun = !needCrouch && !anyTargetCanHearSprint && distOf(target) > t.runApproachMinDist;
   return {
     type: "walk",
     target,
+    intent: "approach",
     walkOpts: {
       x: target.x,
       z: target.z,
@@ -833,5 +1031,73 @@ export function decideAutoHuntAction(snap: BerburuSnapshot | null | undefined, f
       run: canRun
     },
     reason: `${canRun ? "🏃 Lari" : needCrouch ? "🧎 Mengendap" : "🚶 Mendekati"} ${target.nama} (${target.dist}m · ${soundLevel})`
+  };
+}
+
+// --- Gerbang perintah otomatis ---
+
+/** Saluran perintah dunia halaman: perintah sejenis saling menggantikan. */
+export type CommandChannel = "move" | "aim";
+
+/**
+ * Menyaring perintah otomatis yang identik dengan perintah terakhir di salurannya. Loop auto-buru
+ * berjalan 10Hz; tanpa ini perintah yang sama (setJongkok/setLari/stopAim) dikirim terus.
+ * Perintah identik tetap dikirim ulang setelah `refreshMs` agar dunia halaman yang menghentikan
+ * jalan sendiri (sampai tujuan, terjatuh) mendapat perintah lagi.
+ */
+export function createCommandGate(refreshMs = 1000): {
+  allow(channel: CommandChannel, key: string, now: number): boolean;
+  reset(channel?: CommandChannel): void;
+} {
+  const last = new Map<CommandChannel, { key: string; at: number }>();
+  return {
+    allow(channel, key, now) {
+      const prev = last.get(channel);
+      if (prev && prev.key === key && now - prev.at < refreshMs) return false;
+      last.set(channel, { key, at: now });
+      return true;
+    },
+    reset(channel) {
+      if (channel) last.delete(channel);
+      else last.clear();
+    }
+  };
+}
+
+// --- Kendali manual (WASD) ---
+
+export const MANUAL_MOVE_KEYS: ReadonlySet<string> = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
+
+/**
+ * Jeda Auto-Buru selama tombol gerak ditahan, lalu lanjut `resumeMs` setelah semua dilepas.
+ * `press` mengembalikan true pada tekanan pertama (saat jalan/bidik otomatis harus dilepas).
+ */
+export function createManualOverride(resumeMs = 1500): {
+  press(key: string): boolean;
+  release(key: string, now: number): void;
+  releaseAll(now: number): void;
+  isHeld(): boolean;
+  isPaused(now: number): boolean;
+} {
+  const held = new Set<string>();
+  let resumeAt = 0;
+  return {
+    press(key) {
+      const k = key.toLowerCase();
+      if (!MANUAL_MOVE_KEYS.has(k)) return false;
+      const first = held.size === 0;
+      held.add(k);
+      return first;
+    },
+    release(key, now) {
+      if (held.delete(key.toLowerCase()) && held.size === 0) resumeAt = now + resumeMs;
+    },
+    releaseAll(now) {
+      if (held.size === 0) return;
+      held.clear();
+      resumeAt = now + resumeMs;
+    },
+    isHeld: () => held.size > 0,
+    isPaused: (now) => held.size > 0 || now < resumeAt
   };
 }

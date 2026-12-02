@@ -61,7 +61,7 @@ memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan 
 | minigame | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | - | - | `engine.ts` |
 | presence | `content.ts` (`createPresence` dengan dependensi disuntikkan) | - | - | - |
 | futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | - | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts` |
-| berburu | `content.ts` + `hud.ts` | `page.ts` | - | `engine.ts`, `ballistics.ts`, `nav.ts` |
+| berburu | `content.ts` + `hud.ts` | `page.ts` | `background.ts` (OTA angka taktik & ekonomi) | `engine.ts` (keputusan auto-buru, tuning OTA, gerbang perintah, jeda WASD), `ballistics.ts`, `nav.ts` |
 | airsoft | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | `page.ts` | - | `engine.ts` |
 | game-bridge | - | `page.ts` (boot) + modul per game: `prototype-hooks.ts`, `fetch-observer.ts`, `kru-log.ts`, `diving-autopilot.ts`, `diving-wallhack.ts`, `ojol-autopilot.ts`, `tpu.ts`; `globals.ts` satu-satunya pemilik `window.__KS_*` bridge | - | `guards.ts`, `fiber.ts`, `pancing-fetch.ts`, `diving-scene.ts`, `mancing-engine.ts`, `mancing-boats.ts` |
 
@@ -185,6 +185,7 @@ tidak dipercaya untuk data yang melewati batas konteks).
 | `ks_diving_get_config` | frame utama `/diving` | - | config OTA tervalidasi atau `null` |
 | `ks_diving_track_open` | frame utama `/diving` | `parseShellOpenPayload` (hari, indeks 0–255, enum) | JSON backend atau `null` |
 | `ks_diving_get_stats` | frame utama `/diving` | `hari` format tanggal | JSON backend atau `null` |
+| `ks_berburu_get_config` | frame utama `/berburu` | - | config OTA tervalidasi (`isValidBerburuConfig`: tabel angka) atau `null` |
 | `ks_mancing_lobby_req` | halaman game | URL lewat `isAllowedLobbyUrl` | `{ ok, status, data?, error? }`; `403`/`400` |
 | `ks_mancing_protection` | frame utama tab game (aktif hanya dari `/mancing`) | `active` boolean | `{ antiSleep, antiReload }` atau `null` |
 
@@ -202,7 +203,7 @@ CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 
 | Lokasi | Isi | Catatan |
 | --- | --- | --- |
-| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup | tidak terlihat halaman |
+| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup | tidak terlihat halaman |
 | `chrome.storage.session` | `ks_mancing_protected_tabs` | dibaca ulang dengan validasi per entri |
 | `localStorage` origin game | setelan fitur (`ks_*_v1`, `ks_ojol_config`, `ks_mancing_settings_v1`, …), posisi HUD, riwayat | terbaca halaman; jangan simpan rahasia |
 

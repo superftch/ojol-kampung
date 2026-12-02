@@ -30,6 +30,16 @@ async def diving_extension_config() -> dict[str, object]:
     }
 
 
+@router.get("/api/extension/config/berburu")
+async def berburu_extension_config() -> dict[str, object]:
+    """Override OTA angka berburu. Kosong = extension memakai nilai bawaan engine.
+
+    Kunci yang dikenal ada di `extension/src/features/berburu/engine.ts`
+    (`DEFAULT_BERBURU_TUNING`, `BERBURU_ECONOMY`, `SATWA_ECONOMY`); nilai di luar batas di-clamp.
+    """
+    return {"schemaVersion": 1, "tuning": {}, "economy": {}, "jual": {}}
+
+
 @router.get("/api/extension/diving/stats")
 async def get_diving_tracker_stats(
     ctx: Annotated[WebContext, Depends(get_ctx)],

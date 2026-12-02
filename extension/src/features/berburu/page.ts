@@ -580,6 +580,15 @@ function runInjector(life: Lifecycle): void {
   let cachedNavGrid: (NavGrid & { hutanId: unknown }) | null = null;
   let activeWalkPath: WalkPath | null = null;
 
+  // Deteksi macet: bila posisi tidak bergeser STUCK_MOVE_M selama STUCK_MS saat jalan, jalur dihitung
+  // ulang dan karakter menyamping sebentar (bergantian kiri/kanan) untuk lepas dari pohon/batu.
+  const STUCK_MS = 1500;
+  const STUCK_MOVE_M = 0.5;
+  const UNSTICK_MS = 600;
+  let stuckAnchor: { x: number; z: number; at: number } | null = null;
+  let unstickUntil = 0;
+  let unstickDir: 1 | -1 = 1;
+
   const hasWalkPath = (): boolean => Boolean(activeWalkPath && activeWalkPath.points.length >= 2);
 
   function ensureObstacleGrid(inst: BerburuInstance): NavGrid | null {
@@ -597,6 +606,8 @@ function runInjector(life: Lifecycle): void {
   function stopWalk(): void {
     autoWalkTarget = null;
     activeWalkPath = null;
+    stuckAnchor = null;
+    unstickUntil = 0;
     if (stopWalkTimer) {
       stopWalkTimer();
       stopWalkTimer = null;
@@ -635,6 +646,23 @@ function runInjector(life: Lifecycle): void {
     const distGoal = Math.hypot(dxGoal, dzGoal);
     if (distGoal <= autoWalkTarget.stopRadius) {
       stopWalk();
+      return;
+    }
+
+    const now = Date.now();
+    if (!stuckAnchor || Math.hypot(cur.me.x - stuckAnchor.x, cur.me.z - stuckAnchor.z) > STUCK_MOVE_M) {
+      stuckAnchor = { x: cur.me.x, z: cur.me.z, at: now };
+    } else if (now >= unstickUntil && now - stuckAnchor.at > STUCK_MS) {
+      unstickDir = unstickDir === 1 ? -1 : 1;
+      unstickUntil = now + UNSTICK_MS;
+      stuckAnchor = { x: cur.me.x, z: cur.me.z, at: now };
+      refreshWalkPath(cur, autoWalkTarget.x, autoWalkTarget.z);
+    }
+    if (now < unstickUntil) {
+      if (cur.input) {
+        cur.input.sx = unstickDir;
+        cur.input.sy = 0;
+      }
       return;
     }
 

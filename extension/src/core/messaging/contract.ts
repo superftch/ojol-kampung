@@ -9,6 +9,17 @@ export interface DivingConfig {
   skipShells?: SkipShell[];
 }
 
+/**
+ * Config OTA berburu: hanya angka. Kunci yang dikenal dan batas nilainya diterapkan di
+ * features/berburu/engine.ts (applyBerburuConfig); di sini hanya bentuknya yang divalidasi.
+ */
+export interface BerburuConfig {
+  schemaVersion: 1;
+  tuning?: Record<string, number>;
+  economy?: Record<string, number>;
+  jual?: Record<string, number>;
+}
+
 export interface SkipShell {
   hari: string;
   i: number;
@@ -43,6 +54,7 @@ export type RuntimeRequest =
   | { type: "ks_diving_get_config" }
   | { type: "ks_diving_track_open"; payload: ShellOpenPayload }
   | { type: "ks_diving_get_stats"; hari?: string }
+  | { type: "ks_berburu_get_config" }
   | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
   | { type: "ks_mancing_protection"; active: boolean };
 
@@ -52,6 +64,7 @@ export interface RuntimeResponseMap {
   ks_diving_get_config: DivingConfig | null;
   ks_diving_track_open: unknown;
   ks_diving_get_stats: unknown;
+  ks_berburu_get_config: BerburuConfig | null;
   ks_mancing_lobby_req: LobbyResponse;
   ks_mancing_protection: ProtectionStatus | null;
 }
@@ -62,6 +75,7 @@ export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
   "ks_diving_get_config",
   "ks_diving_track_open",
   "ks_diving_get_stats",
+  "ks_berburu_get_config",
   "ks_mancing_lobby_req",
   "ks_mancing_protection"
 ]);
@@ -85,6 +99,8 @@ export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
       return isHari(message.hari)
         ? { type: "ks_diving_get_stats", hari: message.hari }
         : { type: "ks_diving_get_stats" };
+    case "ks_berburu_get_config":
+      return { type: "ks_berburu_get_config" };
     case "ks_mancing_lobby_req":
       return {
         type: "ks_mancing_lobby_req",
@@ -117,6 +133,19 @@ export function isValidDivingConfig(config: unknown): config is DivingConfig {
   if (!Number.isInteger(shellCount) || (shellCount as number) <= 0 || (shellCount as number) > 256) return false;
   if (skipShells === undefined) return true;
   return Array.isArray(skipShells) && skipShells.length <= 256 && skipShells.every(isSkipShell);
+}
+
+const CONFIG_KEY_RE = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
+
+function isNumberTable(value: unknown): value is Record<string, number> {
+  if (!isRecord(value) || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return entries.length <= 64 && entries.every(([k, v]) => CONFIG_KEY_RE.test(k) && typeof v === "number" && Number.isFinite(v));
+}
+
+export function isValidBerburuConfig(config: unknown): config is BerburuConfig {
+  if (!isRecord(config) || config.schemaVersion !== 1) return false;
+  return [config.tuning, config.economy, config.jual].every((t) => t === undefined || isNumberTable(t));
 }
 
 function isSkipShell(value: unknown): value is SkipShell {

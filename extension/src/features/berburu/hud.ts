@@ -3,7 +3,7 @@
 // state dan pengikatan event ada di content.ts. Teks yang berasal dari dunia halaman di-escape.
 import { escapeHtml } from "../../shared/html.ts";
 import {
-  BERBURU_ECONOMY,
+  berburuEconomy,
   HUNTING_PLAN_PRESETS,
   computeRelativeDirection,
   filterAnimals,
@@ -131,7 +131,6 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
             ${toggleButton("ks-bb-autoaim", "autoAim", toggles.autoAim)}
             ${toggleButton("ks-bb-autoshoot", "autoShoot", toggles.autoShoot)}
             ${toggleButton("ks-bb-autoambil", "autoAmbil", toggles.autoAmbil)}
-            <button type="button" id="ks-bb-stopwalk">⏹ Stop Jalan</button>
             ${toggleButton("ks-bb-esp2d", "esp2d", toggles.esp2d)}
             ${toggleButton("ks-bb-chams3d", "chams3d", toggles.chams3d)}
           </div>
@@ -155,7 +154,7 @@ export function planSummaryHtml(plan: HuntingPlan): string {
     : "";
   return `
             <div style="display:flex;justify-content:space-between;">
-              <span>Target: <b>${plan.totalTarget}/${BERBURU_ECONOMY.kuotaHarianWarga}</b> (${plan.totalPorsi} porsi)</span>
+              <span>Target: <b>${plan.totalTarget}/${berburuEconomy().kuotaHarianWarga}</b> (${plan.totalPorsi} porsi)</span>
               <span>Peluru: <b>${plan.estimasiPeluru}</b> (${plan.packPeluru} pack)</span>
             </div>
             <div style="display:flex;justify-content:space-between;">

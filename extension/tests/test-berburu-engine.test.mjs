@@ -8,6 +8,7 @@ import { animalListHtml, hudMarkup, statsHtml } from "../src/features/berburu/hu
 import { createInitialUiState } from "../src/features/berburu/content.ts";
 import { buildObstacleGrid, buildWorldPathPositions, findForestPath } from "../src/features/berburu/nav.ts";
 import { solveBallisticAim } from "../src/features/berburu/ballistics.ts";
+import { isValidBerburuConfig } from "../src/core/messaging/contract.ts";
 import { createWallhackState, matchesWallhackFilter, parseBerburuCmd } from "../src/features/berburu/page.ts";
 
 test("Berburu Radar & Sniper Engine", async (t) => {
@@ -137,8 +138,9 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     };
     const dRetreat = berburu.decideAutoHuntAction(snapRetreat, "high-roi");
     assert.equal(dRetreat.type, "walk");
+    assert.equal(dRetreat.intent, "danger");
     assert.equal(dRetreat.walkOpts.crouch, false);
-    assert.equal(dRetreat.walkOpts.run, true);
+    assert.equal(dRetreat.walkOpts.run, false, "babi yang baru waspada dijauhi tanpa lari (lari membuatnya kabur)");
     assert.ok(dRetreat.walkOpts.z < 50, "Should retreat away from alert boar");
 
     const snapNonTargetNear = {
@@ -196,6 +198,143 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     };
     const d4 = berburu.decideAutoHuntAction(snapAmbil, "high-roi");
     assert.equal(d4.type, "ambil");
+  });
+
+  await t.test("decideAutoHuntAction: babi menyeruduk ditembak bila masih sempat, dihindari bila terlalu dekat", () => {
+    const st = { jatuh: false, ambil: null, peluru: 6, kokang: null, teropong: true };
+    const boar = (dist) => ({ i: 4, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: dist, dist, hidup: true, los: true, energiSampai: 0.9, energiKepala: 0.5, keadaan: "seruduk", seruduk: true });
+    const far = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [boar(12)] });
+    assert.equal(far.type, "aim_shoot");
+    assert.equal(far.target.i, 4);
+    assert.equal(berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [boar(5)] }).type, "dodge");
+    assert.equal(berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: { ...st, peluru: 0 }, animals: [boar(12)] }).type, "dodge");
+    assert.equal(berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [{ ...boar(12), los: false }] }).type, "dodge");
+  });
+
+  await t.test("decideAutoHuntAction: peluru habis dan jatah penuh menghentikan Auto-Buru", () => {
+    const st = { jatuh: false, ambil: null, peluru: 0, kokang: null, teropong: false };
+    const babi = { i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 60, dist: 60, hidup: true, los: false, energiSampai: 0.4, energiKepala: 0.5, keadaan: "tenang" };
+    const corpse = { i: 2, jenis: "ayam-hutan", nama: "Ayam hutan", x: 3, z: 4, dist: 5, hidup: false, keadaan: "mati" };
+    const empty = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [babi] });
+    assert.equal(empty.type, "stop");
+    assert.match(empty.reason, /Peluru habis/);
+    // Bangkai yang tersisa tetap diambil walau peluru habis.
+    const loot = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [babi, corpse] });
+    assert.equal(loot.type, "walk");
+    assert.equal(loot.intent, "corpse");
+    // Peluru tidak dilaporkan: tidak dianggap habis.
+    const { peluru: _p, ...noAmmoInfo } = st;
+    assert.equal(berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: noAmmoInfo, animals: [babi] }).type, "walk");
+
+    const full = berburu.decideAutoHuntAction({ ready: true, state: { ...st, peluru: 5, ambil: { i: 2 } }, animals: [babi] }, "high-roi", null, { quota: { hariIni: 5, perHari: 5 } });
+    assert.equal(full.type, "stop");
+    assert.match(full.reason, /5\/5/);
+    assert.equal(berburu.decideAutoHuntAction({ ready: true, state: { ...st, peluru: 5, ambil: { i: 2 } }, animals: [] }, "high-roi", null, { quota: { hariIni: 4, perHari: 5 } }).type, "ambil");
+
+    assert.deepEqual(berburu.parseDailyQuota(" 3/5"), { hariIni: 3, perHari: 5 });
+    assert.deepEqual(berburu.parseDailyQuota("🎯 5 / 5"), { hariIni: 5, perHari: 5 });
+    assert.equal(berburu.parseDailyQuota("2"), null, "mode latihan hanya menampilkan jumlah mati");
+    assert.equal(berburu.parseDailyQuota("0/0"), null);
+    assert.equal(berburu.parseDailyQuota(undefined), null);
+  });
+
+  await t.test("decideAutoHuntAction: mendekati bangkai dan mundur tanpa membuat target kabur", () => {
+    const st = { jatuh: false, ambil: null, peluru: 6, kokang: null, teropong: false };
+    const corpse = { i: 2, jenis: "ayam-hutan", nama: "Ayam hutan", x: 3, z: 4, dist: 5, hidup: false, keadaan: "mati" };
+    const calmNear = { i: 3, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 30, dist: 30, hidup: true, los: false, energiSampai: 0.9, energiKepala: 0.5, keadaan: "tenang" };
+    const quiet = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [corpse, calmNear] });
+    assert.equal(quiet.intent, "corpse");
+    assert.equal(quiet.walkOpts.run, false, "babi tenang dalam jangkauan dengar: jalan, bukan lari");
+
+    const ayamTooClose = { i: 5, jenis: "ayam-hutan", nama: "Ayam hutan", x: 0, z: 8, dist: 8, hidup: true, los: true, energiSampai: 0.1, energiKepala: 0.3, keadaan: "tenang" };
+    const back = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, hutan: { luas_m: 200 }, state: st, animals: [ayamTooClose] });
+    assert.equal(back.intent, "retreat");
+    assert.equal(back.walkOpts.run, false);
+    assert.equal(back.walkOpts.crouch, true);
+  });
+
+  await t.test("decisionLocksTarget: kunci hanya untuk target buruan", () => {
+    const a = { i: 1 };
+    assert.equal(berburu.decisionLocksTarget({ type: "aim_shoot", target: a, reason: "" }), true);
+    for (const intent of ["approach", "flank", "retreat"]) {
+      assert.equal(berburu.decisionLocksTarget({ type: "walk", intent, target: a, walkOpts: {}, reason: "" }), true, intent);
+    }
+    for (const intent of ["corpse", "danger"]) {
+      assert.equal(berburu.decisionLocksTarget({ type: "walk", intent, target: a, walkOpts: {}, reason: "" }), false, intent);
+    }
+    assert.equal(berburu.decisionLocksTarget({ type: "dodge", target: a, reason: "" }), false);
+    assert.equal(berburu.decisionLocksTarget({ type: "ambil", target: a, reason: "" }), false);
+  });
+
+  await t.test("createCommandGate: perintah identik disaring per saluran, dikirim ulang setelah refresh", () => {
+    const gate = berburu.createCommandGate(1000);
+    assert.equal(gate.allow("move", "walk:1:2", 0), true);
+    assert.equal(gate.allow("move", "walk:1:2", 500), false);
+    assert.equal(gate.allow("aim", "stop", 500), true, "saluran lain tidak terpengaruh");
+    assert.equal(gate.allow("move", "walk:1:2", 1000), true, "dikirim ulang setelah 1 dtk");
+    assert.equal(gate.allow("move", "stop", 1100), true);
+    assert.equal(gate.allow("move", "walk:1:2", 1150), true, "perintah berbeda dari terakhir");
+    gate.reset("move");
+    assert.equal(gate.allow("move", "walk:1:2", 1160), true);
+    gate.reset();
+    assert.equal(gate.allow("aim", "stop", 1170), true);
+  });
+
+  await t.test("createManualOverride: WASD menjeda, lanjut setelah dilepas", () => {
+    const m = berburu.createManualOverride(1500);
+    assert.equal(m.press("q"), false, "bukan tombol gerak");
+    assert.equal(m.isPaused(0), false);
+    assert.equal(m.press("W"), true, "tekanan pertama");
+    assert.equal(m.press("a"), false);
+    m.release("w", 100);
+    assert.equal(m.isPaused(5000), true, "masih ada tombol ditahan");
+    m.release("A", 200);
+    assert.equal(m.isHeld(), false);
+    assert.equal(m.isPaused(1600), true);
+    assert.equal(m.isPaused(1700), false);
+    m.press("ArrowUp");
+    m.releaseAll(2000);
+    assert.equal(m.isPaused(3499), true);
+    assert.equal(m.isPaused(3500), false);
+  });
+
+  await t.test("applyBerburuConfig: override OTA dipilih per kunci, di-clamp, dan bisa direset", () => {
+    try {
+      berburu.applyBerburuConfig({
+        tuning: { shootDistDefault: 40, chargeShootMinDist: 999, bukanKunci: 3 },
+        economy: { izinKoin: 7, peluruIsi: 0 },
+        jual: { celeng: 20, "tupai-kelapa": -4, naga: 100 }
+      });
+      const tn = berburu.berburuTuning();
+      assert.equal(tn.shootDistDefault, 40);
+      assert.equal(tn.chargeShootMinDist, 60, "di-clamp ke batas atas");
+      assert.equal("bukanKunci" in tn, false);
+      assert.equal(berburu.berburuEconomy().izinKoin, 7);
+      assert.equal(berburu.berburuEconomy().peluruIsi, 1, "di-clamp ke batas bawah");
+      assert.equal(berburu.satwaEconomy("celeng").jualKoin, 20);
+      assert.equal(berburu.satwaEconomy("tupai-kelapa").jualKoin, 0);
+      assert.equal(berburu.satwaEconomy("naga"), undefined);
+      assert.equal(berburu.evaluateBagProfit(["celeng"], 0, true).netProfit, 13);
+      // Ayam tak terlihat pada 30m dengan jarak tembak default 40 → ditembak.
+      const ayam = { i: 9, jenis: "ayam-hutan", nama: "Ayam", x: 0, z: 30, dist: 30, hidup: true, los: true, energiSampai: 0.9, energiKepala: 0.3, keadaan: "tenang" };
+      assert.equal(berburu.decideAutoHuntAction({ ready: true, state: { peluru: 3 }, animals: [ayam] }).type, "aim_shoot");
+    } finally {
+      berburu.resetBerburuConfig();
+    }
+    assert.equal(berburu.berburuTuning().shootDistDefault, berburu.DEFAULT_BERBURU_TUNING.shootDistDefault);
+    assert.equal(berburu.satwaEconomy("celeng").jualKoin, 13);
+    assert.equal(berburu.berburuEconomy().izinKoin, 5);
+  });
+
+  await t.test("isValidBerburuConfig: hanya tabel angka dengan kunci wajar", () => {
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1 }), true);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1, tuning: { hearRange: 40 }, jual: { "babi-hutan": 9 } }), true);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 2 }), false);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1, tuning: { hearRange: "40" } }), false);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1, tuning: { hearRange: Infinity } }), false);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1, tuning: [1, 2] }), false);
+    assert.equal(isValidBerburuConfig({ schemaVersion: 1, economy: { "__proto__x": 1 } }), false);
+    assert.equal(isValidBerburuConfig(null), false);
   });
 
   await t.test("wallhack ESP 2D and Chams 3D toggles default to OFF in HUD and injector", () => {
@@ -541,7 +680,16 @@ test("content berburu: boot di /berburu, validasi snapshot, anti-seruduk, stop()
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout
   };
   const stop = runModule("features/berburu/content.ts", ctx).start();
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_berburu_cmd", "ks_berburu_state"]);
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["blur", "keydown", "keyup", "ks_berburu_cmd", "ks_berburu_state"]);
+
+  // WASD saat jalan manual: stopWalk sekali per tekanan pertama; ketikan biasa diabaikan.
+  win.dispatchEvent({ type: "keydown", key: "w" });
+  win.dispatchEvent({ type: "keydown", key: "a" });
+  win.dispatchEvent({ type: "keydown", key: "x" });
+  assert.deepEqual(cmds.map((c) => ({ ...c })), [{ action: "stopWalk" }]);
+  win.dispatchEvent({ type: "keyup", key: "w" });
+  win.dispatchEvent({ type: "keyup", key: "a" });
+  cmds.length = 0;
   assert.equal(doc.count(), 1, "HUD dibuat saat DOMContentLoaded");
 
   // Detail palsu/rusak: tidak melempar dan tidak memicu perintah.
@@ -693,6 +841,60 @@ test("page berburu: snapshot telemetri, jalan A* + garis 3D, stop() melepas semu
   assert.equal(world.scene.children.includes(pathMesh), false, "mesh jalur dicabut");
   assert.equal(win.__KS_BERBURU_SOLVER, undefined);
   stop();
+});
+
+test("page berburu: jalan macet memicu hitung ulang jalur dan langkah menyamping", () => {
+  const timers = fakeTimers();
+  const win = fakeTarget({ location: { pathname: "/berburu" } });
+  let clock = 1_000_000;
+  const ctx = vm.createContext({
+    console: quietConsole, window: win, document: { getElementById: () => null, querySelector: () => null },
+    CustomEvent: FakeCustomEvent, Date: { now: () => clock },
+    setInterval: timers.setInterval, clearInterval: timers.clearInterval,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    requestAnimationFrame: timers.requestAnimationFrame, cancelAnimationFrame: timers.cancelAnimationFrame
+  });
+  const world = makeBerburuWorld(vm.runInContext("Float32Array", ctx));
+  const stop = runModule("features/berburu/page.ts", ctx).start();
+  win.__KS_BERBURU_INSTANCE = world.inst;
+  timers.fire("interval", 100);
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_cmd", { detail: { action: "walk", x: 6, z: 36 } }));
+
+  // Posisi tidak berubah (tersangkut): selama 1,5 dtk tetap maju.
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+  clock += 1400;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+  assert.equal(world.inst.input.sx, 0);
+
+  // Lewat 1,5 dtk tanpa bergeser: menyamping sebentar.
+  clock += 200;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 0);
+  const firstDir = world.inst.input.sx;
+  assert.equal(Math.abs(firstDir), 1);
+
+  // Setelah 0,6 dtk kembali maju; macet lagi → menyamping ke arah sebaliknya.
+  clock += 700;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+  clock += 1600;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sx, -firstDir);
+
+  // Bergerak lagi: tidak dianggap macet.
+  clock += 700;
+  world.inst.me.z += 2;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+  clock += 1000;
+  world.inst.me.z += 2;
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+
+  stop();
+  assert.deepEqual({ ...world.inst.input }, { sx: 0, sy: 0 });
 });
 
 test("page berburu: di luar /berburu loop menganggur tanpa snapshot", () => {

@@ -189,6 +189,10 @@ def test_web_routes_and_dashboard_api(settings, monkeypatch, tmp_path):
             "skipShells": [{"hari": "2026-12-02", "i": 36, "x": 207.2, "z": -451.1, "d": 46.6}],
         }
 
+        berburu_config = client.get("/api/extension/config/berburu")
+        assert berburu_config.status_code == 200
+        assert berburu_config.json() == {"schemaVersion": 1, "tuning": {}, "economy": {}, "jual": {}}
+
         # Hasil build extension (npm run build) dipalsukan: tes Python tidak menjalankan Node.
         dist = tmp_path / "extension-dist"
         (dist / "icons").mkdir(parents=True)

@@ -34,6 +34,8 @@ export function createMessageListener(handlers: HandlerTable) {
         return run(handlers.ks_diving_track_open, request, sender, sendResponse);
       case "ks_diving_get_stats":
         return run(handlers.ks_diving_get_stats, request, sender, sendResponse);
+      case "ks_berburu_get_config":
+        return run(handlers.ks_berburu_get_config, request, sender, sendResponse);
       case "ks_mancing_lobby_req":
         return run(handlers.ks_mancing_lobby_req, request, sender, sendResponse);
       case "ks_mancing_protection":
