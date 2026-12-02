@@ -1243,6 +1243,10 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0.5), 1, "cumi berbayar: 3 joran = -1,5/ikan, pakai 1 joran");
     assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0), 1);
     assert.equal(rodCtx.api.getDesiredRodCount("ternak-ikan", 3, 0), 1);
+    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0.5, "3"), 3, "explicit rodCountMode=3 overrides default 1 when boat supports 3");
+    assert.equal(rodCtx.api.getDesiredRodCount("cumi", 2, 0.5, "3"), 2, "explicit rodCountMode=3 caps at boat max 2");
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "1"), 1, "explicit rodCountMode=1 forces 1 rod even in laut-lepas");
+    assert.equal(rodCtx.api.getDesiredRodCount("numpang", 3, 0, "3"), 1, "numpang is always capped at 1 rod");
 
     // Harga umpan per butir dibaca live dari /api/pancing umpan[].hargaMilli, fallback config (cumi 0,5)
     const ca = src.indexOf("function normalizeUmpanType(");
@@ -1680,7 +1684,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /Plan Numpang \(Naik Bareng\)/);
     assert.match(src, /id="ks-tpl-laut-lepas"/);
     assert.match(src, /Plan Laut Lepas \(Endgame · \$\{getDesiredRodCount\(\)\} joran\)/);
-    assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"ikan",\s*"history",\s*"settings"\]\)/);
+    assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"lobby",\s*"ikan",\s*"history",\s*"settings"\]\)/);
     assert.match(src, /Plan Gas Aja/);
     assert.match(src, />Home<\/button>/);
     assert.match(src, />Gas Aja<\/button>/);

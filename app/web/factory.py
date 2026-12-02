@@ -21,6 +21,7 @@ from app.modules.land import router as land
 from app.modules.ledger.repository import Journal
 from app.modules.notifications import router as notifications
 from app.modules.worker import router as control
+from app.web import mancing_lobby
 from app.web import router as dashboard
 from app.web.deps import WebContext, get_all_fleet_directories
 
@@ -62,6 +63,7 @@ def register_web_routes(app: FastAPI, settings, manager=None, service=None) -> N
         jobs,
         land,
         ayam,
+        mancing_lobby,
     ):
         app.include_router(router_module.router)
 

@@ -48,6 +48,30 @@ function setMancingProtection(tabId, active, restoreTab = true) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "ks_mancing_lobby_req") {
+    const url = String(message.url || "");
+    if (!/^https?:\/\/[^/]+\/api\/mancing-lobby/.test(url)) {
+      sendResponse({ ok: false, status: 400, error: "URL lobby tidak valid" });
+      return false;
+    }
+    const init = {
+      method: message.method === "POST" ? "POST" : "GET",
+      headers: { "content-type": "application/json" }
+    };
+    if (init.method === "POST" && message.body !== undefined) {
+      init.body = typeof message.body === "string" ? message.body : JSON.stringify(message.body);
+    }
+    fetch(url, init)
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        sendResponse({ ok: res.ok, status: res.status, data });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, status: 0, error: err?.message || "Gagal terhubung ke server" });
+      });
+    return true;
+  }
+
   const tabId = sender.tab?.id;
   if (message?.type !== "ks_mancing_protection" || typeof message.active !== "boolean" ||
       !Number.isInteger(tabId) || sender.frameId !== 0) return;

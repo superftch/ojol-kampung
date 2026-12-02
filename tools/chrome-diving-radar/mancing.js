@@ -68,6 +68,7 @@
     sellMethod: "all",           // "all" (Jual semua) | "above-min" (Jual >= sellMinPrice, sisanya simpan)
     sellMinPrice: 1.0,           // Batas minimal harga jual (koin) saat sellMethod === "above-min" (mis. 1.0 -> > 0.99 dijual)
     stopRule: "all-full",        // "all-full" (50/50) | "sell-full" (30/30) | "bait-empty" (sampai umpan habis)
+    rodCountMode: "auto",        // "auto" | "1" | "2" | "3" (aktif jika kapal support >1 joran)
     selectiveRelease: false,     // Selalu OFF (tidak buang/lepas ikan ke laut)
     templateCustom: false,       // True bila pengguna mengubah Settings setelah memilih Template
     settingsCollapsed: false,    // Dipertahankan untuk kompatibilitas backward
@@ -104,8 +105,9 @@
   const VALID_CAST_MODES = new Set(["celup", "lempar"]);
   const VALID_TERNAK_MODES = new Set(["normal", "agresif"]);
   const VALID_STOP_RULES = new Set(["all-full", "sell-full", "bait-empty"]);
+  const VALID_ROD_MODES = new Set(["auto", "1", "2", "3"]);
   const VALID_SELL_METHODS = new Set(["all", "above-min"]);
-  const VALID_TABS = new Set(["main", "ikan", "history", "settings"]);
+  const VALID_TABS = new Set(["main", "lobby", "ikan", "history", "settings"]);
   const VALID_CREW_MODES = new Set(["pilot", "numpang"]);
 
   const MANCING_TEMPLATES = {
@@ -613,25 +615,18 @@
   }
 
   function renderCrewPanel() {
-    const pilotBtn = document.getElementById("ks-crew-pilot");
-    const numpangBtn = document.getElementById("ks-crew-numpang");
-    if (!pilotBtn || !numpangBtn) return;
     const isNumpang = mancingConfig.crewMode === "numpang";
-    const lockMode = Boolean(mancingConfig.autoMancing);
-    [[pilotBtn, !isNumpang], [numpangBtn, isNumpang]].forEach(([el, active]) => {
-      el.disabled = lockMode && !active;
-      el.title = lockMode && !active ? "Stop Auto-Mancing dulu untuk ganti mode." : el.dataset.title || "";
-      el.style.opacity = el.disabled ? "0.55" : "1";
-      el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
-      el.style.borderColor = active ? "#2dd4bf" : "rgba(255, 255, 255, 0.1)";
-      el.style.color = active ? "#ffffff" : "#d1d5db";
-    });
     const pilotPanel = document.getElementById("ks-crew-pilot-panel");
     const numpangPanel = document.getElementById("ks-crew-numpang-panel");
+    const hostLobbyCtrl = document.getElementById("ks-lobby-host-controls");
+    const guestLobbyCtrl = document.getElementById("ks-lobby-guest-controls");
     const tplGrid = document.getElementById("ks-tpl-grid");
     if (pilotPanel) pilotPanel.style.display = isNumpang ? "none" : "block";
     if (numpangPanel) numpangPanel.style.display = isNumpang ? "block" : "none";
-    if (tplGrid) tplGrid.style.display = isNumpang ? "none" : "grid";
+    if (hostLobbyCtrl) hostLobbyCtrl.style.display = isNumpang ? "none" : "block";
+    if (guestLobbyCtrl) guestLobbyCtrl.style.display = (lobbyState.active && lobbyState.role === "host") ? "none" : "block";
+    // User yang join tetap bisa memilih preset & pengaturan mancingnya sendiri
+    if (tplGrid) tplGrid.style.display = "grid";
     const badge = document.getElementById("ks-crew-badge");
 
     const kru = crewState.kru;
@@ -674,7 +669,7 @@
       const pinBtn = (friendId, nama) => {
         if (!friendId) return "";
         const pinned = isCrewPinned(friendId);
-        return `<button type="button" class="ks-tpl-btn" data-crew-action="pin" data-crew-id="${escapeHtml(String(friendId))}" data-crew-nama="${escapeHtml(String(nama || ""))}" title="${pinned ? "Lepas pin" : "Pin kru: otomatis diajak ulang bila turun/ter-kick"}" style="padding:3px 6px;font-size:9.6px;flex-shrink:0;${pinned ? "border-color:#f59e0b;color:#fbbf24;" : "opacity:0.6;"}">📌</button>`;
+        return `<button type="button" class="ks-tpl-btn" data-crew-action="pin" data-crew-id="${escapeHtml(String(friendId))}" data-crew-nama="${escapeHtml(String(nama || ""))}" title="${pinned ? "Lepas pin" : "Pin kru: otomatis diajak ulang bila turun/ter-kick"}" aria-label="${pinned ? "Lepas pin kru" : "Pin kru"}" aria-pressed="${pinned}" style="flex-shrink:0;">📌</button>`;
       };
       const row = (label, sub, action, id, btnLabel, disabled, friendId = null, nama = "") =>
         `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-top:1px solid rgba(255,255,255,0.05);">` +
@@ -716,6 +711,252 @@
     }
   }
 
+  // ---- Host Lobby Server (Pilot <-> Numpang lewat Control Server) ----
+  const LOBBY_SERVER_KEY = "ks_mancing_lobby_server";
+  const DEFAULT_LOBBY_SERVER = "https://ojol.jnck.pl";
+  const lobbyState = {
+    serverUrl: (() => {
+      try { return localStorage.getItem(LOBBY_SERVER_KEY) || DEFAULT_LOBBY_SERVER; }
+      catch (_) { return DEFAULT_LOBBY_SERVER; }
+    })(),
+    serverStatus: "unknown", // "unknown" | "checking" | "connected" | "disconnected"
+    active: false,
+    role: null,
+    code: "",
+    lobby: null,
+    scanned: [],
+    error: null,
+    timer: null
+  };
+
+  function getLobbyBaseUrl() {
+    return String(lobbyState.serverUrl || DEFAULT_LOBBY_SERVER).trim().replace(/\/+$/, "");
+  }
+
+  function lobbyApiRequest(path, method = "GET", body = undefined) {
+    const url = `${getLobbyBaseUrl()}${path}`;
+    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+      return new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: "ks_mancing_lobby_req", url, method, body }, (res) => {
+          resolve(res || { ok: false, status: 0, error: "Background tidak merespons" });
+        });
+      });
+    }
+    const init = { method, headers: { "content-type": "application/json" } };
+    if (method === "POST" && body !== undefined) init.body = JSON.stringify(body);
+    return fetch(url, init)
+      .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => null) }))
+      .catch((e) => ({ ok: false, status: 0, error: e?.message || "Gagal terhubung" }));
+  }
+
+  function getMyCrewName() {
+    return crewState.kru?.saya?.nama || crewState.kru?.nama || pancingProfile.nama || "Warga";
+  }
+
+  function autoInviteLobbyGuests(lobby) {
+    if (!lobby || !Array.isArray(lobby.members) || !Array.isArray(crewState.teman)) return;
+    if (mancingConfig.crewMode !== "pilot" || crewState.busyId) return;
+    const temanByName = new Map(crewState.teman.map(t => [String(t.nama || "").toLowerCase(), t]));
+    for (const m of lobby.members) {
+      const t = temanByName.get(String(m.name || "").toLowerCase());
+      if (t && !isCrewPinned(t.id)) {
+        mancingConfig.pinnedCrew = normalizePinnedCrew([...mancingConfig.pinnedCrew, { id: t.id, nama: t.nama }]);
+        saveMancingSettings();
+      }
+    }
+    maybeReinvitePinnedCrew();
+  }
+
+  async function heartbeatLobby() {
+    if (!lobbyState.active) return;
+    if (lobbyState.role === "host") {
+      const penumpang = Array.isArray(crewState.kru?.penumpang) ? crewState.kru.penumpang.map(p => p?.nama).filter(Boolean) : [];
+      const res = await lobbyApiRequest("/api/mancing-lobby/host", "POST", {
+        code: lobbyState.code || null,
+        hostName: getMyCrewName(),
+        shipName: crewState.kru?.namaKapal || null,
+        maxSeats: crewState.kru?.kapasitas || 4,
+        status: mancingConfig.autoMancing ? "berlayar" : "standby",
+        spot: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
+          ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
+          : null,
+        passengers: penumpang
+      });
+      if (res.ok && res.data?.lobby) {
+        lobbyState.code = res.data.code || res.data.lobby.code;
+        lobbyState.lobby = res.data.lobby;
+        lobbyState.error = null;
+        autoInviteLobbyGuests(res.data.lobby);
+      } else {
+        lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+      }
+    } else if (lobbyState.role === "guest" && lobbyState.code) {
+      const st = readNumpangState();
+      const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/join`, "POST", {
+        name: getMyCrewName(),
+        aboard: Boolean(st.aboard || crewState.kru?.kapten),
+        pos: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
+          ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
+          : null
+      });
+      if (res.ok && res.data?.lobby) {
+        lobbyState.lobby = res.data.lobby;
+        lobbyState.error = null;
+      } else {
+        lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+        if (res.status === 404) {
+          lobbyState.active = false;
+          clearInterval(lobbyState.timer);
+          lobbyState.timer = null;
+        }
+      }
+    }
+    renderLobbyPanel();
+  }
+
+  async function startHostLobby() {
+    const kapasitas = Number(crewState.kru?.kapasitas || pancingProfile.kapasitas || 1);
+    if (kapasitas <= 1) {
+      lobbyState.error = `Butuh kapal kapasitas > 1 kursi untuk buka Host Lobby (kapalmu ${kapasitas} kursi).`;
+      renderLobbyPanel();
+      return;
+    }
+    if (lobbyState.timer) clearInterval(lobbyState.timer);
+    mancingConfig.crewMode = "pilot";
+    saveMancingSettings();
+    lobbyState.active = true;
+    lobbyState.role = "host";
+    lobbyState.error = null;
+    await heartbeatLobby();
+    if (lobbyState.active) lobbyState.timer = setInterval(heartbeatLobby, 4000);
+    renderCrewPanel();
+  }
+
+  async function joinServerLobby(code) {
+    const clean = String(code || "").trim().toUpperCase();
+    if (!clean) {
+      lobbyState.error = "Masukkan kode lobby dulu.";
+      renderLobbyPanel();
+      return;
+    }
+    if (lobbyState.timer) clearInterval(lobbyState.timer);
+    mancingConfig.crewMode = "numpang";
+    saveMancingSettings();
+    lobbyState.active = true;
+    lobbyState.role = "guest";
+    lobbyState.code = clean;
+    lobbyState.error = null;
+    await heartbeatLobby();
+    if (lobbyState.active) lobbyState.timer = setInterval(heartbeatLobby, 4000);
+    renderCrewPanel();
+  }
+
+  async function stopServerLobby() {
+    if (lobbyState.timer) clearInterval(lobbyState.timer);
+    lobbyState.timer = null;
+    const prevCode = lobbyState.code;
+    const prevRole = lobbyState.role;
+    lobbyState.active = false;
+    lobbyState.role = null;
+    lobbyState.lobby = null;
+    lobbyState.error = null;
+    if (prevRole === "guest") {
+      mancingConfig.crewMode = "pilot";
+      saveMancingSettings();
+    }
+    if (prevCode) {
+      await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(prevCode)}/leave`, "POST", {
+        role: prevRole === "host" ? "host" : "guest",
+        name: getMyCrewName()
+      });
+    }
+    if (prevRole === "host") lobbyState.code = "";
+    renderLobbyPanel();
+    renderCrewPanel();
+  }
+
+  async function scanServerLobbies() {
+    lobbyState.serverStatus = "checking";
+    renderLobbyPanel();
+    const res = await lobbyApiRequest("/api/mancing-lobby", "GET");
+    if (res.ok && Array.isArray(res.data?.lobbies)) {
+      lobbyState.serverStatus = "connected";
+      lobbyState.scanned = res.data.lobbies;
+      lobbyState.error = null;
+    } else {
+      lobbyState.serverStatus = "disconnected";
+      lobbyState.scanned = [];
+      lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+    }
+    renderLobbyPanel();
+  }
+
+  function renderLobbyPanel() {
+    const statusBadge = document.getElementById("ks-lobby-server-status");
+    if (statusBadge) {
+      if (lobbyState.serverStatus === "connected") {
+        statusBadge.textContent = "🟢 Connected";
+        statusBadge.style.color = "#4ade80";
+      } else if (lobbyState.serverStatus === "disconnected") {
+        statusBadge.textContent = "🔴 Disconnected";
+        statusBadge.style.color = "#fca5a5";
+      } else if (lobbyState.serverStatus === "checking") {
+        statusBadge.textContent = "⏳ Checking...";
+        statusBadge.style.color = "#fbbf24";
+      } else {
+        statusBadge.textContent = "⚪ Belum cek";
+        statusBadge.style.color = "#9ca3af";
+      }
+    }
+    const hostBtn = document.getElementById("ks-lobby-host-btn");
+    const hostInfo = document.getElementById("ks-lobby-host-info");
+    const joinBtn = document.getElementById("ks-lobby-join-btn");
+    const guestInfo = document.getElementById("ks-lobby-guest-info");
+    if (hostBtn) {
+      const hosting = lobbyState.active && lobbyState.role === "host";
+      hostBtn.textContent = hosting ? `🔴 Tutup Lobby (${lobbyState.code})` : "🏠 Buka Host Lobby";
+      hostBtn.style.background = hosting ? "#dc2626" : "#0284c7";
+    }
+    if (hostInfo) {
+      if (lobbyState.error && lobbyState.role === "host") {
+        hostInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
+      } else if (lobbyState.active && lobbyState.role === "host" && lobbyState.lobby) {
+        const mems = lobbyState.lobby.members || [];
+        const memText = mems.length
+          ? mems.map(m => `${escapeHtml(m.name)}${m.aboard ? " ✓" : ""}`).join(", ")
+          : "Belum ada tamu terhubung";
+        hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length})</div><div>${memText}</div>`;
+      } else {
+        hostInfo.textContent = "Lobby belum dibuka di server.";
+      }
+    }
+    if (joinBtn) {
+      const joined = lobbyState.active && lobbyState.role === "guest";
+      joinBtn.textContent = joined ? "Putus" : "🔗 Connect";
+      joinBtn.style.background = joined ? "#dc2626" : "#059669";
+    }
+    if (guestInfo) {
+      if (lobbyState.error && lobbyState.role !== "host") {
+        guestInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
+      } else if (lobbyState.active && lobbyState.role === "guest" && lobbyState.lobby) {
+        const l = lobbyState.lobby;
+        const spot = l.spot ? ` · (${l.spot.x}, ${l.spot.z})` : "";
+        guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Terhubung ke ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>Status: ${escapeHtml(l.status)}${spot}</div>`;
+      } else if (lobbyState.scanned.length > 0) {
+        guestInfo.innerHTML = `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Lobby Aktif (${lobbyState.scanned.length}):</div>` +
+          lobbyState.scanned.map(l =>
+            `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:3px;padding:3px 5px;background:rgba(255,255,255,0.04);border-radius:5px;">` +
+            `<span>🧭 <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)}) · ${escapeHtml(l.status)}</span>` +
+            `<button type="button" data-lobby-pick="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">Gabung</button></div>`
+          ).join("");
+      } else if (lobbyState.serverStatus === "connected") {
+        guestInfo.textContent = "Server terhubung · belum ada lobby aktif saat ini.";
+      } else {
+        guestInfo.textContent = "Masukkan kode lobby atau klik 🔄 Refresh.";
+      }
+    }
+  }
+
   // Syarat profil Laut Lepas (config pancing 3a5rfgc5wb229.js, 30 Nov 2026):
   // kapal-nelayan lepas_m 450 (kapal-besar 600 juga lolos), joran-samudra suka kuwe/tuna/layaran/marlin.
   // Ikan laut lepas: tuna dalam 40m, layaran 44m, marlin 50m — hanya ada di utara batas pelampung (z < -640).
@@ -746,11 +987,17 @@
   function getDesiredRodCount(
     strategi = mancingConfig.strategiUmpan,
     joranMaks = pancingProfile.joranMaks,
-    baitCostPerUnit = getUmpanCostByType(getEquippedUmpanType())
+    baitCostPerUnit = getUmpanCostByType(getEquippedUmpanType()),
+    rodMode = typeof mancingConfig !== "undefined" ? mancingConfig.rodCountMode : "auto"
   ) {
+    const maxCap = Math.max(1, Math.min(3, Math.round(Number(joranMaks)) || 1));
+    if (strategi === "numpang") return 1;
+    if (rodMode === "1" || rodMode === "2" || rodMode === "3") {
+      return Math.min(Number(rodMode), maxCap);
+    }
     if (strategi !== "laut-lepas") return 1;
     if (Number(baitCostPerUnit) > 0) return 1;
-    return Math.max(1, Math.min(3, Math.round(Number(joranMaks)) || 1));
+    return maxCap;
   }
 
   function getCastRodCount(castState) {
@@ -838,6 +1085,9 @@
       if (typeof saved.stopRule === "string" && VALID_STOP_RULES.has(saved.stopRule)) {
         mancingConfig.stopRule = saved.stopRule;
       }
+      if (typeof saved.rodCountMode === "string" && VALID_ROD_MODES.has(saved.rodCountMode)) {
+        mancingConfig.rodCountMode = saved.rodCountMode;
+      }
       if (typeof saved.sellMethod === "string" && VALID_SELL_METHODS.has(saved.sellMethod)) {
         mancingConfig.sellMethod = saved.sellMethod;
       }
@@ -895,6 +1145,7 @@
         sellMethod: mancingConfig.sellMethod,
         sellMinPrice: roundCoin(mancingConfig.sellMinPrice),
         stopRule: mancingConfig.stopRule,
+        rodCountMode: mancingConfig.rodCountMode,
         templateCustom: mancingConfig.templateCustom,
         settingsCollapsed: mancingConfig.settingsCollapsed,
         activeTab: mancingConfig.activeTab,
@@ -3712,20 +3963,29 @@
 
   const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false };
   function pilotPickupStep() {
-    if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi || !mancingConfig.pinnedCrew.length) return false;
+    if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi) return false;
+    // Cek tamu dari Host Lobby yang belum naik ke kapal: kembali ke titik penjemputan!
+    const pendingLobbyGuests = (lobbyState.active && lobbyState.role === "host" && Array.isArray(lobbyState.lobby?.members))
+      ? lobbyState.lobby.members.filter(m => !m.aboard)
+      : [];
+    const hasPinned = mancingConfig.pinnedCrew.length > 0;
+    if (!hasPinned && pendingLobbyGuests.length === 0) return false;
     const nowP = performance.now();
     if (nowP < pilotPickup.cooldownUntil) return false;
     const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
     notePinnedPresence(crewState.teman, mancingConfig.pinnedCrew, pinnedLastSeen, visibleNow);
-    const missing = getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, visibleNow, pinnedLastSeen)
-      .filter(t => pinnedAbsentSince[t.id] && Date.now() - pinnedAbsentSince[t.id] >= PIN_ABSENT_GRACE_MS);
-    if (!missing.length) {
+    const missing = hasPinned
+      ? getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, visibleNow, pinnedLastSeen)
+          .filter(t => !pinnedAbsentSince[t.id] || Date.now() - pinnedAbsentSince[t.id] >= PIN_ABSENT_GRACE_MS)
+      : [];
+    const lobbyPendingNames = pendingLobbyGuests.map(m => m.name);
+    if (!missing.length && !lobbyPendingNames.length) {
       pilotPickup.arrivedAt = 0;
       pilotPickup.logged = false;
       pickupArrived = false;
       return false;
     }
-    const names = missing.map(t => t.nama).join(", ");
+    const names = Array.from(new Set([...missing.map(t => t.nama), ...lobbyPendingNames])).join(", ");
     if (!pilotPickup.logged) {
       pilotPickup.logged = true;
       extKruLogPush("jemput-mulai", { kru: names });
@@ -4524,91 +4784,25 @@
     const style = document.createElement("style");
     style.id = "ks-mancing-hud-style";
     style.textContent = `
-      @keyframes ks-live-pulse {
-        0%, 100% { opacity: 1; }
-        50% { opacity: 0.45; }
-      }
       #ks-mancing-hud {
         position: fixed;
-        top: 10px;
-        right: 10px;
+        top: 12px;
+        right: 12px;
         width: 470px;
-        min-width: 340px;
-        max-width: calc(100vw - 16px);
-        max-height: calc(100vh - 16px);
         display: flex;
         flex-direction: column;
-        background: linear-gradient(180deg, rgba(17, 19, 24, 0.96) 0%, rgba(13, 15, 20, 0.97) 100%);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 14px;
-        color: #f3f4f6;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 11.5px;
         z-index: 999999;
-        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(45, 212, 191, 0.14);
-        backdrop-filter: blur(14px);
         overflow: hidden;
-        transition: box-shadow 0.2s ease, border-color 0.2s ease;
-        font-variant-numeric: tabular-nums;
-      }
-      #ks-mancing-hud * { box-sizing: border-box; }
-      #ks-mancing-hud button:focus { outline: none; }
-      #ks-mancing-hud button:focus-visible { outline: 1px solid #2dd4bf; outline-offset: 1px; }
-      #ks-mancing-hud .ks-hd {
-        background: rgba(255, 255, 255, 0.03);
-        padding: 9px 12px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        cursor: grab;
-        user-select: none;
-        flex-shrink: 0;
-      }
-      #ks-mancing-hud .ks-title {
-        font-weight: 800;
-        color: #f3f4f6;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12.5px;
-        letter-spacing: 0.15px;
-      }
-      #ks-mancing-hud .ks-pill {
-        font-size: 9.5px;
-        font-weight: 700;
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: rgba(45, 212, 191, 0.14);
-        border: 1px solid rgba(45, 212, 191, 0.36);
-        color: #5eead4;
-      }
-      #ks-mancing-hud .ks-icon-btn {
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        color: #d1d5db;
-        cursor: pointer;
-        font-size: 11.5px;
-        font-weight: 700;
-        padding: 3px 7px;
-        border-radius: 7px;
-        line-height: 1.2;
-        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-      }
-      #ks-mancing-hud .ks-icon-btn:hover {
-        background: rgba(45, 212, 191, 0.16);
-        border-color: rgba(45, 212, 191, 0.45);
-        color: #99f6e4;
       }
       #ks-mancing-hud .ks-hero {
-        padding: 8px 10px;
+        padding: 8px 12px;
         background: rgba(255, 255, 255, 0.015);
         border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         flex-shrink: 0;
       }
       #ks-mancing-hud .ks-status-card {
-        background: #161922;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: var(--hud-surface);
+        border: 1px solid transparent;
         border-radius: 10px;
         padding: 7px 9px;
       }
@@ -4621,26 +4815,6 @@
       #ks-mancing-hud .ks-hero-info {
         flex: 1;
         min-width: 0;
-      }
-      #ks-mancing-hud .ks-live-pill {
-        font-size: 9px;
-        font-weight: 800;
-        padding: 1px 6px;
-        border-radius: 999px;
-        background: rgba(156, 163, 175, 0.14);
-        color: #9ca3af;
-        flex-shrink: 0;
-        letter-spacing: 0.3px;
-      }
-      #ks-mancing-hud .ks-live-pill[data-live="true"] {
-        background: rgba(74, 222, 128, 0.16);
-        color: #4ade80;
-        animation: ks-live-pulse 1.8s ease-in-out infinite;
-      }
-      #ks-mancing-hud .ks-live-pill[data-last-one="true"] {
-        background: rgba(251, 191, 36, 0.18);
-        color: #fbbf24;
-        animation: ks-live-pulse 1.4s ease-in-out infinite;
       }
       #ks-mancing-hud .ks-protection-status {
         display: flex;
@@ -4665,21 +4839,21 @@
         color: #fde68a;
         border-radius: 8px;
         cursor: pointer;
-        font-size: 10.5px;
+        font-size: 12px;
         font-weight: 800;
         white-space: nowrap;
         flex-shrink: 0;
-        transition: all 0.15s ease;
+
       }
       #ks-mancing-hud .ks-lastone-btn:hover {
         background: rgba(251, 191, 36, 0.22);
         border-color: #fbbf24;
       }
       #ks-mancing-hud .ks-lastone-btn[data-armed="true"] {
-        background: #d97706;
-        border-color: #fbbf24;
-        color: #ffffff;
-        box-shadow: 0 3px 10px rgba(217, 119, 6, 0.35);
+        background: var(--hud-warning-bg);
+        border-color: var(--hud-warning);
+        color: var(--hud-warning);
+
       }
       #ks-mancing-hud .ks-plan-alert {
         display: none;
@@ -4689,7 +4863,7 @@
         background: rgba(251, 191, 36, 0.12);
         border: 1px solid rgba(251, 191, 36, 0.4);
         color: #fde68a;
-        font-size: 9.8px;
+        font-size: 12px;
         line-height: 1.35;
       }
       #ks-mancing-hud .ks-plan-alert-actions {
@@ -4697,21 +4871,6 @@
         justify-content: flex-end;
         gap: 5px;
         margin-top: 5px;
-      }
-      #ks-mancing-hud .ks-alert-btn {
-        padding: 3px 9px;
-        border-radius: 6px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: #13161d;
-        color: #d1d5db;
-        font-size: 9.8px;
-        font-weight: 700;
-        cursor: pointer;
-      }
-      #ks-mancing-hud .ks-alert-btn-ok {
-        background: #d97706;
-        border-color: #fbbf24;
-        color: #ffffff;
       }
       #ks-mancing-hud .ks-bar-track {
         height: 6px;
@@ -4723,26 +4882,11 @@
         height: 100%;
         width: 0%;
         border-radius: 999px;
-        transition: width 0.08s linear, background-color 0.12s ease;
+
       }
-      #ks-mancing-hud .ks-start-btn {
-        padding: 7px 14px;
-        border: none;
-        color: #ffffff;
-        border-radius: 8px;
-        cursor: pointer;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.2px;
-        white-space: nowrap;
-        flex-shrink: 0;
-        transition: filter 0.15s ease, transform 0.08s ease;
-      }
-      #ks-mancing-hud .ks-start-btn:hover:not(:disabled) { filter: brightness(1.08); }
-      #ks-mancing-hud .ks-start-btn:active:not(:disabled) { transform: scale(0.99); }
       #ks-mancing-hud .ks-tabs-wrap {
         padding: 7px 11px;
-        background: rgba(17, 19, 24, 0.9);
+        background: var(--hud-ground);
         border-bottom: 1px solid rgba(255, 255, 255, 0.07);
         flex-shrink: 0;
       }
@@ -4751,9 +4895,9 @@
         grid-template-columns: repeat(4, 1fr);
         gap: 3px;
         padding: 3px;
-        border-radius: 9px;
-        background: #161922;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        background: var(--hud-surface);
+        border: 1px solid transparent;
       }
       #ks-mancing-hud .ks-ikan-list {
         max-height: 145px;
@@ -4770,61 +4914,21 @@
         gap: 6px;
         padding: 4px 6px;
         border-radius: 6px;
-        background: #13161d;
+        background: var(--hud-surface);
         border: 1px solid rgba(255, 255, 255, 0.06);
-        font-size: 10px;
+        font-size: 12px;
         cursor: pointer;
       }
       #ks-mancing-hud .ks-ikan-row:hover {
-        border-color: rgba(45, 212, 191, 0.3);
+        border-color: var(--hud-control);
       }
       #ks-mancing-hud .ks-ikan-actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 4px;
       }
-      #ks-mancing-hud .ks-ikan-btn {
-        padding: 5px 6px;
-        border-radius: 7px;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: #1b202c;
-        color: #e5e7eb;
-        font-size: 10px;
-        font-weight: 700;
-        cursor: pointer;
-        text-align: center;
-      }
-      #ks-mancing-hud .ks-ikan-btn:hover:not(:disabled) {
-        border-color: #2dd4bf;
-        color: #ffffff;
-      }
-      #ks-mancing-hud .ks-ikan-btn:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
-      }
-      #ks-mancing-hud .ks-tab-btn {
-        padding: 6px 5px;
-        border-radius: 7px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: #9ca3af;
-        font-size: 10.5px;
-        font-weight: 700;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all 0.15s ease;
-      }
-      #ks-mancing-hud .ks-tab-btn:hover {
-        color: #f3f4f6;
-        background: rgba(255, 255, 255, 0.05);
-      }
-      #ks-mancing-hud .ks-tab-btn[data-active="true"] {
-        background: rgba(45, 212, 191, 0.16);
-        border-color: rgba(45, 212, 191, 0.45);
-        color: #99f6e4;
-      }
       #ks-mancing-hud .ks-body {
-        padding: 8px 10px;
+        padding: 8px 12px;
         overflow-y: auto;
         flex: 1;
         min-height: 0;
@@ -4832,9 +4936,9 @@
         flex-direction: column;
       }
       #ks-mancing-hud .ks-card {
-        background: #191d24;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 9px;
+        background: var(--hud-surface);
+        border: 1px solid transparent;
+        border-radius: 10px;
         padding: 6px 8px;
         margin-bottom: 6px;
       }
@@ -4842,11 +4946,11 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        font-size: 9.8px;
+        font-size: 12px;
         font-weight: 800;
-        color: #9ca3af;
-        text-transform: uppercase;
-        letter-spacing: 0.45px;
+        color: var(--hud-muted);
+
+
         margin-bottom: 5px;
       }
       #ks-mancing-hud .ks-kpi-grid {
@@ -4862,36 +4966,36 @@
         margin-bottom: 6px;
       }
       #ks-mancing-hud .ks-kpi {
-        background: #191d24;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: var(--hud-surface);
+        border: 1px solid transparent;
         border-radius: 8px;
         padding: 5px 6px;
         text-align: center;
       }
       #ks-mancing-hud .ks-kpi-clickable {
         cursor: pointer;
-        transition: border-color 0.15s ease, background 0.15s ease;
+
       }
       #ks-mancing-hud .ks-kpi-clickable:hover {
-        border-color: rgba(45, 212, 191, 0.45);
-        background: rgba(45, 212, 191, 0.08);
+        border-color: var(--hud-control);
+        background: var(--hud-hover);
       }
       #ks-mancing-hud .ks-kpi-lbl {
-        font-size: 9px;
-        color: #9ca3af;
+        font-size: 12px;
+        color: var(--hud-muted);
         display: block;
         margin-bottom: 1px;
         font-weight: 600;
       }
       #ks-mancing-hud .ks-kpi-val {
-        font-size: 11.5px;
-        font-weight: 800;
+        font-size: 14px;
+        font-weight: 650;
         display: inline;
         line-height: 1.2;
       }
       #ks-mancing-hud .ks-kpi-sub {
-        font-size: 8.8px;
-        color: #9ca3af;
+        font-size: 12px;
+        color: var(--hud-muted);
         font-weight: 600;
         margin-left: 3px;
       }
@@ -4900,7 +5004,7 @@
         justify-content: space-between;
         align-items: center;
         gap: 8px;
-        font-size: 10.2px;
+        font-size: 12px;
         line-height: 1.45;
       }
       #ks-mancing-hud .ks-kv + .ks-kv {
@@ -4916,21 +5020,19 @@
         justify-content: space-between;
         align-items: center;
         gap: 6px;
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.45;
         min-width: 0;
       }
       #ks-mancing-hud .ks-info-lbl {
-        color: #9ca3af;
+        color: var(--hud-muted);
         flex-shrink: 0;
       }
       #ks-mancing-hud .ks-info-val {
         color: #f3f4f6;
         font-weight: 700;
         text-align: right;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        overflow-wrap: anywhere;
       }
       #ks-mancing-hud .ks-today-strip {
         display: flex;
@@ -4940,45 +5042,20 @@
         margin-top: 7px;
         padding: 6px 8px;
         border-radius: 8px;
-        background: #13161d;
-        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: var(--hud-surface);
+        border: 1px solid transparent;
         cursor: pointer;
-        transition: border-color 0.15s ease, background 0.15s ease;
+
       }
       #ks-mancing-hud .ks-today-strip:hover {
-        border-color: rgba(45, 212, 191, 0.45);
-        background: rgba(45, 212, 191, 0.08);
-      }
-      #ks-mancing-hud .ks-tpl-btn {
-        padding: 7px 5px;
-        border-radius: 8px;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        background: #13161d;
-        color: #d1d5db;
-        font-size: 10.5px;
-        font-weight: 700;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all 0.14s ease;
-      }
-      #ks-mancing-hud .ks-tpl-btn:hover:not(:disabled) {
-        border-color: rgba(45, 212, 191, 0.5);
-        color: #ffffff;
-      }
-      #ks-mancing-hud .ks-select {
-        padding: 5px 7px;
-        border-radius: 7px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: #13161d;
-        color: #f3f4f6;
-        font-size: 10.5px;
-        cursor: pointer;
+        border-color: var(--hud-control);
+        background: var(--hud-hover);
       }
       #ks-mancing-hud .ks-chk-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 6px 8px;
-        font-size: 10.5px;
+        font-size: 12px;
         color: #e5e7eb;
       }
       #ks-mancing-hud .ks-chk {
@@ -4988,17 +5065,17 @@
         cursor: pointer;
         padding: 4px 6px;
         border-radius: 6px;
-        background: #13161d;
+        background: var(--hud-surface);
         border: 1px solid rgba(255, 255, 255, 0.07);
-        transition: background 0.14s ease, border-color 0.14s ease;
+
       }
       #ks-mancing-hud .ks-chk:hover {
-        background: rgba(45, 212, 191, 0.08);
-        border-color: rgba(45, 212, 191, 0.3);
+        background: var(--hud-hover);
+        border-color: var(--hud-control);
       }
       #ks-mancing-hud .ks-chk input {
         margin: 0;
-        accent-color: #2dd4bf;
+        accent-color: #e4e4e4;
         cursor: pointer;
       }
       #ks-mancing-hud .ks-hist-scroll {
@@ -5010,7 +5087,7 @@
         width: max-content;
         border-collapse: separate;
         border-spacing: 0 2px;
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         white-space: nowrap;
         color: #f3f4f6;
@@ -5020,13 +5097,13 @@
         top: 0;
         z-index: 2;
         padding: 3px 6px 4px;
-        background: #191d24;
+        background: var(--hud-surface);
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        font-size: 8.8px;
+        font-size: 12px;
         font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.3px;
-        color: #6b7280;
+
+
+        color: var(--hud-muted);
         user-select: none;
         text-align: left;
       }
@@ -5036,7 +5113,7 @@
       }
       #ks-mancing-hud .ks-hist-item td {
         padding: 3px 6px;
-        background: #13161d;
+        background: var(--hud-surface);
         border-top: 1px solid rgba(255, 255, 255, 0.06);
         border-bottom: 1px solid rgba(255, 255, 255, 0.06);
       }
@@ -5076,7 +5153,7 @@
         font-weight: 700;
       }
       #ks-mancing-hud .ks-h-weight {
-        color: #9ca3af;
+        color: var(--hud-muted);
         text-align: right;
       }
       #ks-mancing-hud .ks-h-sell {
@@ -5138,6 +5215,21 @@
       #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
       #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: rgba(45, 212, 191, 0.28); border-radius: 999px; }
       #ks-mancing-hud .ks-scroll::-webkit-scrollbar-corner { background: transparent; }
+      #ks-mancing-hud .ks-live-pill[data-last-one="true"] { color: var(--hud-warning); }
+      #ks-mancing-hud .ks-tab-btn {
+        background: transparent;
+        border-color: transparent;
+        color: var(--hud-muted);
+        padding-inline: 4px;
+      }
+      #ks-mancing-hud .ks-tab-btn:hover { background: var(--hud-hover); }
+      #ks-mancing-hud .ks-tab-btn[aria-selected="true"] {
+        background: var(--hud-raised);
+        color: var(--hud-text);
+      }
+      #ks-mancing-hud .ks-hero-row { flex-wrap: wrap; }
+      #ks-mancing-hud .ks-hero-info { flex-basis: 172px; }
+      #ks-mancing-hud .ks-scroll { overscroll-behavior: contain; }
     `;
     document.head.appendChild(style);
   }
@@ -5148,19 +5240,21 @@
 
     const hud = document.createElement("div");
     hud.id = "ks-mancing-hud";
+    hud.className = "ks-hud";
+    hud.role = "region";
+    hud.setAttribute("aria-labelledby", "ks-mancing-title");
 
     hud.innerHTML = `
-      <div id="ks-mancing-header" class="ks-hd">
-        <div class="ks-title">
-          <span style="opacity: 0.55; font-size: 12px;" title="Geser Posisi HUD (Klik &amp; Geser Bebas)">⠿</span>
-          <span>Auto-Mancing</span>
-          <span id="ks-mode-pill" class="ks-pill">Natural</span>
+      <header id="ks-mancing-header" class="ks-hud__header">
+        <div class="ks-hud__heading">
+          <h2 id="ks-mancing-title" class="ks-hud__title">Auto Mancing</h2>
+          <span id="ks-mode-pill" class="ks-hud__badge">Natural</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 5px;">
-          <button type="button" id="ks-mancing-mini-win" class="ks-icon-btn" title="Buka di Mini Window (460×680) — jangan diminimize agar tidak putus/lepas" style="color: #5eead4; border-color: rgba(45, 212, 191, 0.35); background: rgba(45, 212, 191, 0.12);">📌</button>
-          <button type="button" id="ks-mancing-toggle" class="ks-icon-btn" title="Lipat / Buka Panel">_</button>
+        <div class="ks-hud__tools">
+          <button type="button" id="ks-mancing-mini-win" class="ks-hud__icon" aria-label="Buka jendela mini" title="Buka jendela mini">↗</button>
+          <button type="button" id="ks-mancing-toggle" class="ks-hud__icon" aria-label="Lipat atau buka panel" aria-controls="ks-mancing-content" aria-expanded="true"></button>
         </div>
-      </div>
+      </header>
 
       <div id="ks-mancing-content" style="display: flex; flex-direction: column; overflow: hidden; flex: 1;">
         <!-- Pinned Hero: Compact Live Status + Inline Start/Stop -->
@@ -5169,12 +5263,12 @@
             <div class="ks-hero-row">
               <div class="ks-hero-info">
                 <div style="display: flex; align-items: center; gap: 6px;">
-                  <div id="ks-mancing-status" style="font-size: 11.5px; font-weight: 800; color: #2dd4bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                  <div id="ks-mancing-status" style="font-size: 12px; font-weight: 800; color: #2dd4bf; overflow-wrap: anywhere;">
                     Siap Memancing
                   </div>
-                  <span id="ks-mancing-live-badge" class="ks-live-pill" data-live="false">IDLE</span>
+                  <span id="ks-mancing-live-badge" class="ks-hud__badge ks-live-pill" data-live="false">IDLE</span>
                 </div>
-                <div id="ks-mancing-detail" style="font-size: 10px; color: #9ca3af; margin-top: 2px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                <div id="ks-mancing-detail" class="ks-hud__meta" style="font-size: 12px; color: #9ca3af; margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere;">
                   Tekan Mulai untuk otomatisasi
                 </div>
               </div>
@@ -5182,25 +5276,25 @@
                 <button type="button" id="ks-mancing-lastone-btn" class="ks-lastone-btn" data-armed="false" title="Selesaikan 1 tangkapan ini sampai Jual/Simpan beres, lalu berhenti otomatis.">
                   Last One
                 </button>
-                <button type="button" id="ks-mancing-start-btn" class="ks-start-btn" style="background: linear-gradient(90deg, #0d9488, #14b8a6); box-shadow: 0 3px 10px rgba(20, 184, 166, 0.28);">
+                <button type="button" id="ks-mancing-start-btn" class="ks-hud__primary ks-start-btn">
                   Mulai
                 </button>
               </div>
             </div>
             <div class="ks-protection-status" role="status">
-              <span class="ks-live-pill" title="Meminta Chrome menjaga komputer dan layar tetap menyala.">Anti Sleep <b id="ks-mancing-anti-sleep" data-state="idle">Nonaktif</b></span>
-              <span class="ks-live-pill" title="Mencegah Chrome membuang tab ini otomatis dari memori.">Anti Reload <b id="ks-mancing-anti-reload" data-state="idle">Nonaktif</b></span>
+              <span class="ks-hud__badge ks-live-pill" title="Meminta Chrome menjaga komputer dan layar tetap menyala.">Anti Sleep <b id="ks-mancing-anti-sleep" data-state="idle">Nonaktif</b></span>
+              <span class="ks-hud__badge ks-live-pill" title="Mencegah Chrome membuang tab ini otomatis dari memori.">Anti Reload <b id="ks-mancing-anti-reload" data-state="idle">Nonaktif</b></span>
             </div>
             <div id="ks-mancing-reel-bars" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                 <div>
-                  <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: #9ca3af; margin-bottom: 3px;">
+                  <div style="display: flex; justify-content: space-between; font-size: 12px; color: #9ca3af; margin-bottom: 3px;">
                     <span>Tali</span><b id="ks-reel-tension-val" style="color: #4ade80;">0%</b>
                   </div>
                   <div class="ks-bar-track"><div id="ks-reel-tension-bar" class="ks-bar-fill" style="background: #4ade80;"></div></div>
                 </div>
                 <div>
-                  <div style="display: flex; justify-content: space-between; font-size: 9.5px; color: #9ca3af; margin-bottom: 3px;">
+                  <div style="display: flex; justify-content: space-between; font-size: 12px; color: #9ca3af; margin-bottom: 3px;">
                     <span>Ikan</span><b id="ks-reel-progress-val" style="color: #2dd4bf;">0%</b>
                   </div>
                   <div class="ks-bar-track"><div id="ks-reel-progress-bar" class="ks-bar-fill" style="background: #2dd4bf;"></div></div>
@@ -5210,38 +5304,39 @@
           </div>
         </div>
 
-        <!-- 4-Tab Switcher: Home | Ikan | Riwayat | Settings -->
+        <!-- 5-Tab Switcher: Ringkasan | Lobby | Ikan | Riwayat | Pengaturan -->
         <div class="ks-tabs-wrap">
-          <div class="ks-tabs" role="tablist">
-            <button type="button" id="ks-tab-main" data-tab="main" data-active="true" role="tab" class="ks-tab-btn">Home</button>
-            <button type="button" id="ks-tab-ikan" data-tab="ikan" data-active="false" role="tab" class="ks-tab-btn">Ikan</button>
-            <button type="button" id="ks-tab-history" data-tab="history" data-active="false" role="tab" class="ks-tab-btn">Riwayat</button>
-            <button type="button" id="ks-tab-settings" data-tab="settings" data-active="false" role="tab" class="ks-tab-btn">Settings</button>
+          <div class="ks-tabs" role="tablist" aria-label="Bagian Auto Mancing" style="grid-template-columns: repeat(5, 1fr);">
+            <button type="button" id="ks-tab-main" data-tab="main" aria-controls="ks-panel-main" aria-selected="true" data-active="true" role="tab" class="ks-tab-btn">Ringkasan</button>
+            <button type="button" id="ks-tab-lobby" data-tab="lobby" aria-controls="ks-panel-lobby" aria-selected="false" tabindex="-1" data-active="false" role="tab" class="ks-tab-btn">Lobby</button>
+            <button type="button" id="ks-tab-ikan" data-tab="ikan" aria-controls="ks-panel-ikan" aria-selected="false" tabindex="-1" data-active="false" role="tab" class="ks-tab-btn">Ikan</button>
+            <button type="button" id="ks-tab-history" data-tab="history" aria-controls="ks-panel-history" aria-selected="false" tabindex="-1" data-active="false" role="tab" class="ks-tab-btn">Riwayat</button>
+            <button type="button" id="ks-tab-settings" data-tab="settings" aria-controls="ks-panel-settings" aria-selected="false" tabindex="-1" data-active="false" role="tab" class="ks-tab-btn">Pengaturan</button>
           </div>
         </div>
 
         <!-- Tab Panels -->
         <div class="ks-body ks-scroll">
           <!-- PANEL 1: HOME (Clean Calm) -->
-          <div id="ks-panel-main" data-panel="main">
+          <div id="ks-panel-main" data-panel="main" role="tabpanel" aria-labelledby="ks-tab-main">
             <!-- 1. Unified 4-Stat Strip: Tas | Jual | Avg | Laba -->
             <div class="ks-kpi-grid">
               <div class="ks-kpi">
                 <span class="ks-kpi-lbl">Tas</span>
-                <span id="ks-stat-tas" class="ks-kpi-val" style="color: #4ade80;">...</span>
+                <span id="ks-stat-tas" class="ks-kpi-val" style="color: #4ade80;">—</span>
               </div>
               <div class="ks-kpi">
                 <span class="ks-kpi-lbl">Jual</span>
-                <span id="ks-stat-jual" class="ks-kpi-val" style="color: #fbbf24;">...</span>
+                <span id="ks-stat-jual" class="ks-kpi-val" style="color: #fbbf24;">—</span>
               </div>
               <div class="ks-kpi">
                 <span class="ks-kpi-lbl">Avg</span>
                 <span id="ks-main-avg-time" class="ks-kpi-val" style="color: #fde68a;">-</span>
               </div>
-              <div id="ks-main-profit-row" class="ks-kpi ks-kpi-clickable" title="Klik untuk buka tab Riwayat &amp; detail waktu mancing">
+              <button type="button" id="ks-main-profit-row" aria-label="Lihat riwayat laba" class="ks-kpi ks-kpi-clickable" title="Klik untuk buka tab Riwayat &amp; detail waktu mancing">
                 <span class="ks-kpi-lbl">Laba</span>
-                <span id="ks-mancing-profit" class="ks-kpi-val" style="color: #4ade80;">+0.00</span>
-              </div>
+                <span id="ks-mancing-profit" class="ks-kpi-val" style="color: var(--hud-success);">+0.00</span>
+              </button>
             </div>
 
             <!-- 2. Self-Explanatory Gear & Session Card -->
@@ -5249,36 +5344,36 @@
               <div class="ks-info-grid">
                 <div class="ks-info-cell">
                   <span class="ks-info-lbl">Saldo</span>
-                  <span id="ks-stat-saldo" class="ks-info-val">...</span>
+                  <span id="ks-stat-saldo" class="ks-info-val">—</span>
                 </div>
                 <div class="ks-info-cell">
                   <span class="ks-info-lbl">Celup</span>
-                  <span class="ks-info-val"><span id="ks-stat-hari-ini">...</span> <span style="color: #9ca3af; font-weight: 600;">(<span id="ks-mancing-count">0 ekor</span>)</span></span>
+                  <span class="ks-info-val"><span id="ks-stat-hari-ini">—</span> <span style="color: #9ca3af; font-weight: 600;">(<span id="ks-mancing-count">0 ekor</span>)</span></span>
                 </div>
                 <div class="ks-info-cell">
                   <span class="ks-info-lbl">Joran</span>
-                  <span id="ks-stat-joran" class="ks-info-val" style="color: #d1d5db;">...</span>
+                  <span id="ks-stat-joran" class="ks-info-val" style="color: #d1d5db;">—</span>
                 </div>
                 <div class="ks-info-cell">
                   <span class="ks-info-lbl">Umpan</span>
-                  <span id="ks-stat-umpan" class="ks-info-val">Memuat...</span>
+                  <span id="ks-stat-umpan" class="ks-info-val">Memuat…</span>
                 </div>
               </div>
               <div class="ks-kv" style="margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
                 <span class="ks-info-lbl">Kapal</span>
-                <b id="ks-stat-kapal" style="color: #e5e7eb; font-size: 10px; text-align: right;">Memuat...</b>
+                <b id="ks-stat-kapal" style="color: #e5e7eb; font-size: 12px; text-align: right;">Memuat…</b>
               </div>
               <div id="ks-stat-fitur-row" class="ks-kv" style="display: none;">
                 <span class="ks-info-lbl">Fitur</span>
-                <b id="ks-stat-fitur-kapal" style="color: #d1d5db; font-size: 10px;">-</b>
+                <b id="ks-stat-fitur-kapal" style="color: #d1d5db; font-size: 12px;">-</b>
               </div>
             </div>
 
             <!-- 3. Template (1-Click Presets + Umpan + Plan) -->
             <div class="ks-card">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <span style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Template</span>
-                <span id="ks-tpl-badge" style="font-size: 9.8px; color: #9ca3af; font-weight: 700;">Pilih preset</span>
+                <span style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">Template</span>
+                <span id="ks-tpl-badge" style="font-size: 12px; color: #9ca3af; font-weight: 700;">Pilih preset</span>
               </div>
               <div id="ks-tpl-grid" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
                 <button type="button" id="ks-tpl-just-go" data-template="just-go" class="ks-tpl-btn" title="Preset Gas Aja: pilih umpan &amp; gaya Celup/Lempar sendiri, full Jual Semua.">Gas Aja</button>
@@ -5295,26 +5390,26 @@
                   <option value="umpan-ikan">Ikan</option>
                 </select>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
-                  <button type="button" id="ks-justgo-mode-celup" data-cast-mode="celup" class="ks-tpl-btn" title="Mode Celup: turunkan kail lurus ke bawah (ikan besar di laut dalam)." style="padding: 5px 8px; font-size: 10px;">Celup</button>
-                  <button type="button" id="ks-justgo-mode-lempar" data-cast-mode="lempar" class="ks-tpl-btn" title="Mode Lempar: lempar kail jauh (ikan kecil–sedang)." style="padding: 5px 8px; font-size: 10px;">Lempar</button>
+                  <button type="button" id="ks-justgo-mode-celup" data-cast-mode="celup" class="ks-tpl-btn" title="Mode Celup: turunkan kail lurus ke bawah (ikan besar di laut dalam)." style="padding: 5px 8px; font-size: 12px;">Celup</button>
+                  <button type="button" id="ks-justgo-mode-lempar" data-cast-mode="lempar" class="ks-tpl-btn" title="Mode Lempar: lempar kail jauh (ikan kecil–sedang)." style="padding: 5px 8px; font-size: 12px;">Lempar</button>
                 </div>
               </div>
               <!-- Inline Options untuk Ternak (hanya tampil saat Ternak aktif) -->
               <div id="ks-ternak-opts" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); gap: 6px; align-items: center; justify-content: space-between; flex-wrap: wrap;">
                 <div style="display: flex; align-items: center; gap: 4px;">
-                  <span style="font-size: 9.8px; color: #9ca3af; font-weight: 700;">Target</span>
-                  <input type="number" id="ks-ternak-target" class="ks-select" min="0" max="999" step="1" value="5" title="Target stok umpan-ikan. Normal: kumpul X lalu pindah ≥25m. Agresif: berhenti otomatis saat stok mencapai X (0 = tanpa batas)." style="width: 52px; text-align: right; padding: 3px 5px; font-size: 10px;">
-                  <span style="font-size: 9.5px; color: #9ca3af;">ikan</span>
+                  <span style="font-size: 12px; color: #9ca3af; font-weight: 700;">Target</span>
+                  <input type="number" id="ks-ternak-target" class="ks-select" min="0" max="999" step="1" value="5" title="Target stok umpan-ikan. Normal: kumpul X lalu pindah ≥25m. Agresif: berhenti otomatis saat stok mencapai X (0 = tanpa batas)." style="width: 52px; text-align: right; padding: 3px 5px; font-size: 12px;">
+                  <span style="font-size: 12px; color: #9ca3af;">ikan</span>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
-                  <button type="button" id="ks-ternak-mode-normal" data-ternak-mode="normal" class="ks-tpl-btn" title="Mode Normal: kumpul sesuai target umpan-ikan lalu Celup di ≥25m &amp; jual ikan." style="padding: 5px 8px; font-size: 10px;">Normal</button>
-                  <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; selain ikan yang bisa dijadikan umpan, langsung buang/lepas." style="padding: 5px 8px; font-size: 10px;">Agresif</button>
+                  <button type="button" id="ks-ternak-mode-normal" data-ternak-mode="normal" class="ks-tpl-btn" title="Mode Normal: kumpul sesuai target umpan-ikan lalu Celup di ≥25m &amp; jual ikan." style="padding: 5px 8px; font-size: 12px;">Normal</button>
+                  <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; selain ikan yang bisa dijadikan umpan, langsung buang/lepas." style="padding: 5px 8px; font-size: 12px;">Agresif</button>
                 </div>
               </div>
-              <div id="ks-tpl-desc" style="font-size: 9.6px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">
+              <div id="ks-tpl-desc" style="font-size: 12px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">
                 Pilih template di atas untuk langsung mengisi Settings.
               </div>
-              <div id="ks-mancing-plan" style="font-size: 9.6px; color: #9ca3af; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.07); line-height: 1.4;">
+              <div id="ks-mancing-plan" style="font-size: 12px; color: #9ca3af; margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.07); line-height: 1.4;">
                 Plan: Menunggu status...
               </div>
               <div id="ks-plan-change-alert" class="ks-plan-alert" role="alert">
@@ -5329,50 +5424,71 @@
             <!-- 4. Sonar -->
             <div class="ks-card">
               <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: #5eead4; font-weight: 800; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Sonar</span>
-                <b id="ks-mancing-sonar-info" style="color: #4ade80; font-size: 10.8px;">Membaca...</b>
+                <span style="color: #5eead4; font-weight: 800; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">Sonar</span>
+                <b id="ks-mancing-sonar-info" style="color: #4ade80; font-size: 12px;">Membaca...</b>
               </div>
-              <div id="ks-mancing-ramai-spots" style="font-size: 9.8px; color: #d1d5db; margin-top: 5px;">
+              <div id="ks-mancing-ramai-spots" style="font-size: 12px; color: #d1d5db; margin-top: 5px;">
                 Ramai: Memuat peta...
               </div>
             </div>
 
             <!-- 5. Mode Kapal: Pilot (kemudi sendiri + ajak teman) / Numpang (ikut kapal teman) -->
+          </div>
+
+          <!-- PANEL 1B: LOBBY SERVER (Host & Join) -->
+          <div id="ks-panel-lobby" data-panel="lobby" role="tabpanel" aria-labelledby="ks-tab-lobby" style="display: none;">
             <div class="ks-card" id="ks-crew-card" style="margin-bottom: 0;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <span style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px;">Mode Kapal</span>
-                <span id="ks-crew-badge" style="font-size: 9.8px; color: #5eead4; font-weight: 700;">Pilot</span>
+                <span style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">Lobby &amp; Kru Kapal</span>
+                <span id="ks-crew-badge" style="font-size: 12px; color: #5eead4; font-weight: 700;">Solo / Pilot</span>
               </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px;">
-                <button type="button" id="ks-crew-pilot" data-crew-mode="pilot" class="ks-tpl-btn" data-title="Mode Pilot: kemudikan kapalmu sendiri (autopilot) dan ajak teman naik ke kapalmu.">🧭 Pilot</button>
-                <button type="button" id="ks-crew-numpang" data-crew-mode="numpang" class="ks-tpl-btn" data-title="Mode Numpang: otomatis terima ajakan teman & pakai profil Numpang (kapten yang mengemudi).">🚣 Numpang</button>
-              </div>
-              <div id="ks-crew-pilot-panel" style="margin-top: 6px; font-size: 9.6px; color: #9ca3af; line-height: 1.4;">
+              <div id="ks-crew-pilot-panel" style="margin-top: 4px; font-size: 12px; color: #9ca3af; line-height: 1.4;">
                 <div id="ks-crew-list">Memuat kru...</div>
               </div>
-              <div id="ks-crew-numpang-panel" style="display: none; margin-top: 6px; font-size: 9.6px; color: #9ca3af; line-height: 1.4;">
+              <div id="ks-crew-numpang-panel" style="display: none; margin-top: 4px; font-size: 12px; color: #9ca3af; line-height: 1.4;">
                 <div id="ks-crew-numpang-status">Menunggu ajakan...</div>
               </div>
-              <button type="button" id="ks-crew-log-copy" class="ks-tpl-btn" title="Salin log diagnostik Naik bareng (siapa yang mengirim turun, kapan kapten tak terlihat) untuk dicek." style="margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 9.6px; opacity: 0.8;">📋 Salin log kru</button>
+              <div id="ks-crew-lobby-box" style="margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 12px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px;">
+                  <span style="color: #7dd3fc; font-weight: 700;">🌐 Server Lobby</span>
+                  <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
+                  <input type="text" id="ks-lobby-server-url" value="${escapeHtml(lobbyState.serverUrl)}" placeholder="https://ojol.jnck.pl" style="flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px;">
+                  <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby">🔄</button>
+                </div>
+                <div id="ks-lobby-host-controls" style="display: block; margin-bottom: 6px;">
+                  <button type="button" id="ks-lobby-host-btn" class="ks-tpl-btn" style="width: 100%; background: #0284c7; color: #fff; font-weight: 700;">🏠 Buka Host Lobby (Min. 2 Kursi)</button>
+                  <div id="ks-lobby-host-info" style="margin-top: 4px; color: #9ca3af; font-size: 11px;">Lobby belum dibuka di server.</div>
+                </div>
+                <div id="ks-lobby-guest-controls" style="display: block;">
+                  <div style="display: flex; gap: 4px;">
+                    <input type="text" id="ks-lobby-code-input" placeholder="Kode Lobby (Gabung = Numpang)" style="flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px; text-transform: uppercase;">
+                    <button type="button" id="ks-lobby-join-btn" class="ks-tpl-btn" style="background: #059669; color: #fff; font-weight: 700;">🔗 Connect</button>
+                  </div>
+                  <div id="ks-lobby-guest-info" style="margin-top: 5px; color: #9ca3af; font-size: 11px;">Menunggu daftar lobby...</div>
+                </div>
+              </div>
+              <button type="button" id="ks-crew-log-copy" class="ks-tpl-btn" title="Salin log diagnostik Naik bareng (siapa yang mengirim turun, kapan kapten tak terlihat) untuk dicek." style="margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 12px; opacity: 0.8;">📋 Salin log kru</button>
             </div>
           </div>
 
           <!-- PANEL 2: IKAN (Inventory Tas & Kulkas) -->
-          <div id="ks-panel-ikan" data-panel="ikan" style="display: none;">
+          <div id="ks-panel-ikan" data-panel="ikan" role="tabpanel" aria-labelledby="ks-tab-ikan" style="display: none;">
             <div class="ks-card" style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-              <span id="ks-ikan-summary" style="font-size: 10px; color: #d1d5db; font-weight: 700;">Tas: 0/20 · Kulkas: -</span>
-              <button type="button" id="ks-ikan-refresh" class="ks-ikan-btn" style="padding: 3px 8px; font-size: 9.8px;">🔄 Refresh</button>
+              <span id="ks-ikan-summary" style="font-size: 12px; color: #d1d5db; font-weight: 700;">Tas: 0/20 · Kulkas: -</span>
+              <button type="button" id="ks-ikan-refresh" class="ks-ikan-btn" style="padding: 3px 8px; font-size: 12px;">🔄 Refresh</button>
             </div>
-            <div id="ks-ikan-action-status" style="display: none; font-size: 10px; font-weight: 700; margin-bottom: 6px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);"></div>
+            <div id="ks-ikan-action-status" style="display: none; font-size: 12px; font-weight: 700; margin-bottom: 6px; padding: 5px 7px; border-radius: 7px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);"></div>
 
             <!-- Inventory Tas -->
             <div class="ks-card">
               <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span id="ks-tas-title" style="font-weight: 800; color: #5eead4; font-size: 10px; text-transform: uppercase;">🎒 Inventory Tas</span>
-                <button type="button" id="ks-tas-select-all" class="ks-ikan-btn" style="padding: 2px 7px; font-size: 9.4px;">Pilih Semua</button>
+                <span id="ks-tas-title" style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase;">🎒 Inventory Tas</span>
+                <button type="button" id="ks-tas-select-all" class="ks-ikan-btn" style="padding: 2px 7px; font-size: 12px;">Pilih Semua</button>
               </div>
               <div id="ks-tas-list" class="ks-ikan-list ks-scroll">
-                <div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Tas kosong</div>
+                <div style="color: #9ca3af; font-size: 12px; text-align: center; padding: 8px 0;">Tas kosong</div>
               </div>
               <div class="ks-ikan-actions">
                 <button type="button" id="ks-tas-sell-sel" class="ks-ikan-btn" style="color: #86efac;">💰 Jual Dipilih</button>
@@ -5386,11 +5502,11 @@
             <!-- Inventory Kulkas -->
             <div class="ks-card" style="margin-bottom: 0;">
               <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-weight: 800; color: #67e8f9; font-size: 10px; text-transform: uppercase;">🧊 Inventory Kulkas</span>
-                <span id="ks-kulkas-badge" style="font-size: 9.5px; color: #9ca3af; font-weight: 700;">Belum dimuat</span>
+                <span style="font-weight: 800; color: #67e8f9; font-size: 12px; text-transform: uppercase;">🧊 Inventory Kulkas</span>
+                <span id="ks-kulkas-badge" style="font-size: 12px; color: #9ca3af; font-weight: 700;">Belum dimuat</span>
               </div>
               <div id="ks-kulkas-list" class="ks-ikan-list ks-scroll">
-                <div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Klik Refresh atau buka tab ini</div>
+                <div style="color: #9ca3af; font-size: 12px; text-align: center; padding: 8px 0;">Klik Refresh atau buka tab ini</div>
               </div>
               <div class="ks-ikan-actions">
                 <button type="button" id="ks-kulkas-take-sel" class="ks-ikan-btn" style="color: #93c5fd;">🎒 Ambil Dipilih</button>
@@ -5398,14 +5514,14 @@
                 <button type="button" id="ks-kulkas-trash" class="ks-ikan-btn" style="grid-column: 1 / -1; display: none; color: #fca5a5;">🗑️ Buang Bahan Basi</button>
               </div>
               <div id="ks-bag-ikan-row" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08); align-items: center; justify-content: space-between; gap: 6px;">
-                <span id="ks-bag-ikan-label" style="font-size: 10px; color: #d1d5db;"></span>
+                <span id="ks-bag-ikan-label" style="font-size: 12px; color: #d1d5db;"></span>
                 <button type="button" id="ks-bag-sell-ikan" class="ks-ikan-btn" style="color: #4ade80; padding: 3px 8px;">💰 Jual</button>
               </div>
             </div>
           </div>
 
           <!-- PANEL 2: RIWAYAT (Full Daily Log + Timing Stats) -->
-          <div id="ks-panel-history" data-panel="history" style="display: none; flex-direction: column; flex: 1; min-height: 0;">
+          <div id="ks-panel-history" data-panel="history" role="tabpanel" aria-labelledby="ks-tab-history" style="display: none; flex-direction: column; flex: 1; min-height: 0;">
             <div class="ks-kpi-grid-2x2" style="flex-shrink: 0;">
               <div class="ks-kpi">
                 <span class="ks-kpi-lbl">Dapat</span>
@@ -5425,12 +5541,12 @@
               </div>
             </div>
             <div id="ks-mancing-last" class="ks-card" style="margin-bottom: 0; padding: 6px 7px; flex: 1; min-height: 0; display: flex; flex-direction: column;">
-              <div style="color: #9ca3af; font-weight: 600; font-size: 10.5px;">Riwayat Hari Ini: -</div>
+              <div style="color: #9ca3af; font-weight: 600; font-size: 12px;">Riwayat Hari Ini: -</div>
             </div>
           </div>
 
           <!-- PANEL 3: SETTINGS (Grouped & Calm) -->
-          <div id="ks-panel-settings" data-panel="settings" style="display: none;">
+          <div id="ks-panel-settings" data-panel="settings" role="tabpanel" aria-labelledby="ks-tab-settings" style="display: none;">
             <div class="ks-card">
               <div class="ks-sec-hd"><span>Batas Berhenti</span></div>
               <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 5px;">
@@ -5448,10 +5564,19 @@
                 </select>
                 <div id="ks-sell-min-wrap" style="display: none; align-items: center; gap: 4px; flex-shrink: 0;">
                   <input type="number" id="ks-opt-sell-min-price" class="ks-select" min="0" max="100" step="0.05" value="1.00" title="Batas harga jual (koin). Contoh: isi 1.0 agar semua ikan > 0.99 (>= 1.00) dijual, sisanya disimpan." style="width: 68px; text-align: right;">
-                  <span style="font-size: 9.8px; color: #9ca3af;">koin</span>
+                  <span style="font-size: 12px; color: #9ca3af;">koin</span>
                 </div>
               </div>
-              <div id="ks-settings-summary" style="font-size: 9.8px; color: #9ca3af; line-height: 1.35;">
+              <div id="ks-rod-count-wrap" style="display: none; margin-top: 8px;">
+                <div class="ks-sec-hd"><span>Jumlah Joran (Kapal Support)</span></div>
+                <select id="ks-opt-rod-count" class="ks-select" title="Pilih jumlah joran yang dipasang (hanya muncul jika kapal mendukung > 1 joran). 1 joran = hemat umpan; 2-3 joran = lebih cepat menyambar tapi konsumsi umpan 2-3× per lemparan." style="width: 100%; margin-bottom: 4px;">
+                  <option value="auto" selected>Auto (1 joran, Laut Lepas maks jika umpan gratis)</option>
+                  <option value="1">1 Joran (Hemat Umpan)</option>
+                  <option value="2">2 Joran</option>
+                  <option value="3">3 Joran (Tercepat)</option>
+                </select>
+              </div>
+              <div id="ks-settings-summary" style="font-size: 12px; color: #9ca3af; line-height: 1.35;">
                 Jadikan umpan bila ada, selain itu Jual · stop 50/50 penuh.
               </div>
             </div>
@@ -5486,7 +5611,7 @@
                 </label>
                 <label class="ks-chk" style="grid-column: 1 / -1;" title="Otomatis menggulung (29–45% ⇄ 70–85% pada Mode Natural) + Zero-Loss aktif permanen: lepas segera di ≥82%/zona merah (anti-putus), anti-kendur ≤15%, dan pulih otomatis bila blur melepas gulungan.">
                   <input type="checkbox" id="ks-opt-gulung" checked>
-                  <span>Auto Gulung <span style="font-size: 9.2px; color: #5eead4; opacity: 0.9;">(Zero-Loss aktif)</span></span>
+                  <span>Auto Gulung <span style="font-size: 12px; color: #5eead4; opacity: 0.9;">(Zero-Loss aktif)</span></span>
                 </label>
               </div>
             </div>
@@ -5514,7 +5639,7 @@
               </div>
             </div>
 
-            <div style="font-size: 9.6px; color: #6b7280; text-align: center; padding-top: 2px;">
+            <div style="font-size: 12px; color: #6b7280; text-align: center; padding-top: 2px;">
               Tekan <b>Esc</b> untuk berhenti · Seret tepi/sudut HUD untuk ubah ukuran
             </div>
           </div>
@@ -5541,38 +5666,63 @@
       minHeight: 280
     });
 
+    const hudTabs = ["main", "lobby", "ikan", "history", "settings"];
+
     function setActiveHudTab(tabKey, persist = true) {
       const nextTab = VALID_TABS.has(tabKey) ? tabKey : "main";
       mancingConfig.activeTab = nextTab;
-      ["main", "ikan", "history", "settings"].forEach((key) => {
+      hudTabs.forEach((key) => {
         const tabBtn = document.getElementById(`ks-tab-${key}`);
         const panel = document.getElementById(`ks-panel-${key}`);
         const isActive = key === nextTab;
-        if (tabBtn) tabBtn.setAttribute("data-active", isActive ? "true" : "false");
+        if (tabBtn) {
+          tabBtn.ariaSelected = String(isActive);
+          tabBtn.tabIndex = isActive ? 0 : -1;
+        }
         if (panel) panel.style.display = isActive ? (key === "history" ? "flex" : "block") : "none";
       });
-      if (nextTab === "ikan") {
+      if (nextTab === "lobby") {
+        scanServerLobbies();
+      } else if (nextTab === "ikan") {
         if (typeof renderIkanPanel === "function") renderIkanPanel();
         fetchKulkasData(false, true);
       }
       if (persist) saveMancingSettings();
     }
 
-    ["main", "ikan", "history", "settings"].forEach((key) => {
+    hudTabs.forEach((key) => {
       const tabBtn = document.getElementById(`ks-tab-${key}`);
-      if (tabBtn) tabBtn.onclick = () => setActiveHudTab(key, true);
+      if (!tabBtn) return;
+      tabBtn.onclick = () => setActiveHudTab(key);
+      tabBtn.onkeydown = (event) => {
+        const index = hudTabs.indexOf(key);
+        const last = hudTabs.length - 1;
+        const nextIndex = {
+          ArrowLeft: (index + last) % hudTabs.length,
+          ArrowRight: (index + 1) % hudTabs.length,
+          Home: 0,
+          End: last
+        }[event.key];
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        setActiveHudTab(hudTabs[nextIndex]);
+        document.getElementById(`ks-tab-${hudTabs[nextIndex]}`).focus();
+      };
     });
 
     const mainProfitRow = document.getElementById("ks-main-profit-row");
     if (mainProfitRow) {
-      mainProfitRow.onclick = () => setActiveHudTab("history", true);
+      mainProfitRow.onclick = () => {
+        setActiveHudTab("history");
+        document.getElementById("ks-tab-history")?.focus();
+      };
     }
 
     let minimized = false;
     document.getElementById("ks-mancing-toggle").onclick = () => {
       minimized = !minimized;
       document.getElementById("ks-mancing-content").style.display = minimized ? "none" : "flex";
-      document.getElementById("ks-mancing-toggle").textContent = minimized ? "□" : "_";
+      document.getElementById("ks-mancing-toggle").ariaExpanded = String(!minimized);
       if (minimized) {
         hud.style.height = "auto";
       } else if (hud.dataset.ksSavedHeight) {
@@ -5641,6 +5791,7 @@
       const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
 
       setVal("ks-opt-stop-rule", mancingConfig.stopRule);
+      setVal("ks-opt-rod-count", mancingConfig.rodCountMode);
       setVal("ks-opt-sell-method", mancingConfig.sellMethod);
       setVal("ks-opt-sell-min-price", roundCoin(mancingConfig.sellMinPrice).toFixed(2));
       setVal("ks-justgo-umpan", mancingConfig.justGoUmpan);
@@ -5783,10 +5934,48 @@
         }
       }
       crewState.teman = null;
-      crewState.sig = "";
-      fetchCrewState(true);
-      renderCrewPanel();
+    crewState.sig = "";
+    fetchCrewState(true);
+    renderCrewPanel();
     }
+
+    const lobbyUrlInput = document.getElementById("ks-lobby-server-url");
+    if (lobbyUrlInput) {
+      lobbyUrlInput.onchange = () => {
+        lobbyState.serverUrl = lobbyUrlInput.value.trim() || DEFAULT_LOBBY_SERVER;
+        try { localStorage.setItem(LOBBY_SERVER_KEY, lobbyState.serverUrl); } catch (_) {}
+      };
+    }
+    const lobbyHostBtn = document.getElementById("ks-lobby-host-btn");
+    if (lobbyHostBtn) {
+      lobbyHostBtn.onclick = () => {
+        if (lobbyState.active && lobbyState.role === "host") stopServerLobby();
+        else startHostLobby();
+      };
+    }
+    const lobbyJoinBtn = document.getElementById("ks-lobby-join-btn");
+    const lobbyCodeInput = document.getElementById("ks-lobby-code-input");
+    if (lobbyJoinBtn) {
+      lobbyJoinBtn.onclick = () => {
+        if (lobbyState.active && lobbyState.role === "guest") stopServerLobby();
+        else joinServerLobby(lobbyCodeInput ? lobbyCodeInput.value : "");
+      };
+    }
+    const lobbyScanBtn = document.getElementById("ks-lobby-scan-btn");
+    if (lobbyScanBtn) {
+      lobbyScanBtn.onclick = () => scanServerLobbies();
+    }
+    const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
+    if (lobbyGuestInfo) {
+      lobbyGuestInfo.addEventListener("click", (e) => {
+        const pick = e.target.closest("[data-lobby-pick]");
+        if (!pick) return;
+        const code = pick.dataset.lobbyPick;
+        if (lobbyCodeInput) lobbyCodeInput.value = code;
+        joinServerLobby(code);
+      });
+    }
+    renderLobbyPanel();
     document.getElementById("ks-crew-log-copy").onclick = () => {
       const btnLog = document.getElementById("ks-crew-log-copy");
       const finish = (pageEntries) => {
@@ -5804,8 +5993,6 @@
       window.dispatchEvent(new CustomEvent("ks_kru_log_dump"));
       setTimeout(() => { if (!answered) { window.removeEventListener("ks_kru_log_dump_result", onResult); finish([]); } }, 800);
     };
-    document.getElementById("ks-crew-pilot").onclick = () => setCrewMode("pilot");
-    document.getElementById("ks-crew-numpang").onclick = () => setCrewMode("numpang");
     document.getElementById("ks-crew-card").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-crew-action]");
       if (!btn || btn.disabled) return;
@@ -5821,6 +6008,44 @@
       else if (action === "turun-self") crewAction("turun-self", { aksi: "turun" });
     });
     fetchCrewState(true);
+
+    const lobbyUrlInput = document.getElementById("ks-lobby-server-url");
+    if (lobbyUrlInput) {
+      lobbyUrlInput.onchange = () => {
+        lobbyState.serverUrl = lobbyUrlInput.value.trim() || DEFAULT_LOBBY_SERVER;
+        try { localStorage.setItem(LOBBY_SERVER_KEY, lobbyState.serverUrl); } catch (_) {}
+      };
+    }
+    const lobbyHostBtn = document.getElementById("ks-lobby-host-btn");
+    if (lobbyHostBtn) {
+      lobbyHostBtn.onclick = () => {
+        if (lobbyState.active && lobbyState.role === "host") stopServerLobby();
+        else startHostLobby();
+      };
+    }
+    const lobbyJoinBtn = document.getElementById("ks-lobby-join-btn");
+    const lobbyCodeInput = document.getElementById("ks-lobby-code-input");
+    if (lobbyJoinBtn) {
+      lobbyJoinBtn.onclick = () => {
+        if (lobbyState.active && lobbyState.role === "guest") stopServerLobby();
+        else joinServerLobby(lobbyCodeInput ? lobbyCodeInput.value : "");
+      };
+    }
+    const lobbyScanBtn = document.getElementById("ks-lobby-scan-btn");
+    if (lobbyScanBtn) {
+      lobbyScanBtn.onclick = () => scanServerLobbies();
+    }
+    const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
+    if (lobbyGuestInfo) {
+      lobbyGuestInfo.addEventListener("click", (e) => {
+        const pick = e.target.closest("[data-lobby-pick]");
+        if (!pick) return;
+        const code = pick.dataset.lobbyPick;
+        if (lobbyCodeInput) lobbyCodeInput.value = code;
+        joinServerLobby(code);
+      });
+    }
+    renderLobbyPanel();
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
     if (justGoUmpanSel) {
@@ -5901,6 +6126,15 @@
         markSettingsCustomized();
       }
     };
+    const rodCountSel = document.getElementById("ks-opt-rod-count");
+    if (rodCountSel) {
+      rodCountSel.onchange = (e) => {
+        if (VALID_ROD_MODES.has(e.target.value)) {
+          mancingConfig.rodCountMode = e.target.value;
+          markSettingsCustomized();
+        }
+      };
+    }
     const sellMethodSel = document.getElementById("ks-opt-sell-method");
     if (sellMethodSel) {
       sellMethodSel.onchange = (e) => {
@@ -6248,7 +6482,6 @@
     const countEl = document.getElementById("ks-mancing-count");
     const lastEl = document.getElementById("ks-mancing-last");
     const statusEl = document.getElementById("ks-mancing-status");
-    const hud = document.getElementById("ks-mancing-hud");
     const sonarInfoEl = document.getElementById("ks-mancing-sonar-info");
 
     const statHariIniEl = document.getElementById("ks-stat-hari-ini");
@@ -6322,6 +6555,7 @@
     renderMancingPlan();
     renderCrewPanel();
 
+    const hud = document.getElementById("ks-mancing-hud");
     if (hud) {
       const jaringWrap = document.getElementById("ks-opt-jaring-lampu-wrap");
       const noBoatExtras = pancingProfile.loaded && !pancingProfile.hasJaring && !pancingProfile.hasLampu;
@@ -6356,6 +6590,26 @@
         sellMinWrap.style.display = mancingConfig.sellMethod === "above-min" ? "flex" : "none";
       }
 
+      const rodWrap = document.getElementById("ks-rod-count-wrap");
+      const rodSel = document.getElementById("ks-opt-rod-count");
+      if (rodWrap) {
+        const boatMax = Math.max(1, Math.min(3, Math.round(Number(pancingProfile.joranMaks)) || 1));
+        const showRodSetting = pancingProfile.loaded && boatMax > 1 && mancingConfig.strategiUmpan !== "numpang";
+        rodWrap.style.display = showRodSetting ? "block" : "none";
+        if (rodSel) {
+          const opt2 = rodSel.querySelector('option[value="2"]');
+          const opt3 = rodSel.querySelector('option[value="3"]');
+          if (opt2) opt2.disabled = boatMax < 2;
+          if (opt3) {
+            opt3.disabled = boatMax < 3;
+            opt3.style.display = boatMax >= 3 ? "" : "none";
+          }
+          if (mancingConfig.rodCountMode === "3" && boatMax < 3) {
+            rodSel.value = "2";
+          }
+        }
+      }
+
       const justGoOpts = document.getElementById("ks-just-go-opts");
       if (justGoOpts) {
         justGoOpts.style.display = mancingConfig.strategiUmpan === "just-go" ? "flex" : "none";
@@ -6370,9 +6624,7 @@
         el.disabled = !pancingProfile.loaded;
         el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
         el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
-        el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
-        el.style.borderColor = active ? "#2dd4bf" : "rgba(255, 255, 255, 0.1)";
-        el.style.color = active ? "#ffffff" : "#9ca3af";
+        el.ariaPressed = String(active);
       });
 
       const ternakOpts = document.getElementById("ks-ternak-opts");
@@ -6389,13 +6641,7 @@
         el.disabled = !pancingProfile.loaded;
         el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
         el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
-        el.style.background = active
-          ? (key === "agresif" ? "rgba(245, 158, 11, 0.22)" : "rgba(45, 212, 191, 0.18)")
-          : "#13161d";
-        el.style.borderColor = active
-          ? (key === "agresif" ? "#f59e0b" : "#2dd4bf")
-          : "rgba(255, 255, 255, 0.1)";
-        el.style.color = active ? "#ffffff" : "#9ca3af";
+        el.ariaPressed = String(active);
       });
 
       const tplButtons = [
@@ -6410,12 +6656,7 @@
         el.disabled = !pancingProfile.loaded;
         el.style.opacity = !pancingProfile.loaded ? "0.55" : "1";
         el.style.cursor = !pancingProfile.loaded ? "not-allowed" : "pointer";
-        el.style.background = active ? "rgba(45, 212, 191, 0.18)" : "#13161d";
-        el.style.borderColor = active
-          ? "#2dd4bf"
-          : (!mancingConfig.strategiUmpan ? "#f59e0b" : "rgba(255, 255, 255, 0.1)");
-        el.style.color = active ? "#ffffff" : "#d1d5db";
-        el.style.boxShadow = active ? "0 0 10px rgba(45, 212, 191, 0.16)" : "none";
+        el.ariaPressed = String(active);
       });
 
       const tplBadge = document.getElementById("ks-tpl-badge");
@@ -6508,49 +6749,50 @@
     }
 
     if (btn) {
+      btn.dataset.action = mancingConfig.autoMancing ? "stop" : "";
       if (!pancingProfile.loaded) {
         if (pancingProfile.loading) {
           btn.disabled = true;
           btn.textContent = "Memuat...";
-          btn.style.background = "#374151";
-          btn.style.boxShadow = "none";
-          btn.style.cursor = "not-allowed";
+
+
+
           updateStatusMsg("Mengambil Status...", "Membaca data /api/pancing sebelum fitur aktif...", "#2dd4bf");
         } else if (pancingProfile.loadError) {
           btn.disabled = false;
           btn.textContent = "Muat Ulang";
-          btn.style.background = "#d97706";
-          btn.style.boxShadow = "0 3px 10px rgba(217, 119, 6, 0.3)";
-          btn.style.cursor = "pointer";
+
+
+
           updateStatusMsg("Gagal Memuat Status", pancingProfile.loadError, "#fbbf24");
         } else {
           btn.disabled = true;
           btn.textContent = "Menunggu...";
-          btn.style.background = "#374151";
-          btn.style.boxShadow = "none";
-          btn.style.cursor = "not-allowed";
+
+
+
         }
       } else if (!mancingConfig.strategiUmpan && !mancingConfig.autoMancing) {
         btn.disabled = true;
         btn.textContent = "Pilih Preset";
-        btn.style.background = "#374151";
-        btn.style.boxShadow = "none";
-        btn.style.cursor = "not-allowed";
+
+
+
         updateStatusMsg("Pilih Template Mancing", "Klik template Gas Aja, Cumi, atau Ternak sebelum mulai.", "#fbbf24");
       } else if (mancingConfig.autoMancing) {
         btn.disabled = false;
-        btn.style.cursor = "pointer";
+
         btn.textContent = "Stop";
-        btn.style.background = "#ef4444";
-        btn.style.boxShadow = "0 3px 10px rgba(239, 68, 68, 0.38)";
-        if (hud) hud.style.boxShadow = "0 14px 36px rgba(0, 0, 0, 0.65), 0 0 22px rgba(45, 212, 191, 0.28)";
+
+
+
       } else {
         btn.disabled = false;
-        btn.style.cursor = "pointer";
+
         btn.textContent = "Mulai";
-        btn.style.background = "linear-gradient(90deg, #0d9488, #14b8a6)";
-        btn.style.boxShadow = "0 3px 10px rgba(20, 184, 166, 0.28)";
-        if (hud) hud.style.boxShadow = "0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(45, 212, 191, 0.14)";
+
+
+
         if (stopStatusOverride) {
           updateStatusMsg(stopStatusOverride.title, stopStatusOverride.detail, stopStatusOverride.color);
         } else if (statusEl) {
@@ -6622,7 +6864,7 @@
     }
     const tabSetBtn = document.getElementById("ks-tab-settings");
     if (tabSetBtn) {
-      tabSetBtn.textContent = mancingConfig.templateCustom ? "Settings •" : "Settings";
+      tabSetBtn.textContent = mancingConfig.templateCustom ? "Pengaturan •" : "Pengaturan";
     }
 
     const todayCatches = pancingProfile.loaded
@@ -7528,8 +7770,8 @@
       // 4d-2. Pilot: jemput kru 📌 yang hilang di titik jemput (bila jauh tidak saling terlihat di realtime)
       if (pilotPickupStep()) return;
 
-      // 4e. Autopilot Navigasi Kapal ke Spot Laut Dalam Paling Ramai (kunci akurasi mode Celup)
-      if (mancingConfig.autoNavigasi && mancingConfig.strategiUmpan !== "numpang") {
+      // 4e. Autopilot Navigasi Kapal ke Spot Laut Dalam Paling Ramai (hanya jika bukan penumpang Numpang)
+      if (mancingConfig.autoNavigasi && mancingConfig.crewMode !== "numpang" && mancingConfig.strategiUmpan !== "numpang") {
         const sonar = getSonarData();
         const target = getTargetDepth();
 

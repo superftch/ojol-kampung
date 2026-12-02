@@ -12,7 +12,10 @@
   },
   "host_permissions": [
     "https://www.kampungsebelah.com/*",
-    "https://kampungsebelah.com/*"
+    "https://kampungsebelah.com/*",
+    "https://ojol.jnck.pl/*",
+    "http://localhost:*/*",
+    "http://127.0.0.1:*/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -40,7 +43,10 @@
         "futsal.js",
         "airsoft.js"
       ],
-      "run_at": "document_start"
+      "run_at": "document_start",
+      "css": [
+        "hud.css"
+      ]
     }
   ],
   "web_accessible_resources": [
