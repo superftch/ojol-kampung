@@ -42,25 +42,25 @@ export function decideLampuAction({ isNight, isPressed, strategi, sonarBars, act
   return isPressed ? null : "on";
 }
 
-interface ToolButton {
+export interface ToolButton {
   disabled?: boolean;
   getAttribute(name: string): string | null;
 }
 
-export interface BoatToolsDeps {
+export interface BoatToolsDeps<B extends ToolButton = ToolButton> {
   config(): { autoJaring: boolean; autoLampu: boolean; autoNavigasi: boolean; singleRodProfit: boolean; strategiUmpan: string };
   profile(): { hasJaring?: boolean; hasLampu?: boolean; joranMaks?: number };
   /** Tombol game berdasarkan data-testid (pancing-jaring, pancing-lampu, pancing-kail). */
-  button(testId: "pancing-jaring" | "pancing-lampu" | "pancing-kail"): ToolButton | null;
-  sonar(): { depth?: number; bars?: number } | null;
+  button(testId: "pancing-jaring" | "pancing-lampu" | "pancing-kail"): B | null;
+  sonar(): { depth?: number; bars?: number | null } | null;
   targetMinDepth(): number;
   isNight(): boolean;
   equippedBait(): string;
   desiredRods(): number;
-  readActiveRods(btn: ToolButton): number | null;
-  readBoatMaxRods(btn: ToolButton, fallback: unknown): number;
+  readActiveRods(btn: B): number | null;
+  readBoatMaxRods(btn: B, fallback: unknown): number;
   status(title: string, detail: string, color: string): void;
-  click(btn: ToolButton): void;
+  click(btn: B): void;
   onJaringUsed(): void;
   now(): number;
 }
@@ -77,7 +77,7 @@ const isIdle = (btn: ToolButton): boolean => !btn.disabled && !btn.getAttribute(
  * Pengendali alat kapal. check() menjalankan paling banyak satu aksi per tick dan mengembalikan
  * true bila lemparan harus ditahan pada tick ini.
  */
-export function createBoatToolsGuard(deps: BoatToolsDeps) {
+export function createBoatToolsGuard<B extends ToolButton>(deps: BoatToolsDeps<B>) {
   let lastJaringAt = 0;
   let lastLampuCheckAt = 0;
   let lastKailClickAt = 0;

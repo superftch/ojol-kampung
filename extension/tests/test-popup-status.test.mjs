@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
 
-const popup = (await import(path.resolve(extDir, "src/entrypoints/popup/popup.js"))).default;
 const {
   formatWibResetCountdown,
   formatTpuAngkerStatus,
@@ -18,7 +17,8 @@ const {
   parseKebutuhanStatus,
   parseKerjaMalamStatus,
   fetchKampungJson
-} = popup || {};
+} = await import("../src/entrypoints/popup/status.ts");
+const { POPUP_SWITCHES } = await import("../src/entrypoints/popup/popup.ts");
 
 test("Popup daily status helpers", async (t) => {
   await t.test("formatWibResetCountdown computes remaining time until 00:00 WIB", () => {
@@ -172,27 +172,122 @@ test("Popup daily status helpers", async (t) => {
     assert.deepEqual(malam, { enabled: true, buka: true, lampuMati: 2 });
   });
 
-  await t.test("popup.html and popup.js wire daily status elements", () => {
+  await t.test("popup.html punya elemen kartu status & setiap switch", () => {
     const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    const js = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/popup.js"), "utf-8");
     assert.match(html, /id="daily-status-card"/, "popup.html missing #daily-status-card");
     for (const id of [
-      "status-reset-time",
-      "btn-refresh-daily-status",
-      "status-berburu-jatah",
-      "status-berburu-curug",
-      "status-berburu-seberang",
-      "status-mutiara-count",
-      "status-mutiara-sub",
-      "status-mancing-jual",
-      "status-mancing-sub",
-      "status-tpu-angker",
-      "status-tpu-sub",
-      "status-aktivitas-summary",
-      "status-aktivitas-sub"
+      "status-reset-time", "btn-refresh-daily-status", "status-berburu-jatah", "status-berburu-curug",
+      "status-berburu-seberang", "status-mutiara-count", "status-mutiara-sub", "status-mancing-jual",
+      "status-mancing-sub", "status-tpu-angker", "status-tpu-sub", "status-aktivitas-summary", "status-aktivitas-sub",
+      ...POPUP_SWITCHES.map((s) => s.id)
     ]) {
       assert.match(html, new RegExp(`id="${id}"`), `popup.html missing #${id}`);
-      assert.match(js, new RegExp(id), `popup.js missing #${id}`);
     }
   });
+});
+
+test("popup: teks kartu status dari hasil fetch (login gagal, kosong, server clock)", async () => {
+  const { describeDailyStatus, shouldCacheDailyStatus } = await import("../src/entrypoints/popup/status.ts");
+  const now = Date.UTC(2026, 11, 2, 11, 20); // 18:20 WIB
+  const ok = (data) => ({ ok: true, status: 200, authError: false, data });
+  const auth = { ok: false, status: 401, authError: true, data: null };
+
+  const v = describeDailyStatus({
+    curugRes: ok({ kuota: { "babi-hutan": 2, celeng: 1 }, hariIni: 3, perHari: 5 }),
+    seberangRes: auth,
+    divingRes: ok({ mutiara: { perHari: 4, ketemu: 1, dipegang: 2, langka: { perHari: 1 } }, serverTime: new Date(now + 60000).toISOString() }),
+    mancingRes: ok({ jual: { hariIni: 30, maks: 30 }, tas: { ikan: 5, maks: 20 } }),
+    ojolRes: ok({ mitra: true, bars: { bensin: 20, kendaraan: 90 } }),
+    kebutuhanRes: auth,
+    kerjaMalamRes: ok({ enabled: true, buka: true, lampuMati: ["a"] })
+  }, now, 0);
+  assert.equal(v.serverClockOffsetMs, 60000);
+  assert.deepEqual(v.berburuJatah, { text: "Jatah: 3/5 ekor", tone: "ok" });
+  assert.equal(v.berburuCurug, "🐖 2 · 🐗 1");
+  assert.equal(v.berburuSeberang, "-");
+  assert.deepEqual(v.mutiara, { text: "3/4 tersedia", tone: "ok" });
+  assert.equal(v.mutiaraSub, "1 langka/hari · Dipegang: 2 · Reset 00:00 WIB");
+  assert.deepEqual(v.mancing, { text: "Sisa jual: 0/30", tone: "empty" });
+  assert.equal(v.mancingSub, "Tas: 5/20 · Sisa slot: 15");
+  assert.deepEqual(v.aktivitas, { text: "Perlu isi/servis", tone: "warn" });
+  assert.equal(v.aktivitasSub, "Ojol: ⛽20% 🔧90% · Kerja Malam: Buka (1 lampu)");
+
+  const fail = describeDailyStatus({ curugRes: auth, seberangRes: auth, divingRes: auth, mancingRes: { ok: false, status: 500 } }, now, 5000);
+  assert.equal(fail.serverClockOffsetMs, null, "offset lama dipertahankan pemanggil");
+  assert.deepEqual(fail.berburuJatah, { text: "Perlu login", tone: "empty" });
+  assert.deepEqual(fail.mutiara, { text: "Perlu login", tone: "empty" });
+  assert.deepEqual(fail.mancing, { text: "Gagal memuat", tone: "empty" });
+  assert.equal(fail.mutiaraSub, "Kuota laut harian · Reset 00:00 WIB");
+  assert.deepEqual(fail.aktivitas, { text: "Gagal memuat", tone: "empty" });
+  assert.equal(shouldCacheDailyStatus({ curugRes: auth, kerjaMalamRes: ok({}) }), false, "kerja malam saja tidak di-cache");
+  assert.equal(shouldCacheDailyStatus({ mancingRes: ok({ jual: {} }) }), true);
+});
+
+test("popup: setelan futsal tersimpan divalidasi per kolom", async () => {
+  const { mergeFutsalSettings, DEFAULT_FUTSAL_SETTINGS } = await import("../src/entrypoints/popup/popup.ts");
+  assert.deepEqual(mergeFutsalSettings(undefined), DEFAULT_FUTSAL_SETTINGS);
+  assert.deepEqual(mergeFutsalSettings({ mode: "tim", perTim: "3", tingkat: 9, autoStart: 0 }),
+    { mode: "tim", perTim: 3, tingkat: "sulit", autoStart: false });
+  assert.equal(mergeFutsalSettings({ perTim: "x" }).perTim, 4);
+});
+
+test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async () => {
+  const { runModule } = await import("./helpers/bundle.mjs");
+  const els = new Map();
+  const el = (id) => {
+    if (!els.has(id)) {
+      const node = {
+        id, attrs: {}, textContent: "", innerHTML: "", className: "", hidden: false, disabled: false, tabIndex: 0, value: "", checked: false,
+        listeners: {}, children: [],
+        state: { textContent: "" },
+        setAttribute(k, v) { this.attrs[k] = v; },
+        querySelector(sel) { return sel === ".state" ? this.state : null; },
+        addEventListener(t, fn) { this.listeners[t] = fn; },
+        appendChild(c) { this.children.push(c); }
+      };
+      els.set(id, node);
+    }
+    return els.get(id);
+  };
+  const store = { ks_kerja_hud_visible: true };
+  const created = [];
+  const intervals = [];
+  const ls = new Map([["ks_popup_active_tab", "panels"]]);
+  const chrome = {
+    storage: { local: {
+      get: (keys, cb) => cb(Object.fromEntries(keys.filter((k) => k in store).map((k) => [k, store[k]]))),
+      set: (items, cb) => { Object.assign(store, items); cb?.(); return Promise.resolve(); }
+    } },
+    runtime: { getManifest: () => ({ version: "9.9.9" }) },
+    tabs: { create: (o) => { created.push(o.url); return Promise.resolve(); } }
+  };
+  runModule("entrypoints/popup/popup.ts", {
+    chrome,
+    document: { getElementById: el, createElement: () => ({ textContent: "" }) },
+    localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+    fetch: async () => ({ ok: false, status: 401, json: async () => null }),
+    setInterval: (fn, ms) => intervals.push(ms),
+    Date, Promise, Object, Array, Number, String, Math, Boolean, JSON
+  });
+
+  assert.equal(el("popup-version").textContent, "v9.9.9");
+  assert.equal(el("btn-toggle-presence").attrs["aria-checked"], "true", "presence aktif bawaan");
+  assert.equal(el("btn-toggle-presence").state.textContent, "Aktif");
+  assert.equal(el("btn-toggle-kerja-hud").attrs["aria-checked"], "true");
+  assert.equal(el("btn-toggle-ojol-hud").state.textContent, "Sembunyi");
+  el("btn-toggle-presence").onclick();
+  assert.equal(store.ks_presence_toa_enabled, false);
+  assert.equal(el("btn-toggle-presence").state.textContent, "Mati");
+
+  assert.equal(el("popup-panel-quick").hidden, true, "tab tersimpan dipulihkan");
+  el("popup-tab-quick").onclick();
+  assert.equal(el("popup-panel-quick").hidden, false);
+  assert.equal(ls.get("ks_popup_active_tab"), "quick");
+
+  el("btn-open-ojol").onclick();
+  el("btn-open-airsoft").onclick();
+  assert.equal(store.ks_ojol_hud_visible, true);
+  assert.deepEqual(created, ["https://www.kampungsebelah.com/?narik=1", "https://www.kampungsebelah.com/airsoft"]);
+  assert.deepEqual(intervals, [30000], "label jam diperbarui tiap 30 dtk");
+  assert.match(el("status-reset-time").textContent, /^Reset 00:00 WIB/);
 });

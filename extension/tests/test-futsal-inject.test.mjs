@@ -62,15 +62,23 @@ function createHarness() {
       intervalFn = fn;
       return 1;
     },
+    clearInterval() {
+      intervalFn = null;
+    },
     addEventListener(type, fn) {
       (listeners[type] = listeners[type] || []).push(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners[type] = (listeners[type] || []).filter((f) => f !== fn);
     },
     dispatchEvent(ev) {
       for (const fn of (listeners[ev.type] || []).slice()) fn(ev);
       return true;
     },
     document: {
+      queries: 0,
       querySelector(sel) {
+        this.queries++;
         for (const part of sel.split(",").map((s) => s.trim())) {
           if (activeSelectors.has(part)) return activeSelectors.get(part);
         }
@@ -84,7 +92,7 @@ function createHarness() {
   win.addEventListener("ks_futsal_state", (e) => snapshots.push(e.detail));
 
   const ctx = vm.createContext(win);
-  runModule("features/futsal/page.js", ctx, { start: true });
+  const stop = runModule("features/futsal/page.ts", ctx).start();
 
   const sampleState = (pemilik = -1) => ({
     skor: [2, 1],
@@ -100,6 +108,10 @@ function createHarness() {
 
   return {
     win,
+    stop,
+    listeners,
+    get running() { return intervalFn !== null; },
+    get queries() { return win.document.queries; },
     makeInput: () => makeInput(ctx.Set),
     snapshots,
     setDom(selector, el) {
@@ -191,4 +203,51 @@ test("futsal-inject attaches to FutsalLive ([data-testid=futsal-live]), handles 
   h.setDom(null, null);
   h.tick();
   assert.equal(h.snapshots.at(-1).active, false);
+});
+
+test("futsal-inject: perintah tak valid tidak menulis nilai rusak ke input game", async () => {
+  const { applyFutsalCommand, buildFutsalSnapshot, isInputRef } = await import("../src/features/futsal/page.ts");
+  const input = makeInput();
+  applyFutsalCommand(input, { action: "input", jx: Number.NaN, jy: Infinity, kencang: 1, tendang: "", jenis: 42 });
+  assert.deepEqual({ jx: input.jx, jy: input.jy, kencang: input.kencang, tendang: input.tendang, jenis: input.jenis },
+    { jx: 0, jy: 0, kencang: true, tendang: false, jenis: null });
+  applyFutsalCommand(input, null);
+  applyFutsalCommand(input, { action: "hapus-semua" });
+  assert.equal(input.jx, 0);
+  assert.equal(isInputRef({ jx: 0, jy: 0, kunci: [] }), false);
+
+  // Entri pemain null dari state game dilewati, bukan melempar.
+  const snap = buildFutsalSnapshot(makeStadium(3), false, { bola: null, pemain: [null, { id: 3, stamina: "x" }] });
+  assert.equal(snap.myId, 3);
+  assert.equal(snap.bola, null);
+  assert.deepEqual(snap.pemain.map((p) => [p.id, p.stamina]), [[3, 1]]);
+  assert.deepEqual(snap.skor, [0, 0]);
+});
+
+test("futsal-inject: stop() melepas listener, loop 16 ms, dan global debug", () => {
+  const h = createHarness();
+  assert.equal(typeof h.win.__KS_FUTSAL_DEBUG?.getLogs, "function");
+  assert.equal(h.running, true);
+  h.stop();
+  assert.equal(h.running, false);
+  assert.equal((h.listeners.ks_futsal_cmd || []).length, 0);
+  assert.equal((h.listeners.ks_futsal_debug_sync || []).length, 0);
+  assert.equal(h.win.__KS_FUTSAL_DEBUG, undefined);
+});
+
+test("futsal-inject: tanpa elemen futsal hanya memindai DOM tiap 30 tick; saat elemen ada, tiap tick", () => {
+  const h = createHarness();
+  for (let i = 0; i < 90; i++) h.tick();
+  assert.equal(h.queries, 3, "90 tick di halaman lain = 3 pemindaian (bukan 90)");
+  assert.equal(h.snapshots.length, 0);
+
+  const stadium = makeStadium(1);
+  h.setDom('[data-testid="futsal-layar"]', makeFiberElement({ current: stadium }, { current: h.makeInput() }));
+  for (let i = 0; i < 30; i++) h.tick();
+  const found = h.queries;
+  stadium.render(h.sampleState(1), 0.016);
+  h.tick();
+  assert.equal(h.snapshots.at(-1).active, true, "Stadion ditemukan dalam <= 30 tick");
+  for (let i = 0; i < 5; i++) h.tick();
+  assert.ok(h.queries - found >= 6, "selama elemen futsal ada, setiap tick memindai");
 });

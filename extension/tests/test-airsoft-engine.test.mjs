@@ -2,20 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { createManifest } from "../src/manifest.ts";
-import { readSource, runModule } from "./helpers/bundle.mjs";
+import { runModule } from "./helpers/bundle.mjs";
+import * as as from "../src/features/airsoft/engine.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
-const airsoftPath = path.resolve(extDir, "src/features/airsoft/content.js");
-const source = fs.readFileSync(airsoftPath, "utf-8");
-
-// Muat airsoft.js di sandbox vm tanpa window/document: hanya engine murni yang diekspor.
-const sandbox = { console: { log() {} } };
-sandbox.globalThis = sandbox;
-const as = runModule("features/airsoft/content.js", sandbox).default;
+const airsoftSources = ["engine.ts", "hud.ts", "content.ts"]
+  .map((f) => fs.readFileSync(path.resolve(extDir, "src/features/airsoft", f), "utf-8"))
+  .join("\n");
 
 // Fake DOM minimal: querySelector dicocokkan persis dengan selector string.
 function el({ text = "", attrs = {}, children = {} } = {}) {
@@ -190,10 +186,10 @@ test("Airsoft engine - unit tests", async (t) => {
   });
 
   await t.test("modul tidak mengirim aksi laga, beli tiket, token WS, atau pembayaran", () => {
-    assert.ok(!/aksi\s*:\s*["'](tiket|token)["']/.test(source), "tidak boleh POST aksi tiket/token");
-    assert.ok(!source.includes("/api/airsoft/hiasan"), "tidak boleh menyentuh hiasan/QRIS");
-    assert.ok(!/new\s+WebSocket/.test(source), "tidak boleh membuka WebSocket laga");
-    assert.ok(!/method:\s*["']POST["']/.test(source), "modul hanya membaca (GET)");
+    assert.ok(!/aksi\s*:\s*["'](tiket|token)["']/.test(airsoftSources), "tidak boleh POST aksi tiket/token");
+    assert.ok(!airsoftSources.includes("/api/airsoft/hiasan"), "tidak boleh menyentuh hiasan/QRIS");
+    assert.ok(!/new\s+WebSocket/.test(airsoftSources), "tidak boleh membuka WebSocket laga");
+    assert.ok(!/method:\s*["']POST["']/.test(airsoftSources), "modul hanya membaca (GET)");
   });
 
   await t.test("computeRelativeDirection mengembalikan arah relatif airsoft", () => {
@@ -231,49 +227,194 @@ test("Airsoft engine - unit tests", async (t) => {
     assert.equal(as.decideAirsoftCombat({ ...base, fase: "siap" }, { autoAim: true, autoShoot: true }).action, "idle");
   });
 
-  await t.test("airsoft-inject.js solver: checkLos & computeAimAngles", () => {
+  await t.test("parseAirsoftConfig, parseAirsoftHistory & parseAirsoftSnapshot3d memvalidasi data luar", () => {
+    const cfg = as.parseAirsoftConfig({ warnMinutes: 999, aimZona: "kepala", autoAim: "yes" });
+    assert.equal(cfg.warnMinutes, 60);
+    assert.equal(cfg.aimZona, "kepala");
+    assert.equal(cfg.autoAim, false);
+
+    const hist = as.parseAirsoftHistory([{ t: 1000, mng: 0, sk: [3, 1], tim: 0, hasil: "menang" }, "bad"]);
+    assert.equal(hist.length, 1);
+    assert.deepEqual(hist[0].sk, [3, 1]);
+
+    assert.equal(as.parseAirsoftSnapshot3d(null), null);
+    const snap = as.parseAirsoftSnapshot3d({
+      ready: true,
+      mode: "laga",
+      st: "main",
+      hidup: true,
+      peluru: "12",
+      targets: [{ id: 5, nama: "Lawan", dist: 20, los: true }, { id: "bad" }]
+    });
+    assert.equal(snap.peluru, 12);
+    assert.equal(snap.targets.length, 1);
+  });
+
+  await t.test("airsoft/page.ts solver: checkLos, computeAimAngles, parseAirsoftCmd & stop() lifecycle", async () => {
+    const pageMod = await import("../src/features/airsoft/page.ts");
+    // Peti tengah di (0,0) ukuran w=2.4, d=2.4, h=1.8 harus menghalangi garis pandang (-5,1,0) -> (5,1,0)
+    assert.equal(pageMod.checkLos({ x: -5, y: 1, z: 0 }, { x: 5, y: 1, z: 0 }), false);
+    // Di atas tinggi peti (y=2.2) harus tembus pandang
+    assert.equal(pageMod.checkLos({ x: -5, y: 2.2, z: 0 }, { x: 5, y: 2.2, z: 0 }), true);
+    const ang = pageMod.computeAimAngles({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 1.6, z: 10 });
+    assert.ok(Math.abs(ang.h - Math.PI / 2) < 1e-6);
+    assert.ok(Math.abs(ang.dg) < 1e-6);
+
+    assert.deepEqual(pageMod.parseAirsoftCmd({ action: "aim", targetId: 3, zona: "kepala" }),
+      { action: "aim", targetId: 3, zona: "kepala" });
+    assert.deepEqual(pageMod.parseAirsoftCmd({ action: "aim", targetId: "bad", zona: "<script>" }),
+      { action: "aim", targetId: null, zona: "dada" });
+    assert.equal(pageMod.parseAirsoftCmd({ action: "unknown" }), null);
+    assert.equal(pageMod.parseAirsoftCmd(null), null);
+
+    const listeners = new Map();
+    const intervals = new Set();
+    const rafs = new Set();
+    let seq = 0;
     const injSandbox = {
       console: { log() {}, warn() {} },
       window: {
         location: { pathname: "/airsoft" },
-        addEventListener() {},
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          listeners.get(type)?.delete(fn);
+        },
         dispatchEvent() {}
       },
-      document: { querySelector: () => null },
-      requestAnimationFrame() {},
-      setInterval() {},
+      document: { querySelector: () => null, getElementById: () => null },
+      requestAnimationFrame() { const id = ++seq; rafs.add(id); return id; },
+      cancelAnimationFrame(id) { rafs.delete(id); },
+      setInterval() { const id = ++seq; intervals.add(id); return id; },
+      clearInterval(id) { intervals.delete(id); },
+      setTimeout() { return ++seq; },
+      clearTimeout() {},
       CustomEvent: class CustomEvent {}
     };
     injSandbox.globalThis = injSandbox;
-    runModule("features/airsoft/page.js", injSandbox, { start: true });
+    const ns = runModule("features/airsoft/page.ts", injSandbox);
+    const stop = ns.start();
     const solver = injSandbox.window.__KS_AIRSOFT_SOLVER;
     assert.ok(solver, "__KS_AIRSOFT_SOLVER harus diekspor");
-    // Peti tengah di (0,0) ukuran w=2.4, d=2.4, h=1.8 harus menghalangi garis pandang (-5,1,0) -> (5,1,0)
-    assert.equal(solver.checkLos({ x: -5, y: 1, z: 0 }, { x: 5, y: 1, z: 0 }), false);
-    // Di atas tinggi peti (y=2.2) harus tembus pandang
-    assert.equal(solver.checkLos({ x: -5, y: 2.2, z: 0 }, { x: 5, y: 2.2, z: 0 }), true);
-    const ang = solver.computeAimAngles({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 1.6, z: 10 });
-    assert.ok(Math.abs(ang.h - Math.PI / 2) < 1e-6);
-    assert.ok(Math.abs(ang.dg) < 1e-6);
+    assert.equal(listeners.get("ks_airsoft_cmd")?.size, 1);
+    assert.equal(intervals.size, 1);
+    assert.equal(rafs.size, 1);
+    stop();
+    assert.equal(listeners.get("ks_airsoft_cmd")?.size, 0, "stop() melepas listener ks_airsoft_cmd");
+    assert.equal(intervals.size, 0, "stop() melepas interval snapshot");
+    assert.equal(rafs.size, 0, "stop() membatalkan requestAnimationFrame");
   });
 });
 
 test("Airsoft wiring - manifest, CRX, popup", async (t) => {
   const manifest = createManifest("0.0.0");
 
-  await t.test("entrypoint memuat modul airsoft di dunia terisolasi dan dunia halaman", () => {
-    assert.ok(readSource("entrypoints/content.ts").includes('"../features/airsoft/content.js"'));
-    assert.ok(readSource("entrypoints/main-world.ts").includes('"../features/airsoft/page.js"'));
+  // Boot entrypoint dicek lewat graf import di test-architecture ("setiap fitur di-boot ...").
+  await t.test("nama manifest maksimal 75 karakter", () => {
     assert.ok(manifest.name.length <= 75, "nama manifest maksimal 75 karakter");
   });
 
-  await t.test("popup punya toggle HUD dan tombol buka /airsoft", () => {
+  await t.test("popup punya toggle HUD, tombol buka /airsoft, dan runtime airsoft/content.ts bersih saat stop()", async () => {
     const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    const js = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/popup.js"), "utf-8");
+    const { POPUP_SWITCHES, POPUP_LINKS } = await import("../src/entrypoints/popup/popup.ts");
     assert.ok(html.includes('id="btn-toggle-airsoft-hud"'));
     assert.ok(html.includes('id="btn-open-airsoft"'));
-    assert.ok(js.includes("ks_airsoft_hud_visible"));
-    assert.ok(js.includes("https://www.kampungsebelah.com/airsoft"));
-    assert.ok(source.includes('"ks_airsoft_hud_visible"'), "content script memakai kunci storage yang sama");
+    assert.deepEqual(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-airsoft-hud"),
+      { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true });
+    assert.equal(POPUP_LINKS["btn-open-airsoft"], "https://www.kampungsebelah.com/airsoft");
+
+    const storageKeys = [];
+    const storageListeners = new Set();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const intervals = new Set();
+    const byId = new Map();
+    let seq = 0;
+    let hudRemoved = false;
+    const makeEl = (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: "",
+      className: "",
+      style: {},
+      dataset: {},
+      _innerHTML: "",
+      set innerHTML(v) {
+        this._innerHTML = v;
+        for (const m of v.matchAll(/id="([^"]+)"/g)) {
+          if (!byId.has(m[1])) byId.set(m[1], makeEl("div"));
+        }
+      },
+      get innerHTML() { return this._innerHTML; },
+      setAttribute() {},
+      appendChild(child) { if (child.id) byId.set(child.id, child); },
+      querySelector(sel) { return sel.startsWith("#") ? byId.get(sel.slice(1)) ?? null : null; },
+      addEventListener() {},
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 200 }),
+      remove() { hudRemoved = true; byId.delete(this.id); }
+    });
+    const rtSandbox = {
+      console: { log() {}, warn() {} },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener(type, fn) {
+          if (!winListeners.has(type)) winListeners.set(type, new Set());
+          winListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+        dispatchEvent() {}
+      },
+      document: {
+        readyState: "complete",
+        visibilityState: "visible",
+        body: makeEl("body"),
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        getElementById: (id) => byId.get(id) ?? null,
+        querySelector: () => null,
+        createElement: makeEl,
+        addEventListener(type, fn) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); }
+      },
+      location: { pathname: "/kota" },
+      localStorage: { getItem: () => null, setItem() {} },
+      chrome: {
+        storage: {
+          local: {
+            get(keys, cb) { storageKeys.push(...keys); cb?.({ ks_airsoft_hud_visible: false }); },
+            set() {}
+          },
+          onChanged: {
+            addListener(fn) { storageListeners.add(fn); },
+            removeListener(fn) { storageListeners.delete(fn); }
+          }
+        }
+      },
+      setInterval() { const id = ++seq; intervals.add(id); return id; },
+      clearInterval(id) { intervals.delete(id); },
+      CustomEvent: class CustomEvent {},
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) })
+    };
+    rtSandbox.globalThis = rtSandbox;
+    const ns = runModule("features/airsoft/content.ts", rtSandbox);
+    const stop = ns.start();
+    assert.ok(storageKeys.includes("ks_airsoft_hud_visible"), "content script memakai kunci storage yang sama");
+    assert.ok(byId.has("ks-airsoft-hud"), "HUD terpasang");
+    assert.equal(intervals.size, 1);
+    assert.equal(storageListeners.size, 1);
+    assert.equal(winListeners.get("ks_airsoft_state")?.size, 1);
+    assert.equal(docListeners.get("visibilitychange")?.size, 1);
+    stop();
+    assert.equal(hudRemoved, true, "stop() mencabut HUD");
+    assert.equal(intervals.size, 0, "stop() melepas interval");
+    assert.equal(storageListeners.size, 0, "stop() melepas listener storage");
+    assert.equal(winListeners.get("ks_airsoft_state")?.size, 0, "stop() melepas listener ks_airsoft_state");
+    assert.equal(docListeners.get("visibilitychange")?.size, 0, "stop() melepas listener visibilitychange");
+    assert.equal(winListeners.get("resize")?.size ?? 0, 0, "stop() melepas listener resize draggable");
   });
 });

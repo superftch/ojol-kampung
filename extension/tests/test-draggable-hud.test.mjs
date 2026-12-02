@@ -24,6 +24,14 @@ test("Draggable HUD (shared/draggable.ts) - posisi, batas layar, dan data tersim
     assert.deepEqual(clampPosition(50, 50, 1200, 900, { width: 1000, height: 800 }), { left: 0, top: 0 });
   });
 
+  await t.test("margin (HUD futsal 4px) menjaga jarak dari tepi seperti versi lama futsal", () => {
+    const view = { width: 1000, height: 800 };
+    assert.deepEqual(clampPosition(-50, -50, 280, 300, view, 4), { left: 4, top: 4 });
+    assert.deepEqual(clampPosition(990, 790, 280, 300, view, 4), { left: 716, top: 496 });
+    assert.deepEqual(clampPosition(100, 100, 280, 300, view, 4), { left: 100, top: 100 });
+    assert.deepEqual(clampPosition(100, 100, 1200, 900, view, 4), { left: 4, top: 4 }, "lebih besar dari viewport");
+  });
+
   await t.test("posisi tersimpan: valid dipulihkan, rusak/asing diabaikan", () => {
     const saved = parseSavedPosition(JSON.stringify({ left: 3000, top: 2000, extra: 1 }));
     assert.deepEqual(saved, { left: 3000, top: 2000 });

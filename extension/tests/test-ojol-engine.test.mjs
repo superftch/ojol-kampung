@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as engine from "../src/features/ojol/engine.ts";
+import * as shops from "../src/features/ojol/shops.ts";
+import { meterReading } from "../src/features/ojol/hud.ts";
+import { runModule } from "./helpers/bundle.mjs";
+import { globalReferences } from "./helpers/analysis.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ojolModulePath = path.resolve(__dirname, "../src/features/ojol/content.js");
-
-// Load ojol.js
-const ojol = (await import(ojolModulePath)).default;
+const ojol = { ...engine, ...shops };
 
 test("SPBU uses the pump for the vehicle that arrived", () => {
   const { spbuVehicleMatches: matches } = ojol;
@@ -31,17 +33,8 @@ test("SPBU only submits a current full-tank quote at the verified rate", () => {
 });
 
 const {
-  SEED_TEMPLATES,
-  resample,
-  normalizeGlyph,
-  strokeDistance,
-  shapeDistance,
-  extractGlyphs,
-  solvePolylineCaptcha,
   parseOrderCardText,
   evaluateOrders,
-  computeClampedPosition,
-  restoreClampedPosition,
   calculateBearing,
   findLookaheadWaypoint,
   findActiveSegment,
@@ -54,75 +47,7 @@ const {
   evaluateKebutuhanRefill
 } = ojol;
 
-function makeSvg(digits, seedBank = SEED_TEMPLATES) {
-  const rows = [];
-  for (let index = 0; index < digits.length; index++) {
-    const digit = digits[index];
-    const variant = seedBank[digit]?.[0] || [];
-    for (const stroke of variant) {
-      const points = stroke.map(([x, y]) => [x * 20 + index * 55 + 10, y * 25 + 10]);
-      rows.push(`<polyline points="${points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>`);
-    }
-  }
-  return `<svg width="120" height="56"><rect width="100%" height="100%"/>${rows.join("")}</svg>`;
-}
-
 test("Auto-Ojol Engine (Khusus Mode Kendarai) - Unit & Integration Tests", async (t) => {
-  await t.test("Polyline Captcha Solver - Seed digits and reverse stroke matching", () => {
-    const svg57 = makeSvg("57");
-    assert.equal(solvePolylineCaptcha(svg57), "57");
-
-    const svg82 = makeSvg("82");
-    assert.equal(solvePolylineCaptcha(svg82), "82");
-
-    const svg30 = makeSvg("30");
-    assert.equal(solvePolylineCaptcha(svg30), "30");
-  });
-
-  await t.test("Polyline Captcha Solver - Narrow single vertical stroke is digit 1", () => {
-    const svg11 = `
-      <svg width="120" height="56">
-        <polyline points="15.0,8.0 15.0,46.0"/>
-        <polyline points="65.0,7.0 65.0,47.0"/>
-      </svg>
-    `;
-    assert.equal(solvePolylineCaptcha(svg11), "11");
-  });
-
-  await t.test("Polyline Captcha Solver - Unknown glyph throws error without guessing", () => {
-    const unknownSvg = `
-      <svg width="120" height="56">
-        <polyline points="0,0 2,2 4,0 6,6 8,2 10,10"/>
-      </svg>
-    `;
-    assert.throws(() => {
-      solvePolylineCaptcha(unknownSvg);
-    }, /Glyph cek belum dikenali/);
-  });
-
-  await t.test("Polyline Captcha Solver - Live disk samples in .local/cek-samples", () => {
-    const sampleDir = path.resolve(__dirname, "../../.local/cek-samples");
-    if (fs.existsSync(sampleDir)) {
-      const sampleFiles = fs.readdirSync(sampleDir).filter(f => f.endsWith(".svg"));
-      const expectedCodes = {
-        "e7a95ed8.svg": "57",
-        "12603cf3-90c4-4ddc-8d95-d50d8b899417.svg": "82",
-        "711952ec-07f4-449d-bf2a-bea69d523ba9.svg": "79",
-        "a7cb5f9f-c528-4c1c-98b0-3434372dc83a.svg": "20",
-        "ba5228ac-4ab7-4a7d-8cea-602923f2605e.svg": "26"
-      };
-
-      for (const [filename, expected] of Object.entries(expectedCodes)) {
-        const fullPath = path.join(sampleDir, filename);
-        if (fs.existsSync(fullPath)) {
-          const content = fs.readFileSync(fullPath, "utf-8");
-          const solved = solvePolylineCaptcha(content);
-          assert.equal(solved, expected, `Sample ${filename} must solve to ${expected}`);
-        }
-      }
-    }
-  });
-
   await t.test("Order Evaluation Engine - Default prioritizes highest fare (Max Omzet) without distance limit", () => {
     const orders = [
       { id: "ord-1", fareMilli: 2400, distance: 8, warga: false },
@@ -196,31 +121,7 @@ test("Auto-Ojol Engine (Khusus Mode Kendarai) - Unit & Integration Tests", async
     assert.equal(parsed2.isWarga, false);
   });
 
-  await t.test("Draggable HUD Math - Clamping and boundary checks", () => {
-    const pos = computeClampedPosition(100, 100, 20, 30, 310, 360, 1920, 1080);
-    assert.equal(pos.left, 120);
-    assert.equal(pos.top, 130);
-
-    // Negative coordinates clamped to 0
-    const posNeg = computeClampedPosition(10, 10, -50, -50, 310, 360, 1920, 1080);
-    assert.equal(posNeg.left, 0);
-    assert.equal(posNeg.top, 0);
-
-    // Exceeding screen width/height clamped to viewport edge
-    const posOverflow = computeClampedPosition(1800, 1000, 200, 200, 310, 360, 1920, 1080);
-    assert.equal(posOverflow.left, 1920 - 310);
-    assert.equal(posOverflow.top, 1080 - 360);
-  });
-
-  await t.test("Latest Game Rules (21-22 Nov 2026) - Anti-Cek Kilat & Quota Constraints", () => {
-    // 1. Anti-cek kilat guard: server triggers captcha on 100% orders if claim < 2.5s
-    const CEK_KILAT_THRESHOLD_SECONDS = 2.5;
-    const SAFE_MIN_CLAIM_DELAY_MS = 2800;
-    assert.ok(
-      SAFE_MIN_CLAIM_DELAY_MS / 1000 > CEK_KILAT_THRESHOLD_SECONDS,
-      "Safe claim delay must strictly exceed 2.5s server threshold"
-    );
-
+  await t.test("Latest Game Rules (21-22 Nov 2026) - Quota Constraints", () => {
     // 2. Daily narik quota update: 840 minutes (14 hours)
     const MAX_NARIK_HARIAN_MENIT = 840;
     assert.equal(MAX_NARIK_HARIAN_MENIT / 60, 14, "Must match 14 hours daily limit");
@@ -624,4 +525,234 @@ test("Auto-Ojol Engine (Khusus Mode Kendarai) - Unit & Integration Tests", async
       globalThis.fetch = origFetch;
     }
   });
+});
+
+test("modul murni ojol (engine, shops) tanpa chrome.* maupun DOM", () => {
+  const DOM = /^(document|window|localStorage|sessionStorage|XMLHttpRequest|DOMParser|requestAnimationFrame|alert|HTMLElement|Image)$/;
+  for (const file of ["engine", "shops"].map((n) => `features/ojol/${n}.ts`)) {
+    for (const ref of globalReferences(file)) {
+      assert.ok(ref.name !== "chrome" && !DOM.test(ref.name), `${file}:${ref.line}: ${ref.path}`);
+    }
+  }
+});
+
+test("parser data tak tepercaya: config/stats localStorage, /api/ojol, dan detail event ks_ojol_*", () => {
+  const { parseOjolConfig, parseOjolStats, parseOjolSnapshot, parseNavTick, parseJsonSafe, describeRemaining } = engine;
+
+  const cfg = parseOjolConfig({ autoOjol: true, minBensin: 30, minKuota: "5", strategy: "time_efficiency", maxDistance: 35, mode: 7, evil: "<b>" });
+  assert.equal(cfg.autoOjol, true);
+  assert.equal(cfg.minBensin, 30);
+  assert.equal(cfg.minKuota, 16, "tipe salah memakai bawaan");
+  assert.equal(cfg.strategy, "max_fare", "strategi tersimpan diabaikan");
+  assert.equal(cfg.mode, "kendara");
+  assert.equal("maxDistance" in cfg, false);
+  assert.equal("evil" in cfg, false);
+  assert.deepEqual(parseOjolConfig(null), parseOjolConfig([]));
+  assert.equal(parseOjolConfig({ retry409Seconds: Infinity }).retry409Seconds, 9);
+
+  assert.deepEqual(parseOjolStats({ ordersCompleted: 4, totalEarnedKoin: "9" }), { ordersCompleted: 4, totalEarnedKoin: 0 });
+  assert.deepEqual(parseOjolStats("x"), { ordersCompleted: 0, totalEarnedKoin: 0 });
+  assert.equal(parseJsonSafe("{rusak"), null);
+  assert.equal(parseJsonSafe(null), null);
+
+  assert.equal(parseOjolSnapshot({ vehicle: "motor" }), null, "tanpa bars");
+  assert.deepEqual(parseOjolSnapshot({ bars: { bensin: 12, kendaraan: "x", kuota: 40 }, vehicle: { a: 1 }, trip: { id: 1 }, narikMenit: 60 }), {
+    bars: { bensin: 12, kondisi: 100, kuota: 40 }, vehicle: null, hasTrip: true, narikMenit: 60, narikMaksMenit: null
+  });
+
+  assert.equal(parseNavTick(null), null);
+  assert.deepEqual(parseNavTick({ hasRoute: "yes", distToFinal: NaN }), { hasRoute: false, distToFinal: null });
+  assert.deepEqual(parseNavTick({ hasRoute: true, distToFinal: 12.4 }), { hasRoute: true, distToFinal: 12.4 });
+
+  assert.equal(describeRemaining({ hasRoute: true, distToFinal: 12.4 }, "x"), "(sisa 12 petak)");
+  assert.equal(describeRemaining(null, "Jemput: Pasar · sisa 9 petak"), "(sisa 9 petak)");
+  assert.equal(describeRemaining(null, "Jemput"), "(mengikuti rute)");
+  assert.equal(describeRemaining(null, null), "");
+});
+
+test("parser respons toko/SPBU membuang entri rusak", () => {
+  const { parseVehicles, parseUsaha, parseHome, errorMessage } = shops;
+  assert.deepEqual(parseVehicles({ items: [null, { family: "motor", kode: 5 }, { family: "mobil", kode: "m1" }] }),
+    [{ family: "motor", kode: null }, { family: "mobil", kode: "m1" }]);
+  assert.deepEqual(parseVehicles({ items: "x" }), []);
+  assert.deepEqual(parseUsaha({ usaha: [{ item: "spbu-pertamina", plotId: "P1", x: 1, y: "2" }, { item: 3, x: 1, y: 1 }, { item: "konter-pulsa", x: 0, y: 0 }] }),
+    [{ item: "konter-pulsa", plotId: null, businessId: null, name: null, x: 0, y: 0 }]);
+  assert.deepEqual(parseHome({ home: { x: 4, y: "7" } }), { x: 4, y: 0 });
+  assert.deepEqual(parseHome(null), { x: 0, y: 0 });
+  assert.equal(errorMessage({ error: "Toko tutup" }), "Toko tutup");
+  assert.equal(errorMessage({ error: { message: "x" } }), null);
+});
+
+test("SPBU tanpa plotId tidak memanggil endpoint SPBU", async () => {
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    if (url === "/api/kendaraan") return { ok: true, status: 200, json: async () => ({ items: [{ family: "motor", kode: "k" }] }) };
+    if (url === "/api/tujuan") return { ok: true, status: 200, json: async () => ({ usaha: [{ item: "spbu-pertamina", x: 1, y: 1 }] }) };
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  try {
+    const res = await shops.refillSpbuViaApi("motor");
+    assert.equal(res.success, false);
+    assert.equal(calls.some((u) => u.startsWith("/api/spbu/")), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("meterReading: persen dijepit dan tingkat meter HUD", () => {
+  assert.equal(meterReading(NaN, 20, 35), null);
+  assert.deepEqual(meterReading(150, 20, 35), { percent: 100, level: "ok" });
+  assert.deepEqual(meterReading(18.6, 20, 35), { percent: 19, level: "crit" });
+  assert.deepEqual(meterReading(30, 20, 35), { percent: 30, level: "warn" });
+});
+
+function ojolSandbox({ pathname = "/", saved = {} } = {}) {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const storageListeners = new Set();
+  const byId = new Map();
+  const timers = new Map();
+  const dispatched = [];
+  let seq = 0;
+  let hudRemoved = 0;
+  const listenerSet = (map, type) => { if (!map.has(type)) map.set(type, new Set()); return map.get(type); };
+  const makeEl = (tag) => {
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(), id: "", className: "", style: {}, dataset: {}, listeners, _html: "",
+      offsetWidth: 334, offsetHeight: 360,
+      set innerHTML(v) {
+        this._html = v;
+        for (const m of v.matchAll(/id="([^"]+)"/g)) if (!byId.has(m[1])) byId.set(m[1], makeEl("div"));
+      },
+      get innerHTML() { return this._html; },
+      setAttribute() {},
+      appendChild(child) { if (child.id) byId.set(child.id, child); },
+      addEventListener(type, fn) { listenerSet(listeners, type).add(fn); },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 334, height: 360 }),
+      remove() { hudRemoved++; byId.delete(this.id); }
+    };
+    return el;
+  };
+  const store = new Map(Object.entries(saved));
+  const sandbox = {
+    console: { log() {}, warn() {}, info() {}, error() {} },
+    window: {
+      innerWidth: 1280, innerHeight: 720, location: { pathname },
+      addEventListener(type, fn) { listenerSet(winListeners, type).add(fn); },
+      removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+      dispatchEvent(ev) { dispatched.push(ev); for (const fn of [...(winListeners.get(ev.type) || [])]) fn(ev); return true; }
+    },
+    document: {
+      readyState: "complete",
+      body: makeEl("body"),
+      documentElement: { clientWidth: 1280, clientHeight: 720 },
+      getElementById: (id) => byId.get(id) ?? null,
+      createElement: makeEl,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) { listenerSet(docListeners, type).add(fn); },
+      removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); }
+    },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+    chrome: {
+      storage: {
+        local: { get(_k, cb) { cb?.({ ks_ojol_hud_visible: true }); }, set() {} },
+        onChanged: { addListener(fn) { storageListeners.add(fn); }, removeListener(fn) { storageListeners.delete(fn); } }
+      }
+    },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    setInterval: (fn, ms) => { timers.set(++seq, { fn, ms, kind: "interval" }); return seq; },
+    clearInterval: (h) => timers.delete(h),
+    setTimeout: (fn, ms) => { timers.set(++seq, { fn, ms, kind: "timeout" }); return seq; },
+    clearTimeout: (h) => timers.delete(h),
+    fetch: async () => ({ ok: false, status: 0, json: async () => null })
+  };
+  const count = (map) => [...map.values()].reduce((n, s) => n + s.size, 0);
+  return { sandbox, byId, timers, store, storageListeners, dispatched, winListeners, docListeners, count, hudRemoved: () => hudRemoved };
+}
+
+test("ojol/content.ts lifecycle: start() memasang HUD, loop 550ms, listener; stop() melepas semuanya", () => {
+  const env = ojolSandbox({ saved: { ks_hud_pos_ojol: JSON.stringify({ left: 5000, top: -40 }) } });
+  const ns = runModule("features/ojol/content.ts", env.sandbox);
+  const stop = ns.start();
+  assert.equal(typeof stop, "function");
+
+  const hud = env.byId.get("ks-ojol-hud");
+  assert.ok(hud, "HUD terpasang");
+  assert.equal(hud.style.display, "block", "visibilitas dari chrome.storage");
+  assert.equal(hud.style.left, `${1280 - 334}px`, "posisi tersimpan dipulihkan & dijepit ke viewport");
+  assert.equal(hud.style.top, "0px");
+  const header = env.byId.get("ks-ojol-header");
+  assert.ok(header.listeners.get("pointerdown")?.size, "drag lewat makeDraggable");
+
+  const winEvents = [...env.winListeners].filter(([, s]) => s.size).map(([t]) => t).sort();
+  assert.deepEqual(winEvents, ["ks_ojol_nav_tick", "resize"]);
+  assert.deepEqual([...env.timers.values()].filter((t) => t.kind === "interval").map((t) => t.ms), [550]);
+  assert.equal(env.storageListeners.size, 1);
+
+  // Detail event palsu tidak merusak runtime.
+  env.sandbox.window.dispatchEvent({ type: "ks_ojol_nav_tick", detail: "<img>" });
+
+  stop();
+  assert.equal(env.count(env.winListeners), 0, "listener window dilepas (termasuk resize draggable)");
+  assert.equal(env.count(env.docListeners), 0);
+  assert.equal(env.timers.size, 0, "loop dihentikan");
+  assert.equal(env.storageListeners.size, 0, "listener chrome.storage.onChanged dilepas");
+  assert.equal(env.hudRemoved(), 1, "HUD dicabut");
+  stop();
+  assert.equal(env.hudRemoved(), 1, "stop() idempoten");
+});
+
+test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak memasang apa pun", () => {
+  const env = ojolSandbox({ saved: { ks_ojol_config: JSON.stringify({ autoKebutuhan: false, minBensin: "x" }) } });
+  const stop = runModule("features/ojol/content.ts", env.sandbox).start();
+  const btn = env.byId.get("ks-ojol-btn-start");
+  btn.onclick();
+  const saved = JSON.parse(env.store.get("ks_ojol_config"));
+  assert.equal(saved.autoOjol, true);
+  assert.equal(saved.autoKebutuhan, false);
+  assert.equal(saved.minBensin, 20);
+  assert.equal(btn.textContent, "⏹ Berhenti");
+  btn.onclick();
+  assert.equal(JSON.stringify(env.dispatched.at(-1).detail), JSON.stringify({ action: "stop" }), "berhenti mematikan autopilot");
+  stop();
+
+  const off = ojolSandbox({ pathname: "/diving/laut" });
+  const stopOff = runModule("features/ojol/content.ts", off.sandbox).start();
+  assert.equal(off.byId.size, 0);
+  assert.equal(off.timers.size, 0);
+  assert.equal(off.count(off.winListeners), 0);
+  stopOff();
+});
+
+test("ojol/content.ts: kode cek pengemudi tidak dibaca, diisi, maupun dikirim; Auto-Ojol menunggu pemain", async () => {
+  const env = ojolSandbox({ pathname: "/kampung", saved: { ks_ojol_config: JSON.stringify({ autoOjol: true }) } });
+  const fetches = [];
+  const clicks = [];
+  const cekInput = { value: "", dispatchEvent: (ev) => { clicks.push(`input:${ev.type}`); return true; } };
+  const cekImg = { src: "/api/ojol/cek?x=1", parentElement: null, dispatchEvent: (ev) => { clicks.push(`img:${ev.type}`); return true; } };
+  env.sandbox.document.querySelector = (sel) => {
+    if (sel.includes('data-testid="ojol-cek"')) return cekInput;
+    if (sel.includes("/api/ojol/cek")) return cekImg;
+    return null;
+  };
+  env.sandbox.fetch = async (url) => { fetches.push(String(url)); return { ok: false, status: 0, json: async () => null, text: async () => "" }; };
+  const stop = runModule("features/ojol/content.ts", env.sandbox).start();
+  const loop = [...env.timers.values()].find((t) => t.kind === "interval" && t.ms === 550);
+  assert.ok(loop, "loop Auto-Ojol aktif");
+  for (let i = 0; i < 3; i++) {
+    loop.fn();
+    for (let k = 0; k < 10; k++) await Promise.resolve();
+  }
+  assert.ok(!fetches.some((u) => u.includes("/api/ojol/cek")), "gambar kode cek tidak diambil");
+  assert.equal(cekInput.value, "", "input kode cek tidak diisi");
+  assert.deepEqual(clicks, [], "tidak ada event ke elemen verifikasi");
+  assert.match(env.byId.get("ks-ojol-status-text").textContent, /Kode cek muncul/, "status HUD meminta pemain menyelesaikan kode cek");
+  const log = env.byId.get("ks-ojol-log");
+  assert.ok(!log || (log.innerHTML.match(/Kode cek pengemudi muncul/g) || []).length <= 1, "pemberitahuan ditulis sekali");
+  stop();
 });

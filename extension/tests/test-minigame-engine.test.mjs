@@ -1,25 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const minigameModulePath = path.resolve(__dirname, "../src/features/minigame/content.js");
-
-const mg = (await import(minigameModulePath)).default;
-
-const {
+import { runModule } from "./helpers/bundle.mjs";
+import {
   ALL_MINIGAMES,
-  solveMancingTaps,
-  solveLariTaps,
-  solveRenangTaps,
-  solveGymHolds,
-  solveBasketShots,
-  choosePenaltiKick,
   chooseBadmintonHit,
+  choosePenaltiKick,
   computeWaitMs,
-  selectNextMinigame
-} = mg;
+  parseMinigameConfig,
+  parseMinigameOverview,
+  selectNextMinigame,
+  solveBasketShots,
+  solveGymHolds,
+  solveLariTaps,
+  solveMancingTaps,
+  solveRenangTaps
+} from "../src/features/minigame/engine.ts";
 
 function triangleWave(period, ms) {
   const i = (Math.max(0, ms) / period) % 1;
@@ -162,4 +157,188 @@ test("Auto-Farm Minigame Engine - Unit Tests", async (t) => {
     assert.equal(pick.type, "play");
     assert.equal(pick.gameInfo.game, "lari");
   });
+
+  await t.test("parseMinigameConfig & parseMinigameOverview memvalidasi data luar dan menolak entri rusak", () => {
+    const cfg = parseMinigameConfig({
+      enabled: true,
+      stopAtDailyCap: false,
+      enabledGames: { gym: false, unknownGame: false }
+    });
+    assert.equal(cfg.enabled, false, "selalu mulai dalam keadaan berhenti");
+    assert.equal(cfg.stopAtDailyCap, false);
+    assert.equal(cfg.enabledGames.gym, false);
+    assert.equal(cfg.enabledGames.lari, true);
+
+    assert.equal(parseMinigameOverview(null), null);
+    const ov = parseMinigameOverview({
+      rewardTodayMilli: "500",
+      rewardCapMilli: 3000,
+      games: [
+        { game: "gym", name: "Angkat beban", projectId: "p1", playsLeft: 2, playsPerDay: 3, maxRewardMilli: 1000 },
+        { game: "invalid_game", projectId: "p2", playsLeft: 1 }
+      ]
+    });
+    assert.equal(ov.rewardTodayMilli, 500);
+    assert.equal(ov.games.length, 1);
+    assert.equal(ov.games[0].game, "gym");
+  });
+
+  await t.test("minigame/content.ts lifecycle: stop() melepas HUD, listener storage, dan listener DOM", () => {
+    const storageListeners = new Set();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const byId = new Map();
+    let hudRemoved = false;
+    const makeEl = (tag) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: "",
+        className: "",
+        style: {},
+        dataset: {},
+        _innerHTML: "",
+        children: [],
+        set innerHTML(v) {
+          this._innerHTML = v;
+          for (const m of v.matchAll(/id="([^"]+)"/g)) {
+            if (!byId.has(m[1])) byId.set(m[1], makeEl("div"));
+          }
+        },
+        get innerHTML() { return this._innerHTML; },
+        setAttribute() {},
+        appendChild(child) {
+          if (child.id) byId.set(child.id, child);
+          this.children.push(child);
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 200 }),
+        remove() { hudRemoved = true; byId.delete(this.id); }
+      };
+      return el;
+    };
+    const body = makeEl("body");
+    const sandbox = {
+      console: { log() {}, warn() {} },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener(type, fn) {
+          if (!winListeners.has(type)) winListeners.set(type, new Set());
+          winListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); }
+      },
+      document: {
+        readyState: "complete",
+        body,
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        getElementById: (id) => byId.get(id) ?? null,
+        createElement: makeEl,
+        addEventListener(type, fn) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); }
+      },
+      localStorage: { getItem: () => null, setItem() {} },
+      chrome: {
+        storage: {
+          local: { get(_k, cb) { cb?.({ ks_minigame_hud_visible: false }); }, set() {} },
+          onChanged: {
+            addListener(fn) { storageListeners.add(fn); },
+            removeListener(fn) { storageListeners.delete(fn); }
+          }
+        }
+      },
+      setTimeout,
+      clearTimeout,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ games: [] }) })
+    };
+    sandbox.globalThis = sandbox;
+    const ns = runModule("features/minigame/content.ts", sandbox);
+    const stop = ns.start();
+    assert.ok(byId.has("ks-minigame-hud"), "HUD terpasang");
+    assert.equal(storageListeners.size, 1, "listener storage terpasang");
+    stop();
+    assert.equal(hudRemoved, true, "stop() mencabut HUD");
+    assert.equal(storageListeners.size, 0, "stop() melepas listener chrome.storage.onChanged");
+    assert.equal(winListeners.get("resize")?.size ?? 0, 0, "stop() melepas listener resize draggable");
+  });
+});
+
+// Penolakan/validasi platform menghentikan auto-farm; tidak ada percobaan ulang otomatis.
+function minigameRuntime(respond) {
+  let clock = 1_000_000;
+  const byId = new Map();
+  const posts = [];
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(), id: "", style: {}, dataset: {}, textContent: "", _innerHTML: "",
+      set innerHTML(v) {
+        this._innerHTML = v;
+        for (const m of v.matchAll(/id="([^"]+)"/g)) if (!byId.has(m[1])) byId.set(m[1], makeEl("div"));
+      },
+      get innerHTML() { return this._innerHTML; },
+      setAttribute() {}, appendChild(child) { if (child.id) byId.set(child.id, child); },
+      addEventListener() {}, removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 200 }),
+      remove() { byId.delete(this.id); }
+    };
+    return el;
+  };
+  const overview = { rewardTodayMilli: 0, rewardCapMilli: 3000, games: [{ game: "lari", name: "Lari", projectId: "p1", playsLeft: 5, playsPerDay: 5 }] };
+  const sandbox = {
+    console: { log() {}, warn() {} },
+    window: { innerWidth: 1280, innerHeight: 720, addEventListener() {}, removeEventListener() {} },
+    document: {
+      readyState: "complete", body: makeEl("body"), documentElement: { clientWidth: 1280, clientHeight: 720 },
+      getElementById: (id) => byId.get(id) ?? null, createElement: makeEl, addEventListener() {}, removeEventListener() {}
+    },
+    localStorage: { getItem: () => null, setItem() {} },
+    chrome: { storage: { local: { get(_k, cb) { cb?.({}); }, set() {} }, onChanged: { addListener() {}, removeListener() {} } } },
+    // Jam palsu: setiap Date.now() maju 250 ms sehingga jeda permainan selesai seketika.
+    Date: class extends Date { static now() { clock += 250; return clock; } },
+    setTimeout: (fn) => { queueMicrotask(fn); return 1; },
+    clearTimeout() {},
+    fetch: async (_url, opts) => {
+      if (!opts || opts.method !== "POST") return { ok: true, status: 200, json: async () => overview };
+      const body = JSON.parse(opts.body);
+      posts.push(body.action);
+      const [status, data] = respond(body.action, posts.length);
+      return { ok: status < 400, status, json: async () => data };
+    }
+  };
+  sandbox.globalThis = sandbox;
+  const stop = runModule("features/minigame/content.ts", sandbox).start();
+  return { byId, posts, stop };
+}
+
+const settle = async () => { for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r)); };
+
+test("minigame: HTTP 428/429/403 dari server menghentikan auto-farm tanpa mencoba ulang", async () => {
+  for (const status of [428, 429, 403]) {
+    const rt = minigameRuntime(() => [status, { message: "ditahan" }]);
+    rt.byId.get("ks-mg-btn-start").onclick();
+    await settle();
+    assert.deepEqual(rt.posts, ["start"], `HTTP ${status}: hanya satu permintaan, tidak dicoba ulang`);
+    assert.match(rt.byId.get("ks-mg-log-list")?.innerHTML ?? "", /Auto-farm dihentikan/);
+    rt.stop();
+  }
+});
+
+test("minigame: hasil yang ditolak validasi server (invalid) menghentikan auto-farm", async () => {
+  const rt = minigameRuntime((action) => action === "start"
+    ? [200, { playId: "x", plan: { beats: [1000] } }]
+    : [200, { detail: { invalid: true } }]);
+  rt.byId.get("ks-mg-btn-start").onclick();
+  await settle();
+  assert.deepEqual(rt.posts, ["start", "finish"], "tidak memulai permainan berikutnya setelah ditolak");
+  rt.stop();
+});
+
+test("minigame: isPlatformHalt hanya untuk status penolakan/verifikasi/laju", async () => {
+  const { isPlatformHalt } = await import("../src/features/minigame/engine.ts");
+  for (const s of [401, 403, 428, 429]) assert.equal(isPlatformHalt(s), true, String(s));
+  for (const s of [200, 400, 404, 500, 503]) assert.equal(isPlatformHalt(s), false, String(s));
 });

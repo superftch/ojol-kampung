@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as kerja from "../src/features/kerja/engine.ts";
+import { describeJob, renderKerjaHudHtml } from "../src/features/kerja/hud.ts";
+import { runModule } from "./helpers/bundle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
-
-const kerja = (await import(path.join(extDir, "src/features/kerja/content.js"))).default;
-const source = fs.readFileSync(path.join(extDir, "src/features/kerja/content.js"), "utf-8");
 
 test("Auto-Kerja Pro Engine - Unit Tests", async (t) => {
   await t.test("fnv1a32 & solveUrusanAnswers match live KampungSebelah sample", () => {
@@ -214,7 +214,7 @@ test("Auto-Kerja Pro Engine - Unit Tests", async (t) => {
     assert.equal(kerja.isHumanVerificationError(400, "Ketuk angka verifikasi"), true);
     assert.equal(kerja.isHumanVerificationError(403, "", { code: "turnstile_required" }), true);
     assert.equal(kerja.isHumanVerificationError(500, "Internal error"), false);
-    assert.ok(!source.includes("/api/cek"), "kerja.js must never call /api/cek to solve captchas");
+    // Tidak memanggil /api/cek: dicek pada skenario runtime 428 di bawah.
   });
 
   await t.test("3D UI mode parses steps, resolves choice index deterministically, and walks via game buttons", () => {
@@ -268,11 +268,9 @@ test("Auto-Kerja Pro Engine - Unit Tests", async (t) => {
     assert.equal(kerja.decideKantorUiAction({ kantorOpen: true, hasTanganiBtn: true }).type, "click_tangani");
     assert.equal(kerja.decideKantorUiAction({ kantorOpen: true, hasLayaniBtn: true }).type, "click_layani");
 
-    // Verify inject.js emits ks_kantor_api_event
-    const injectSrc = fs.readFileSync(path.join(extDir, "src/features/game-bridge/page.js"), "utf-8");
-    assert.match(injectSrc, /ks_kantor_api_event/);
-    assert.match(source, /ks_kantor_api_event/);
-    assert.match(source, /id="ks-kerja-opt-walk"/);
+    // Pasangan pengirim/pendengar ks_kantor_api_event dicek oleh kontrak event di test-architecture.
+    assert.match(renderKerjaHudHtml(kerja.DEFAULT_KERJA_CONFIG), /id="ks-kerja-opt-walk" checked/);
+    assert.doesNotMatch(renderKerjaHudHtml({ ...kerja.DEFAULT_KERJA_CONFIG, walkInUi: false }), /id="ks-kerja-opt-walk" checked/);
 
     // Human-like UI click jitter stays within realistic non-instant bounds & supports hesitation pause
     const seq = (vals) => {
@@ -291,16 +289,205 @@ test("Auto-Kerja Pro Engine - Unit Tests", async (t) => {
 });
 
 test("Auto-Kerja wiring - entrypoint, popup", async (t) => {
-  await t.test("content entrypoint memuat modul kerja", () => {
-    const entry = fs.readFileSync(path.join(extDir, "src/entrypoints/content.ts"), "utf-8");
-    assert.ok(entry.includes('"../features/kerja/content.js"'));
+  // Boot entrypoint dicek lewat graf import di test-architecture ("setiap fitur di-boot ...").
+  await t.test("popup includes Auto-Kerja HUD toggle matching storage key", async () => {
+    const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
+    const { POPUP_SWITCHES } = await import("../src/entrypoints/popup/popup.ts");
+    assert.ok(html.includes('id="btn-toggle-kerja-hud"'));
+    assert.equal(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-kerja-hud")?.key, "ks_kerja_hud_visible");
+    // Kunci yang sama dibaca runtime: lihat tes runtime (chrome.storage.local.get) di bawah.
+  });
+});
+
+test("Auto-Kerja validasi data tak tepercaya", async (t) => {
+  await t.test("parseKerjaConfig merges only known, well-typed fields", () => {
+    const cfg = kerja.parseKerjaConfig({ walkInUi: false, autoUrusan: "no", customTargetPoin: 45, extra: true });
+    assert.equal(cfg.walkInUi, false);
+    assert.equal(cfg.autoUrusan, true);
+    assert.equal(cfg.customTargetPoin, "45");
+    assert.equal("extra" in cfg, false);
+    assert.deepEqual(kerja.parseKerjaConfig(null), kerja.DEFAULT_KERJA_CONFIG);
+    assert.deepEqual(kerja.parseKerjaConfig({ customTargetPoin: { x: 1 } }).customTargetPoin, "");
   });
 
-  await t.test("popup includes Auto-Kerja HUD toggle matching storage key", () => {
-    const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    const js = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/popup.js"), "utf-8");
-    assert.ok(html.includes('id="btn-toggle-kerja-hud"'));
-    assert.ok(js.includes("ks_kerja_hud_visible"));
-    assert.ok(source.includes('"ks_kerja_hud_visible"'));
+  await t.test("parseKantorApiEvent rejects non-object detail and normalises fields", () => {
+    assert.equal(kerja.parseKantorApiEvent(null), null);
+    assert.equal(kerja.parseKantorApiEvent("x"), null);
+    assert.deepEqual(kerja.parseKantorApiEvent({ action: 5, status: "428", ok: "yes", data: "x" }),
+      { action: "", status: 0, ok: false, data: null });
+    assert.deepEqual(kerja.parseKantorApiEvent({ action: "detak", status: 200, ok: true, data: { kantor: {} } }),
+      { action: "detak", status: 200, ok: true, data: { kantor: {} } });
   });
+
+  await t.test("planNextKantorAction ignores non-string display fields from the server", () => {
+    const plan = kerja.planNextKantorAction({ buka: false, alasan: { html: "<b>" }, jam: null });
+    assert.equal(plan.type, "closed");
+    assert.equal(plan.reason, "Kantor sedang tutup");
+    const open = kerja.planNextKantorAction({ buka: true, nama: 7, kerja: { poin: 0 }, sesi: null });
+    assert.equal(open.summary.facility, "Kantor");
+  });
+
+  await t.test("readUrusanResult and malam helpers", () => {
+    assert.deepEqual(kerja.readUrusanResult({ ok: true, poin: "3", paket: { nomor: 2, rewardMilli: 1500 }, sesi: { baru: true, ke: 4, bonusMilli: 500 } }),
+      { urusanDone: true, poin: 3, paketRewardMilli: 1500, paketNomor: 2, sesiBaru: { ke: 4, bonusMilli: 500 } });
+    assert.equal(kerja.readUrusanResult(null).paketRewardMilli, null);
+    assert.equal(kerja.isKerjaMalamActive({ siang: { enabled: true } }), true);
+    assert.equal(kerja.isKerjaMalamActive({ enabled: false }), false);
+    assert.equal(kerja.countLampuMati({ lampuMati: ["a", "b"] }), 2);
+    assert.equal(kerja.bonusText(0), "");
+    assert.equal(kerja.bonusText(1500), " (+1.50 koin ditabung)");
+  });
+
+  await t.test("describeJob escapes server text before it becomes HUD HTML", () => {
+    const view = describeJob({
+      activeJobMode: "kantor",
+      lastKantor: { nama: "<img src=x>", buka: true, saya: { profesi: "Kasir & co" }, jam: { from: "08:00", to: "16:00" }, kerja: { poin: 5, target: 30 }, paket: {} },
+      lastMalam: null,
+      config: kerja.DEFAULT_KERJA_CONFIG,
+      stats: { urusan: 1, poin: 5, paket: 0, koinMilli: 2500, lampu: 0 }
+    });
+    assert.match(view.jobHtml, /&lt;img src=x&gt;/);
+    assert.match(view.jobHtml, /Kasir &amp; co/);
+    assert.match(view.progressHtml, /Poin: <b>5\/30<\/b>/);
+    assert.equal(view.sessionText, "Sesi ini: 1 urusan · +5 poin · +2.50 koin");
+    const closed = describeJob({ activeJobMode: "kantor", lastKantor: { libur: true }, lastMalam: null, config: kerja.DEFAULT_KERJA_CONFIG, stats: { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 } });
+    assert.equal(closed.progressText, "Hari libur");
+  });
+
+  await t.test("HUD position clamping keeps the header reachable", () => {
+    const view = { width: 1000, height: 700 };
+    assert.deepEqual(kerja.clampRestoredHudPos(5000, 5000, view), { left: 940, top: 640 });
+    assert.deepEqual(kerja.clampDraggedHudPos(5000, 5000, view), { left: 940, top: 660 });
+    assert.deepEqual(kerja.clampDraggedHudPos(-1, -1, view), { left: 8, top: 8 });
+  });
+});
+
+function fakeTarget() {
+  const listeners = new Map();
+  return {
+    listeners,
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(ev) { for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev); return true; },
+    count() { return [...listeners.values()].reduce((n, s) => n + s.size, 0); }
+  };
+}
+
+function fakeElement() {
+  const children = new Map();
+  return {
+    ...fakeTarget(),
+    style: {},
+    dataset: {},
+    attrs: {},
+    innerHTML: "",
+    textContent: "",
+    removed: false,
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    querySelector(sel) {
+      if (!children.has(sel)) children.set(sel, fakeElement());
+      return children.get(sel);
+    },
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 336, height: 300 }),
+    remove() { this.removed = true; }
+  };
+}
+
+const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+
+test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas semuanya", async () => {
+  let seq = 0;
+  const live = new Map();
+  const win = fakeTarget();
+  const doc = fakeTarget();
+  const appended = [];
+  const observers = [];
+  doc.readyState = "complete";
+  doc.getElementById = () => null;
+  doc.createElement = () => fakeElement();
+  // Tombol kirim verifikasi game sudah aktif (pemain sudah memilih jawaban): extension tetap tidak boleh mengekliknya.
+  let kirimClicks = 0;
+  const kirimBtn = { disabled: false, click: () => { kirimClicks++; }, dispatchEvent: () => { kirimClicks++; return true; } };
+  doc.querySelector = (sel) => (String(sel).includes("cek-manusia-kirim") ? kirimBtn : null);
+  doc.body = { appendChild: (el) => appended.push(el), contains: (el) => appended.includes(el) };
+  win.location = { pathname: "/kampung" };
+  win.innerWidth = 1200;
+  win.innerHeight = 800;
+  const store = new Map([["ks_auto_kerja_settings_v1", JSON.stringify({ walkInUi: false })]]);
+  const storageListeners = new Set();
+  const storageGets = [];
+  const storageSets = [];
+  const fetches = [];
+  const kantor = { nama: "Bank", buka: true, jam: { from: "00:00", to: "23:59" }, kerja: { poin: 0, target: 30 }, paket: {}, sesi: null };
+  const sandbox = {
+    console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
+    window: win,
+    document: doc,
+    Element: class {},
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; this.active = false; observers.push(this); }
+      observe() { this.active = true; }
+      disconnect() { this.active = false; }
+    },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    chrome: {
+      storage: {
+        local: { get: (keys, cb) => { storageGets.push(keys); cb({}); }, set: (v) => storageSets.push(v) },
+        onChanged: { addListener: (fn) => storageListeners.add(fn), removeListener: (fn) => storageListeners.delete(fn) }
+      }
+    },
+    setInterval: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
+    clearInterval: (h) => live.delete(h),
+    setTimeout: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
+    clearTimeout: (h) => live.delete(h),
+    fetch: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      fetches.push({ url, action: body?.action });
+      if (url === "/api/kantor" && body?.action === "detak") return { ok: true, status: 200, json: async () => ({ kantor }) };
+      if (url === "/api/kantor" && body?.action === "urusan-mulai") return { ok: false, status: 428, json: async () => ({ message: "Perlu verifikasi" }) };
+      return { ok: false, status: 404, json: async () => null };
+    }
+  };
+  const ns = runModule("features/kerja/content.ts", sandbox);
+  const stop = ns.start();
+
+  assert.equal(appended.length, 1);
+  const hud = appended[0];
+  assert.equal(hud.id, "ks-kerja-hud");
+  assert.equal(JSON.stringify(storageGets), JSON.stringify([["ks_kerja_hud_visible"]]), "status tampil HUD dibaca dari kunci popup");
+  assert.equal(storageListeners.size, 1);
+  assert.equal(observers.length, 1);
+  assert.equal(observers[0].active, true);
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["ks_kantor_api_event", "mousemove", "mouseup"]);
+
+  // Event halaman palsu diabaikan tanpa melempar.
+  win.dispatchEvent({ type: "ks_kantor_api_event", detail: "rusak" });
+  win.dispatchEvent({ type: "ks_kantor_api_event", detail: { action: "detak", ok: true, data: { kantor: "bukan objek" } } });
+
+  hud.querySelector("#ks-kerja-btn-start").onclick();
+  await flush();
+  assert.deepEqual(fetches.map((f) => f.action), ["detak", "urusan-mulai"]);
+  assert.ok(fetches.every((f) => !f.url.includes("/api/cek")), "tidak pernah memanggil /api/cek");
+  assert.equal(hud.querySelector("#ks-kerja-badge").textContent, "VERIFIKASI");
+  assert.equal(hud.querySelector("#ks-kerja-btn-start").textContent, "▶ Lanjut Kerja");
+  // Jalankan semua timer tertunda beberapa putaran: tidak ada klik otomatis & loop tidak lanjut sendiri.
+  for (let round = 0; round < 5; round++) {
+    for (const [id, t] of [...live]) { if (t.ms !== 15000) { live.delete(id); t.fn(); } }
+    await flush();
+  }
+  assert.equal(kirimClicks, 0, "tombol kirim verifikasi tidak pernah diklik extension");
+  assert.deepEqual(fetches.map((f) => f.action).filter((a) => a !== "detak"), ["urusan-mulai"], "loop tidak berlanjut sebelum pemain menekan Lanjut");
+
+  hud.querySelector("#ks-kerja-close").onclick();
+  assert.equal(JSON.stringify(storageSets), JSON.stringify([{ ks_kerja_hud_visible: false }]));
+  assert.equal(hud.style.display, "none");
+
+  stop();
+  assert.equal(win.count(), 0, "listener window dilepas");
+  assert.equal(hud.querySelector("#ks-kerja-header").count(), 0, "listener drag dilepas");
+  assert.equal(live.size, 0, "timer polling verifikasi dibersihkan");
+  assert.equal(storageListeners.size, 0);
+  assert.equal(observers[0].active, false, "MutationObserver diputus");
+  assert.equal(hud.removed, true, "HUD dicabut");
+  stop();
 });

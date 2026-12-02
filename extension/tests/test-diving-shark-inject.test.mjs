@@ -56,7 +56,7 @@ function makeWorld({ depth = 30, shellDist = 80, fixedPlayer = false } = {}) {
   win.globalThis = win;
   const ctx = vm.createContext(win);
   // Modul diving ikut ter-bundle lewat import di game-bridge.
-  runModule("features/game-bridge/page.js", ctx, { start: true });
+  runModule("features/game-bridge/page.ts", ctx, { start: true });
   win.__KS_SCENE_INSTANCE = sc;
 
   const statuses = [];

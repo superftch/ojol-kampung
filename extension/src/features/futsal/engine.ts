@@ -371,11 +371,6 @@ export function evaluateTeammates(state: FutsalState, me: Player, attackDir: num
   return ranked;
 }
 
-export function findOpenTeammate(state: FutsalState, me: Player, attackDir: number,
-  options: { allowBackPass?: boolean } = {}): Player | null {
-  return evaluateTeammates(state, me, attackDir, options)[0]?.mate || null;
-}
-
 function chooseHighPotentialShotPocket(state: FutsalState, me: Player, goalTarget: PointXZ, attackDir: number,
   oppGk: Player | undefined): PointXZ {
   const opponents = (state.pemain || []).filter((p) => p.tim !== me.tim && !p.kiper && isActive(p));

@@ -23,17 +23,7 @@ const featureOf = (file) => file.match(/^features\/([^/]+)\//)?.[1] ?? null;
 const where = (file, line) => `${file}:${line}`;
 
 // Modul lama yang masih JavaScript. Daftar ini hanya boleh berkurang: modul baru wajib TypeScript.
-const LEGACY_JS = new Set([
-  "entrypoints/popup/popup.js",
-  "features/airsoft/content.js", "features/airsoft/page.js",
-  "features/berburu/content.js", "features/berburu/page.js",
-  "features/diving/content.js",
-  "features/futsal/content.js", "features/futsal/page.js",
-  "features/game-bridge/page.js",
-  "features/kebutuhan/content.js", "features/kerja/content.js", "features/mancing/content.js",
-  "features/minigame/content.js", "features/ojol/content.js", "features/presence/content.js",
-  "features/tpu/content.js"
-]);
+const LEGACY_JS = new Set([]);
 
 // Dependensi lintas fitur yang disengaja. game-bridge adalah satu-satunya pintu ke engine game
 // untuk diving, jadi ia memakai modul navigasi diving.
@@ -51,9 +41,9 @@ const DOM_GLOBALS = /^(document|window|localStorage|sessionStorage|XMLHttpReques
 // Alur event halaman -> aksi istimewa yang sudah ditinjau. Kunci: "<file> <event> <callee>".
 const REVIEWED_EVENT_FLOWS = new Map([
   // Data kerang scene diteruskan ke tracker; background memvalidasi lewat parseShellOpenPayload.
-  ["features/diving/content.js ks_real_kerang_loaded chrome.runtime.sendMessage", "divalidasi di contract.ts"],
+  ["features/diving/content.ts ks_real_kerang_loaded chrome.runtime.sendMessage", "divalidasi di contract.ts"],
   // Hanya menyimpan status tampil HUD milik extension, bukan data dari event.
-  ["features/futsal/content.js ks_futsal_state chrome.storage.local.set", "status HUD lokal"]
+  ["features/futsal/content.ts ks_futsal_state chrome.storage.local.set", "status HUD lokal"]
 ]);
 
 test("graf import: entrypoint memuat modulnya, tanpa siklus dan tanpa modul yatim", () => {
@@ -62,6 +52,25 @@ test("graf import: entrypoint memuat modulnya, tanpa siklus dan tanpa modul yati
   const reached = new Set(Object.values(ctx).flatMap((s) => [...s]));
   const orphans = files.filter((f) => !reached.has(f) && f !== "manifest.ts");
   assert.deepEqual(orphans, [], "modul tidak dipakai entrypoint mana pun");
+});
+
+test("setiap fitur di-boot langsung oleh entrypoint konteksnya", () => {
+  const boots = { content: "entrypoints/content.ts", page: "entrypoints/main-world.ts" };
+  for (const file of files) {
+    const kind = file.match(/^features\/[^/]+\/(content|page)\.(js|ts)$/)?.[1];
+    if (!kind) continue;
+    assert.ok(graph.get(boots[kind])?.has(file), `${boots[kind]} tidak mengimpor ${file}`);
+  }
+});
+
+test("runtime fitur boot lewat startFeature (boot parsial dilepas otomatis)", () => {
+  // presence memiliki timer & listener sendiri lewat dependensi yang disuntikkan (createPresence).
+  const OWN_LIFECYCLE = new Set(["features/presence/content.ts"]);
+  for (const file of files) {
+    if (!/^features\/[^/]+\/(content|page)\.ts$/.test(file) || OWN_LIFECYCLE.has(file)) continue;
+    const startCalls = calls(file).filter((c) => c.callee === "startFeature");
+    assert.ok(startCalls.length > 0, `${file}: start() wajib memakai startFeature`);
+  }
 });
 
 test("core/ dan shared/ tidak bergantung pada fitur atau entrypoint", () => {
@@ -114,9 +123,27 @@ test("service worker tidak memakai DOM (AST)", () => {
   }
 });
 
-test("modul murni (diving, mancing, futsal engine) tanpa chrome.* maupun DOM", () => {
-  const pure = files.filter((f) => /^features\/diving\/(avoid|human|hunt|open|route|shark)\.ts$|^features\/mancing\/(crew|sea|loot|report|settings|lobby-protocol|gear|spots|boat-tools|protection)\.ts$|^features\/futsal\/engine\.ts$/.test(f));
-  assert.equal(pure.length, 17, pure.join(","));
+// Modul murni per fitur: tanpa chrome.*, DOM, maupun efek samping import.
+const PURE_MODULES = {
+  diving: ["avoid", "human", "hunt", "open", "route", "shark", "seabed", "hud", "hud-model"],
+  mancing: ["crew", "sea", "loot", "report", "settings", "lobby-protocol", "gear", "spots", "boat-tools", "protection",
+    "lobby-rules", "lobby-transport", "kulkas", "kulkas-panel", "hud", "lobby-panel", "crew-panel", "autopilot", "plan",
+    "api", "stats", "catch-rules", "profile"],
+  "game-bridge": ["mancing-boats", "guards", "fiber", "pancing-fetch", "diving-scene", "mancing-engine"],
+  futsal: ["engine", "snapshot", "stats", "control"],
+  minigame: ["engine"],
+  airsoft: ["engine"],
+  kebutuhan: ["engine", "actions"],
+  kerja: ["engine"],
+  tpu: ["engine"],
+  ojol: ["engine", "shops"],
+  berburu: ["engine", "ballistics", "nav", "hud"]
+};
+const PURE_FILES = Object.entries(PURE_MODULES).flatMap(([feature, names]) => names.map((n) => `features/${feature}/${n}.ts`));
+
+test("modul murni per fitur tanpa chrome.* maupun DOM", () => {
+  for (const f of PURE_FILES) assert.ok(files.includes(f), `${f} tercatat di PURE_MODULES tetapi tidak ada`);
+  const pure = PURE_FILES;
   for (const file of pure) {
     for (const ref of globalReferences(file)) {
       assert.ok(ref.name !== "chrome" && !DOM_GLOBALS.test(ref.name), `${where(file, ref.line)}: ${ref.path}`);

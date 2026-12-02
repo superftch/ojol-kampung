@@ -160,7 +160,14 @@ export function literalType(callNode) {
 
 /** Fungsi listener untuk addEventListener("<nama>", fn) beserta nama event-nya. */
 export function eventListeners(file) {
-  return calls(file)
-    .filter((c) => c.callee && /(^|\.)addEventListener$/.test(c.callee) && c.node.arguments[0]?.type === "Literal")
-    .map((c) => ({ event: String(c.node.arguments[0].value), handler: c.node.arguments[1], line: c.node.loc.start.line }));
+  const out = [];
+  for (const c of calls(file)) {
+    if (!c.callee) continue;
+    // target.addEventListener("ev", fn) atau lifecycle.listen(target, "ev", fn) (shared/lifecycle.ts)
+    const args = c.node.arguments;
+    const at = /(^|\.)addEventListener$/.test(c.callee) ? 0 : /(^|\.)listen$/.test(c.callee) && args.length >= 3 ? 1 : -1;
+    if (at < 0 || args[at]?.type !== "Literal") continue;
+    out.push({ event: String(args[at].value), handler: args[at + 1], line: c.node.loc.start.line });
+  }
+  return out;
 }

@@ -122,9 +122,9 @@ test("diving-hunt: computeAimAngles menghitung yaw dan pitch akurat", () => {
 test("diving-hunt: HUD dan game-bridge memakai modul diving lewat import (graf esbuild)", () => {
   const { graph } = importGraph({ content: "src/entrypoints/content.ts", main: "src/entrypoints/main-world.ts" });
   const deps = (file) => [...(graph.get(file) ?? [])];
-  assert.ok(deps("features/diving/content.js").includes("features/diving/route.ts"));
+  assert.ok(deps("features/diving/content.ts").includes("features/diving/route.ts"));
   for (const mod of ["avoid", "hunt", "open", "route", "shark"]) {
-    assert.ok(deps("features/game-bridge/page.js").includes(`features/diving/${mod}.ts`), mod);
+    assert.ok(deps("features/game-bridge/diving-autopilot.ts").includes(`features/diving/${mod}.ts`), mod);
   }
 });
 

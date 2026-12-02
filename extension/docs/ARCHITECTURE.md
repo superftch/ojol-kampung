@@ -9,8 +9,8 @@ Lihat juga [DEVELOPMENT.md](DEVELOPMENT.md), [DISTRIBUTION.md](DISTRIBUTION.md),
 
 ## Bentuk proyek
 
-- Manifest V3. Sumber di `src/` sebagai ES module: TypeScript strict untuk semua modul baru,
-  modul fitur lama masih JavaScript (dikunci daftar `LEGACY_JS`).
+- Manifest V3. Seluruh sumber di `src/` adalah ES module TypeScript strict (`allowJs` mati sejak
+  Phase 7B); `LEGACY_JS` kosong dan file `.js` baru ditolak tes arsitektur.
 - **esbuild** membundel empat entrypoint menjadi IIFE di `dist/`. Tidak ada WXT/Vite.
 - Manifest dibuat dari [`src/manifest.ts`](../src/manifest.ts); versi dari `package.json`.
 
@@ -24,8 +24,8 @@ extension/
     manifest.ts             createManifest(version), GAME_MATCHES, OUTPUT
     entrypoints/            background.ts, content.ts, main-world.ts, popup/
     core/                   messaging/contract.ts, messaging/router.ts, net.ts
-    shared/                 html.ts (escapeHtml), globals.d.ts
-    features/<fitur>/       content.js | page.js | background.ts | modul murni (.ts)
+    shared/                 html.ts (escapeHtml), draggable.ts, lifecycle.ts, globals.d.ts
+    features/<fitur>/       content.ts | page.ts | background.ts | hud.ts | modul murni (.ts)
   tests/                    *.test.mjs, helpers/{bundle,analysis}.mjs, run-tests.mjs
 ```
 
@@ -36,26 +36,34 @@ extension/
 | Service worker | `background.ts` | `background.js` | `chrome.runtime/storage/tabs/power`, `fetch`, `WebSocket` | DOM, `window`, `localStorage` |
 | Content script (terisolasi) | `content.ts` | `content.js` + `hud.css` | DOM, `chrome.runtime.{sendMessage,connect,onMessage,…}`, `chrome.storage.local` | API khusus background |
 | Dunia halaman (`world: "MAIN"`) | `main-world.ts` | `main-world.js` | objek game, DOM | `chrome.*`, modul `core/` |
-| Popup | `popup/index.html` + `popup.js` | `popup.html`, `popup.js` | `chrome.tabs/windows/storage` | - |
+| Popup | `popup/index.html` + `popup.ts` (+ `status.ts` murni) | `popup.html`, `popup.js` | `chrome.tabs/windows/storage` | - |
 
 Kedua content script memakai `run_at: "document_start"`; dunia halaman dimuat Chrome langsung
 (tanpa `<script src>` dan tanpa `web_accessible_resources`). `minimum_chrome_version` 120.
 
-Setiap modul fitur `content.js`/`page.js` **bebas efek samping saat di-import** dan mengekspor
-`start()`. Entrypoint memanggil `start()` secara eksplisit, sehingga urutan boot terlihat di satu
-tempat dan tes bisa memuat engine fitur tanpa DOM.
+Setiap modul fitur `content.*`/`page.*` **bebas efek samping saat di-import** dan mengekspor
+`start()`. Entrypoint menyerahkan daftar `[nama, start]` ke `startAll()` (`shared/lifecycle.ts`),
+sehingga urutan boot terlihat di satu tempat, kegagalan `start()` satu fitur dicatat tanpa
+menghentikan fitur berikutnya, dan tes bisa memuat engine fitur tanpa DOM. Tes arsitektur
+memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan setiap
+`features/*/page.*` oleh `main-world.ts`.
 
 ### Fitur (`src/features/`)
 
 | Fitur | Isolated world | Dunia halaman | Service worker | Modul murni |
 | --- | --- | --- | --- | --- |
-| diving | `content.js` (HUD) | `game-bridge/page.js` | `background.ts` (OTA, tracker) | `avoid/human/hunt/open/route/shark.ts` |
-| mancing | `content.js` (HUD, loop, lobby) + `cast.ts`, `game-dom.ts`, `hud-styles.ts` | `game-bridge/page.js` | `background.ts` (proteksi tab, lobby) | `crew.ts`, `sea.ts`, `spots.ts`, `gear.ts`, `loot.ts`, `report.ts`, `settings.ts`, `boat-tools.ts`, `protection.ts`, `lobby-protocol.ts` |
-| ojol, kebutuhan, tpu | `content.js` | `game-bridge/page.js` | - | engine di dalam `content.js` |
-| kerja, minigame, presence | `content.js` | - | - | engine di dalam `content.js` |
-| futsal | `content.js` (HUD, loop input) | `page.js` | - | `engine.ts` (keputusan giring/oper/tembak/rebut) |
-| berburu, airsoft | `content.js` | `page.js` | - | engine di dalam `content.js` |
-| game-bridge | - | `page.js` (hook engine, React fiber) | - | - |
+| diving | `content.ts` (orkestrasi) + `hud.ts` (markup) | `game-bridge/*` | `background.ts` (OTA, tracker) | `avoid/human/hunt/open/route/shark/seabed.ts`, `hud-model.ts` (parser event & logika tampilan) |
+| mancing | `content.ts` (loop, orkestrasi) + `cast.ts`, `game-dom.ts`, `hud-styles.ts` | `game-bridge/*` | `background.ts` (proteksi tab, lobby) | lihat tabel modul mancing di bawah |
+| ojol | `content.ts` + `hud.ts` | `game-bridge/ojol-autopilot.ts` | - | `engine.ts` (keputusan & parser), `captcha.ts`, `shops.ts` (klien API toko/SPBU) |
+| kebutuhan | `content.ts` + `hud.ts` | - | - | `engine.ts` (katalog, parser, solver), `actions.ts` (eksekutor API dengan klien disuntikkan) |
+| kerja | `content.ts` + `hud.ts` | `game-bridge/*` (`ks_kantor_api_event`) | - | `engine.ts` |
+| tpu | `content.ts` + `hud.ts` | `game-bridge/tpu.ts` | - | `engine.ts` (data benda, A*, navigator waypoint) |
+| minigame | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | - | - | `engine.ts` |
+| presence | `content.ts` (`createPresence` dengan dependensi disuntikkan) | - | - | - |
+| futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | - | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts` |
+| berburu | `content.ts` + `hud.ts` | `page.ts` | - | `engine.ts`, `ballistics.ts`, `nav.ts` |
+| airsoft | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | `page.ts` | - | `engine.ts` |
+| game-bridge | - | `page.ts` (boot) + modul per game: `prototype-hooks.ts`, `fetch-observer.ts`, `kru-log.ts`, `diving-autopilot.ts`, `diving-wallhack.ts`, `ojol-autopilot.ts`, `tpu.ts`; `globals.ts` satu-satunya pemilik `window.__KS_*` bridge | - | `guards.ts`, `fiber.ts`, `pancing-fetch.ts`, `diving-scene.ts`, `mancing-engine.ts`, `mancing-boats.ts` |
 
 Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
 
@@ -73,18 +81,64 @@ Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
 | `game-dom.ts` | baca DOM game: panel penghalang, stok umpan, Sonar | - |
 | `hud-styles.ts` | CSS HUD | - |
 | `lobby-protocol.ts` | versi protokol lobby (dicek terhadap server) | - |
+| `lobby-rules.ts` | payload heartbeat Host/tamu, kursi tamu, sesi tersimpan, URL WebSocket, tafsiran balasan (426/403/404 + masa tenggang) | - |
+| `lobby-transport.ts` | klien REST lewat `ks_mancing_lobby_req`; WebSocket lewat Port dengan ping, backoff 1–30 dtk, penolakan protokol (4426/4403) | Port, status terbuka, timer ping & sambung ulang, backoff (`createLobbySocket`) |
+| `kulkas.ts` | inventory Tas ikan & Kulkas: muat, jual/makan massal, pindah/ambil/buang, jual Tas Harian | state inventory, pilihan, status aksi, `noFridge` (`createKulkasStore`) |
+| `kulkas-panel.ts` | render & pengikatan tombol tab Ikan | - (membaca state store) |
+| `hud.ts` | markup HUD (`renderMancingHudMarkup`), daftar tab | - |
+| `lobby-panel.ts` / `crew-panel.ts` | parser data lobby & kru dari server, view model + render panel Lobby/Kru | - |
+| `autopilot.ts` | rencana langkah kemudi (proporsional, hindari dinding, balik polaritas) | state kemudi eksplisit (`createSteerState`) |
+| `plan.ts` | baris "Plan" per Template | - |
+| `api.ts` / `profile.ts` / `stats.ts` / `catch-rules.ts` | parser `/api/pancing`, `/api/pancing/kru`, `/api/teman`, `/api/game/me`, statistik harian tersimpan, klasifikasi umpan hilang & detail event lemparan | - |
 
 Pengendali dengan state dibuat lewat pabrik (`createCastScheduler`, `createBoatToolsGuard`,
-`createProtectionSync`) yang menerima dependensinya secara eksplisit; `content.js` hanya
-menyambungkan konfigurasi & pembaca DOM ke sana. `content.js` tinggal HUD, loop otomasi,
-autopilot, kulkas/tas, dan klien lobby.
+`createProtectionSync`, `createLobbySocket`, `createLobbyRestClient`, `createKulkasStore`) yang
+menerima dependensinya (`chrome`, `fetch`, timer, render) secara eksplisit; `content.ts` hanya
+menyambungkan konfigurasi & pembaca DOM ke sana. `content.ts` tinggal pengikatan HUD &
+`updateMancingUI`, loop otomasi 40 ms, penerapan kemudi, state sesi lobby (`LobbyState`: peran,
+kode, token, daftar tamu) dan orkestrasi heartbeat, dengan state bertipe (`CrewState`,
+`LiveShip`, `PancingProfile`).
 
-HUD yang bisa digeser/diubah ukurannya memakai `shared/draggable.ts` (dulu salinan identik di
-diving dan mancing).
+Konfigurasi persisten (`mancingConfig`, disimpan lewat `settings.ts`) terpisah dari state transien
+(`kulkasStore.state`, `lobbyState`, state socket di `createLobbySocket`, state lemparan); hanya
+sesi lobby (`ks_mancing_lobby_session`) dan posisi HUD yang ikut disimpan selain setelan.
+
+HUD yang bisa digeser memakai `shared/draggable.ts` (diving, mancing, futsal, ojol, tpu) dengan
+kunci posisi lama. kebutuhan, kerja, dan berburu sengaja memakai drag lokal karena aturan clamp
+atau format simpanannya (`{x,y}` berburu) tidak bisa disamakan; listener drag-nya tetap
+didaftarkan ke lifecycle atau hanya di elemen header, jadi tidak ada listener `window` yang bocor.
+
+### Siklus hidup runtime fitur
+
+`shared/lifecycle.ts` (`createLifecycle`) memiliki sumber daya berumur panjang: listener
+`window`/`document`, interval, timeout, dan penutup lain (Port/socket lobby, listener resize dari
+`makeDraggable`). Setiap `start()` fitur mengembalikan `stop()` yang melepas semuanya, mencabut HUD
+miliknya, dan melepas input yang sedang ditahan (joystick futsal, stick tpu, jalan/bidik berburu,
+autopilot ojol/mancing). game-bridge juga memulihkan `window.fetch`, menjadikan hook prototipe
+pass-through, dan membersihkan mesh/overlay. `startFeature(body)` membuat lifecycle fitur dan,
+bila badan `start()` melempar di tengah boot, melepas sumber daya yang sudah terdaftar sebelum
+galat diteruskan ke `startAll()` (ditegakkan tes arsitektur). `startAll()` menggabungkan semua disposer menjadi satu
+`stop()` (urutan terbalik, aman dipanggil berulang); produksi tidak memanggilnya karena content
+script dan dunia halaman hidup selama tab, jadi `stop()` dipakai tes dan diagnosis. Listener pada elemen HUD ikut hilang bersama
+elemennya. Tes boot (`test-lifecycle`, `test-diving-hud-ui`) menjalankan `start()` asli lalu
+memastikan `stop()` tidak menyisakan listener atau interval. Analisis kontrak event mengenali
+`life.listen(target, "ks_…", fn)` sama seperti `addEventListener`.
+
+### Migrasi TypeScript & uji diferensial
 
 Modul murni diving (`avoid`, `human`, `hunt`, `open`, `route`, `shark`) dan `futsal/engine.ts`
-sudah TypeScript strict. Saat migrasi Phase 4 keluarannya dibandingkan dengan versi JS lama lewat
-fuzz diferensial (±330 ribu kasus acak, hasil identik); tes unit biasa tetap menjaga perilakunya.
+dimigrasi di Phase 4 dan dibandingkan dengan versi JS lama lewat fuzz diferensial (±70 ribu kasus
+diving, 24 ribu shark, 3.600 route, 240 ribu futsal). Keluaran identik **kecuali tiga perbaikan
+yang disengaja**, semuanya hanya untuk data rusak/tidak lengkap:
+
+- `hunt`: ikan berjenis `"__proto__"` dulu mendapat `Object.prototype` sebagai harga; kini 0.
+- `futsal`: kecepatan lawan yang hilang di satu sumbu kini dianggap 0, bukan menghasilkan `NaN`.
+- `avoid`: daftar batu yang hanya berisi entri sampah kini diperlakukan sebagai tanpa batu.
+
+`diving/seabed.ts` (Phase 6) dibandingkan dengan kode lama di `content.js` untuk 4 tanggal dan
+2.000 titik kedalaman: identik; nilai acuan disimpan di `tests/test-diving-seabed.test.mjs`.
+Modul lain hasil pemisahan (lobby, kulkas, `mancing-boats`) dipindah tanpa mengubah logika dan
+dijaga tes perilaku, bukan fuzz.
 
 ## Aturan (ditegakkan tes)
 
@@ -98,7 +152,8 @@ sudah dibuang tipenya. String, komentar, dan nama properti tidak memicu temuan p
 4. Graf tiap konteks hanya berisi modulnya (service worker tanpa `content/page`, content tanpa
    `page/background`, dunia halaman tanpa `content/background/core`).
 5. API `chrome.*` per konteks mengikuti allowlist `CHROME_API`; dunia halaman tanpa `chrome`.
-6. Service worker tanpa global DOM. Modul murni tanpa `chrome` maupun DOM.
+6. Service worker tanpa global DOM. Modul murni (daftar `PURE_MODULES` per fitur) tanpa `chrome`
+   maupun DOM; file yang tercatat wajib ada.
 7. Tanpa kode dinamis/jarak jauh: `eval`, `Function`, `import()`, `importScripts`,
    `document.write`, `setTimeout("…")`, `createElement("script")`, `chrome.runtime.getURL`,
    `chrome.scripting.executeScript`.
@@ -109,7 +164,9 @@ sudah dibuang tipenya. String, komentar, dan nama properti tidak memicu temuan p
 11. Import modul fitur tanpa efek samping; `start()` wajib ada.
 12. Kontrak pesan: tipe yang dikirim literal dan ada di kontrak, tabel handler = `REQUEST_TYPES`,
     payload tak valid ditolak.
-13. `.js` hanya yang ada di `LEGACY_JS` (hanya boleh berkurang).
+13. Tanpa file `.js` di `src/` (`LEGACY_JS` kosong dan hanya boleh berkurang).
+14. Setiap `features/*/(content|page).ts` boot lewat `startFeature` (kecuali presence, yang
+    memiliki timer/listener lewat dependensi suntikan).
 14. Paket produksi hanya berisi file yang dirujuk manifest (lihat DISTRIBUTION.md).
 15. Kontrak event `ks_*` antar-dunia: setiap event yang didengar punya pengirim
     (`new CustomEvent("ks_…")`) dan sebaliknya; nama event wajib literal.
@@ -162,8 +219,19 @@ Semua kunci sama dengan v2, sehingga setelan pengguna tetap terbaca setelah upda
 ## Performa
 
 - Loop per-frame dan interval idle di luar halaman fiturnya.
+- Loop 16 ms `futsal/page.ts` hanya penuh selama elemen futsal ada di DOM; di halaman lain memindai
+  tiap 30 tick (~480 ms).
 - Tulis DOM HUD hanya bila nilai berubah; `MutationObserver` di-debounce.
 - Pemindaian React fiber: 50 ms selama 6 detik setelah pindah rute, lalu 1 detik, berhenti saat tab tersembunyi.
+
+## Verifikasi manusia
+
+Tantangan verifikasi game (kode cek pengemudi ojol, respons 428 kantor) selalu diselesaikan pemain.
+Extension hanya mendeteksi bahwa verifikasi tampil, menghentikan otomasi fitur itu, dan menampilkan
+status di HUD; tidak ada modul yang membaca gambar/teks tantangan, mengisi jawaban, mengeklik tombol
+kirim, atau mengatur jeda agar verifikasi tidak terpicu. Penolakan server juga dihormati: auto-farm
+minigame berhenti pada HTTP 401/403/428/429 atau hasil yang ditolak validasi dan baru jalan lagi bila
+pemain memulainya. Lihat [SECURITY.md](SECURITY.md).
 
 ## Keputusan arsitektur
 
@@ -191,16 +259,25 @@ ESLint biasa. Analisis berjalan di `npm test` tanpa konfigurasi tambahan.
 
 ## Utang teknis
 
-- `mancing/content.js` (6,5 ribu baris, dari 8,2 ribu) masih menggabungkan HUD (`createMancingHUD`
-  ±1,3 ribu baris, `updateMancingUI`), loop otomasi, autopilot kemudi, kulkas/tas, dan klien
-  lobby (WebSocket/REST) dalam satu closure. Langkah berikutnya: klien lobby dengan state
-  eksplisit, lalu autopilot kemudi.
-- `game-bridge/page.js` (2,8 ribu) dan `diving/content.js` (2,2 ribu) belum dipecah; futsal masih
-  punya varian drag HUD sendiri.
-- Tes mancing masih punya 2 eksekusi potongan sumber (`src.slice` + `vm`: kulkas/tas dan render
-  plan) dan banyak asersi regex "wiring" pada `content.js`. Asersi itu
-  memeriksa teks, bukan perilaku; diganti saat logikanya pindah ke modul.
-- 16 file `.js` lama belum TypeScript (`LEGACY_JS`): HUD/loop tiap fitur dan `game-bridge/page.js`.
+- `mancing/content.ts` (4,9 ribu baris) masih satu closure `boot`: pengikatan HUD &
+  `updateMancingUI` (~500 baris), loop 40 ms dengan mesin fase lemparan, penjadwal umpan/upgrade/
+  joran Ternak, dan orkestrasi sesi lobby. Langkah berikutnya: view model `updateMancingUI`,
+  penjadwal sebagai modul murni, lalu mesin fase lemparan.
+- 71 asersi regex di `test-mancing-engine` masih membaca teks `mancing/content.ts` (21 pembacaan)
+  untuk wiring yang belum punya modul murni (alur Numpang, path API teman, guard reel, fallback fase
+  lemparan, trim tas, ganti joran Ternak, tabel riwayat). Diganti saat logika itu keluar dari
+  closure. Tes lain tidak lagi membaca teks sumber fitur (kecuali `airsoft` yang menggabungkan
+  sumbernya untuk satu cek dan `popup/index.html`).
+- File besar lain: `diving/content.ts` (1,6 ribu; radar & render statistik),
+  `berburu/page.ts` (1,4 ribu), `game-bridge/diving-autopilot.ts` (1,2 ribu; fungsi tick berbagi
+  state closure).
+- `game-bridge` mengirim `ks_diving_tick` tiap 50 ms di semua halaman game (beban kecil; tidak
+  diubah karena HUD diving bergantung pada ritme itu).
+- Handler `onclick`/`onchange` pada elemen HUD mancing tidak didaftarkan ke lifecycle; ikut hilang
+  bersama HUD saat `stop()`.
+- Bug lama yang sengaja dipertahankan (memperbaikinya mengubah perilaku otomasi):
+  `nearestFallbackShell` diving membandingkan `a.z` di kedua sisi; refill bengkel ojol tidak pernah
+  terpicu karena runtime mengirim bar `kondisi` sedangkan engine membaca `kendaraan`.
 - Global `window.__KS_*` di dunia halaman bisa dideteksi skrip game.
 - `berburu` hanya boot bila halaman pertama kali dimuat di `/berburu` (navigasi SPA ke sana tidak
   menyalakannya); perilaku lama, belum diubah.

@@ -15,9 +15,25 @@ const gear = await import("../src/features/mancing/gear.ts");
 const spotsMod = await import("../src/features/mancing/spots.ts");
 const boatTools = await import("../src/features/mancing/boat-tools.ts");
 const gameDom = await import("../src/features/mancing/game-dom.ts");
-// Sumber fitur mancing lengkap (content script + modul murni) untuk asersi kontrak berbasis teks.
-const readMancingFeatureSrc = () => ["content.js", "sea.ts", "crew.ts", "loot.ts", "report.ts", "settings.ts", "hud-styles.ts", "protection.ts", "cast.ts", "gear.ts", "spots.ts", "boat-tools.ts", "game-dom.ts"]
-  .map((f) => fs.readFileSync(path.join(extDir, "src/features/mancing", f), "utf-8")).join("\n");
+const hud = await import("../src/features/mancing/hud.ts");
+// Markup HUD yang benar-benar dirender modul (bukan teks sumber).
+const hudMarkup = hud.renderMancingHudMarkup("https://lobby.test");
+const hudStyles = await import("../src/features/mancing/hud-styles.ts");
+const autopilot = await import("../src/features/mancing/autopilot.ts");
+const profileMod = await import("../src/features/mancing/profile.ts");
+const statsMod = await import("../src/features/mancing/stats.ts");
+const plan = await import("../src/features/mancing/plan.ts");
+const planFor = (over) => plan.renderPlanHtml({
+  loaded: true, strategi: "cumi", ternakMode: "normal", justGoCastMode: "celup", sellMethod: "all", sellMinPrice: 0, autoUmpan: false,
+  ternakTarget: 0, equipped: "umpan-cumi", stok: 5, sonar: { depth: 10, crowd: "Ramai" }, target: { minDepth: 25, maxDepth: null },
+  umpanIkanStok: 0, batchTarget: 10, selectedBait: "umpan-cumi", selectedBaitStock: 5, desiredRods: 1, ternakNotice: "",
+  numpang: () => ({ aboard: false, kaptenNama: "", hasAjakan: false, pengajak: "" }),
+  readiness: () => ({ ready: false, isNumpang: false, joranOk: false, kapalOk: false, kapalNama: "" }),
+  ...over
+});
+// Teks sumber content script mancing (masih JS, LEGACY_JS) untuk asersi "wiring" orkestrasi yang
+// belum punya modul murni. Logika yang sudah dipisah diuji lewat import modulnya.
+const readMancingFeatureSrc = () => fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
 
@@ -1185,7 +1201,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   });
 
   await t.test("Laut Lepas endgame profile requires Kapal nelayan + Joran samudra and targets marlin depth", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     const tpl = settings.MANCING_TEMPLATES["laut-lepas"];
     assert.equal(tpl.preferredUmpan, "umpan-ikan");
     assert.equal(tpl.autoCelup, true);
@@ -1296,7 +1312,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   });
 
   await t.test("Mode Kapal: Pilot ajak teman & Numpang auto-terima ajakan dengan profil numpang", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     const { summarizeCrew } = crew;
 
     const kru = {
@@ -1331,7 +1347,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(restored.crewMode, "pilot");
     assert.equal(restored.strategiUmpan, "cumi");
     assert.equal(settings.applySavedSettings({}, { strategiUmpan: "numpang" }).strategiUmpan, "");
-    assert.match(src, /applyTemplatePreset\("numpang"\)/);
+    // Masuk Numpang terjadi lewat gabung lobby sebagai tamu (crewMode = "numpang"); asersi teks lama
+    // `applyTemplatePreset("numpang")` hanya cocok dengan fungsi mati `setCrewMode` yang sudah dihapus.
     // Auto-terima ajakan juga berjalan sebelum Start
     assert.match(src, /mancingConfig\.crewMode === "numpang" && !mancingConfig\.autoMancing && \(fase === "jalan" \|\| fase === "diam"\)\) \{\s*const numpang = readNumpangState\(\);\s*if \(!numpang\.aboard\) \{[\s\S]{0,600}?const naikOtomatis = autoAcceptAjakan\(\);/);
     assert.deepEqual([...settings.VALID_CREW_MODES], ["pilot", "numpang"]);
@@ -1340,8 +1357,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(docs, /POST `\/api\/pancing\/kru`/);
   });
 
-  await t.test("Numpang menunggu kapal stabil & Pilot mengajak ulang kru yang di-pin", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+  await t.test("Numpang menunggu kapal stabil & Pilot mengajak ulang kru yang di-pin", async () => {
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     const { normalizePinnedCrew, pickPinnedReinvite, evaluateBoatStability, PIN_REINVITE_COOLDOWN_MS } = crew;
     const ctx = { api: crew };
 
@@ -1423,22 +1440,14 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.deepEqual(getMissingPinnedCrew(kru2, temanOff, pinB, new Set(), seen, T0 + 60000).map(t => t.id), ["b"], "recently online -> still pick up");
     assert.deepEqual(getMissingPinnedCrew(kru2, temanOff, pinB, new Set(), seen, T0 + PIN_ONLINE_GRACE_MS + 1).map(t => t.id), [], "offline long enough -> skip");
     assert.equal(pickPinnedReinvite(kru2, temanOff, pinB, {}, T0 + 60000, { b: 1 }, new Set(), seen), null, "still must be visible to invite");
-    const presenceSrc = fs.readFileSync(path.join(extDir, "src/features/presence/content.js"), "utf-8");
-    assert.match(presenceSrc, /fetch\("\/api\/chat\?toa=0"/, "presence.js keeps account online for all features");
-    assert.match(presenceSrc, /\[STORAGE_ENABLED\] !== false/, "presence polling is on by default");
-    const contentEntry = fs.readFileSync(path.join(extDir, "src/entrypoints/content.ts"), "utf-8");
-    assert.ok(contentEntry.includes("startPresence();"), "presence loads on every KampungSebelah page");
+    // Presence (tetap online untuk semua fitur) diuji di test-presence.test.mjs.
     assert.match(src, /if \(!visible\.has\(String\(st\.pengajak \|\| ""\)\.trim\(\)\.toLowerCase\(\)\)\) return false;/, "numpang accepts only visible captain");
     assert.match(src, /if \(pilotPickupStep\(\)\) return;/);
     assert.match(src, /const res = sailToPickup\(/);
 
     // Anti-dempet kapten tidak menghitung penumpang Naik bareng sebagai perahu lain
-    const injectSrc = fs.readFileSync(path.join(extDir, "src/features/game-bridge/page.js"), "utf-8");
-    const ia = injectSrc.indexOf("function extractOtherMancingBoats(");
-    const ib = injectSrc.indexOf("// 0b. Proteksi anti-macet", ia);
-    const ictx = vm.createContext({ Map, Array, Object, Number });
-    vm.runInContext(injectSrc.slice(ia, ib) + "this.fn = extractOtherMancingBoats;", ictx);
-    const others = ictx.fn({ teman: new Map([
+    const { extractOtherMancingBoats } = await import("../src/features/game-bridge/mancing-boats.ts");
+    const others = extractOtherMancingBoats({ teman: new Map([
       ["p1", { x: 10, z: -500, ikut: { kode: "abcd1234", kursi: 1 } }],
       ["w1", { x: 40, z: -520 }]
     ]) });
@@ -1479,7 +1488,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   });
 
   await t.test("Teman sekapal: auto tambah & terima pertemanan hanya dengan orang di kapal yang sama", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     const { getBoatmateNames, planBoatFriendAction, pickFriendSearchAction, FRIEND_RETRY_MS } = crew;
 
     // Numpang: kapten + penumpang lain; Pilot: penumpang kapalmu
@@ -1515,14 +1524,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.doesNotMatch(src, /action: "tolak"|action: "hapus"/, "never rejects or removes friends automatically");
   });
 
-  await t.test("Numpang: perbaiki kode kapal kapten (cegah auto-turun 12 dtk) & log diagnostik kru", () => {
-    const injectSrc = fs.readFileSync(path.join(extDir, "src/features/game-bridge/page.js"), "utf-8");
-    const a = injectSrc.indexOf("function normKruName(");
-    const b = injectSrc.indexOf("function watchNumpangCaptain(", a);
-    assert.ok(a > 0 && b > a);
-    const ctx = vm.createContext({ Map, Array, String });
-    vm.runInContext(injectSrc.slice(a, b) + "this.fn = repairNumpangCaptainCode;", ctx);
-    const repair = ctx.fn;
+  await t.test("Numpang: perbaiki kode kapal kapten (cegah auto-turun 12 dtk) & log diagnostik kru", async () => {
+    const { repairNumpangCaptainCode: repair } = await import("../src/features/game-bridge/mancing-boats.ts");
 
     const mk = (entries) => ({ numpang: { kode: "abcd1234", kursi: 1 }, teman: new Map(entries) });
     // Entri kapten ada (terlihat) tapi kode kosong -> diisi
@@ -1547,17 +1550,30 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(repair(mk([["c", { nama: "baelz" }]]), ""), null);
 
     // Wiring: log aksi kru halaman game & extension, nama kapten dikirim ke inject, tombol salin log
-    assert.match(injectSrc, /kruLog\("game-post", \{/);
-    assert.match(injectSrc, /watchNumpangCaptain\(mInst\);/);
-    assert.match(injectSrc, /window\.addEventListener\("ks_kru_log_dump"/);
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const { createNumpangWatcher } = await import("../src/features/game-bridge/kru-log.ts");
+    const kruEntries = [];
+    const watch = createNumpangWatcher(
+      { log: (type, data = {}) => kruEntries.push({ type, ...data }), kaptenNama: () => "baelz" },
+      { hidden: () => false, hasFocus: () => true }
+    );
+    const m4 = mk([["c", { nama: "baelz", x: 3, z: 4 }]]);
+    m4.kaptenTerlihat = false;
+    m4.kaptenHilangDetik = 5;
+    m4.posisi = () => ({ x: 0, z: 0 });
+    watch(m4, 20000);
+    assert.deepEqual(kruEntries.map((e) => e.type), ["status", "numpang-mulai", "repair-kode-kapten", "kapten-tak-terlihat"]);
+    assert.equal(m4.teman.get("c").kode, "abcd1234");
+    assert.deepEqual(kruEntries.at(-1).teman, [{ nama: "baelz", kode: "abcd1234", ikut: null, jarak: 5 }]);
+    // Aksi kru dari halaman game ("game-post") dicatat oleh pengamat fetch: lihat tes inject di bawah.
+    // ks_kru_log_dump: pasangan pengirim/pendengar dicek oleh kontrak event di test-architecture.
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     assert.match(src, /new CustomEvent\("ks_kru_kapten", \{ detail: \{ nama: nextKapten \|\| "" \} \}\)/);
     assert.match(src, /extKruLogPush\("ext-post"/);
-    assert.match(src, /id="ks-crew-log-copy"/);
+    assert.match(hudMarkup, /id="ks-crew-log-copy"/);
   });
 
   await t.test("Numpang profile only fishes aboard a friend's boat, auto-accepts invites, and never steers", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
     const tpl = settings.MANCING_TEMPLATES.numpang;
     assert.equal(tpl.strategiUmpan, "numpang");
     assert.equal(tpl.autoNavigasi, false, "captain steers; autopilot must be off");
@@ -1601,59 +1617,61 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   await t.test("mancing.js uses compact 3-tab HUD, full Jual Semua (except Ternak), Just Go bait/cast options, and always-on Zero-Loss in Auto Gulung", () => {
     const src = readMancingFeatureSrc();
 
-    assert.match(src, /selectiveRelease:\s*false\b/, "selectiveRelease must default to false");
-    assert.match(src, /autoUmpan:\s*false\b/, "autoUmpan must default to false");
-    assert.match(src, /autoUpgrade:\s*false\b/, "autoUpgrade must default to false");
-    assert.match(src, /lootMode:\s*"jual-semua"/, "lootMode must always be jual-semua");
-    assert.match(src, /zeroLossGuard:\s*true\b/, "zeroLossGuard must always be true internally");
-    assert.match(src, /stopRule:\s*"all-full"/, "stopRule must default to all-full (40/40)");
-    assert.match(src, /baseMinTension:\s*35\b/, "baseMinTension must default to 35 for long-hold hysteresis");
-    assert.match(src, /reelMinRange:\s*\[29,\s*45\]/, "reelMinRange must be [29, 45]");
-    assert.match(src, /reelMaxRange:\s*\[70,\s*85\]/, "reelMaxRange must be [70, 85]");
-    assert.match(src, /SETTINGS_KEY\s*=\s*"ks_mancing_settings_v1"/, "HUD settings persistence key must exist");
+    const defaults = settings.createDefaultMancingConfig();
+    assert.equal(defaults.selectiveRelease, false, "selectiveRelease must default to false");
+    assert.equal(defaults.autoUmpan, false, "autoUmpan must default to false");
+    assert.equal(defaults.autoUpgrade, false, "autoUpgrade must default to false");
+    assert.equal(defaults.lootMode, "jual-semua", "lootMode must always be jual-semua");
+    assert.equal(defaults.zeroLossGuard, true, "zeroLossGuard must always be true internally");
+    assert.equal(defaults.stopRule, "all-full", "stopRule must default to all-full (40/40)");
+    assert.equal(defaults.baseMinTension, 35, "baseMinTension must default to 35 for long-hold hysteresis");
+    assert.deepEqual([...defaults.reelMinRange], [29, 45], "reelMinRange must be [29, 45]");
+    assert.deepEqual([...defaults.reelMaxRange], [70, 85], "reelMaxRange must be [70, 85]");
+    assert.equal(settings.SETTINGS_KEY, "ks_mancing_settings_v1", "HUD settings persistence key must exist");
 
     // Spending checkboxes must exist in HUD without `checked` attribute
-    assert.match(src, /<input type="checkbox" id="ks-opt-auto-umpan"(?![^>]*\bchecked\b)/);
-    assert.match(src, /<input type="checkbox" id="ks-opt-auto-upgrade"(?![^>]*\bchecked\b)/);
+    assert.match(hudMarkup, /<input type="checkbox" id="ks-opt-auto-umpan"(?![^>]*\bchecked\b)/);
+    assert.match(hudMarkup, /<input type="checkbox" id="ks-opt-auto-upgrade"(?![^>]*\bchecked\b)/);
 
     // Hasil dropdowns and Zero-Loss checkbox must be removed from UI
-    assert.doesNotMatch(src, /id="ks-opt-loot-mode"/, "Hasil dropdown must be removed");
-    assert.doesNotMatch(src, /id="ks-opt-sell-threshold"/, "sellThreshold dropdown must be removed");
-    assert.doesNotMatch(src, /id="ks-opt-zeroloss"/, "Zero-Loss checkbox must be removed (always active internally)");
+    assert.doesNotMatch(hudMarkup, /id="ks-opt-loot-mode"/, "Hasil dropdown must be removed");
+    assert.doesNotMatch(hudMarkup, /id="ks-opt-sell-threshold"/, "sellThreshold dropdown must be removed");
+    assert.doesNotMatch(hudMarkup, /id="ks-opt-zeroloss"/, "Zero-Loss checkbox must be removed (always active internally)");
 
     // Template section buttons + Just Go inline bait & Celup/Lempar options + 3-tab HUD switcher
-    assert.match(src, /id="ks-tpl-just-go"/);
-    assert.match(src, /id="ks-tpl-cumi"/);
-    assert.match(src, /id="ks-tpl-ternak"/);
-    assert.match(src, /id="ks-just-go-opts"/);
-    assert.match(src, /id="ks-justgo-umpan"/);
-    assert.match(src, /id="ks-justgo-mode-celup"/);
-    assert.match(src, /id="ks-justgo-mode-lempar"/);
-    assert.match(src, /VALID_STRATEGIES\s*=\s*new Set\(\["",\s*"just-go",\s*"cumi",\s*"ternak-ikan",\s*"laut-lepas",\s*"numpang"\]\)/);
-    assert.doesNotMatch(src, /id="ks-tpl-numpang"/, "Numpang is chosen via Mode Kapal, not the template grid");
+    assert.match(hudMarkup, /id="ks-tpl-just-go"/);
+    assert.match(hudMarkup, /id="ks-tpl-cumi"/);
+    assert.match(hudMarkup, /id="ks-tpl-ternak"/);
+    assert.match(hudMarkup, /id="ks-just-go-opts"/);
+    assert.match(hudMarkup, /id="ks-justgo-umpan"/);
+    assert.match(hudMarkup, /id="ks-justgo-mode-celup"/);
+    assert.match(hudMarkup, /id="ks-justgo-mode-lempar"/);
+    assert.deepEqual([...settings.VALID_STRATEGIES], ["", "just-go", "cumi", "ternak-ikan", "laut-lepas", "numpang"]);
+    assert.doesNotMatch(hudMarkup, /id="ks-tpl-numpang"/, "Numpang is chosen via Mode Kapal, not the template grid");
     // Tombol Pilot/Numpang lama diganti panel Lobby (lihat test-mancing-lobby.test.mjs)
-    assert.doesNotMatch(src, /id="ks-crew-pilot"/);
-    assert.match(src, /id="ks-crew-lobby-box"/);
-    assert.match(src, /Plan Numpang \(Naik Bareng\)/);
-    assert.match(src, /id="ks-tpl-laut-lepas"/);
-    assert.match(src, /Plan Laut Lepas \(Endgame · \$\{getDesiredRodCount\(\)\} joran\)/);
-    assert.match(src, /VALID_TABS\s*=\s*new Set\(\["main",\s*"lobby",\s*"ikan",\s*"history",\s*"settings"\]\)/);
-    assert.match(src, /Plan Gas Aja/);
-    assert.match(src, />Ringkasan<\/button>/);
-    assert.match(src, />Gas Aja<\/button>/);
-    assert.match(src, /2\. Ke &gt;30m \(5\/5\)/);
-    assert.match(src, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
-    assert.match(src, /id="ks-tab-main"/);
-    assert.match(src, /id="ks-tab-ikan"/);
-    assert.match(src, /id="ks-tab-history"/);
-    assert.match(src, /id="ks-tab-settings"/);
-    assert.match(src, /id="ks-mancing-reel-bars"/);
-    assert.match(src, /id="ks-mancing-ramai-spots"/, "Sonar card must show live Ramai spots depth list");
-    assert.doesNotMatch(src, /id="ks-mancing-target-info"/, "Redundant Target Joran line must be removed from Sonar card");
-    assert.match(src, /function getReachableRamaiSpots\(/);
+    assert.doesNotMatch(hudMarkup, /id="ks-crew-pilot"/);
+    assert.match(hudMarkup, /id="ks-crew-lobby-box"/);
+    assert.match(planFor({ strategi: "numpang" }), /Plan Numpang \(Naik Bareng\)/);
+    assert.match(hudMarkup, /id="ks-tpl-laut-lepas"/);
+    assert.match(planFor({ strategi: "laut-lepas", desiredRods: 3 }), /Plan Laut Lepas \(Endgame · 3 joran\)/);
+    assert.deepEqual([...settings.VALID_TABS], ["main", "lobby", "ikan", "history", "settings"]);
+    assert.deepEqual([...hud.MANCING_HUD_TABS], [...settings.VALID_TABS], "tab HUD = tab yang tersimpan di setelan");
+    assert.match(planFor({ strategi: "just-go" }), /Plan Gas Aja/);
+    assert.match(hudMarkup, />Ringkasan<\/button>/);
+    assert.match(hudMarkup, />Gas Aja<\/button>/);
+    assert.match(planFor({ strategi: "just-go", target: { minDepth: 25, maxDepth: null } }), /2\. Ke &gt;30m \(5\/5\)/);
+    assert.match(hudMarkup, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
+    assert.match(hudMarkup, /id="ks-tab-main"/);
+    assert.match(hudMarkup, /id="ks-tab-ikan"/);
+    assert.match(hudMarkup, /id="ks-tab-history"/);
+    assert.match(hudMarkup, /id="ks-tab-settings"/);
+    assert.match(hudMarkup, /id="ks-mancing-reel-bars"/);
+    assert.match(hudMarkup, /id="ks-mancing-ramai-spots"/, "Sonar card must show live Ramai spots depth list");
+    assert.doesNotMatch(hudMarkup, /id="ks-mancing-target-info"/, "Redundant Target Joran line must be removed from Sonar card");
+    assert.equal(typeof sea.getReachableRamaiSpots, "function");
     assert.match(src, /function renderSonarRamaiSpots\(/);
-    assert.match(src, /<select id="ks-opt-stop-rule"/);
-    assert.match(src, /<option value="all-full" selected>/);
+    assert.match(hudMarkup, /<select id="ks-opt-stop-rule"/);
+    assert.match(hudMarkup, /<option value="all-full" selected>/);
 
     // Exact 7 core checkboxes kept + Zero-Loss combined into Auto Gulung description
     const keptCoreIds = [
@@ -1666,36 +1684,39 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       'id="ks-opt-gulung"'
     ];
     for (const idToken of keptCoreIds) {
-      assert.ok(src.includes(idToken), `Core checkbox ${idToken} must exist in Settings`);
+      assert.ok(hudMarkup.includes(idToken), `Core checkbox ${idToken} must exist in Settings`);
     }
-    assert.match(src, /Zero-Loss aktif permanen[\s\S]*?id="ks-opt-gulung"/, "Zero-Loss description must be combined into Auto Gulung");
+    assert.match(hudMarkup, /Zero-Loss aktif permanen[\s\S]*?id="ks-opt-gulung"/, "Zero-Loss description must be combined into Auto Gulung");
 
     // Always save to umpan if option is available, otherwise sell (and default max sell is 30 -> 50 total)
-    assert.match(src, /jualMaks:\s*30\b/, "default jualMaks must be 30");
-    assert.match(src, /Jual \+ Tas Penuh \(50\/50\)/, "all-full default label must reflect 30 sell + 20 bag = 50/50");
-    assert.match(src, /Jatah Jual Habis \(30\/30\)/, "sell-full default label must reflect 30/30");
-    assert.match(src, /if \(config\.autoUmpanIkan !== false && !isTrash && availableButtons\.umpanIkan\) \{\s*return "JADIKAN_UMPAN";\s*\}/);
-    assert.match(src, /id="ks-opt-sell-method"/);
-    assert.match(src, /id="ks-opt-sell-min-price"/);
-    assert.match(src, /Metode Jual/);
+    assert.equal(profileMod.createPancingProfile().jualMaks, 30, "default jualMaks must be 30");
+    assert.match(hudMarkup, /Jual \+ Tas Penuh \(50\/50\)/, "all-full default label must reflect 30 sell + 20 bag = 50/50");
+    assert.match(hudMarkup, /Jatah Jual Habis \(30\/30\)/, "sell-full default label must reflect 30/30");
+    assert.equal(loot.decideSmartLootAction({
+      isTrash: false, sellPrice: 10, baitCost: 1, sisaJual: 5, sisaTas: 5, config: { ...defaults, autoUmpanIkan: true },
+      availableButtons: { buang: false, umpanIkan: true, jual: true, simpan: true, makan: true, lepas: true }
+    }), "JADIKAN_UMPAN", "umpan-ikan selalu diutamakan bila tombolnya tersedia");
+    assert.match(hudMarkup, /id="ks-opt-sell-method"/);
+    assert.match(hudMarkup, /id="ks-opt-sell-min-price"/);
+    assert.match(hudMarkup, /Metode Jual/);
 
     // 1-Joran Hemat is always ON internally and hidden from HUD
-    assert.match(src, /singleRodProfit:\s*true\b/);
-    assert.doesNotMatch(src, /id="ks-opt-single-rod"/, "1-Joran Hemat checkbox should be hidden since it is always ON");
+    assert.equal(defaults.singleRodProfit, true);
+    assert.doesNotMatch(hudMarkup, /id="ks-opt-single-rod"/, "1-Joran Hemat checkbox should be hidden since it is always ON");
 
     // Full daily history without 8-item cap
     assert.doesNotMatch(src, /history\.slice\(0,\s*8\)/, "daily history must not be capped to 8 items");
     assert.doesNotMatch(src, /history\.length\s*>\s*8/, "daily history must keep all of today's entries");
 
     // Compact tabbed HUD layout order: Pinned Hero (Status + Start) -> 3 Tabs -> Main (Dashboard/Count -> Templates -> Sonar) -> Riwayat -> Settings
-    const statusIdx = src.indexOf('id="ks-mancing-status"');
-    const startIdx = src.indexOf('id="ks-mancing-start-btn"');
-    const tabsIdx = src.indexOf('id="ks-tab-main"');
-    const countIdx = src.indexOf('id="ks-mancing-count"');
-    const tplIdx = src.indexOf('id="ks-tpl-cumi"');
-    const sonarIdx = src.indexOf('id="ks-mancing-sonar-info"');
-    const histPanelIdx = src.indexOf('id="ks-panel-history"');
-    const settingsPanelIdx = src.indexOf('id="ks-panel-settings"');
+    const statusIdx = hudMarkup.indexOf('id="ks-mancing-status"');
+    const startIdx = hudMarkup.indexOf('id="ks-mancing-start-btn"');
+    const tabsIdx = hudMarkup.indexOf('id="ks-tab-main"');
+    const countIdx = hudMarkup.indexOf('id="ks-mancing-count"');
+    const tplIdx = hudMarkup.indexOf('id="ks-tpl-cumi"');
+    const sonarIdx = hudMarkup.indexOf('id="ks-mancing-sonar-info"');
+    const histPanelIdx = hudMarkup.indexOf('id="ks-panel-history"');
+    const settingsPanelIdx = hudMarkup.indexOf('id="ks-panel-settings"');
     assert.ok(
       statusIdx > 0 &&
         startIdx > statusIdx &&
@@ -1712,7 +1733,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.doesNotMatch(src, /mancingStats\.losses\} rugi/, "Hari Ini counter must not display rugi suffix");
 
     // Live-bug regression checks:
-    assert.match(src, /hasilCard\.dataset\?\.ksHandled === "1"/, "handleCatch must guard against re-handling same DOM card");
+    assert.match(src, /\bcard\.dataset\?\.ksHandled === "1"/, "handleCatch must guard against re-handling same DOM card");
     assert.match(src, /releaseLootLockWhenCardCloses/, "lootPending must wait for hasilCard dismissal");
     assert.match(src, /lastLootClosedTime\s*=\s*performance\.now\(\)/, "loot dismissal must arm post-loot cast cooldown");
     assert.match(src, /liveShipData\.hasIkanAnim/, "scheduleNaturalCelup must respect ongoing fish-exit animation");
@@ -1822,7 +1843,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     win.globalThis = win;
 
     const ctx = vm.createContext(win);
-    runModule("features/game-bridge/page.js", ctx, { start: true });
+    runModule("features/game-bridge/page.ts", ctx, { start: true });
 
     const castStartedEvents = [];
     win.addEventListener("ks_mancing_cast_started", (e) => castStartedEvents.push(e.detail));
@@ -1857,6 +1878,14 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.deepEqual(baitLostEvents.map((e) => e.reason), ["dimakan", "putus", "batal"]);
     assert.equal(baitLostEvents[0].umpan, "cacing", "dimakan must inherit actual cast bait (cacing), not fallback to cumi");
     assert.equal(baitLostEvents[1].umpan, "umpan-cumi");
+
+    // 1b. POST /api/pancing/kru dari halaman game dicatat ke log kru (game-post + respons)
+    fetchHandlers.push(() => ({ error: { message: "Kapten hilang" } }));
+    await win.fetch("/api/pancing/kru", { method: "POST", body: JSON.stringify({ aksi: "turun", id: "k1" }) });
+    await new Promise((r) => setTimeout(r, 10));
+    const kruTypes = JSON.parse(JSON.stringify(win.__KS_KRU_LOG.map((e) => [e.type, e.aksi ?? null])));
+    assert.deepEqual(kruTypes.filter(([type]) => type.startsWith("game-post")), [["game-post", "turun"], ["game-post-res", "turun"]]);
+    assert.equal(win.__KS_KRU_LOG.at(-1).pesan, "Kapten hilang");
 
     // 2. ks_mancing_steer with setInput clamps values and clears mInst.keys
     const setInputCalls = [];
@@ -1924,7 +1953,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     win.globalThis = win;
 
     const ctx = vm.createContext(win);
-    runModule("features/game-bridge/page.js", ctx, { start: true });
+    runModule("features/game-bridge/page.ts", ctx, { start: true });
 
     // Simulate KampungSebelah 3D Mancing scene with the exact buangIkan()/lempar() race bug
     const sceneInst = vm.runInContext(`(() => {
@@ -2080,7 +2109,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     win.window = win;
     win.globalThis = win;
     const ctx = vm.createContext(win);
-    runModule("features/game-bridge/page.js", ctx, { start: true });
+    runModule("features/game-bridge/page.ts", ctx, { start: true });
     win.addEventListener("ks_mancing_bait_lost", (e) => baitLostEvents.push(e.detail));
 
     await win.fetch("/api/pancing", { method: "POST", body: JSON.stringify({ aksi: "lempar", umpan: "umpan-cacing" }) });
@@ -2108,12 +2137,13 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const mancingSrc = readMancingFeatureSrc();
 
     // 1. Exact game map bounds constants must be present (x ∈ [-320, 320], z ∈ [-640 - lepasM, -14])
-    assert.match(mancingSrc, /LAUT_BOUNDS\s*=\s*\{[\s\S]*x0:\s*-320[\s\S]*x1:\s*320[\s\S]*z0:\s*-640[\s\S]*z1:\s*-14/);
-    assert.match(mancingSrc, /findSafeWaypointForDepth/);
-    assert.match(mancingSrc, /clampPointToSafeBounds/);
+    assert.deepEqual({ ...sea.LAUT_BOUNDS }, { x0: -320, x1: 320, z0: -640, z1: -14, margin: 18 });
+    assert.equal(typeof sea.findSafeWaypointForDepth, "function");
+    assert.equal(typeof sea.clampPointToSafeBounds, "function");
     assert.match(mancingSrc, /readBoundaryToastState/);
-    assert.match(mancingSrc, /headingOutward/);
-    assert.match(mancingSrc, /Math\.max\(0,\s*-640\s*-\s*z\)\s*\*\s*0\.05/, "calcDepth must include offshore depth term");
+    // calcDepth menambah 0.05 m per meter di luar batas utara (laut lepas)
+    const offshoreExpected = 2 + 18 + 20 + Math.sin(1.3) * Math.cos(0.017 * -740) * 3 + 100 * 0.05;
+    assert.ok(Math.abs(sea.calcDepth(0, -740) - offshoreExpected) < 1e-9, "calcDepth must include offshore depth term");
 
     // 2. Simulate real rotation giliran 166283 (Perahu jukung lepasM=0, target ≥30m, 0 in-bay spots ≥30m)
     const LAUT = { x0: -320, x1: 320, z0: -640, z1: -14, margin: 18 };
@@ -2151,17 +2181,22 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.ok(wp.x >= LAUT.x0 + 30 && wp.x <= LAUT.x1 - 30, `waypoint x=${wp.x} must stay well inside [-290, 290]`);
     assert.ok(wp.z >= LAUT.z0 + LAUT.margin && wp.z <= LAUT.z1 - LAUT.margin, `waypoint z=${wp.z} must stay inside bay bounds`);
     assert.ok(wp.depth >= 25, `waypoint depth=${wp.depth} must satisfy ≥25m target`);
-    assert.match(mancingSrc, /minDepth:\s*25,\s*\n\s*optimalDepth:\s*hasOffshoreAccess\s*\?\s*35\s*:\s*28,\s*\n\s*allowCrowdStopAt:\s*25/, "deep bay target must use minDepth 25m");
+    const bayCumi = gear.targetDepthFor({ activeUmpan: "umpan-cumi", strategi: "cumi", justGoCastMode: "celup", lepasM: 0, joranId: "" });
+    const offCumi = gear.targetDepthFor({ activeUmpan: "umpan-cumi", strategi: "cumi", justGoCastMode: "celup", lepasM: 120, joranId: "" });
+    assert.deepEqual([bayCumi.minDepth, bayCumi.optimalDepth, bayCumi.allowCrowdStopAt], [25, 28, 25], "deep bay target must use minDepth 25m");
+    assert.equal(offCumi.optimalDepth, 35);
   });
 
   await t.test("path-aware autopilot: speed-scaled lookahead, pier detour, and reverse steering compensation (gerakPerahu physics)", () => {
     const mancingSrc = readMancingFeatureSrc();
 
-    assert.match(mancingSrc, /PIER_OBSTACLE\s*=\s*\{[\s\S]*xMin:\s*-11[\s\S]*xMax:\s*11[\s\S]*zMin:\s*-58/);
-    assert.match(mancingSrc, /function segmentIntersectsBox\(/);
-    assert.match(mancingSrc, /function planPierSafeWaypoint\(/);
-    assert.match(mancingSrc, /function predictPathOutOfBounds\(/);
-    assert.match(mancingSrc, /reverseSteerSign\s*=\s*isReversing\s*\?\s*-1\s*:\s*1/);
+    assert.deepEqual({ ...sea.PIER_OBSTACLE }, { xMin: -11, xMax: 11, zMin: -58, zMax: -14, clearZ: -64 });
+    for (const fn of ["segmentIntersectsBox", "planPierSafeWaypoint", "predictPathOutOfBounds"]) assert.equal(typeof sea[fn], "function", fn);
+    // Kompensasi belok saat mundur (fisika gerakPerahu): arah belok dibalik ketika laju < -0.1
+    const steerInput = { target: { x: 100, z: -300 }, shipX: 0, shipZ: -300, shipH: 0, lepasM: 0, synced: true };
+    const fwd = autopilot.planAutopilotStep(autopilot.createSteerState(), { ...steerInput, shipLaju: 0 });
+    const rev = autopilot.planAutopilotStep(autopilot.createSteerState(), { ...steerInput, shipLaju: -0.5 });
+    assert.ok(fwd.belok !== 0 && rev.belok === -fwd.belok, `reverse steering flips belok (${fwd.belok} vs ${rev.belok})`);
 
     // Simulate exact gerakPerahu() physics on a max-speed boat (lajuKali = 2.0, top speed ~11.13 m/s)
     // heading straight toward West wall x = -320 from x = -280 at 10 m/s!
@@ -2295,13 +2330,12 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(shallowRanked.find((r) => r.id === "d34").isDeep30, false);
   });
 
-  await t.test("randomized in-spot positioning & player-avoidance shift stays 5/5 Ramai and ≥30m", () => {
+  await t.test("randomized in-spot positioning & player-avoidance shift stays 5/5 Ramai and ≥30m", async () => {
     const mancingSrc = readMancingFeatureSrc();
-    const injectSrc = fs.readFileSync(path.join(extDir, "src/features/game-bridge/page.js"), "utf-8");
-
-    assert.match(injectSrc, /function extractOtherMancingBoats\(/, "inject.js must extract nearby player boats");
-    assert.match(injectSrc, /others:\s*extractOtherMancingBoats\(/, "inject.js must broadcast others[] in ks_mancing_data_update");
-    assert.match(mancingSrc, /function calcSpotRameAt\(/);
+    const { buildMancingData } = await import("../src/features/game-bridge/mancing-engine.ts");
+    const boatData = buildMancingData({ teman: new Map([["p1", { x: 5, z: -100, nama: "Ani" }]]), titik: [] }, { x: 0, z: -90, h: 1, laju: 0 });
+    assert.deepEqual(boatData.others, [{ x: 5, z: -100, id: "p1", nama: "Ani" }], "ks_mancing_data_update must carry others[]");
+    assert.equal(typeof sea.calcSpotRameAt, "function");
     assert.match(mancingSrc, /Geser Sedikit \(Ada Pemain\)/);
 
     // Perilaku nyata: pemain lain tepat di tengah spot 5/5 bertingkat 35m -> titik digeser menjauh
@@ -2333,15 +2367,15 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const mancingSrc = readMancingFeatureSrc();
 
     // Verify revamped HUD elements for avg time, compact no-icon history rows, and resizable handles
-    assert.match(mancingSrc, /id="ks-main-avg-time"/);
-    assert.match(mancingSrc, /id="ks-hist-avg-time"/);
-    assert.match(mancingSrc, /id="ks-hist-avg-wait"/);
+    assert.match(hudMarkup, /id="ks-main-avg-time"/);
+    assert.match(hudMarkup, /id="ks-hist-avg-time"/);
+    assert.match(hudMarkup, /id="ks-hist-avg-wait"/);
     assert.match(mancingSrc, /class="ks-hist-head"/);
     assert.match(mancingSrc, /class="ks-h-time"/);
     assert.match(mancingSrc, /class="ks-h-wait"/);
     assert.match(mancingSrc, /class="ks-h-bait"/);
     assert.match(mancingSrc, /makeResizable\(hud, \{/);
-    assert.match(mancingSrc, /data-ks-resize="se"/);
+    assert.match(hudMarkup, /data-ks-resize="se"/);
     assert.match(mancingSrc, /caughtAt:\s*timing\.caughtAt/);
     assert.match(mancingSrc, /waitMs:\s*timing\.waitMs/);
     assert.match(mancingSrc, /durationMs:\s*timing\.durationMs/);
@@ -2395,9 +2429,9 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(mancingSrc, /<th class="ks-h-weight">Berat<\/th>/);
     assert.match(mancingSrc, /class="ks-hist-scroll ks-scroll"/);
     assert.match(mancingSrc, /<table class="ks-hist-table">/);
-    assert.match(mancingSrc, /width:\s*max-content/);
-    assert.match(mancingSrc, /id="ks-mancing-lastone-btn"/);
-    assert.match(mancingSrc, /id="ks-plan-change-alert"/);
+    assert.match(hudStyles.MANCING_HUD_CSS, /width:\s*max-content/);
+    assert.match(hudMarkup, /id="ks-mancing-lastone-btn"/);
+    assert.match(hudMarkup, /id="ks-plan-change-alert"/);
     assert.match(mancingSrc, /mainAvgEl\.textContent\s*=\s*avgWaitMmSs/);
     assert.match(mancingSrc, /histAvgEl\.textContent\s*=\s*avgWaitMmSs/);
 
@@ -2459,9 +2493,16 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(sandbox.formatWaitMinutes(timeStats.avgDurationMs), "2.0 mnt");
 
     // Verify no thick left accent border and Simpan entries zero out profit
-    assert.doesNotMatch(mancingSrc, /border-left:\s*[2-9]px/, "HUD cards and history rows must not use thick left accent borders");
+    for (const css of [hudStyles.MANCING_HUD_CSS, hudMarkup, mancingSrc]) {
+      assert.doesNotMatch(css, /border-left:\s*[2-9]px/, "HUD cards and history rows must not use thick left accent borders");
+    }
     assert.match(mancingSrc, /actionType === "simpan"[\s\S]*?latest\.profit = 0;/, "Simpan action must set profit to 0 instead of counting as positive profit");
-    assert.match(mancingSrc, /entry\.action === "Simpan"[\s\S]*?entry\.profit = 0;/, "loadDailyMancingStats must migrate existing Simpan entries to profit 0");
+    const migratedStats = statsMod.parseDailyStats(JSON.stringify({
+      date: "2026-01-02", totalProfit: 5, history: [{ action: "Simpan", profit: 2, isLoss: true }, { action: "Jual", profit: 3 }]
+    }), "2026-01-02");
+    assert.equal(migratedStats.migrated, true, "loadDailyMancingStats must migrate existing Simpan entries to profit 0");
+    assert.equal(migratedStats.stats.totalProfit, 3);
+    assert.deepEqual(migratedStats.stats.history.map((e) => e.profit), [0, 3]);
 
     // 4. Autopilot live info shows target depth + crowd + bars AND keeps "Xm to go"
     const ap = sandbox.formatAutopilotLiveStatus(
@@ -2681,13 +2722,13 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     );
 
     // 6. UI controls & plan text exist in mancing.js
-    assert.match(mancingSrc, /id="ks-ternak-opts"/);
-    assert.match(mancingSrc, /id="ks-ternak-target"/);
-    assert.match(mancingSrc, /id="ks-ternak-mode-normal"/);
-    assert.match(mancingSrc, /id="ks-ternak-mode-agresif"/);
-    assert.match(mancingSrc, /Plan Ternak Agresif/);
+    assert.match(hudMarkup, /id="ks-ternak-opts"/);
+    assert.match(hudMarkup, /id="ks-ternak-target"/);
+    assert.match(hudMarkup, /id="ks-ternak-mode-normal"/);
+    assert.match(hudMarkup, /id="ks-ternak-mode-agresif"/);
+    assert.match(planFor({ strategi: "ternak-ikan", ternakMode: "agresif" }), /Plan Ternak Agresif/);
     assert.match(mancingSrc, /Umpan Ikan Tercapai!/);
-    assert.match(mancingSrc, /function isTernakAgresifMode\(/);
+    assert.equal(settings.isTernakAgresifMode({ strategiUmpan: "ternak-ikan", ternakMode: "agresif" }), true);
     assert.match(mancingSrc, /lockAutoUmpan = input\.id === "ks-opt-auto-umpan" && isTernakAgresifMode\(\)/);
 
     // 7. getTernakBatchTarget respects configurable ternakTarget
@@ -2701,167 +2742,133 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
 
   await t.test("Tab Ikan & Auto Pindah Kulkas UI, API payloads, price sorting, and selection", async () => {
     const mancingSrc = readMancingFeatureSrc();
-    assert.match(mancingSrc, /id="ks-panel-ikan"/);
-    assert.match(mancingSrc, /id="ks-tas-list"/);
-    assert.match(mancingSrc, /id="ks-kulkas-list"/);
-    assert.match(mancingSrc, /id="ks-tas-sell-sel"/);
-    assert.match(mancingSrc, /id="ks-tas-sell-all"/);
-    assert.match(mancingSrc, /id="ks-tas-eat-sel"/);
-    assert.match(mancingSrc, /id="ks-tas-eat-all"/);
-    assert.match(mancingSrc, /id="ks-tas-to-kulkas"/);
-    assert.match(mancingSrc, /id="ks-kulkas-take-sel"/);
-    assert.match(mancingSrc, /id="ks-kulkas-take-all"/);
-    assert.match(mancingSrc, /id="ks-opt-auto-kulkas"/);
-    assert.match(mancingSrc, /\/api\/rumah\/kulkas/);
-    assert.match(mancingSrc, /aksi:\s*"masuk",\s*sumber:\s*"laut",\s*bahan:\s*"ikan"/);
-    assert.match(mancingSrc, /aksi:\s*"habiskan",\s*id:\s*item\.lemparId,\s*pilihan/);
-    assert.match(mancingSrc, /function getInventoryTasIkan\(/);
-    assert.match(mancingSrc, /function extractApiError\(/);
-    assert.match(mancingSrc, /\/api\/daily/);
-    assert.match(mancingSrc, /autoPindahKulkas/);
+    assert.match(hudMarkup, /id="ks-panel-ikan"/);
+    assert.match(hudMarkup, /id="ks-tas-list"/);
+    assert.match(hudMarkup, /id="ks-kulkas-list"/);
+    assert.match(hudMarkup, /id="ks-tas-sell-sel"/);
+    assert.match(hudMarkup, /id="ks-tas-sell-all"/);
+    assert.match(hudMarkup, /id="ks-tas-eat-sel"/);
+    assert.match(hudMarkup, /id="ks-tas-eat-all"/);
+    assert.match(hudMarkup, /id="ks-tas-to-kulkas"/);
+    assert.match(hudMarkup, /id="ks-kulkas-take-sel"/);
+    assert.match(hudMarkup, /id="ks-kulkas-take-all"/);
+    assert.match(hudMarkup, /id="ks-opt-auto-kulkas"/);
+    assert.equal(settings.createDefaultMancingConfig().autoPindahKulkas, false, "Auto Pindah Kulkas opt-in");
+    assert.match(mancingSrc, /mancingConfig\.autoPindahKulkas/);
 
-    // Behavioral test: extract real kulkasState + helpers + fetchKulkasData + runTasBatchAction from mancing.js
-    const startIdx = mancingSrc.indexOf("  const kulkasState = {");
-    const endIdx = mancingSrc.indexOf("  async function runKulkasAction(", startIdx);
-    assert.ok(startIdx > 0 && endIdx > startIdx, "kulkasState..runKulkasAction block must exist");
+    const { createKulkasStore, getTasFishId, sortTasIkanByPriceDesc, getCheapestTasFish, extractApiError } = await import("../src/features/mancing/kulkas.ts");
+    const { renderIkanPanel, bindIkanPanel } = await import("../src/features/mancing/kulkas-panel.ts");
+    assert.equal(extractApiError({ error: { message: "x" } }, 400), "x");
+    assert.equal(extractApiError(null, 502), "HTTP 502");
 
     let nowMs = 1000;
-    const habiskanCalls = [];
+    const calls = [];
+    const dailyIkan = () => [
+      { lemparId: 101, nama: "Kembung", gram: 400, hargaMilli: 600 },
+      { lemparId: "fish-marlin", nama: "Marlin", gram: 9000, hargaMilli: 4800 },
+      { lemparId: "fish-tuna", nama: "Tuna", gram: 5000, hargaMilli: 2500 },
+      { lemparId: 104, nama: "Tuna", gram: 6200, hargaMilli: 2500 }
+    ];
+    let kulkasReply = { ok: false, status: 404, body: { message: "Belum punya rumah" } };
     const fetchStub = async (url, opts = {}) => {
-      if (url === "/api/rumah/kulkas") {
-        // Simulate kulkas failure (e.g. no house/fridge) to verify /api/daily still loads ikanLaut
-        return { ok: false, status: 404, json: async () => ({ message: "Belum punya rumah" }) };
-      }
-      if (url === "/api/daily") {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            bag: [{ item: "ikan", qty: 2, sellMilli: 500 }],
-            ikanLaut: [
-              { lemparId: 101, nama: "Kembung", gram: 400, hargaMilli: 600 },
-              { lemparId: "fish-marlin", nama: "Marlin", gram: 9000, hargaMilli: 4800 },
-              { lemparId: "fish-tuna", nama: "Tuna", gram: 5000, hargaMilli: 2500 },
-              { lemparId: 104, nama: "Tuna", gram: 6200, hargaMilli: 2500 }
-            ]
-          })
-        };
-      }
-      if (url === "/api/pancing" && opts.method === "POST") {
-        const body = JSON.parse(opts.body);
-        habiskanCalls.push(body);
-        return { ok: true, status: 200, json: async () => ({ hargaMilli: 1000 }) };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
+      calls.push({ url, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : undefined });
+      const reply = (r) => ({ ok: r.ok, status: r.status, json: async () => r.body });
+      // Kulkas gagal (belum punya rumah) tidak boleh menggagalkan /api/daily.
+      if (url === "/api/rumah/kulkas" && !opts.method) return reply(kulkasReply);
+      if (url === "/api/rumah/kulkas") return reply({ ok: true, status: 200, body: { kulkas: { kulkas: { id: "k1" }, awetHari: 7, isi: [], sumber: { laut: 0 } } } });
+      if (url === "/api/daily") return reply({ ok: true, status: 200, body: { bag: [{ item: "ikan", qty: 2, sellMilli: 500 }], ikanLaut: dailyIkan() } });
+      if (url === "/api/pancing") return reply({ ok: true, status: 200, body: { hargaMilli: 1000 } });
+      return reply({ ok: true, status: 200, body: {} });
     };
-
-    const ctx = vm.createContext({
-      Array,
-      Set,
-      Map,
-      Number,
-      String,
-      Math,
-      Promise,
-      JSON,
-      setTimeout: (fn) => { fn(); return 0; },
-      performance: { now: () => nowMs },
+    const profile = {
+      tasIkan: 4, tasMaks: 20, jualHariIni: 0, jualMaks: 30,
+      // GET /api/pancing tas.isi tidak membawa lemparId (sesuai bundle live)
+      tasIsi: [
+        { nama: "Kembung", gram: 400, hargaMilli: 600 },
+        { nama: "Marlin", gram: 9000, hargaMilli: 4800 },
+        { nama: "Tuna", gram: 5000, hargaMilli: 2500 },
+        { nama: "Tuna", gram: 6200, hargaMilli: 2500 }
+      ]
+    };
+    let renders = 0;
+    const pancingSyncs = [];
+    const store = createKulkasStore({
       fetch: fetchStub,
-      mancingConfig: { autoPindahKulkas: false },
-      pancingProfile: {
-        tasIkan: 4,
-        tasMaks: 20,
-        jualHariIni: 0,
-        jualMaks: 30,
-        // GET /api/pancing tas.isi intentionally omits lemparId (matches live bundle 3xxbatl8y7bv0.js)
-        tasIsi: [
-          { nama: "Kembung", gram: 400, hargaMilli: 600 },
-          { nama: "Marlin", gram: 9000, hargaMilli: 4800 },
-          { nama: "Tuna", gram: 5000, hargaMilli: 2500 },
-          { nama: "Tuna", gram: 6200, hargaMilli: 2500 }
-        ]
-      },
-      fetchPancingData: async () => {},
-      updateStatusMsg: () => {}
+      profile: () => profile,
+      now: () => nowMs,
+      render: () => { renders++; },
+      fetchPancingData: async (force) => { pancingSyncs.push(force); },
+      sleep: async () => {},
+      requestId: () => "req-1"
     });
-    vm.runInContext(
-      mancingSrc.slice(startIdx, endIdx) +
-      "\nthis.api = { kulkasState, getTasFishId, sortTasIkanByPriceDesc, getInventoryTasIkan, fetchKulkasData, runTasBatchAction };",
-      ctx
-    );
-    const { kulkasState, getTasFishId, sortTasIkanByPriceDesc, getInventoryTasIkan, fetchKulkasData, runTasBatchAction } = ctx.api;
+    const { state: kulkasState, getInventoryTasIkan, fetchKulkasData, runTasBatchAction } = store;
 
-    // 1. Before /api/daily loads, pancing tas.isi is already sorted high-to-low by hargaMilli (and gram tie-breaker),
-    //    and items without lemparId return "" so Select All NEVER adds undefined to selectedTasIds (no bogus "(1)").
-    const preDaily = Array.from(getInventoryTasIkan());
-    assert.deepEqual(
-      preDaily.map(f => `${f.nama}:${f.hargaMilli}:${f.gram}`),
-      ["Marlin:4800:9000", "Tuna:2500:6200", "Tuna:2500:5000", "Kembung:600:400"]
-    );
+    // 1. Sebelum /api/daily dimuat: tas.isi sudah urut harga tertinggi (lalu gram) dan item tanpa
+    //    lemparId memberi "" sehingga Pilih Semua tidak menambah undefined ke pilihan.
+    const preDaily = getInventoryTasIkan();
+    assert.deepEqual(preDaily.map(f => `${f.nama}:${f.hargaMilli}:${f.gram}`), ["Marlin:4800:9000", "Tuna:2500:6200", "Tuna:2500:5000", "Kembung:600:400"]);
     assert.equal(preDaily.filter(i => getTasFishId(i) !== "").length, 0);
 
-    // 2. fetchKulkasData(false, true) loads /api/daily ikanLaut even when /api/rumah/kulkas fails
+    // 2. fetchKulkasData(false, true) memuat /api/daily ikanLaut walau /api/rumah/kulkas gagal
     await fetchKulkasData(false, true);
+    assert.equal(kulkasState.error, "Belum punya rumah");
     assert.equal(kulkasState.dailyLoaded, true);
     assert.equal(kulkasState.hasDailyIkanLaut, true);
     assert.equal(kulkasState.bagIkan.qty, 2);
+    assert.ok(renders >= 2, "panel digambar saat mulai & selesai memuat");
+    // Dalam TTL 15 dtk tanpa force: tidak memuat ulang
+    const before = calls.length;
+    nowMs += 1000;
+    await fetchKulkasData(false, true);
+    assert.equal(calls.length, before + 1, "kulkas yang gagal (loaded=false) tetap dicoba; daily masih segar");
 
-    // 3. Sorted inventory from /api/daily has high-to-low price order and normalized string IDs
-    const sorted = Array.from(getInventoryTasIkan());
-    assert.deepEqual(
-      sorted.map(f => getTasFishId(f)),
-      ["fish-marlin", "104", "fish-tuna", "101"]
-    );
+    // 3. Inventory dari /api/daily: urut harga tertinggi & ID string ternormalisasi
+    const sorted = getInventoryTasIkan();
+    assert.deepEqual(sorted.map(getTasFishId), ["fish-marlin", "104", "fish-tuna", "101"]);
+    assert.equal(getTasFishId(getCheapestTasFish(sorted)), "101");
 
-    // 4. Selecting sebagian works for both numeric (104 -> "104") and string ("fish-marlin") lemparIds
-    const validIds = new Set(sorted.map(getTasFishId).filter(Boolean));
-    kulkasState.selectedTasIds.add("104");
-    kulkasState.selectedTasIds.add("fish-marlin");
-    for (const id of Array.from(kulkasState.selectedTasIds)) {
-      if (!validIds.has(id)) kulkasState.selectedTasIds.delete(id);
-    }
-    assert.equal(kulkasState.selectedTasIds.size, 2);
-
-    // 5. Select All selects all 4 unique fish (size === 4, NOT 1)
-    kulkasState.selectedTasIds.clear();
-    sorted.forEach(i => {
-      const id = getTasFishId(i);
-      if (id) kulkasState.selectedTasIds.add(id);
-    });
-    assert.equal(kulkasState.selectedTasIds.size, 4);
-
-    // 6. Batch sell sends habiskan in high-to-low price order with original lemparId values
-    const selectedSubset = sorted.filter(i => ["101", "fish-marlin"].includes(getTasFishId(i)));
-    await runTasBatchAction("jual", selectedSubset.reverse());
-    assert.deepEqual(
-      habiskanCalls.map(c => c.id),
-      ["fish-marlin", 101],
-      "batch sell must process highest price fish first"
-    );
-    assert.equal(kulkasState.selectedTasIds.has("fish-marlin"), false);
-    assert.equal(kulkasState.selectedTasIds.has("101"), false);
-    assert.equal(kulkasState.selectedTasIds.size, 2);
-
-    // 7. sortTasIkanByPriceDesc does not mutate input array
+    // 4. sortTasIkanByPriceDesc tidak mengubah input
     const rawArr = [{ nama: "A", hargaMilli: 100 }, { nama: "B", hargaMilli: 900 }];
-    const outArr = Array.from(sortTasIkanByPriceDesc(rawArr));
+    assert.deepEqual(sortTasIkanByPriceDesc(rawArr).map(x => x.nama), ["B", "A"]);
     assert.deepEqual(rawArr.map(x => x.nama), ["A", "B"]);
-    assert.deepEqual(outArr.map(x => x.nama), ["B", "A"]);
 
-    // 8. End-to-end UI rendering & event handlers (select sebagian, select all count != 1, price order high->low)
-    const renderStart = mancingSrc.indexOf("    renderIkanPanel = function () {");
-    const renderEnd = mancingSrc.indexOf('    bindClick("ks-tas-to-kulkas"', renderStart);
-    assert.ok(renderStart > 0 && renderEnd > renderStart, "renderIkanPanel..ks-tas-to-kulkas block must exist");
+    // 5. Jual massal: habiskan termahal dulu dengan lemparId asli, pilihan dibersihkan, jatah jual naik
+    kulkasState.selectedTasIds.add("101").add("fish-marlin").add("104").add("fish-tuna");
+    const subset = sorted.filter(i => ["101", "fish-marlin"].includes(getTasFishId(i)));
+    calls.length = 0;
+    await runTasBatchAction("jual", subset.reverse());
+    const habiskan = calls.filter(c => c.url === "/api/pancing").map(c => c.body);
+    assert.deepEqual(habiskan, [
+      { aksi: "habiskan", id: "fish-marlin", pilihan: "jual" },
+      { aksi: "habiskan", id: 101, pilihan: "jual" }
+    ], "batch sell must process highest price fish first");
+    assert.deepEqual([...kulkasState.selectedTasIds].sort(), ["104", "fish-tuna"]);
+    assert.equal(profile.jualHariIni, 2);
+    assert.match(kulkasState.statusText, /^✅ 2 ikan terjual \(\+2\.00 koin\)/);
+    assert.deepEqual(pancingSyncs, [true], "profil pancing disinkron setelah aksi");
+    assert.equal(kulkasState.busy, false);
 
+    // 6. Jatah jual harian penuh: berhenti sebelum memanggil server
+    profile.jualHariIni = profile.jualMaks;
+    calls.length = 0;
+    await runTasBatchAction("jual", getInventoryTasIkan());
+    assert.equal(calls.filter(c => c.url === "/api/pancing").length, 0);
+    assert.equal(kulkasState.statusText, "⚠️ Jatah jual harian penuh (30/30)");
+    profile.jualHariIni = 0;
+
+    // 7. Pindah ke kulkas: rumah tanpa kulkas -> noFridge; dengan kulkas -> POST masuk laut
+    kulkasReply = { ok: true, status: 200, body: { kulkas: null, isi: [] } };
+    assert.equal((await store.moveTasToKulkas()).ok, false);
+    assert.equal(kulkasState.noFridge, true);
+    kulkasReply = { ok: true, status: 200, body: { kulkas: { id: "k1" }, awetHari: 5, isi: [], sumber: { laut: 3 } } };
+    calls.length = 0;
+    assert.deepEqual(await store.moveTasToKulkas(2), { ok: true, moved: 2 });
+    assert.equal(kulkasState.noFridge, false);
+    assert.deepEqual(calls.find(c => c.method === "POST").body, { aksi: "masuk", sumber: "laut", bahan: "ikan", qty: 2 });
+
+    // 8. Panel Ikan: urutan tampil, pilih sebagian, Pilih Semua (bukan 1), dan Batal Pilih
     const makeEl = (id) => ({
-      id,
-      textContent: "",
-      innerHTML: "",
-      disabled: false,
-      scrollTop: 0,
-      style: {},
-      onclick: null,
-      listeners: {},
+      id, textContent: "", innerHTML: "", disabled: false, scrollTop: 0, style: {}, onclick: null, listeners: {},
       addEventListener(type, fn) { this.listeners[type] = fn; }
     });
     const elems = Object.fromEntries([
@@ -2872,84 +2879,79 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "ks-bag-ikan-row", "ks-bag-ikan-label", "ks-bag-sell-ikan",
       "ks-ikan-refresh", "ks-panel-ikan"
     ].map(id => [id, makeEl(id)]));
-
-    const uiCtx = vm.createContext({
-      Array,
-      Set,
-      Map,
-      Number,
-      String,
-      Math,
-      window: {},
-      document: { getElementById: (id) => elems[id] || null },
-      escapeHtml: (s) => String(s ?? ""),
-      formatGram: (g) => `${g}g`,
-      kulkasState: {
-        loaded: true,
-        loading: false,
-        error: null,
-        dailyLoaded: true,
-        dailyLoading: false,
-        dailyError: null,
-        hasDailyIkanLaut: true,
-        ikanLaut: [
-          { lemparId: 101, nama: "Kembung", gram: 400, hargaMilli: 600 },
-          { lemparId: "fish-marlin", nama: "Marlin", gram: 9000, hargaMilli: 4800 },
-          { lemparId: "fish-tuna", nama: "Tuna", gram: 5000, hargaMilli: 2500 }
-        ],
-        kulkas: { id: "k1" },
-        awetHari: 7,
-        isi: [],
-        bagIkan: null,
-        busy: false,
-        statusText: "",
-        statusColor: "#9ca3af",
-        selectedTasIds: new Set(),
-        selectedKulkasBahans: new Set()
-      },
-      pancingProfile: { tasIkan: 3, tasMaks: 20, jualHariIni: 0, jualMaks: 30, tasIsi: [] },
-      getTasFishId,
-      getInventoryTasIkan: () => sortTasIkanByPriceDesc(uiCtx.kulkasState.ikanLaut),
-      fetchPancingData: () => {},
-      fetchKulkasData: () => {},
-      runTasBatchAction: () => {}
+    const root = { getElementById: (id) => elems[id] || null };
+    kulkasState.ikanLaut = dailyIkan().slice(0, 3);
+    kulkasState.selectedTasIds.clear();
+    kulkasState.statusText = "";
+    kulkasState.isi = [{ bahan: "ikan", qty: 2, sisaHari: 1 }, { bahan: "ikan", qty: 1, sisaHari: 4 }, { bahan: "<b>", qty: 1, basi: true }];
+    const view = { state: kulkasState, profile: { ...profile, tasIkan: 3 }, inventory: getInventoryTasIkan };
+    const render = () => renderIkanPanel(root, view);
+    const actions = [];
+    bindIkanPanel(root, {
+      ...view, render,
+      refresh: () => actions.push("refresh"),
+      runTasBatchAction: (p, items) => actions.push([p, items.map(getTasFishId)]),
+      moveTasToKulkas: () => actions.push("kulkas"),
+      runKulkasAction: (aksi, list) => actions.push([aksi, list]),
+      sellDailyBagIkan: (qty) => actions.push(["bag", qty])
     });
-    let renderIkanPanelRef = null;
-    uiCtx.renderIkanPanel = renderIkanPanelRef;
-    vm.runInContext(mancingSrc.slice(renderStart, renderEnd), uiCtx);
-    uiCtx.renderIkanPanel();
+    render();
 
-    // Rendered rows must be ordered high-to-low by price: +4.80 (Marlin) -> +2.50 (Tuna) -> +0.60 (Kembung)
     const renderedPrices = Array.from(elems["ks-tas-list"].innerHTML.matchAll(/\+(\d+\.\d{2})/g), m => m[1]);
     assert.deepEqual(renderedPrices, ["4.80", "2.50", "0.60"]);
+    assert.match(elems["ks-kulkas-list"].innerHTML, /🐟 Ikan × 3/);
+    assert.match(elems["ks-kulkas-list"].innerHTML, /Basi besok/);
+    assert.match(elems["ks-kulkas-list"].innerHTML, /1 bahan basi/);
+    assert.equal(elems["ks-kulkas-trash"].style.display, "block");
+    assert.equal(elems["ks-kulkas-badge"].textContent, "Awet 5 hari");
+    assert.equal(elems["ks-bag-ikan-label"].textContent, "🧺 Tas Harian: 2 ikan (+0.50/ekor)");
 
-    // Select sebagian: check 2 individual fish (1 string ID + 1 numeric ID via string dataset)
-    elems["ks-panel-ikan"].listeners.change({
-      target: { closest: (sel) => (sel === ".ks-tas-chk" ? { dataset: { lemparId: "fish-marlin" }, checked: true } : null) }
+    const check = (cls, data, checked) => elems["ks-panel-ikan"].listeners.change({
+      target: { closest: (sel) => (sel === cls ? { dataset: data, checked } : null) }
     });
-    elems["ks-panel-ikan"].listeners.change({
-      target: { closest: (sel) => (sel === ".ks-tas-chk" ? { dataset: { lemparId: "101" }, checked: true } : null) }
-    });
+    check(".ks-tas-chk", { lemparId: "fish-marlin" }, true);
+    check(".ks-tas-chk", { lemparId: "101" }, true);
     assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih (2)");
     assert.equal(elems["ks-tas-eat-sel"].textContent, "🔥 Makan Dipilih (2)");
     assert.equal(elems["ks-tas-sell-sel"].disabled, false);
     assert.equal(elems["ks-tas-select-all"].textContent, "Pilih Semua");
+    elems["ks-tas-sell-sel"].onclick();
+    assert.deepEqual(actions.at(-1), ["jual", ["fish-marlin", "101"]]);
 
-    // Select all: must select all 3 (NOT 1!) and flip button label to "Batal Pilih"
     elems["ks-tas-select-all"].onclick();
     assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih (3)");
     assert.equal(elems["ks-tas-eat-sel"].textContent, "🔥 Makan Dipilih (3)");
     assert.equal(elems["ks-tas-select-all"].textContent, "Batal Pilih");
-
-    // Click again to deselect all
     elems["ks-tas-select-all"].onclick();
     assert.equal(elems["ks-tas-sell-sel"].textContent, "💰 Jual Dipilih");
     assert.equal(elems["ks-tas-sell-sel"].disabled, true);
     assert.equal(elems["ks-tas-select-all"].textContent, "Pilih Semua");
+
+    // Kulkas: ambil terpilih, ambil semua ikan, buang basi, jual Tas Harian
+    check(".ks-kulkas-chk", { bahan: "ikan" }, true);
+    elems["ks-kulkas-take-sel"].onclick();
+    elems["ks-kulkas-take-all"].onclick();
+    elems["ks-kulkas-trash"].onclick();
+    elems["ks-bag-sell-ikan"].onclick();
+    elems["ks-tas-to-kulkas"].onclick();
+    elems["ks-ikan-refresh"].onclick();
+    assert.deepEqual(actions.slice(-6), [
+      ["ambil", [{ bahan: "ikan", qty: 3 }]],
+      ["ambil", [{ bahan: "ikan", qty: 3 }]],
+      ["buang", undefined],
+      ["bag", 2],
+      "kulkas",
+      "refresh"
+    ]);
+
+    // Nama bahan dari server di-escape sebelum innerHTML
+    kulkasState.isi = [{ bahan: "<img src=x>", qty: 1, sisaHari: 3 }];
+    render();
+    assert.doesNotMatch(elems["ks-kulkas-list"].innerHTML, /<img/);
   });
 
   await t.test("Rod guard parses ×3/aria-label, blocks casts until target rods reached, and formats multi-rod bait labels", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
 
     // 1. readActiveRodCount & readBoatMaxRodCount handle aria-label, ×3 prefix, and missing <b>
     const { readActiveRodCount, readBoatMaxRodCount } = gear;
@@ -3040,7 +3042,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
   });
 
   await t.test("isSheetOpen ignores non-dialog/hidden [class*=sheet] elements and detects visible fishing modals", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
 
     let bySelector = {};
     let dialogs = [];
@@ -3187,14 +3189,14 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     );
 
     // 4. Verify maybeSmartTasTrim tries moveTasToKulkas first, falls back to pilihan: "makan" (never "jual"), and UI checkbox exists
-    assert.match(src, /id="ks-opt-smart-tas"/);
+    assert.match(hudMarkup, /id="ks-opt-smart-tas"/);
     assert.match(src, /function maybeSmartTasTrim\(/);
     assert.match(src, /await moveTasToKulkas\(\)/);
     assert.match(src, /aksi:\s*"habiskan",\s*id:\s*cheapest\.lemparId,\s*pilihan:\s*"makan"/);
   });
 
   await t.test("Mode Ternak optimizes Lampu/Jaring/Depth for big boats & rods while working seamlessly for starter jukung + bambu", () => {
-    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.js"), "utf-8");
+    const src = fs.readFileSync(path.join(extDir, "src/features/mancing/content.ts"), "utf-8");
 
     // 1. ternak-ikan template enables autoJaring and autoLampu
     assert.equal(settings.MANCING_TEMPLATES["ternak-ikan"].autoJaring, true);

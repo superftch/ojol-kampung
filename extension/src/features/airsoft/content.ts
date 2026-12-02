@@ -1,0 +1,402 @@
+// KampungSebelah - Asisten & Radar Sniper Airsoft Content Script (v2.0.0)
+// HUD informasi & radar/sniper 3D untuk /airsoft:
+// sisa waktu tiket, keadaan lapangan, ronde/skor/peluru, pengingat, riwayat,
+// serta Radar Lawan/Sasaran, cek LOS rintangan, ESP 2D, Chams 3D, Auto-Bidik, & Auto-Tembak.
+//
+// Modul ini tidak melakukan pembelian tiket, pembuatan token WS, atau pembayaran QRIS.
+import { startFeature } from "../../shared/lifecycle.ts";
+import {
+  decideAirsoftCombat,
+  isAirsoftPath,
+  matchOutcome,
+  parseAirsoftConfig,
+  parseAirsoftHistory,
+  parseAirsoftSnapshot3d,
+  readSnapshot,
+  recordMatch,
+  serverClockOffset,
+  summarizeLoket,
+  ticketAlertDue,
+  type AirsoftDomSnapshot,
+  type AirsoftMatchEntry,
+  type AirsoftSnapshot3d,
+  type DocumentLike
+} from "./engine.ts";
+import { createAirsoftHud, type AirsoftHudController } from "./hud.ts";
+
+const SETTINGS_KEY = "ks_airsoft_helper_v1";
+const HISTORY_KEY = "ks_airsoft_history_v1";
+const VISIBLE_KEY = "ks_airsoft_hud_visible";
+const LOKET_POLL_MS = 60000;
+
+const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
+
+/** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
+/** Adapter DOM bertipe untuk pembaca snapshot murni di engine.ts. */
+const pageDocument: DocumentLike = { querySelector: (sel) => document.querySelector(sel) };
+
+export function start(): () => void {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+
+  return startFeature((life) => {
+
+    let savedCfgRaw: unknown = null;
+    try {
+      savedCfgRaw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    } catch { /* storage rusak */ }
+    const cfg = parseAirsoftConfig(savedCfgRaw);
+
+    let savedHistRaw: unknown = null;
+    try {
+      savedHistRaw = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+    } catch { /* storage rusak */ }
+    let history: AirsoftMatchEntry[] = parseAirsoftHistory(savedHistRaw);
+
+    let hud: AirsoftHudController | null = null;
+    let visible = false;
+    let loket: Record<string, unknown> | null = null;
+    let loketErr: string | null = null;
+    let clockOffset = 0;
+    let lastPoll = 0;
+    let warnedTicketId: unknown = null;
+    let lastTicketId: unknown = null;
+    let lastMyTeam: 0 | 1 | null = null;
+    let lastAkhirKey: string | null = null;
+    let lastMulai: number | null = null;
+    let baseTitle: string | null = null;
+    let stopTitleTimer: (() => void) | null = null;
+    let injectorLoaded = false;
+    let snap3d: AirsoftSnapshot3d | null = null;
+    let lastAimSent: number | null = null;
+    let lastShootSent = false;
+
+    function sendCmd(detail: Record<string, unknown>): void {
+      window.dispatchEvent(new CustomEvent("ks_airsoft_cmd", { detail }));
+    }
+
+    // airsoft/page.ts sudah dimuat manifest di dunia halaman sejak document_start; cukup kirim
+    // setelan visual sekali saat pertama kali masuk /airsoft.
+    function ensureInjected(): void {
+      if (injectorLoaded || !isAirsoftPath(location.pathname)) return;
+      injectorLoaded = true;
+      sendCmd({ action: "setVisual", esp2d: cfg.esp2d, chams3d: cfg.chams3d });
+    }
+
+    function saveCfg(): void {
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg)); } catch { /* storage penuh */ }
+    }
+
+    function saveHistory(): void {
+      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch { /* storage penuh */ }
+    }
+
+    function beep(): void {
+      if (!cfg.beep) return;
+      try {
+        // minimum_chrome_version 120: AudioContext tanpa prefiks selalu ada.
+        if (typeof AudioContext !== "function") return;
+        const ctx = new AudioContext();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 880;
+        gain.gain.value = 0.08;
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.25);
+        osc.onended = () => ctx.close().catch(() => {});
+      } catch { /* AudioContext diblokir */ }
+    }
+
+    function clearTitleAlert(): void {
+      if (stopTitleTimer) {
+        stopTitleTimer();
+        stopTitleTimer = null;
+      }
+      if (baseTitle != null) {
+        document.title = baseTitle;
+        baseTitle = null;
+      }
+    }
+
+    function alertUser(msg: string): void {
+      beep();
+      if (document.visibilityState !== "hidden" || life.disposed) return;
+      if (baseTitle == null) baseTitle = document.title;
+      if (stopTitleTimer) stopTitleTimer();
+      let on = false;
+      stopTitleTimer = life.interval(() => {
+        on = !on;
+        document.title = on ? `🔔 ${msg}` : (baseTitle ?? "");
+      }, 1000);
+    }
+
+    life.listen(document, "visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        clearTitleAlert();
+      }
+    });
+    life.add(clearTitleAlert);
+
+    async function pollLoket(force = false): Promise<void> {
+      if (life.disposed) return;
+      if (!force && (!cfg.pollLoket || Date.now() - lastPoll < LOKET_POLL_MS)) return;
+      lastPoll = Date.now();
+      try {
+        const res = await fetch("/api/airsoft", { credentials: "same-origin", cache: "no-store" });
+        const data: unknown = await res.json().catch(() => null);
+        if (life.disposed) return;
+        if (!res.ok) {
+          const errMsg = isObject(data) && isObject(data.error) && typeof data.error.message === "string"
+            ? data.error.message
+            : `HTTP ${res.status}`;
+          loketErr = errMsg;
+          return;
+        }
+        if (isObject(data)) {
+          loket = data;
+          clockOffset = serverClockOffset(data.serverTime, Date.now());
+        }
+        loketErr = null;
+      } catch (e) {
+        if (!life.disposed) {
+          loketErr = String(e instanceof Error ? e.message : e);
+        }
+      }
+    }
+
+    function renderHud(snap?: AirsoftDomSnapshot | null): void {
+      if (!hud) return;
+      const currentSnap = snap ?? readSnapshot(pageDocument);
+      hud.render(loket, loketErr, clockOffset, currentSnap, history, snap3d, cfg);
+    }
+
+    function mountHud(): void {
+      if (hud || life.disposed) return;
+      hud = createAirsoftHud(
+        cfg,
+        {
+          onVisualChange(esp2d, chams3d) {
+            cfg.esp2d = esp2d;
+            cfg.chams3d = chams3d;
+            saveCfg();
+            sendCmd({ action: "setVisual", esp2d, chams3d });
+          },
+          onAutoAimChange(enabled) {
+            cfg.autoAim = enabled;
+            saveCfg();
+            if (!cfg.autoAim) {
+              lastAimSent = null;
+              lastShootSent = false;
+              sendCmd({ action: "stopAim" });
+            }
+          },
+          onAutoShootChange(enabled) {
+            cfg.autoShoot = enabled;
+            saveCfg();
+            if (!cfg.autoShoot && lastShootSent) {
+              lastShootSent = false;
+              sendCmd({ action: "shoot", value: false });
+            }
+          },
+          onAutoReloadChange(enabled) {
+            cfg.autoReload = enabled;
+            saveCfg();
+          },
+          onZonaChange(zona) {
+            cfg.aimZona = zona;
+            saveCfg();
+          },
+          onPollChange(enabled) {
+            cfg.pollLoket = enabled;
+            saveCfg();
+          },
+          onNotifyStartChange(enabled) {
+            cfg.notifyStart = enabled;
+            saveCfg();
+          },
+          onBeepChange(enabled) {
+            cfg.beep = enabled;
+            saveCfg();
+          },
+          onWarnMinutesChange(minutes) {
+            cfg.warnMinutes = minutes;
+            saveCfg();
+          },
+          onRefresh() {
+            void pollLoket(true).then(() => renderHud());
+          },
+          onResetHistory() {
+            if (!window.confirm("Hapus riwayat laga airsoft di browser ini?")) return;
+            history = [];
+            saveHistory();
+            renderHud();
+          },
+          onClose() {
+            setVisible(false);
+            if (typeof chrome !== "undefined" && chrome.storage?.local) {
+              chrome.storage.local.set({ [VISIBLE_KEY]: false });
+            }
+          }
+        },
+        life
+      );
+    }
+
+    function handle3dSnapshot(rawDetail: unknown): void {
+      snap3d = parseAirsoftSnapshot3d(rawDetail);
+      if (!isAirsoftPath(location.pathname)) return;
+      const decision = decideAirsoftCombat(snap3d, cfg);
+
+      if (decision.action === "reload") {
+        if (lastAimSent !== null) {
+          lastAimSent = null;
+          sendCmd({ action: "stopAim" });
+        }
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+        sendCmd({ action: "reload" });
+      } else if (decision.action === "aim_shoot") {
+        lastAimSent = decision.target.id;
+        sendCmd({ action: "aim", targetId: decision.target.id, zona: decision.zona });
+        if (!lastShootSent) {
+          lastShootSent = true;
+          sendCmd({ action: "shoot", value: true });
+        }
+      } else if (decision.action === "aim") {
+        lastAimSent = decision.target.id;
+        sendCmd({ action: "aim", targetId: decision.target.id, zona: decision.zona });
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+      } else {
+        if (lastAimSent !== null) {
+          lastAimSent = null;
+          sendCmd({ action: "stopAim" });
+        }
+        if (lastShootSent) {
+          lastShootSent = false;
+          sendCmd({ action: "shoot", value: false });
+        }
+      }
+      hud?.renderRadar(snap3d, cfg);
+    }
+
+    function tick(): void {
+      if (life.disposed) return;
+      const onPage = isAirsoftPath(location.pathname);
+      if (!onPage) return;
+      ensureInjected();
+      const snap = readSnapshot(pageDocument);
+      if (snap) {
+        if (snap.myTeam != null) lastMyTeam = snap.myTeam;
+        if (
+          cfg.notifyStart &&
+          snap.mulaiDetik != null &&
+          snap.mulaiDetik > 0 &&
+          snap.mulaiDetik <= 10 &&
+          (lastMulai == null || lastMulai > 10)
+        ) {
+          alertUser("Laga airsoft segera mulai");
+        }
+        lastMulai = snap.mulaiDetik;
+        if (snap.akhir) {
+          const key = `${snap.akhir.mng}|${snap.akhir.sk ? snap.akhir.sk.join(":") : ""}`;
+          if (key !== lastAkhirKey) {
+            lastAkhirKey = key;
+            const next = recordMatch(history, {
+              t: Date.now(),
+              mng: snap.akhir.mng,
+              sk: snap.akhir.sk,
+              tim: lastMyTeam,
+              hasil: matchOutcome(snap.akhir.mng, lastMyTeam)
+            });
+            if (next[0] !== history[0]) {
+              history = next;
+              saveHistory();
+            }
+          }
+        } else {
+          lastAkhirKey = null;
+        }
+      }
+      if (visible || cfg.warnMinutes > 0) void pollLoket(false);
+      const sum = summarizeLoket(loket, Date.now(), clockOffset);
+      const tiket = loket && isObject(loket.tiket) ? loket.tiket : null;
+      const ticketId = tiket?.id ?? null;
+      if (ticketId !== lastTicketId) {
+        lastTicketId = ticketId;
+        warnedTicketId = null;
+      }
+      if (sum && ticketId && ticketAlertDue(sum.tiketSisaMs, cfg.warnMinutes, warnedTicketId === ticketId)) {
+        warnedTicketId = ticketId;
+        alertUser(`Tiket airsoft sisa ${sum.tiketSisaMenit} menit`);
+      }
+      renderHud(snap);
+    }
+
+    function setVisible(v: boolean): void {
+      visible = Boolean(v);
+      if (!hud) mountHud();
+      if (!hud) return;
+      hud.setDisplay(visible && isAirsoftPath(location.pathname));
+      if (visible) void pollLoket(true).then(() => renderHud());
+    }
+
+    function boot(): void {
+      if (life.disposed) return;
+      mountHud();
+      ensureInjected();
+      life.listen<CustomEvent>(window, "ks_airsoft_state", (e) => handle3dSnapshot(e.detail));
+
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.get([VISIBLE_KEY], (res) => {
+          if (life.disposed) return;
+          setVisible(res?.[VISIBLE_KEY] !== false);
+        });
+        if (chrome.storage?.onChanged) {
+          const onStorageChanged = (
+            changes: Record<string, chrome.storage.StorageChange>,
+            area: string
+          ): void => {
+            if (area === "local" && changes[VISIBLE_KEY]) {
+              setVisible(changes[VISIBLE_KEY].newValue !== false);
+            }
+          };
+          chrome.storage.onChanged.addListener(onStorageChanged);
+          life.add(() => chrome.storage.onChanged.removeListener(onStorageChanged));
+        }
+      } else {
+        setVisible(true);
+      }
+
+      // SPA Next.js: rute bisa berubah tanpa reload, jadi tampil/sembunyi mengikuti path.
+      life.interval(() => {
+        hud?.setDisplay(visible && isAirsoftPath(location.pathname));
+        tick();
+      }, 1000);
+    }
+
+    if (document.readyState === "loading") {
+      life.listen(document, "DOMContentLoaded", boot);
+    } else {
+      boot();
+    }
+
+    life.add(() => {
+      if (lastAimSent !== null) {
+        lastAimSent = null;
+        sendCmd({ action: "stopAim" });
+      }
+      if (lastShootSent) {
+        lastShootSent = false;
+        sendCmd({ action: "shoot", value: false });
+      }
+      hud = null;
+    });
+  });
+}

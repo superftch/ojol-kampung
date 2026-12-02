@@ -1,4 +1,4 @@
-// HUD yang bisa digeser (posisi disimpan) dan diubah ukurannya. Dipakai HUD diving & mancing
+// HUD yang bisa digeser (posisi disimpan) dan diubah ukurannya. Dipakai HUD diving, mancing, & futsal
 // (sebelumnya disalin identik di masing-masing content script).
 //
 // Perhitungan posisi/ukuran murni (clamp*, parse*) dipisah dari pemasangan listener DOM agar bisa
@@ -15,11 +15,11 @@ const DRAG_THRESHOLD_PX = 3;
 /** Gerakan pointer sejauh ini sudah dihitung sebagai drag (klik sesudahnya diredam). */
 export const exceedsDragThreshold = (dx: number, dy: number): boolean => Math.hypot(dx, dy) > DRAG_THRESHOLD_PX;
 
-/** Jepit posisi kiri-atas agar elemen berukuran w×h tetap di dalam viewport. */
-export function clampPosition(left: number, top: number, w: number, h: number, view: Viewport): Point {
-  const maxLeft = Math.max(0, view.width - w);
-  const maxTop = Math.max(0, view.height - h);
-  return { left: Math.max(0, Math.min(left, maxLeft)), top: Math.max(0, Math.min(top, maxTop)) };
+/** Jepit posisi kiri-atas agar elemen berukuran w×h tetap di dalam viewport (sisakan `margin` px). */
+export function clampPosition(left: number, top: number, w: number, h: number, view: Viewport, margin = 0): Point {
+  const maxLeft = Math.max(margin, view.width - w - margin);
+  const maxTop = Math.max(margin, view.height - h - margin);
+  return { left: Math.max(margin, Math.min(left, maxLeft)), top: Math.max(margin, Math.min(top, maxTop)) };
 }
 
 /** Posisi tersimpan (JSON) yang valid, atau null. */
@@ -87,22 +87,27 @@ export interface DraggableOptions {
   handle?: HTMLElement;
   /** Kunci localStorage untuk posisi; null = tidak disimpan. */
   storageKey?: string | null;
+  /** Jarak minimum (px) dari tepi viewport; bawaan 0. */
+  margin?: number;
 }
 
 /**
  * Jadikan elemen bisa digeser lewat handle. Posisi tersimpan dipulihkan (dijepit ke viewport),
  * dobel-klik handle mengembalikan posisi default. Listener resize window dilepas sendiri saat
- * elemen sudah tidak terpasang di dokumen (HUD dibuat ulang setelah navigasi SPA).
+ * elemen sudah tidak terpasang di dokumen (HUD dibuat ulang setelah navigasi SPA); fungsi yang
+ * dikembalikan melepasnya segera (dipakai pemilik lifecycle saat stop()). Listener pada handle
+ * ikut hilang bersama elemennya.
  */
-export function makeDraggable(element: HTMLElement | null, options: DraggableOptions = {}): void {
+export function makeDraggable(element: HTMLElement | null, options: DraggableOptions = {}): () => void {
   const handle = options.handle ?? element;
   const storageKey = options.storageKey ?? null;
-  if (!element || !handle) return;
+  const margin = options.margin ?? 0;
+  if (!element || !handle) return () => {};
 
   if (storageKey) {
     const saved = parseSavedPosition(readStorage(storageKey));
     if (saved) {
-      placeAt(element, clampPosition(saved.left, saved.top, element.offsetWidth || 280, element.offsetHeight || 50, viewport()));
+      placeAt(element, clampPosition(saved.left, saved.top, element.offsetWidth || 280, element.offsetHeight || 50, viewport(), margin));
     }
   }
 
@@ -116,11 +121,12 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     const currentTop = parseInt(element.style.top, 10);
     if (Number.isNaN(currentLeft) || Number.isNaN(currentTop)) return;
     const rect = element.getBoundingClientRect();
-    const clamped = clampPosition(currentLeft, currentTop, rect.width, rect.height, viewport());
+    const clamped = clampPosition(currentLeft, currentTop, rect.width, rect.height, viewport(), margin);
     if (clamped.left !== currentLeft) element.style.left = `${clamped.left}px`;
     if (clamped.top !== currentTop) element.style.top = `${clamped.top}px`;
   };
   window.addEventListener("resize", onResize);
+  const release = (): void => window.removeEventListener("resize", onResize);
 
   let isDragging = false;
   let hasMoved = false;
@@ -167,7 +173,7 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     if (!hasMoved && exceedsDragThreshold(deltaX, deltaY)) hasMoved = true;
     if (!hasMoved) return;
     const rect = element.getBoundingClientRect();
-    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, rect.height, viewport()));
+    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, rect.height, viewport(), margin));
   });
 
   const endDrag = (e: PointerEvent): void => {
@@ -195,6 +201,7 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
   };
   handle.addEventListener("pointerup", endDrag);
   handle.addEventListener("pointercancel", endDrag);
+  return release;
 }
 
 export interface ResizableOptions {

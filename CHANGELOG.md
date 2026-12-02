@@ -6,6 +6,28 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
+## [Unreleased] — Extension v3.0.0
+
+### Changed
+- **Extension — arsitektur TypeScript + esbuild**: seluruh sumber `extension/src` TypeScript strict
+  (`allowJs` mati, `noUnusedLocals`/`noUnusedParameters`), fitur dipecah menjadi orkestrasi
+  (`content.ts`/`page.ts`), HUD (`hud.ts`), dan modul murni teruji; setiap fitur boot lewat
+  `startFeature` dan memiliki `stop()` yang melepas listener, timer, HUD, dan input yang ditahan.
+- **Validasi data tak tepercaya** (event `ks_*`, `localStorage`, `chrome.storage`, respons server,
+  objek game) di semua fitur; perbaikan kecil yang muncul dari validasi dicatat di
+  `extension/docs/ARCHITECTURE.md`.
+- **Futsal**: loop dunia halaman 16 ms hanya penuh saat pertandingan ada di layar.
+- **Minigame**: auto-farm berhenti (tanpa coba ulang) saat server menolak/menahan permintaan
+  (HTTP 401/403/428/429) atau hasil ditolak validasi; pemain memulai lagi secara manual.
+- **Distribusi**: CRX, `update.xml`, dan policy enterprise dihapus; paket ZIP deterministik.
+
+### Removed
+- **Ojol — pemecah kode cek otomatis** dan opsi **Anti-Cek Kilat**: kode cek pengemudi kini selalu
+  diisi dan dikirim pemain; Auto-Ojol menunggu selama kode cek tampil.
+- **Kerja — klik otomatis tombol kirim verifikasi 428**: Auto-Kerja hanya menjeda; pemain mengirim
+  verifikasi dan menekan "Lanjut Kerja".
+- Kode mati: kanal `ks_ojol_autopilot_status`, `setCrewMode` mancing, dan beberapa ekspor tak terpakai.
+
 ## [v2.29.4] — 2026-12-02
 
 ### Added

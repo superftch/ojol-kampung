@@ -1,11 +1,14 @@
 // Entrypoint dunia halaman (manifest world: "MAIN", document_start). Tidak ada akses chrome.*;
 // komunikasi dengan content script hanya lewat CustomEvent `ks_*` di window.
-import { start as startGameBridge } from "../features/game-bridge/page.js";
-import { start as startFutsalPage } from "../features/futsal/page.js";
-import { start as startBerburuPage } from "../features/berburu/page.js";
-import { start as startAirsoftPage } from "../features/airsoft/page.js";
+import { startAll } from "../shared/lifecycle.ts";
+import { start as startGameBridge } from "../features/game-bridge/page.ts";
+import { start as startFutsalPage } from "../features/futsal/page.ts";
+import { start as startBerburuPage } from "../features/berburu/page.ts";
+import { start as startAirsoftPage } from "../features/airsoft/page.ts";
 
-startGameBridge();
-startFutsalPage();
-startBerburuPage();
-startAirsoftPage();
+startAll([
+  ["game-bridge", startGameBridge],
+  ["futsal-page", startFutsalPage],
+  ["berburu-page", startBerburuPage],
+  ["airsoft-page", startAirsoftPage]
+]);

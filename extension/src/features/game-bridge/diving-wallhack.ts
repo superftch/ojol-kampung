@@ -1,0 +1,375 @@
+// Wallhack ikan & kerang diving: overlay ESP 2D di atas canvas game dan "chams" 3D (material ikan
+// digambar menembus dinding). Default mati; diatur lewat ks_fish_wallhack_config /
+// ks_shell_wallhack_config. Objek scene (kamera, mesh, material) berasal dari engine game.
+import type { Lifecycle } from "../../shared/lifecycle.ts";
+import divingHunt from "../diving/hunt.ts";
+import { callMethod, isObj, isVec3, numOr, type Obj, type Vec3 } from "./guards.ts";
+import { scenePos, sceneFishEntries, sceneKerang } from "./diving-scene.ts";
+
+const OVERLAY_ID = "ks-diving-fish-esp-overlay";
+
+export interface WallhackDeps {
+  scene(): unknown;
+  /** Indeks kerang target auto-pilot (bukan target ikan saja), atau null. */
+  activeShellId(): number | null;
+  /** Indeks ikan target berburu, atau null. */
+  activeFishId(): unknown;
+  reachable(): Map<unknown, boolean> | null;
+}
+
+export interface FishWallhackConfig { esp2d?: boolean; chams3d?: boolean; filter?: string }
+
+export function parseFishWallhackConfig(v: unknown): FishWallhackConfig {
+  const d = isObj(v) ? v : {};
+  const out: FishWallhackConfig = {};
+  if (typeof d.esp2d === "boolean") out.esp2d = d.esp2d;
+  if (typeof d.chams3d === "boolean") out.chams3d = d.chams3d;
+  if (typeof d.filter === "string") out.filter = d.filter;
+  return out;
+}
+
+/** Warna kotak ESP ikan: merah kabur, hijau target, lalu per jenis. */
+export function fishEspColor(kaburT: unknown, jenisId: unknown, isTarget: boolean): string {
+  if (typeof kaburT === "number" && kaburT > 0) return "#ef4444";
+  if (isTarget) return "#4ade80";
+  if (jenisId === "barakuda") return "#f97316";
+  if (jenisId === "kerapu" || jenisId === "udang") return "#facc15";
+  if (jenisId === "kakap" || jenisId === "baronang" || jenisId === "kepiting") return "#22d3ee";
+  return "#c084fc";
+}
+
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/** Ikan mentah sc.tangkapan.ekor lolos filter wallhack (mis. hanya tombak/tangan/mahal). */
+function matchesFilter(e: Obj, filter: string): boolean {
+  const j = isObj(e.j) ? e.j : null;
+  return divingHunt.matchesFishWallhackFilter({
+    sudah: Boolean(e.sudah),
+    diambil: Boolean(e.diambil),
+    cara: str(e.cara),
+    jenis: str(e.jenis),
+    j: j ? { cara: str(j.cara), id: str(j.id) } : undefined
+  }, filter);
+}
+
+/** Proyeksi titik dunia ke layar lewat kamera Three.js milik game; null bila di belakang kamera. */
+function projectToScreen(cam: Obj, camPos: Obj & Vec3, world: Vec3, width: number, height: number): { x: number; y: number } | null {
+  try {
+    const Ctor = camPos.constructor;
+    if (typeof Ctor !== "function") return null;
+    const v: unknown = Reflect.construct(Ctor, [world.x, world.y, world.z]);
+    if (!isObj(v) || typeof v.project !== "function") return null;
+
+    if (typeof cam.getWorldDirection === "function") {
+      const dir: unknown = Reflect.construct(Ctor, []);
+      callMethod(cam, "getWorldDirection", dir);
+      if (isVec3(dir)) {
+        const dx = world.x - camPos.x;
+        const dy = world.y - camPos.y;
+        const dz = world.z - camPos.z;
+        if (dx * dir.x + dy * dir.y + dz * dir.z <= 0.1) return null;
+      }
+    }
+
+    callMethod(v, "project", cam);
+    if (!isVec3(v) || !Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z) || v.z > 1) return null;
+    return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+  } catch {
+    return null;
+  }
+}
+
+function drawLabel(ctx: CanvasRenderingContext2D, label: string, anchorX: number, boxTop: number, color: string): void {
+  ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
+  const tw = ctx.measureText(label).width;
+  const lx = anchorX - tw / 2 - 4;
+  const ly = boxTop - 17;
+  ctx.fillStyle = "rgba(6, 17, 26, 0.78)";
+  ctx.fillRect(lx, ly, tw + 8, 15);
+  ctx.fillStyle = color;
+  ctx.fillText(label, lx + 4, ly + 11);
+}
+
+interface MatSaved { depthTest: unknown; fog: unknown; emissive: unknown; emissiveIntensity: unknown }
+
+export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
+  const fishState = { esp2d: false, chams3d: false, filter: "all" };
+  const shellState = { esp2d: false };
+  const origObjProps = new WeakMap<object, { renderOrder: unknown; frustumCulled: unknown }>();
+  const origMatProps = new WeakMap<object, MatSaved>();
+  const modifiedNodes = new Set<Obj>();
+  let rafRunning = false;
+
+  const anyActive = () => fishState.esp2d || fishState.chams3d || shellState.esp2d;
+
+  function ensureCanvas(targetCanvas: unknown): { overlay: HTMLCanvasElement; w: number; h: number } | null {
+    const existing = document.getElementById(OVERLAY_ID);
+    let canvas: HTMLCanvasElement;
+    if (existing instanceof HTMLCanvasElement) {
+      canvas = existing;
+    } else {
+      canvas = document.createElement("canvas");
+      canvas.id = OVERLAY_ID;
+      canvas.style.cssText = ["position:fixed", "pointer-events:none", "z-index:2147483639", "display:none"].join(";");
+      document.body.appendChild(canvas);
+    }
+    if (!(targetCanvas instanceof Element)) {
+      canvas.style.display = "none";
+      return null;
+    }
+    const rect = targetCanvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) {
+      canvas.style.display = "none";
+      return null;
+    }
+    canvas.style.display = "block";
+    canvas.style.left = `${rect.left}px`;
+    canvas.style.top = `${rect.top}px`;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    return { overlay: canvas, w, h };
+  }
+
+  function hideCanvas(): void {
+    const overlay = document.getElementById(OVERLAY_ID);
+    if (overlay instanceof HTMLCanvasElement) {
+      const ctx = overlay.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, overlay.width, overlay.height);
+      overlay.style.display = "none";
+    }
+  }
+
+  function renderShells(sc: Obj, cam: Obj, camPos: Obj & Vec3, p: Vec3, ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const kerang = sceneKerang(sc);
+    if (!shellState.esp2d || !kerang) return;
+    const activeShellId = deps.activeShellId();
+    const reachMap = deps.reachable();
+
+    for (const raw of kerang) {
+      if (!isObj(raw) || raw.dibuka) continue;
+      const k = isObj(raw.k) ? raw.k : {};
+      const sx = numOr(k.x, 0);
+      const sy = (typeof raw.y === "number" ? raw.y : -(numOr(k.d, 0) || 1)) + 0.3;
+      const sz = numOr(k.z, 0);
+
+      const pCenter = projectToScreen(cam, camPos, { x: sx, y: sy, z: sz }, w, h);
+      const pTop = projectToScreen(cam, camPos, { x: sx, y: sy + 0.5, z: sz }, w, h);
+      const anchor = pCenter || pTop;
+      if (!anchor) continue;
+
+      const dist = Math.round(Math.hypot(sx - p.x, sy - p.y, sz - p.z));
+      const d = typeof k.d === "number" ? k.d : Math.abs(numOr(raw.y, 0) || 0);
+      const isTarget = activeShellId !== null && activeShellId === k.i;
+      const isUnreachable = reachMap ? reachMap.get(k.i) === false : false;
+
+      let color = "#64748b";
+      let icon = "🐚";
+      if (isUnreachable) color = "#ef4444";
+      else if (isTarget) color = "#38bdf8";
+      else if (d >= 40) { color = "#c084fc"; icon = "💎"; }
+      else if (d >= 18) { color = "#facc15"; icon = "🟡"; }
+
+      const boxH = pCenter && pTop
+        ? Math.max(16, Math.min(120, Math.abs(pCenter.y - pTop.y) * 2.1))
+        : Math.max(14, Math.min(90, 520 / Math.max(3, dist)));
+      const boxW = boxH * 1.25;
+      const by = anchor.y - boxH / 2;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isTarget ? 2.2 : 1.5;
+      ctx.strokeRect(anchor.x - boxW / 2, by, boxW, boxH);
+
+      ctx.fillStyle = isUnreachable ? "#ef4444" : (dist <= 3.2 ? "#4ade80" : color);
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const suffix = isUnreachable ? " [BATU]" : isTarget ? " [TARGET]" : "";
+      drawLabel(ctx, `${icon} #${String(k.i)} · ${dist}m${suffix}`, anchor.x, by, color);
+    }
+  }
+
+  function renderEsp(scRaw: unknown): void {
+    const sc = isObj(scRaw) ? scRaw : null;
+    const cam = sc && isObj(sc.cam) ? sc.cam : null;
+    const p = scenePos(sc);
+    if (!(fishState.esp2d || shellState.esp2d) || !sc || !cam || !p) {
+      hideCanvas();
+      return;
+    }
+    const renderer = isObj(sc.renderer) ? sc.renderer : null;
+    const targetCanvas = renderer?.domElement || document.querySelector("canvas");
+    const info = ensureCanvas(targetCanvas);
+    if (!info) return;
+    const { overlay, w, h } = info;
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    callMethod(cam, "updateMatrixWorld");
+    const camPos = isVec3(cam.position) ? cam.position : null;
+    if (!camPos) return;
+
+    if (shellState.esp2d) renderShells(sc, cam, camPos, p, ctx, w, h);
+
+    const ekor = sceneFishEntries(sc);
+    if (!fishState.esp2d || !ekor) return;
+    const activeTargetId = deps.activeFishId();
+
+    for (const e of ekor) {
+      if (!isObj(e) || !isObj(e.t) || !isObj(e.j) || !isVec3(e.pos)) continue;
+      if (!matchesFilter(e, fishState.filter)) continue;
+      const pos = e.pos;
+      const halfH = Math.max(0.22, (numOr(e.t.panjang, 0) || 0.4) * 0.45);
+      const pCenter = projectToScreen(cam, camPos, { x: pos.x, y: pos.y, z: pos.z }, w, h);
+      const pTop = projectToScreen(cam, camPos, { x: pos.x, y: pos.y + halfH, z: pos.z }, w, h);
+      const anchor = pCenter || pTop;
+      if (!anchor) continue;
+
+      const dist = Math.round(Math.hypot(pos.x - p.x, pos.y - p.y, pos.z - p.z));
+      const isTarget = activeTargetId !== null && activeTargetId === e.t.i;
+      const isFleeing = typeof e.kaburT === "number" && e.kaburT > 0;
+      const color = fishEspColor(e.kaburT, e.j.id, isTarget);
+
+      const boxH = pCenter && pTop
+        ? Math.max(16, Math.min(140, Math.abs(pCenter.y - pTop.y) * 2.2))
+        : Math.max(14, Math.min(100, 600 / Math.max(3, dist)));
+      const boxW = boxH * 1.4;
+      const by = anchor.y - boxH / 2;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isTarget || isFleeing ? 2 : 1.5;
+      ctx.strokeRect(anchor.x - boxW / 2, by, boxW, boxH);
+
+      // Dot tengah: hijau jika dalam jangkauan tangkap, merah jika kabur, kuning jika di luar jangkauan
+      const reachM = e.j.cara === "tangan" ? 2.2 : 7.0;
+      ctx.fillStyle = isFleeing ? "#ef4444" : (dist <= reachM ? "#4ade80" : "#fbbf24");
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const icon = e.j.cara === "tangan" ? "✋" : "🐟";
+      const statusSuffix = isFleeing ? " [KABUR]" : isTarget ? " [TARGET]" : "";
+      drawLabel(ctx, `${icon} ${String(e.j.nama || e.j.id)} ${dist}m${statusSuffix}`, anchor.x, by, color);
+    }
+  }
+
+  const materialsOf = (node: Obj): Obj[] =>
+    (Array.isArray(node.material) ? node.material : [node.material]).filter(isObj);
+
+  function restoreNode(node: Obj): void {
+    const objSaved = origObjProps.get(node);
+    if (objSaved) {
+      node.renderOrder = objSaved.renderOrder;
+      node.frustumCulled = objSaved.frustumCulled;
+      origObjProps.delete(node);
+    }
+    for (const mat of materialsOf(node)) {
+      const saved = origMatProps.get(mat);
+      if (!saved) continue;
+      mat.depthTest = saved.depthTest;
+      mat.fog = saved.fog;
+      if (isObj(mat.emissive) && saved.emissive) callMethod(mat.emissive, "copy", saved.emissive);
+      if (typeof saved.emissiveIntensity === "number") mat.emissiveIntensity = saved.emissiveIntensity;
+      mat.needsUpdate = true;
+      origMatProps.delete(mat);
+    }
+    modifiedNodes.delete(node);
+  }
+
+  function applyNode(node: Obj): void {
+    if (!node.isMesh || !node.material) return;
+    if (!origObjProps.has(node)) origObjProps.set(node, { renderOrder: node.renderOrder, frustumCulled: node.frustumCulled });
+    node.renderOrder = 999;
+    node.frustumCulled = false;
+    for (const mat of materialsOf(node)) {
+      if (!origMatProps.has(mat)) {
+        origMatProps.set(mat, {
+          depthTest: mat.depthTest,
+          fog: mat.fog,
+          emissive: isObj(mat.emissive) && typeof mat.emissive.clone === "function" ? callMethod(mat.emissive, "clone") : null,
+          emissiveIntensity: mat.emissiveIntensity
+        });
+        mat.needsUpdate = true;
+      }
+      mat.depthTest = false;
+      mat.fog = false;
+    }
+    modifiedNodes.add(node);
+  }
+
+  function restoreAll(): void {
+    for (const node of Array.from(modifiedNodes)) restoreNode(node);
+  }
+
+  function syncChams(scRaw: unknown): void {
+    const ekor = sceneFishEntries(scRaw);
+    if (!fishState.chams3d || !ekor) {
+      if (modifiedNodes.size > 0) restoreAll();
+      return;
+    }
+    const activeNodes = new Set<Obj>();
+    for (const e of ekor) {
+      if (!isObj(e) || !isObj(e.g) || typeof e.g.traverse !== "function") continue;
+      if (!matchesFilter(e, fishState.filter)) continue;
+      callMethod(e.g, "traverse", (node: unknown) => {
+        if (isObj(node) && node.isMesh && node.material) {
+          activeNodes.add(node);
+          applyNode(node);
+        }
+      });
+    }
+    for (const node of Array.from(modifiedNodes)) {
+      if (!activeNodes.has(node)) restoreNode(node);
+    }
+  }
+
+  function loop(): void {
+    if (life.disposed) {
+      rafRunning = false;
+      return;
+    }
+    const active = anyActive();
+    const sc = deps.scene();
+    renderEsp(sc);
+    syncChams(sc);
+    if (active && typeof requestAnimationFrame === "function") requestAnimationFrame(loop);
+    else rafRunning = false;
+  }
+
+  function ensureLoop(): void {
+    if (anyActive() && !rafRunning && typeof requestAnimationFrame === "function") {
+      rafRunning = true;
+      requestAnimationFrame(loop);
+    }
+  }
+
+  life.listen<CustomEvent<unknown>>(window, "ks_fish_wallhack_config", (e) => {
+    const cfg = parseFishWallhackConfig(e.detail);
+    if (cfg.esp2d !== undefined) fishState.esp2d = cfg.esp2d;
+    if (cfg.chams3d !== undefined) fishState.chams3d = cfg.chams3d;
+    if (cfg.filter !== undefined) fishState.filter = cfg.filter;
+    const sc = deps.scene();
+    renderEsp(sc);
+    syncChams(sc);
+    ensureLoop();
+  });
+
+  life.listen<CustomEvent<unknown>>(window, "ks_shell_wallhack_config", (e) => {
+    const d = e.detail;
+    if (isObj(d) && typeof d.esp2d === "boolean") shellState.esp2d = d.esp2d;
+    renderEsp(deps.scene());
+    ensureLoop();
+  });
+
+  life.add(() => {
+    restoreAll();
+    document.getElementById(OVERLAY_ID)?.remove();
+  });
+}

@@ -11,15 +11,14 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "exactOptionalPropertyTypes": false,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["chrome"],
-    // Modul fitur lama masih JavaScript: ikut di-bundle & di-resolve, tetapi belum di-typecheck.
-    // Daftar file JS yang tersisa dijaga agar hanya berkurang (tests/architecture.test.mjs).
-    "allowJs": true,
-    "checkJs": false
+    "types": ["chrome"]
   },
-  "include": ["src/**/*.ts", "src/**/*.js"]
+  // Seluruh sumber extension TypeScript strict; file .js baru ditolak tes arsitektur.
+  "include": ["src/**/*.ts"]
 }

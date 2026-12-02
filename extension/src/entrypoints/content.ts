@@ -2,27 +2,31 @@
 // Next.js memakai navigasi SPA, jadi setiap fitur memeriksa path sendiri dan bangun/tidur sesuai rute.
 //
 // Setiap fitur mengekspor start(): mengimpor modul tidak menjalankan apa pun, jadi urutan boot
-// terlihat di sini dan tes bisa memuat engine fitur tanpa efek samping.
-import { start as startPresence } from "../features/presence/content.js";
-import { start as startDivingHud } from "../features/diving/content.js";
-import { start as startMancing } from "../features/mancing/content.js";
-import { start as startOjol } from "../features/ojol/content.js";
-import { start as startKerja } from "../features/kerja/content.js";
-import { start as startKebutuhan } from "../features/kebutuhan/content.js";
-import { start as startMinigame } from "../features/minigame/content.js";
-import { start as startTpu } from "../features/tpu/content.js";
-import { start as startBerburu } from "../features/berburu/content.js";
-import { start as startFutsal } from "../features/futsal/content.js";
-import { start as startAirsoft } from "../features/airsoft/content.js";
+// terlihat di sini dan tes bisa memuat engine fitur tanpa efek samping. startAll mengisolasi
+// kegagalan per fitur; stop gabungan tidak dipanggil di produksi (content script hidup selama halaman).
+import { startAll } from "../shared/lifecycle.ts";
+import { start as startPresence } from "../features/presence/content.ts";
+import { start as startDivingHud } from "../features/diving/content.ts";
+import { start as startMancing } from "../features/mancing/content.ts";
+import { start as startOjol } from "../features/ojol/content.ts";
+import { start as startKerja } from "../features/kerja/content.ts";
+import { start as startKebutuhan } from "../features/kebutuhan/content.ts";
+import { start as startMinigame } from "../features/minigame/content.ts";
+import { start as startTpu } from "../features/tpu/content.ts";
+import { start as startBerburu } from "../features/berburu/content.ts";
+import { start as startFutsal } from "../features/futsal/content.ts";
+import { start as startAirsoft } from "../features/airsoft/content.ts";
 
-startPresence();
-startDivingHud();
-startMancing();
-startOjol();
-startKerja();
-startKebutuhan();
-startMinigame();
-startTpu();
-startBerburu();
-startFutsal();
-startAirsoft();
+startAll([
+  ["presence", startPresence],
+  ["diving", startDivingHud],
+  ["mancing", startMancing],
+  ["ojol", startOjol],
+  ["kerja", startKerja],
+  ["kebutuhan", startKebutuhan],
+  ["minigame", startMinigame],
+  ["tpu", startTpu],
+  ["berburu", startBerburu],
+  ["futsal", startFutsal],
+  ["airsoft", startAirsoft]
+]);

@@ -8,7 +8,8 @@ Berlaku untuk `extension/`, sebagai tambahan dari [AGENTS.md root](../AGENTS.md)
   dan [SECURITY](docs/SECURITY.md).
 - Sumber di `src/`; `dist/`, `dist-dev/`, `release/` adalah output build. Versi hanya di
   `package.json`; manifest dari `src/manifest.ts`.
-- Modul baru wajib TypeScript strict. Jangan menambah `LEGACY_JS`; daftar itu hanya boleh berkurang.
+- Semua modul TypeScript strict (`LEGACY_JS` kosong). Jangan menambah file `.js` atau mengaktifkan
+  `allowJs`.
 - Pisahkan logika murni (tanpa DOM/`chrome`) ke modul `.ts` fitur dan uji lewat import.
   Jangan menambah tes yang memotong teks sumber.
 - Modul fitur tidak boleh punya efek samping saat di-import; ekspor `start()` dan panggil dari

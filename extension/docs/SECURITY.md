@@ -26,6 +26,11 @@ Tipe TypeScript bukan validasi: data yang melewati batas konteks bertipe `unknow
 - **Tanpa kode dinamis**: tidak ada `eval`, `Function`, `import()`, `importScripts`, injeksi
   `<script>`, atau `executeScript` (ditegakkan tes AST). Pembaruan konfigurasi hanya JSON OTA.
 - **Escape HTML**: satu implementasi `shared/html.ts`, meng-escape `& < > " '`.
+- **Verifikasi manusia di tangan pemain**: extension tidak membaca, memecahkan, mengisi, maupun
+  mengirim tantangan verifikasi game (kode cek pengemudi ojol, verifikasi 428 kantor). Saat
+  verifikasi muncul, otomasi berhenti dan HUD meminta pemain menyelesaikannya sendiri; Auto-Kerja
+  baru berlanjut setelah pemain menekan "Lanjut Kerja". Ditegakkan tes runtime
+  (`test-ojol-engine`, `test-kerja-engine`).
 - **Paket**: hanya artefak yang dirujuk manifest; sourcemap, kunci, `.env`, dan tes ditolak oleh
   `verifyPackage` dan lagi oleh server (`InvalidExtensionBuild`).
 - **Request ke API KampungSebelah** dari sisi server/worker Python wajib memakai header browser
@@ -41,3 +46,16 @@ Tipe TypeScript bukan validasi: data yang melewati batas konteks bertipe `unknow
 | `chrome.storage.session` dibaca tanpa validasi entri | diperbaiki: validasi per entri |
 | Global `window.__KS_*` di dunia halaman bisa dideteksi halaman | terbuka (utang teknis) |
 | Setelan fitur di `localStorage` origin game | terbuka (tanpa rahasia; utang teknis) |
+
+## Temuan audit rilis (Phase 8, Desember 2026)
+
+| Temuan | Status |
+| --- | --- |
+| Ojol memecahkan kode cek pengemudi otomatis (`solvePolylineCaptcha` atas SVG `/api/ojol/cek`) dan mengisinya; setelan `autoSolveCaptcha` bahkan tidak diperiksa | diperbaiki: solver & `captcha.ts` dihapus; loop menunggu pemain selama kode cek tampil |
+| Ojol menunda klaim ongkos ≥ 2,8 dtk (`antiCekKilat`) khusus agar verifikasi tidak terpicu | diperbaiki: opsi dihapus (menghindari pemicu safeguard) |
+| Auto-Kerja mengeklik tombol kirim verifikasi 428 (`cek-manusia-kirim`) lalu melanjutkan loop sendiri | diperbaiki: hanya menjeda; pemain mengirim verifikasi & melanjutkan manual |
+| Empat `as unknown as` di airsoft (DOM adapter, fiber, `webkitAudioContext`) | diperbaiki: adapter bertipe, `Reflect.get` + guard, `AudioContext` saja (Chrome ≥ 120) |
+| airsoft & minigame memakai `createLifecycle` langsung: boot parsial tidak dilepas | diperbaiki: `startFeature`, ditegakkan tes arsitektur |
+| Minigame mengirim hasil terhitung ke `/api/minigame` dengan jeda yang dihitung agar server tidak menolak "terlalu cepat" | sebagian diperbaiki: auto-farm berhenti dan tidak mencoba ulang bila server menolak/menahan (HTTP 401/403/428/429) atau hasil ditolak validasi; jeda hasil lama tetap ada (perilaku domain lama, didokumentasikan) |
+| Jeda acak "natural" (`humanJitter`, `modeNatural` mancing) di beberapa fitur | terbuka, didokumentasikan: perilaku lama, tidak diperluas atau disetel ulang |
+| Global diagnostik `window.__KS_*` tulis-saja (`__KS_DIVING_DATA`, `__KS_TPU_DATA`, `__KS_SHELL_REACHABLE`, …) | terbuka (sama dengan temuan v3) |

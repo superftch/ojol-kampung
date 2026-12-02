@@ -47,6 +47,10 @@ mengakses jaringan: `fetch`, `chrome`, dan DOM selalu tiruan.
 - Modul yang butuh browser dijalankan lewat `runModule(rel, context)` dari
   `tests/helpers/bundle.mjs`: esbuild membundel modul itu lalu menjalankannya di `vm` dengan
   konteks tiruan.
+- Pengendali dengan timer/Port (mis. `createLobbySocket`) menerima timer tiruan lewat dependensi;
+  tes menembakkan timer secara manual alih-alih menunggu waktu nyata.
+- Runtime fitur yang memakai `shared/lifecycle.ts` diuji dengan `start()` asli di `vm`, lalu
+  `stop()` harus melepas semua listener dan interval (lihat `tests/test-lifecycle.test.mjs`).
 
 Sisi server (ZIP dari `dist/`) dites dari root repo lewat runner terisolasi:
 
@@ -59,8 +63,14 @@ uv run python scripts/test.py tests/unit/test_extension_dist.py tests/integratio
 - Modul baru ditulis dalam TypeScript (`.ts`). File `.js` baru akan ditolak tes arsitektur.
 - Letakkan di `src/features/<fitur>/` sesuai konteks: `content.ts` (dunia terisolasi),
   `page.ts` (dunia halaman), `background.ts` (service worker), atau modul murni tanpa `chrome`/DOM.
-- Hubungkan lewat import di entrypoint yang sesuai (`src/entrypoints/*.ts`). Tidak ada daftar file
-  manual: manifest hanya memuat empat bundle.
+  Daftarkan modul murni baru di `PURE_MODULES` (`tests/test-architecture.test.mjs`).
+- Hubungkan lewat import di entrypoint yang sesuai (`src/entrypoints/*.ts`) dan tambahkan
+  `["nama", start]` ke daftar `startAll([...])` di sana. `start()` fitur baru memakai
+  `startFeature((life) => { ... })` (lifecycle dilepas otomatis bila boot gagal di tengah). Tidak ada daftar file manual:
+  manifest hanya memuat empat bundle.
+- `tsconfig` memakai `noUnusedLocals`/`noUnusedParameters`: kode/impor mati gagal typecheck.
+- Pisahkan markup/render HUD (mis. `minigame/hud.ts`, `mancing/kulkas-panel.ts`) dari orkestrasi
+  runtime di `content.ts`.
 - Pesan runtime baru: tambahkan tipe di `core/messaging/contract.ts` (union, response map,
   `parseRuntimeRequest`), handler di `background.ts` fitur, dan daftarkan di tabel
   `entrypoints/background.ts`. TypeScript menolak tabel yang tidak lengkap.
@@ -81,7 +91,21 @@ E2E browser. Setelah perubahan yang menyentuh HUD, pesan, atau penyimpanan, muat
       → Nonaktif.
 - [ ] Ganti Template saat berjalan: konfirmasi ganti plan muncul dengan teks yang benar.
 - [ ] `/diving`: radar & kompas muncul; navigasi SPA `/diving` ↔ `/mancing` tidak menggandakan HUD.
+- [ ] `/mancing` tab Ikan: daftar Tas urut harga, Pilih Semua/Batal Pilih, jual/makan dipilih,
+      pindah ke Kulkas, ambil/buang Kulkas, jual Tas Harian.
+- [ ] Lobby: buat lobby (Host), gabung dari akun lain (tamu), label "⚡ realtime" setelah WebSocket
+      tersambung; matikan server sebentar → tamu menunggu ±30 dtk lalu keluar; sesi dipulihkan
+      setelah refresh.
+- [ ] `/futsal`: HUD bisa digeser, tidak keluar layar (jarak 4 px), posisi tersimpan setelah reload;
+      dobel-klik header mengembalikan posisi default.
 - [ ] Setelan lama (`ks_mancing_settings_v1`) tetap terbaca setelah update.
+- [ ] Ojol: saat kode cek pengemudi muncul, Auto-Ojol berhenti, status HUD "Kode cek muncul", input
+      kode tetap kosong sampai diisi pemain; setelah pemain mengirim, siklus berlanjut.
+- [ ] Kerja: saat verifikasi 428 muncul, badge VERIFIKASI, tombol kirim verifikasi tidak diklik
+      extension, loop baru lanjut setelah "Lanjut Kerja".
+- [ ] `/futsal`: pertandingan baru terdeteksi < 1 dtk setelah masuk; di halaman lain tidak ada lonjakan CPU.
+- [ ] Minigame: bila server menolak (mis. "terlalu cepat"/429), auto-farm berhenti dengan log
+      "Auto-farm dihentikan" dan tidak mengirim ulang sampai dimulai manual.
 - [ ] Console halaman bebas error dari extension.
 
 Tulis hasilnya di catatan rilis; jangan menyebut perilaku browser terverifikasi tanpa menjalankan

@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import vm from "node:vm";
 import { runModule } from "./helpers/bundle.mjs";
-const berburu = (await import(path.resolve(__dirname, "../src/features/berburu/content.js"))).default;
+import { globalReferences } from "./helpers/analysis.mjs";
+import * as berburu from "../src/features/berburu/engine.ts";
+import { animalListHtml, hudMarkup, statsHtml } from "../src/features/berburu/hud.ts";
+import { createInitialUiState } from "../src/features/berburu/content.ts";
+import { buildObstacleGrid, buildWorldPathPositions, findForestPath } from "../src/features/berburu/nav.ts";
+import { solveBallisticAim } from "../src/features/berburu/ballistics.ts";
+import { createWallhackState, matchesWallhackFilter, parseBerburuCmd } from "../src/features/berburu/page.ts";
 
 test("Berburu Radar & Sniper Engine", async (t) => {
   await t.test("evaluateBagProfit computes 2 celeng + 3 babi net profit accurately", () => {
@@ -197,17 +199,18 @@ test("Berburu Radar & Sniper Engine", async (t) => {
   });
 
   await t.test("wallhack ESP 2D and Chams 3D toggles default to OFF in HUD and injector", () => {
-    const hudSrc = fs.readFileSync(path.resolve(__dirname, "../src/features/berburu/content.js"), "utf8");
-    const injSrc = fs.readFileSync(path.resolve(__dirname, "../src/features/berburu/page.js"), "utf8");
-
-    assert.match(hudSrc, /esp2d:\s*false/);
-    assert.match(hudSrc, /chams3d:\s*false/);
+    const ui = createInitialUiState(berburu.parseSavedPlan(null));
+    const hudSrc = hudMarkup(ui.planDraft, ui);
+    assert.equal(ui.esp2d, false);
+    assert.equal(ui.chams3d, false);
     assert.match(hudSrc, /id="ks-bb-esp2d"[^>]*>👁️ ESP 2D: OFF</);
     assert.match(hudSrc, /id="ks-bb-chams3d"[^>]*>🩻 Chams 3D: OFF</);
+    assert.match(hudSrc, /id="ks-bb-autoaim" aria-pressed="false">🎯 Auto-Bidik: OFF</);
 
-    assert.match(injSrc, /esp2d:\s*false/);
-    assert.match(injSrc, /chams3d:\s*false/);
-    assert.match(injSrc, /cmd\.action === "setWallhack"/);
+    // Dunia halaman: ESP/Chams mulai OFF; setWallhack hanya menerima boolean/string yang valid.
+    assert.deepEqual(createWallhackState(), { esp2d: false, chams3d: false, filter: "babi" });
+    assert.deepEqual(parseBerburuCmd({ action: "setWallhack", esp2d: true, chams3d: "yes", filter: 3 }),
+      { action: "setWallhack", esp2d: true });
   });
 
   await t.test("planHunting estimates profit, bullets, ROI, and recommended filter for max-cuan preset", () => {
@@ -256,7 +259,8 @@ test("Berburu Radar & Sniper Engine", async (t) => {
   });
 
   await t.test("HUD includes pre-hunt planning and profit estimation controls", () => {
-    const hudSrc = fs.readFileSync(path.resolve(__dirname, "../src/features/berburu/content.js"), "utf8");
+    const ui = createInitialUiState(berburu.parseSavedPlan(null));
+    const hudSrc = hudMarkup(ui.planDraft, ui);
     assert.match(hudSrc, /id="ks-bb-plan-toggle"/);
     assert.match(hudSrc, /id="ks-bb-plan-summary"/);
     assert.match(hudSrc, /id="ks-bb-plan-apply"/);
@@ -265,40 +269,8 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.match(hudSrc, /data-flt="celeng"/);
   });
 
-  await t.test("berburu-inject precomputes obstacle grid, finds A* path around obstacles, and renders 3D walk line", async () => {
-    const vm = await import("node:vm");
-    const injSrc = fs.readFileSync(path.resolve(__dirname, "../src/features/berburu/page.js"), "utf8");
-    const ctx = {
-      window: {
-        location: { pathname: "/berburu" },
-        addEventListener() {},
-        dispatchEvent() {}
-      },
-      document: {
-        getElementById() { return null; },
-        querySelector() { return null; }
-      },
-      requestAnimationFrame() {},
-      setInterval() {},
-      clearInterval() {},
-      setTimeout,
-      clearTimeout,
-      Math,
-      Number,
-      Array,
-      Map,
-      Set,
-      WeakMap,
-      Uint8Array,
-      Float32Array,
-      Int32Array,
-      Date,
-      CustomEvent: class CustomEvent {}
-    };
-    runModule("features/berburu/page.js", ctx, { start: true });
-    const solver = ctx.window.__KS_BERBURU_SOLVER;
-    assert.ok(solver?.buildObstacleGrid, "buildObstacleGrid should be exported");
-    assert.ok(solver?.findForestPath, "findForestPath should be exported");
+  await t.test("nav: obstacle grid + A* path around obstacles, and 3D walk-line vertices", () => {
+    const solver = { buildObstacleGrid, findForestPath };
 
     // 40x40 map with an obstacle wall at x in [18, 22], z in [0, 30] (gap at z > 30)
     const isPassable = (x, z) => !(x >= 18 && x <= 22 && z <= 30);
@@ -320,9 +292,13 @@ test("Berburu Radar & Sniper Engine", async (t) => {
       }
     }
 
-    assert.match(injSrc, /function syncWorldWalkPath3D\(/);
-    assert.match(injSrc, /function renderWalkPath3D\(/);
-    assert.match(injSrc, /ensureObstacleGrid\(inst\)/);
+    // Pita jalur: 6 vertex (2 segitiga) per segmen sampel + 6 vertex penanda tujuan, y di atas tanah.
+    const positions = buildWorldPathPositions(res.points, () => 1);
+    assert.ok(positions instanceof Float32Array);
+    assert.equal(positions.length % 18, 0);
+    assert.ok(positions.length >= 18 * 3);
+    for (let i = 1; i < positions.length; i += 3) assert.ok(positions[i] >= 1.08 - 1e-6, "y = tanah + 0.08");
+    assert.equal(buildWorldPathPositions([{ x: 1, z: 1 }], () => 0), null, "jalur 1 titik tidak digambar");
   });
 
   await t.test("selectBestTarget keeps locked target unless a new target is much closer and more efficient", () => {
@@ -444,10 +420,301 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(dSekarat.target.i, 2);
   });
 
-  await t.test("berburu-inject exposes aimErr, laju, and aimLockedId telemetry", () => {
-    const injSrc = fs.readFileSync(path.resolve(__dirname, "../src/features/berburu/page.js"), "utf8");
-    assert.match(injSrc, /aimErr:/);
-    assert.match(injSrc, /aimLockedId:/);
-    assert.match(injSrc, /laju:/);
+});
+
+// --- Validasi data tak tepercaya ---
+
+test("parseBerburuSnapshot: detail ks_berburu_state divalidasi per field", () => {
+  assert.equal(berburu.parseBerburuSnapshot(null), null);
+  assert.equal(berburu.parseBerburuSnapshot("x"), null);
+  const snap = berburu.parseBerburuSnapshot({
+    ready: 1,
+    state: { jatuh: 0, kokang: false, peluru: "9", teropong: 1, bidik: 0.97, suara: 5, sikap: "<b>", ambil: true },
+    me: { x: 1, z: 2, v: "fast", aimLockedId: "7" },
+    hutan: { luas_m: { w: 360, h: 360 } },
+    wind: { laju: Infinity },
+    animals: [null, 3, { i: 4, jenis: "celeng", nama: 5, dist: "10", hidup: "yes", los: true, keadaan: "tenang", __proto__: { evil: 1 } }]
   });
+  assert.equal(snap.ready, true);
+  assert.deepEqual(snap.state, { jatuh: false, teropong: true, diSemak: false, diAir: false, kokang: 1, ambil: {}, bidik: 0.97, suara: 5, sikap: "<b>" });
+  assert.deepEqual(snap.me, { x: 1, z: 2, aimLockedId: null }, "aimLockedId bukan angka tetap memblokir auto-tembak");
+  assert.deepEqual(snap.hutan, {}, "luas_m bukan angka -> tanpa clamp peta (bukan NaN)");
+  assert.deepEqual(snap.wind, {});
+  assert.deepEqual(snap.animals, [{ i: 4, jenis: "celeng", los: true, keadaan: "tenang" }]);
+  assert.deepEqual(berburu.parseBerburuSnapshot({ ready: true, state: {}, animals: "x" }).animals, []);
+  // Snapshot parsial tidak membuat engine melempar.
+  assert.equal(berburu.decideAutoHuntAction(snap, "high-roi").type, "ambil", "ambil: true tetap dianggap prompt aktif");
+  assert.equal(berburu.canAutoShoot(snap, snap.animals[0]), false);
+});
+
+test("parseSavedPlan: rencana tersimpan rusak/parsial dinormalisasi", () => {
+  const def = berburu.parseSavedPlan(null);
+  assert.deepEqual(def, { celeng: 2, babi: 3, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: true, peluruPerSatwa: 1, beliSenapan: false });
+  assert.deepEqual(berburu.parseSavedPlan("{rusak"), def);
+  assert.deepEqual(berburu.parseSavedPlan(JSON.stringify({ babi: "4", celeng: -1, peluruPerSatwa: "x", pakaiIzin: false })),
+    { celeng: 0, babi: 4, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: false, peluruPerSatwa: 1, beliSenapan: false });
+  assert.equal(berburu.planPreset("constructor"), null);
+  assert.equal(berburu.planPreset("latihan")?.pakaiIzin, false);
+  assert.equal(berburu.evaluateBagProfit(["constructor", "celeng"], 0, false).omzetKoin, 13, "kunci prototipe bukan satwa");
+});
+
+test("parseBerburuCmd: perintah dunia halaman divalidasi", () => {
+  assert.equal(parseBerburuCmd(null), null);
+  assert.equal(parseBerburuCmd({ action: "teleport" }), null);
+  assert.equal(parseBerburuCmd({ action: "walk", x: "1", z: 2 }), null, "koordinat wajib angka");
+  assert.equal(parseBerburuCmd({ action: "walk", x: NaN, z: 2 }), null);
+  assert.deepEqual(parseBerburuCmd({ action: "walk", x: 1, z: 2, crouch: 1 }),
+    { action: "walk", x: 1, z: 2, stopRadius: 2, crouch: true, run: false });
+  assert.deepEqual(parseBerburuCmd({ action: "aim", satwaId: "3", zona: "kaki", scope: false }),
+    { action: "aim", satwaId: null, zona: "kepala", scope: false, breath: true });
+  assert.deepEqual(parseBerburuCmd({ action: "dodge", dir: 0, durationMs: "lama", targetX: 1 }),
+    { action: "dodge", dir: 1, durationMs: 900, targetX: 1 });
+  assert.deepEqual(parseBerburuCmd({ action: "scope", value: "on" }), { action: "scope", value: true });
+  assert.equal(matchesWallhackFilter({ keadaan: "mati", jenis: "tikus-sawah" }, "babi"), true, "bangkai selalu tampil");
+  assert.equal(matchesWallhackFilter({ keadaan: "sembunyi", jenis: "babi-hutan" }, "all"), false);
+  assert.equal(matchesWallhackFilter({ keadaan: "tenang", jenis: "ayam-hutan" }, "babi"), false);
+});
+
+test("HUD: teks dari dunia halaman di-escape sebelum innerHTML", () => {
+  const html = animalListHtml([{ i: 1, jenis: "celeng", nama: "<img src=x onerror=alert(1)>", dist: 12, hidup: true, x: 1, z: 2 }]);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&lt;img src=x/);
+  assert.match(html, /data-id="1"/);
+  assert.match(animalListHtml([]), /Tidak ada satwa/);
+  assert.match(statsHtml({ ready: true, state: { sikap: "<script>" }, animals: [] }), /&lt;script&gt;/);
+});
+
+test("modul murni berburu tanpa chrome.* maupun DOM (AST)", () => {
+  const DOM = /^(document|window|localStorage|sessionStorage|XMLHttpRequest|DOMParser|requestAnimationFrame|alert|HTMLElement|Image|chrome)$/;
+  for (const file of ["features/berburu/engine.ts", "features/berburu/ballistics.ts", "features/berburu/nav.ts", "features/berburu/hud.ts"]) {
+    for (const ref of globalReferences(file)) assert.doesNotMatch(ref.name, DOM, `${file}:${ref.line}: ${ref.path}`);
+  }
+});
+
+// --- Boot runtime di vm ---
+
+function fakeTarget(extra = {}) {
+  const listeners = new Map();
+  return Object.assign({
+    listeners,
+    addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    dispatchEvent(ev) { for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev); return true; },
+    count() { return [...listeners.values()].reduce((n, s) => n + s.size, 0); }
+  }, extra);
+}
+
+function fakeTimers() {
+  let seq = 0;
+  const live = new Map();
+  return {
+    live,
+    setInterval: (fn, ms) => { live.set(++seq, { fn, ms, kind: "interval" }); return seq; },
+    clearInterval: (h) => { live.delete(h); },
+    setTimeout: (fn, ms) => { live.set(++seq, { fn, ms, kind: "timeout" }); return seq; },
+    clearTimeout: (h) => { live.delete(h); },
+    requestAnimationFrame: (fn) => { live.set(++seq, { fn, kind: "raf" }); return seq; },
+    cancelAnimationFrame: (h) => { live.delete(h); },
+    find(kind, ms) { return [...live.entries()].find(([, t]) => t.kind === kind && (ms === undefined || t.ms === ms)); },
+    fire(kind, ms) {
+      const entry = this.find(kind, ms);
+      assert.ok(entry, `timer ${kind} ${ms ?? ""} tidak ada`);
+      if (kind !== "interval") live.delete(entry[0]);
+      entry[1].fn();
+    }
+  };
+}
+
+const quietConsole = { log() {}, warn() {}, info() {}, debug() {}, error() {} };
+class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } }
+
+test("content berburu: boot di /berburu, validasi snapshot, anti-seruduk, stop() bersih", () => {
+  const timers = fakeTimers();
+  const win = fakeTarget({ location: { pathname: "/berburu" }, innerWidth: 1280, innerHeight: 720 });
+  const doc = fakeTarget({ readyState: "loading", getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] });
+  const cmds = [];
+  win.addEventListener("ks_berburu_cmd", (e) => cmds.push(e.detail));
+  const ctx = {
+    console: quietConsole, window: win, document: doc, CustomEvent: FakeCustomEvent,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setInterval: timers.setInterval, clearInterval: timers.clearInterval,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout
+  };
+  const stop = runModule("features/berburu/content.ts", ctx).start();
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_berburu_cmd", "ks_berburu_state"]);
+  assert.equal(doc.count(), 1, "HUD dibuat saat DOMContentLoaded");
+
+  // Detail palsu/rusak: tidak melempar dan tidak memicu perintah.
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_state", { detail: "x" }));
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_state", { detail: { ready: true, state: {}, animals: [{ keadaan: "seruduk", dist: "5", hidup: true }] } }));
+  assert.deepEqual(cmds, []);
+
+  // Babi menyeruduk dekat: anti-seruduk (bawaan ON) mengirim dodge.
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_state", {
+    detail: { ready: true, state: { peluru: 5 }, me: { x: 0, z: 0 }, animals: [{ i: 1, jenis: "babi-hutan", keadaan: "seruduk", hidup: true, dist: 10, x: 1, z: 2 }] }
+  }));
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].action, "dodge");
+  assert.deepEqual({ ...cmds[0], dir: Math.abs(cmds[0].dir) }, { action: "dodge", dir: 1, durationMs: 900, targetX: 1, targetZ: 2 });
+
+  stop();
+  assert.equal(win.listeners.get("ks_berburu_state").size, 0);
+  assert.equal(doc.count(), 0);
+  assert.equal(timers.live.size, 0);
+  stop();
+
+  // Di luar /berburu (saat halaman dimuat) fitur tidak aktif sama sekali.
+  const win2 = fakeTarget({ location: { pathname: "/kota" } });
+  const stop2 = runModule("features/berburu/content.ts", { ...ctx, window: win2 }).start();
+  assert.equal(win2.count(), 0);
+  stop2();
+});
+
+function makeBerburuWorld(F32) {
+  class Vec {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+    clone() { return new Vec(this.x, this.y, this.z); }
+  }
+  class Attr { constructor(array, size) { this.array = array; this.itemSize = size; } }
+  class Geo {
+    constructor() { this.type = "BufferGeometry"; this.attributes = { position: new Attr(new F32(3), 3) }; }
+    setAttribute(name, attr) { this.attributes[name] = attr; }
+    dispose() { this.disposed = true; }
+  }
+  class Mat { constructor() { this.type = "MeshBasicMaterial"; this.depthTest = true; } clone() { return new Mat(); } }
+  class Mesh { constructor(geo = new Geo(), mat = new Mat()) { this.isMesh = true; this.geometry = geo; this.material = mat; } }
+  const scene = {
+    children: [new Mesh()],
+    traverse(cb) { for (const c of [...this.children]) cb(c); },
+    add(o) { this.children.push(o); o.parent = this; },
+    remove(o) { this.children = this.children.filter((c) => c !== o); o.parent = null; }
+  };
+  const calls = [];
+  let bebasCalls = 0;
+  const inst = {
+    satwa: [
+      { i: 7, jenis: "babi-hutan", x: 6, y: 0, z: 30, keadaan: "tenang", laju: 1.5, hadap: 0, a: { nama: "Babi hutan", tinggi: 0.6, seruduk: true, energi_kepala: 0.5 } },
+      null,
+      { i: 8, jenis: "celeng", x: "rusak", z: 1 }
+    ],
+    tembak() {},
+    keadaan: () => ({ peluru: 5, kokang: null, teropong: false, jatuh: false }),
+    me: { x: 6, y: 0, z: 10, mata: 1.6, v: 0 },
+    cam: { position: new Vec(6, 1.6, 10) },
+    yaw: 0,
+    pitch: 0,
+    input: { sx: 0, sy: 0 },
+    H: { id: "buru-curug", nama: "Curug", luas_m: { w: 40, h: 40 } },
+    bebas(x, z) { bebasCalls++; return !(x >= 18 && x <= 22 && z <= 30); },
+    setLari(v) { calls.push(["lari", v]); },
+    setJongkok(v) { calls.push(["jongkok", v]); },
+    setBidik(v) { calls.push(["bidik", v]); },
+    setTahan(v) { calls.push(["tahan", v]); },
+    scene
+  };
+  return { inst, scene, calls, get bebasCalls() { return bebasCalls; } };
+}
+
+test("page berburu: snapshot telemetri, jalan A* + garis 3D, stop() melepas semuanya", () => {
+  const timers = fakeTimers();
+  const win = fakeTarget({ location: { pathname: "/berburu" } });
+  const states = [];
+  win.addEventListener("ks_berburu_state", (e) => states.push(e.detail));
+  const doc = { getElementById: () => null, querySelector: () => null };
+  const ctx = vm.createContext({
+    console: quietConsole, window: win, document: doc, CustomEvent: FakeCustomEvent,
+    setInterval: timers.setInterval, clearInterval: timers.clearInterval,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    requestAnimationFrame: timers.requestAnimationFrame, cancelAnimationFrame: timers.cancelAnimationFrame
+  });
+  const world = makeBerburuWorld(vm.runInContext("Float32Array", ctx));
+  const stop = runModule("features/berburu/page.ts", ctx).start();
+  assert.equal(win.listeners.get("ks_berburu_cmd").size, 1);
+  assert.ok(timers.find("interval", 100), "siaran snapshot 10Hz");
+  assert.ok(timers.find("raf"), "loop per-frame");
+  assert.equal(typeof win.__KS_BERBURU_SOLVER?.findForestPath, "function");
+
+  // Tanpa instance game: snapshot belum siap.
+  timers.fire("interval", 100);
+  assert.deepEqual({ ...states.at(-1) }, { ready: false });
+
+  win.__KS_BERBURU_INSTANCE = world.inst;
+  timers.fire("interval", 100);
+  const snap = states.at(-1);
+  assert.equal(snap.ready, true);
+  assert.equal(snap.animals.length, 1, "entri satwa null/koordinat rusak dilewati");
+  const [babi] = snap.animals;
+  assert.equal(babi.i, 7);
+  assert.equal(babi.dist, 20);
+  assert.equal(babi.laju, 1.5);
+  assert.equal(babi.seruduk, true);
+  assert.equal(typeof babi.aimErr, "number");
+  assert.ok(babi.energiSampai > 0.5 && babi.energiSampai <= 1);
+  assert.equal(snap.me.aimLockedId, null);
+  assert.ok(world.bebasCalls > 0, "grid rintangan dibangun dari inst.bebas");
+  // Snapshot asli lolos validasi content script.
+  assert.equal(berburu.parseBerburuSnapshot(snap).animals[0].aimErr, babi.aimErr);
+
+  // Bidik: arah hasil solver balistik, aimLockedId dilaporkan di snapshot berikutnya.
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_cmd", { detail: { action: "aim", satwaId: 7 } }));
+  const sol = solveBallisticAim({ x: 6, y: 1.6, z: 10 }, { x: 6, y: 0.6, z: 30 + 1.5 * (20 / 270) }, { x: 0, z: 0 });
+  assert.ok(Math.abs(world.inst.yaw - sol.yaw) < 1e-9);
+  assert.deepEqual(world.calls.slice(-1), [["bidik", true]]);
+  timers.fire("interval", 100);
+  assert.equal(states.at(-1).me.aimLockedId, 7);
+
+  // Jalan: perintah rusak diabaikan; perintah valid memutari dinding lewat A*.
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_cmd", { detail: { action: "walk", x: "34", z: 10 } }));
+  assert.equal(timers.find("interval", 50), undefined);
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_cmd", { detail: { action: "walk", x: 34, z: 10, run: true } }));
+  assert.ok(timers.find("interval", 50), "loop jalan 50ms");
+  timers.fire("interval", 50);
+  assert.equal(world.inst.input.sy, 1);
+  assert.ok(world.inst.yaw > 0 && world.inst.yaw < Math.PI / 2, "mengarah ke waypoint memutari dinding (+z, +x)");
+
+  // Frame berikutnya memasang garis jalan 3D di scene game.
+  timers.fire("raf");
+  const pathMesh = world.scene.children.find((c) => c.name === "__ks_berburu_world_path__");
+  assert.ok(pathMesh, "mesh jalur ditambahkan ke scene");
+  assert.equal(pathMesh.visible, true);
+  assert.ok(pathMesh.geometry.attributes.position.array.length >= 18);
+  assert.ok(timers.find("raf"), "loop dijadwalkan ulang");
+
+  // Dodge: timeout pemulihan lewat lifecycle.
+  win.dispatchEvent(new FakeCustomEvent("ks_berburu_cmd", { detail: { action: "dodge", dir: -1, durationMs: 300 } }));
+  assert.equal(world.inst.input.sx, -1);
+  assert.ok(timers.find("timeout", 300));
+
+  stop();
+  assert.equal(win.listeners.get("ks_berburu_cmd").size, 0);
+  assert.equal(timers.live.size, 0, "loop jalan, siaran, rAF, dan timeout dilepas");
+  assert.deepEqual({ ...world.inst.input }, { sx: 0, sy: 0 }, "jalan dihentikan, input dilepas");
+  assert.equal(world.scene.children.includes(pathMesh), false, "mesh jalur dicabut");
+  assert.equal(win.__KS_BERBURU_SOLVER, undefined);
+  stop();
+});
+
+test("page berburu: di luar /berburu loop menganggur tanpa snapshot", () => {
+  const timers = fakeTimers();
+  const win = fakeTarget({ location: { pathname: "/kota" } });
+  const states = [];
+  win.addEventListener("ks_berburu_state", (e) => states.push(e.detail));
+  const ctx = vm.createContext({
+    console: quietConsole, window: win, document: { getElementById: () => null, querySelector: () => null },
+    CustomEvent: FakeCustomEvent,
+    setInterval: timers.setInterval, clearInterval: timers.clearInterval,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    requestAnimationFrame: timers.requestAnimationFrame, cancelAnimationFrame: timers.cancelAnimationFrame
+  });
+  const stop = runModule("features/berburu/page.ts", ctx).start();
+  timers.fire("interval", 100);
+  assert.deepEqual(states, []);
+  timers.fire("raf");
+  assert.ok(timers.find("timeout", 500), "cek ulang rute tiap 500ms");
+  assert.equal(timers.find("raf"), undefined);
+  timers.fire("timeout", 500);
+  assert.ok(timers.find("raf"));
+  stop();
+  assert.equal(timers.live.size, 0);
 });

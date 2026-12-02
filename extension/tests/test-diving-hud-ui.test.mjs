@@ -5,7 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-// Menjalankan content.js asli di vm dengan DOM tiruan dan jam palsu, lalu memicu event
+// Menjalankan diving/content.ts asli di vm dengan DOM tiruan dan jam palsu, lalu memicu event
 // dari inject.js. Tujuannya: tombol Auto Jalan/STOP benar-benar berubah, dan tidak ada
 // ReferenceError di penanganan event (mis. variabel rantai yang belum didefinisikan).
 
@@ -114,7 +114,7 @@ function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3)
   };
 
   const ctx = vm.createContext(win);
-  runModule("features/diving/content.js", ctx, { start: true });
+  const stop = runModule("features/diving/content.ts", ctx).start();
 
   function advance(ms) {
     const end = clock + ms;
@@ -139,7 +139,7 @@ function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3)
   advance(900); // initAll dijadwalkan 800 ms setelah muat
   frame();
 
-  return { win, ids, appended, logs, storage, advance, frame, send, commands, get: (id) => ids.get(id) };
+  return { win, ids, appended, logs, storage, advance, frame, send, commands, stop, timers, listeners, rafs, get: (id) => ids.get(id) };
 }
 
 test("HUD diving: kontrol berburu ikan, rute 3D, dan teleport ikut dirender", () => {
@@ -153,8 +153,8 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
   await t.test("HUD tidak menyuntik <script>; diving/open.ts dimuat lewat entrypoint dunia halaman", () => {
     const env = makeEnv();
     assert.equal(env.appended.filter((e) => e.tag === "script").length, 0);
-    assert.ok(read("src/entrypoints/main-world.ts").includes('"../features/game-bridge/page.js"'));
-    assert.ok(read("src/features/game-bridge/page.js").includes('from "../diving/open.ts"'));
+    // Boot game-bridge oleh main-world dicek test-architecture; impor diving/open.ts lewat graf
+    // esbuild di test-diving-hunt.
   });
 
   await t.test("awal: tombol biru 'Auto Jalan', tanpa animasi", () => {
@@ -606,4 +606,39 @@ test("HUD: tab Tracker ada di Diving Radar dan menampilkan panel penemu mutiara"
   assert.ok(env.get("ks-tracker-summary"), "ringkasan tracker harus ada");
   assert.ok(env.get("ks-tracker-pearls-list"), "daftar penemu mutiara harus ada");
   assert.ok(env.get("ks-tracker-recent-list"), "daftar pembukaan terbaru harus ada");
+});
+
+test("HUD diving: stop() dari start() melepas listener, timer, dan HUD", () => {
+  const env = makeEnv();
+  const testOwned = new Set(["ks_autopilot_command"]); // listener milik tes ini, bukan runtime
+  const runtimeListeners = () => Object.entries(env.listeners).filter(([t, fns]) => !testOwned.has(t) && fns.length).map(([t]) => t);
+  assert.ok(runtimeListeners().includes("ks_diving_tick"));
+  assert.ok(env.timers.some((t) => t.every === 500), "pemantau rute SPA berjalan");
+  assert.ok(env.get("ks-compass-hud") || env.get("ks-diving-radar-hud"), "HUD terpasang");
+
+  env.stop();
+  assert.deepEqual(runtimeListeners(), [], "listener window runtime dilepas");
+  assert.equal(env.timers.filter((t) => t.every).length, 0, "tidak ada interval tersisa");
+  assert.equal(env.get("ks-compass-hud") ?? null, null);
+  assert.equal(env.get("ks-diving-radar-hud") ?? null, null);
+  env.stop();
+});
+
+test("HUD diving: stop() saat jeda rantai & salin log tertunda tidak meninggalkan timer/listener", () => {
+  const env = makeEnv();
+  env.get("ks-filter-all").onclick();
+  env.get("ks-pick-nearest").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: false, reason: "arrived", target });
+  env.send("ks_shell_opened_auto", { kerang: target, autoChain: true, ok: true });
+  env.get("ks-copy-log-btn").onclick(); // tidak ada game-bridge: menunggu ks_diving_dump_result
+  assert.ok((env.listeners.ks_diving_dump_result ?? []).length > 0);
+  const before = env.commands.length;
+
+  env.stop();
+  assert.equal(env.timers.length, 0, "timer rantai, hitung mundur, dan batas waktu log dilepas");
+  assert.equal((env.listeners.ks_diving_dump_result ?? []).length, 0);
+  env.advance(20000);
+  assert.equal(env.commands.length, before, "rantai tidak berjalan setelah stop()");
 });

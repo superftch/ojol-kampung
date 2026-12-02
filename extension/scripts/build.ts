@@ -23,7 +23,7 @@ export const ENTRYPOINTS: Record<string, string> = {
   [OUTPUT.background]: "src/entrypoints/background.ts",
   [OUTPUT.content]: "src/entrypoints/content.ts",
   [OUTPUT.mainWorld]: "src/entrypoints/main-world.ts",
-  [OUTPUT.popupJs]: "src/entrypoints/popup/popup.js"
+  [OUTPUT.popupJs]: "src/entrypoints/popup/popup.ts"
 };
 
 export function esbuildOptions(overrides: BuildOptions = {}): BuildOptions {
