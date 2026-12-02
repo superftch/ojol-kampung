@@ -4,15 +4,70 @@
 
 type StyleOf = (el: Element) => Pick<CSSStyleDeclaration, "display" | "visibility" | "opacity" | "fill" | "backgroundColor">;
 
+const tid = (id: string): string => `[data-testid="${id}"]`;
+
+/**
+ * Satu-satunya sumber selector DOM game mancing. Bila game mengganti data-testid, ubah di sini.
+ * Selector dinamis berupa fungsi; id umpan/joran boleh dengan atau tanpa awalan "umpan-".
+ */
+export const GAME_SEL = {
+  root: tid("pancing"),
+  hasil: tid("pancing-hasil"),
+  sonar: tid("pancing-sonar"),
+  jam: tid("pancing-jam"),
+  kail: tid("pancing-kail"),
+  sentak: tid("pancing-sentak"),
+  gulung: tid("pancing-gulung"),
+  barTali: tid("pancing-bar-tali"),
+  barIkan: tid("pancing-bar-ikan"),
+  ajakan: tid("pancing-ajakan"),
+  ajakanNaik: tid("pancing-ajakan-naik"),
+  /** Chip "Ikut kapal <nama>" saat menumpang. */
+  ikut: tid("pancing-ikut"),
+  /** Tombol Celup/Lempar. */
+  cast: (kind: string): string => tid(`pancing-${kind}`),
+  /** Chip umpan di HUD game (juga pembuka toko umpan). */
+  umpan: tid("pancing-umpan"),
+  toko: tid("pancing-toko"),
+  kapal: tid("pancing-kapal"),
+  bukaKapal: tid("pancing-buka-kapal"),
+  tabJoran: tid("pancing-tab-joran"),
+  tabTambahan: tid("pancing-tab-tambahan"),
+  beliPendingin: tid("pancing-tambahan-beli-pendingin"),
+  /** Tombol tutup sheet (toko/kapal). */
+  tutup: 'button[aria-label="Tutup"], button[class*="tutup"]',
+  /** Pilihan jumlah paket umpan di toko. */
+  qtyRadio: 'button[role="radio"]',
+  loot: {
+    buang: [tid("pancing-buang"), tid("pancing-buang-sampah")],
+    simpan: [tid("pancing-simpan")],
+    jual: [tid("pancing-jual")],
+    makan: [tid("pancing-makan")],
+    lepas: [tid("pancing-lepas")],
+    umpanIkan: [tid("pancing-umpan-ikan"), tid("pancing-jadikan-umpan")]
+  },
+  /** Tombol pilih/pakai umpan di toko, untuk id "umpan-cacing" maupun "cacing". */
+  pilihUmpan: (id: string): string => {
+    const short = id.replace(/^umpan-/, "");
+    return `${tid(`pancing-pilih-umpan-${short}`)}, ${tid(`pancing-pilih-${short}`)}`;
+  },
+  beliUmpan: (id: string): string => {
+    const short = id.replace(/^umpan-/, "");
+    return `${tid(`pancing-beli-${short}`)}, ${tid(`pancing-beli-umpan-${short}`)}`;
+  },
+  joranBeli: (joranId: string): string => tid(`pancing-joran-beli-${joranId}`),
+  joranPilih: (joranId: string): string => tid(`pancing-joran-pilih-${joranId}`)
+} as const;
+
 const defaultStyleOf: StyleOf = (el) => getComputedStyle(el);
 
 /** Panel game yang menghalangi loop (toko, kapal, tas, kru, cara main). */
 const BLOCKING_SHEETS = [
-  '[data-testid="pancing-toko"]',
-  '[data-testid="pancing-kapal"]',
-  '[data-testid="pancing-tas"]',
-  '[data-testid="pancing-kru"]',
-  '[data-testid="pancing-cara"]'
+  GAME_SEL.toko,
+  GAME_SEL.kapal,
+  tid("pancing-tas"),
+  tid("pancing-kru"),
+  tid("pancing-cara")
 ];
 
 /** Elemen modal terlihat: bukan bagian HUD kita, tidak aria-hidden/disembunyikan, ukuran > 0. */
@@ -43,12 +98,12 @@ export function getOpenSheetElement(root: ParentNode = document, styleOf: StyleO
     const el = root.querySelector(sel);
     if (isVisibleModalElement(el, styleOf)) return el;
   }
-  const pancingRoot = root.querySelector('[data-testid="pancing"]');
+  const pancingRoot = root.querySelector(GAME_SEL.root);
   if (!pancingRoot || typeof pancingRoot.querySelectorAll !== "function") return null;
   for (const dlg of Array.from(pancingRoot.querySelectorAll('[role="dialog"]'))) {
     const testId = typeof dlg.getAttribute === "function" ? dlg.getAttribute("data-testid") : "";
     if (testId === "pancing-hasil") continue;
-    if (testId === "pancing-ajakan" || dlg.closest?.('[data-testid="pancing-ajakan"]') || dlg.querySelector?.('[data-testid="pancing-ajakan-naik"]')) continue;
+    if (testId === "pancing-ajakan" || dlg.closest?.(GAME_SEL.ajakan) || dlg.querySelector?.(GAME_SEL.ajakanNaik)) continue;
     if (isVisibleModalElement(dlg, styleOf)) return dlg;
   }
   return null;
@@ -56,7 +111,7 @@ export function getOpenSheetElement(root: ParentNode = document, styleOf: StyleO
 
 /** Sisa stok umpan dari chip umpan game; -1 bila chip tidak ada. */
 export function readUmpanStok(root: ParentNode = document): number {
-  const btnUmpan = root.querySelector('[data-testid="pancing-umpan"]');
+  const btnUmpan = root.querySelector(GAME_SEL.umpan);
   if (!btnUmpan) return -1;
   const bEl = btnUmpan.querySelector("b");
   if (bEl) {
@@ -128,7 +183,7 @@ export interface SonarReading {
 
 /** Data Sonar dari HUD game: kedalaman (m), keramaian, dan jumlah bar. */
 export function readSonar(root: ParentNode = document, styleOf: StyleOf = defaultStyleOf): SonarReading {
-  const sonarEl = root.querySelector('[data-testid="pancing-sonar"]');
+  const sonarEl = root.querySelector(GAME_SEL.sonar);
   if (!sonarEl) return { depth: 0, crowd: "unknown", bars: null, raw: "" };
   const aria = sonarEl.getAttribute("aria-label") || "";
   const text = sonarEl.textContent || "";

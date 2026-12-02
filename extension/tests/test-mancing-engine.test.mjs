@@ -1340,7 +1340,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     // Kontrak API dari bundle (inventaris docs/http-endpoints.md)
     assert.match(src, /\{ aksi: "ajak", teman: id \}/);
     assert.match(src, /\{ aksi: "turun", id \}/);
-    assert.match(src, /fetch\("\/api\/pancing\/kru\?teman=1"/);
+    assert.match(src, /gameApi\.get\("\/api\/pancing\/kru\?teman=1"\)/);
     // Mode Numpang mengunci profil numpang; Pilot tidak boleh memakai profil numpang
     // Setelan tersimpan: halaman selalu dibuka sebagai Pilot; profil numpang lama diganti template Pilot.
     const restored = settings.applySavedSettings({}, { crewMode: "numpang", strategiUmpan: "numpang", pilotTemplate: "cumi" });

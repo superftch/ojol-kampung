@@ -4,6 +4,8 @@
 // lemparan terakhir. Content script tidak lagi menyimpan castPending/lastCelupTime sendiri; ia
 // membaca lewat isPending()/lastCastAt() dan membatalkan lewat cancel().
 
+import { GAME_SEL } from "./game-dom.ts";
+
 export type Jitter = (min: number, max: number) => number;
 type Schedule = (fn: () => void, ms: number) => unknown;
 
@@ -71,9 +73,9 @@ interface QueryRoot {
 
 /** Tombol Celup/Lempar: testid resmi dulu, lalu teks tombol di area pancing (bukan HUD kita). */
 export function findCastButton(kind: CastKind, root: QueryRoot = document): HTMLButtonElement | null {
-  const byTestId = root.querySelector(`[data-testid="pancing-${kind}"]`);
+  const byTestId = root.querySelector(GAME_SEL.cast(kind));
   if (byTestId) return byTestId as HTMLButtonElement;
-  const scope = root.querySelector('[data-testid="pancing"]') ?? root;
+  const scope = root.querySelector(GAME_SEL.root) ?? root;
   const pattern = kind === "celup" ? /\bcelup\b/i : /\blempar\b/i;
   const buttons = Array.from((scope as ParentNode).querySelectorAll?.("button") ?? []);
   return buttons.find((b) => !b.closest("#ks-mancing-hud") && pattern.test((b.textContent || "").trim())) ?? null;

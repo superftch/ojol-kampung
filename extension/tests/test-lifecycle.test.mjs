@@ -115,13 +115,20 @@ test("mancing runtime: stop() dari start() melepas semua listener global, loop, 
   assert.equal(typeof stop, "function", "start() mengembalikan stop()");
 
   const windowEvents = [...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort();
-  assert.deepEqual(windowEvents, ["keydown", "ks_mancing_bait_lost", "ks_mancing_cast_started", "ks_mancing_data_update", "pagehide"]);
+  assert.deepEqual(windowEvents, ["keydown", "ks_mancing_bait_lost", "ks_mancing_cast_started", "ks_mancing_data_update", "pagehide", "popstate"]);
   assert.equal(doc.count(), 1, "visibilitychange");
-  const loops = [...timers.live.values()].filter((t) => t.kind === "interval");
-  assert.deepEqual(loops.map((t) => t.ms), [40], "satu loop utama 40ms");
+  const intervals = () => [...timers.live.values()].filter((t) => t.kind === "interval");
+  // Di luar /mancing hanya penjaga halaman 1 dtk; loop 40ms tidak berjalan.
+  assert.deepEqual(intervals().map((t) => t.ms), [1000], "hanya penjaga halaman di luar /mancing");
+  const watcher = intervals()[0];
 
-  // Di luar /mancing loop menganggur: HUD dicabut, tanpa proteksi.
-  loops[0].fn();
+  // Masuk /mancing: loop 40ms menyala; keluar lagi: loop berhenti & HUD dicabut.
+  sandbox.location.pathname = "/mancing";
+  watcher.fn();
+  assert.deepEqual(intervals().map((t) => t.ms).sort((a, b) => a - b), [40, 1000], "loop utama 40ms di /mancing");
+  sandbox.location.pathname = "/kota";
+  watcher.fn();
+  assert.deepEqual(intervals().map((t) => t.ms), [1000], "loop 40ms berhenti di luar /mancing");
   assert.deepEqual(removed, ["ks-mancing-hud"]);
 
   stop();

@@ -78,7 +78,10 @@ Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
 | `boat-tools.ts` | jaring, lampu malam, guard jumlah joran | cooldown jaring/lampu, penyesuaian joran |
 | `cast.ts` | klik pointer natural, tombol Celup/Lempar, penjadwal lemparan | lemparan antre, waktu lemparan terakhir |
 | `protection.ts` | indikator & sinkronisasi anti-sleep/anti-reload dengan service worker | permintaan aktif, id permintaan, hasil |
-| `game-dom.ts` | baca DOM game: panel penghalang, stok umpan, Sonar | - |
+| `game-dom.ts` | `GAME_SEL` (satu-satunya sumber selector `data-testid` game) + baca DOM game: panel penghalang, stok umpan, Sonar | - |
+| `sheet-actions.ts` | alur async sheet game: toko umpan (pakai/beli), ganti joran, auto-upgrade joran & pendingin; `waitFor` sheet, selalu ditutup | - (flag pending dimiliki pemanggil, dilepas di `finally`) |
+| `game-api.ts` | klien API game same-origin (`get` no-store, `post` JSON, galat server jadi `Error`) | - |
+| `lobby-controller.ts` | sesi lobby Host/tamu: heartbeat REST/WebSocket, gabung/keluar/scan, undang & ACC anggota | `LobbyState`, heartbeat, socket (`chrome.*` disuntikkan dari `content.ts`) |
 | `hud-styles.ts` | CSS HUD | - |
 | `lobby-protocol.ts` | versi protokol lobby (dicek terhadap server) | - |
 | `lobby-rules.ts` | payload heartbeat Host/tamu, kursi tamu, sesi tersimpan, URL WebSocket, tafsiran balasan (426/403/404 + masa tenggang) | - |
@@ -260,10 +263,11 @@ ESLint biasa. Analisis berjalan di `npm test` tanpa konfigurasi tambahan.
 
 ## Utang teknis
 
-- `mancing/content.ts` (4,9 ribu baris) masih satu closure `boot`: pengikatan HUD &
-  `updateMancingUI` (~500 baris), loop 40 ms dengan mesin fase lemparan, penjadwal umpan/upgrade/
-  joran Ternak, dan orkestrasi sesi lobby. Langkah berikutnya: view model `updateMancingUI`,
-  penjadwal sebagai modul murni, lalu mesin fase lemparan.
+- `mancing/content.ts` (4,1 ribu baris) masih satu closure `boot`: pengikatan HUD &
+  `updateMancingUI` (~500 baris), loop 40 ms (hanya di `/mancing`) dengan mesin fase lemparan,
+  loot, autopilot, dan kru. Alur toko/kapal sudah di `sheet-actions.ts` dan sesi lobby di
+  `lobby-controller.ts`. Langkah berikutnya: view model `updateMancingUI`, controller kru, lalu
+  mesin fase lemparan.
 - 71 asersi regex di `test-mancing-engine` masih membaca teks `mancing/content.ts` (21 pembacaan)
   untuk wiring yang belum punya modul murni (alur Numpang, path API teman, guard reel, fallback fase
   lemparan, trim tas, ganti joran Ternak, tabel riwayat). Diganti saat logika itu keluar dari

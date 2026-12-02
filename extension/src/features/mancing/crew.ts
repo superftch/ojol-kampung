@@ -2,6 +2,8 @@
 // pertemanan teman sekapal. Murni: tanpa DOM, chrome.*, atau state modul. Data kru/teman berasal
 // dari server game (/api/pancing/kru, /api/teman), jadi setiap field diperiksa saat runtime.
 
+import { GAME_SEL } from "./game-dom.ts";
+
 /** Perahu dari realtime game (peta `others` di game-bridge). */
 export interface BoatSighting {
   nama?: unknown;
@@ -321,8 +323,8 @@ interface NumpangQueryRoot {
  * "pancing-ajakan-naik" / "pancing-ajakan-tolak". `root` dioper pemanggil (biasanya document).
  */
 export function readNumpangState(root: NumpangQueryRoot) {
-  const chip = root.querySelector('[data-testid="pancing-ikut"]');
-  const ajakan = root.querySelector('[data-testid="pancing-ajakan"]');
+  const chip = root.querySelector(GAME_SEL.ikut);
+  const ajakan = root.querySelector(GAME_SEL.ajakan);
   const kaptenNama = chip ? String(chip.textContent || "").replace(/^\s*Ikut kapal\s*/i, "").trim() : "";
   const pesan = ajakan?.querySelector("p") as { textContent?: string | null } | null | undefined;
   const pengajak = ajakan ? String(pesan?.textContent || "").replace(/\s*mengajakmu naik kapalnya.*$/i, "").trim() : "";
@@ -331,6 +333,6 @@ export function readNumpangState(root: NumpangQueryRoot) {
     kaptenNama,
     hasAjakan: Boolean(ajakan),
     pengajak,
-    btnNaik: ajakan ? ajakan.querySelector('[data-testid="pancing-ajakan-naik"]') : null
+    btnNaik: ajakan ? ajakan.querySelector(GAME_SEL.ajakanNaik) : null
   };
 }

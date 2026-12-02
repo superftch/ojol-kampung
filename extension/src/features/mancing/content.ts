@@ -1,7 +1,8 @@
-// KampungSebelah - Auto-Mancing Pro Content Script (v2.0.0)
+// KampungSebelah - Auto-Mancing Pro Content Script
 // Fitur: Gerakan Natural Manusiawi (Human-like Jitter & Rhythm), Zero-Loss Reel Guard (Anti-Putus & Anti-Lepas), Auto-Loot Profit Optimizer
 import { escapeHtml } from "../../shared/html.ts";
 import { startFeature, type Disposer, type Lifecycle } from "../../shared/lifecycle.ts";
+import { createGameApi } from "./game-api.ts";
 import { createKulkasStore, getCheapestTasFish, getTasFishId, type TasFish } from "./kulkas.ts";
 import { bindIkanPanel, renderIkanPanel as renderIkanPanelView } from "./kulkas-panel.ts";
 import { makeDraggable, makeResizable } from "../../shared/draggable.ts";
@@ -11,7 +12,8 @@ import { renderPlanHtml, renderPlanPendingHtml } from "./plan.ts";
 import { createProtectionSync } from "./protection.ts";
 import { buildCrewPanel, parseKruView, type KruView } from "./crew-panel.ts";
 import { createBoatToolsGuard, isNightFromJamText } from "./boat-tools.ts";
-import { formatSonarText, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
+import { GAME_SEL, formatSonarText, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
+import { runAutoUpgrade, runBaitShop, switchRod, type SheetActionDeps } from "./sheet-actions.ts";
 import {
   LAUT_LEPAS_KAPAL_LABEL, LAUT_LEPAS_MIN_LEPAS_M, LAUT_LEPAS_TARGET_DEPTH, NON_KARANG_ROD_PRIORITY, castRodCount,
   desiredRodCount, formatBaitWithRods, lautLepasBait, lautLepasReadiness, normalizeUmpanType, readActiveRodCount,
@@ -34,20 +36,11 @@ import {
 } from "./crew.ts";
 import { PIER_OBSTACLE, getBoatSafeBounds, clampPointToSafeBounds, findSafeWaypointForDepth, getReachableRamaiSpots, type DepthTarget, type SafeBounds, type SeaSpot } from "./sea.ts";
 import { roundCoin, parseListedPrice, estimateFishPrice, isTrashLabel, decideSmartLootAction, evaluateStopRule } from "./loot.ts";
-// Versi protokol lobby terpisah dari versi extension: rilis extension tidak memblokir lobby.
-import { LOBBY_PROTOCOL_VERSION } from "./lobby-protocol.ts";
+import { DEFAULT_LOBBY_SERVER, LOBBY_SERVER_KEY } from "./lobby-rules.ts";
+import { createLobbyController } from "./lobby-controller.ts";
+import { renderLobbyPanel as renderLobbyPanelView, type LobbyMemberView } from "./lobby-panel.ts";
 import {
-  DEFAULT_LOBBY_SERVER, LOBBY_HEARTBEAT_MS, LOBBY_SERVER_KEY, LOBBY_SESSION_KEY, buildGuestHeartbeatPayload,
-  buildHostHeartbeatPayload, interpretGuestHeartbeat, interpretHostHeartbeat, interpretLobbyScan,
-  lobbyWsUrl, normalizeLobbyBaseUrl, parseLobbyResponseData, parseLobbySession, responseError, serializeLobbySession,
-  type HeartbeatContext, type LobbyResponse, type LobbyRole, type LobbySession
-} from "./lobby-rules.ts";
-import { createLobbyRestClient, createLobbySocket } from "./lobby-transport.ts";
-import {
-  parseLobbyList, parseLobbyView, renderLobbyPanel as renderLobbyPanelView, type LobbyMemberView, type LobbyServerStatus, type LobbyView
-} from "./lobby-panel.ts";
-import {
-  apiErrorMessage, errorMessage, parseFriendSearch, parseKruLogEntries, parseMeNickname, parseTemanData, parseTemanList, rec, str,
+  errorMessage, parseFriendSearch, parseKruLogEntries, parseMeNickname, parseTemanData, parseTemanList, rec,
   type JsonRecord
 } from "./api.ts";
 import { DAILY_STATS_KEY, parseDailyStats, type HistoryRecord } from "./stats.ts";
@@ -84,26 +77,6 @@ interface CrewState {
   /** Tanda tangan HTML panel kru terakhir (hindari render ulang). */
   sig: string;
   friendNote: string;
-}
-
-interface LobbyState {
-  serverUrl: string;
-  serverStatus: LobbyServerStatus;
-  active: boolean;
-  role: LobbyRole | null;
-  code: string;
-  lobby: LobbyView | null;
-  scanned: LobbyView[];
-  error: string | null;
-  versionMismatch: boolean | null;
-  /** Pelepas interval heartbeat (lifecycle). */
-  timer: Disposer | null;
-  /** Rahasia Host dari server (wajib untuk heartbeat/undang/kick/tutup). */
-  hostToken: string;
-  /** Rahasia tamu dari server (mengikat nama ke klien ini). */
-  memberToken: string;
-  /** Tamu: lobby hilang sementara (Host refresh/server restart) -> coba ulang dulu. */
-  reconnectSince: number;
 }
 
 /** Badan POST /api/pancing/kru. */
@@ -201,7 +174,12 @@ function closestFrom<T extends HTMLElement = HTMLElement>(e: Event, selector: st
 // dikembalikan start() melepas semuanya (juga bila boot melempar di tengah jalan). Listener elemen
 // HUD ikut hilang bersama elemen HUD.
 function boot(life: Lifecycle): void {
-  console.log("[AutoMancing] Content script v2.0.0 loaded - Natural Human Mode & Zero-Loss Engine ready");
+  console.log(`[AutoMancing] Content script v${__EXTENSION_VERSION__} loaded - Natural Human Mode & Zero-Loss Engine ready`);
+
+  /** localStorage bisa diblokir/penuh: jangan gagalkan alur, tapi tetap tercatat untuk debug. */
+  function storageError(err: unknown) {
+    console.debug("[AutoMancing] localStorage gagal:", err);
+  }
 
   function isMancingPage() {
     return window.location.pathname.startsWith("/mancing");
@@ -235,7 +213,7 @@ function boot(life: Lifecycle): void {
     const st = readNumpangStateFrom(document);
     // Tombol "Naik" diambil ulang dengan tipe elemen yang jelas (sama: di dalam kartu ajakan).
     const btnNaik = st.hasAjakan
-      ? document.querySelector<HTMLButtonElement>('[data-testid="pancing-ajakan"] [data-testid="pancing-ajakan-naik"]')
+      ? document.querySelector<HTMLButtonElement>(`${GAME_SEL.ajakan} ${GAME_SEL.ajakanNaik}`)
       : null;
     return { aboard: st.aboard, kaptenNama: st.kaptenNama, hasAjakan: st.hasAjakan, pengajak: st.pengajak, btnNaik };
   }
@@ -252,6 +230,8 @@ function boot(life: Lifecycle): void {
     if (extKruLog.length > 200) extKruLog.splice(0, extKruLog.length - 200);
   }
 
+  const gameApi = createGameApi();
+
   const crewState: CrewState = { kru: null, teman: null, loading: false, lastFetch: 0, busyId: null, error: null, sig: "", friendNote: "" };
 
   async function fetchCrewState(force = false) {
@@ -261,14 +241,11 @@ function boot(life: Lifecycle): void {
     crewState.lastFetch = nowCrew;
     try {
       if (!pancingProfile.nama) {
-        const meRes = await fetch("/api/game/me", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
-        const meData: unknown = meRes && meRes.ok ? await meRes.json().catch(() => null) : null;
-        const nick = str(rec(rec(meData)?.profile)?.nickname);
+        const meData = await gameApi.get("/api/game/me").catch(() => null);
+        const nick = parseMeNickname(meData);
         if (nick) pancingProfile.nama = nick;
       }
-      const res = await fetch("/api/pancing/kru", { credentials: "same-origin", cache: "no-store" });
-      const data: unknown = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(apiErrorMessage(data, res.status));
+      const data = await gameApi.get("/api/pancing/kru");
       const prevKapten = crewState.kru?.kapten?.nama || null;
       const prevPenumpang = (crewState.kru?.penumpang || []).map(p => p.nama).join(",");
       crewState.kru = parseKruView(rec(data)?.kru);
@@ -277,12 +254,16 @@ function boot(life: Lifecycle): void {
       if (prevKapten !== nextKapten) extKruLogPush("kru-kapten", { dari: prevKapten, ke: nextKapten, hidden: document.hidden });
       if (prevPenumpang !== nextPenumpang) extKruLogPush("kru-penumpang", { dari: prevPenumpang, ke: nextPenumpang, hidden: document.hidden });
       window.dispatchEvent(new CustomEvent("ks_kru_kapten", { detail: { nama: nextKapten || "" } }));
-      if (mancingConfig.crewMode === "pilot" && crewState.kru && !crewState.kru.kapten) {
-        const tRes = await fetch("/api/pancing/kru?teman=1", { credentials: "same-origin", cache: "no-store" });
-        const tData: unknown = await tRes.json().catch(() => null);
-        crewState.teman = tRes.ok ? parseTemanList(tData) : [];
-      }
       crewState.error = null;
+      if (mancingConfig.crewMode === "pilot" && crewState.kru && !crewState.kru.kapten) {
+        try {
+          crewState.teman = parseTemanList(await gameApi.get("/api/pancing/kru?teman=1"));
+        } catch (err) {
+          // Jangan tampil sebagai "tidak ada teman": tunjukkan galatnya di panel kru.
+          crewState.teman = [];
+          crewState.error = `Daftar teman gagal dimuat: ${errorMessage(err, "galat tidak diketahui")}`;
+        }
+      }
     } catch (err) {
       crewState.error = errorMessage(err, "Gagal memuat kru");
     } finally {
@@ -297,12 +278,7 @@ function boot(life: Lifecycle): void {
   let boatFriendBusy = false;
   let lastBoatFriendSync = 0;
   async function friendApi(url: string, body?: JsonRecord): Promise<unknown> {
-    const res = await fetch(url, body
-      ? { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) }
-      : { credentials: "same-origin", cache: "no-store" });
-    const data: unknown = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(apiErrorMessage(data, res.status));
-    return data;
+    return body ? gameApi.post(url, body) : gameApi.get(url);
   }
 
   function getLobbyFriendTargets(): string[] {
@@ -416,14 +392,7 @@ function boot(life: Lifecycle): void {
     crewState.busyId = busyId;
     renderCrewPanel();
     try {
-      const res = await fetch("/api/pancing/kru", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "same-origin",
-        body: JSON.stringify(body)
-      });
-      const data: unknown = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(apiErrorMessage(data, res.status));
+      await gameApi.post("/api/pancing/kru", { ...body });
       crewState.error = null;
     } catch (err) {
       crewState.error = errorMessage(err, "Aksi kru gagal");
@@ -498,497 +467,54 @@ function boot(life: Lifecycle): void {
     }
   }
 
-  // ---- Host Lobby Server (Pilot <-> Numpang lewat server lobby) ----
-  // Aturan murni di ./lobby-rules.ts, transport REST/WebSocket di ./lobby-transport.ts.
-  // lobbyState = state sesi lobby + tampilan panel; koneksi realtime dimiliki lobbySocket.
-  const lobbyState: LobbyState = {
-    serverUrl: (() => {
-      try { return localStorage.getItem(LOBBY_SERVER_KEY) || DEFAULT_LOBBY_SERVER; }
-      catch (_) { return DEFAULT_LOBBY_SERVER; }
-    })(),
-    serverStatus: "unknown",
-
-    active: false,
-    role: null,
-    code: "",
-    lobby: null,
-    scanned: [],
-    error: null,
-    versionMismatch: null,
-    timer: null,
-    hostToken: "",    // rahasia Host dari server (wajib untuk heartbeat/undang/kick/tutup)
-    memberToken: "",  // rahasia tamu dari server (mengikat nama ke klien ini)
-    reconnectSince: 0 // tamu: lobby hilang sementara (Host refresh/server restart) -> coba ulang dulu
-  };
-
-  function getExtensionVersion() {
-    try {
-      return chrome.runtime.getManifest()?.version || "0.0.0";
-    } catch (_) {
-      return "0.0.0";
-    }
-  }
-
-  function stopLobbyHeartbeat() {
-    if (lobbyState.timer) lobbyState.timer();
-    lobbyState.timer = null;
-  }
-
-  function startLobbyHeartbeat() {
-    stopLobbyHeartbeat();
-    lobbyState.timer = life.interval(heartbeatLobby, LOBBY_HEARTBEAT_MS);
-  }
-
-  function saveLobbySession() {
-    try {
-      const session = serializeLobbySession(lobbyState);
-      if (session) localStorage.setItem(LOBBY_SESSION_KEY, JSON.stringify(session));
-      else localStorage.removeItem(LOBBY_SESSION_KEY);
-    } catch (_) {}
-  }
-
-  async function restoreLobbySession(): Promise<void> {
-    let saved: LobbySession | null = null;
-    try { saved = parseLobbySession(localStorage.getItem(LOBBY_SESSION_KEY)); } catch (_) {}
-    if (!saved) return;
-    if (!crewState.kru) await fetchCrewState(true);
-    await ensureMyCrewName();
-    if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman untuk melanjutkan lobby.";
-      renderLobbyPanel();
-      return;
-    }
-    lobbyState.active = true;
-    lobbyState.role = saved.role;
-    lobbyState.code = saved.code;
-    lobbyState.hostToken = saved.role === "host" ? saved.token : "";
-    lobbyState.memberToken = saved.role === "guest" ? saved.token : "";
-    lobbyState.reconnectSince = 0;
-    lobbyState.error = null;
-    stopLobbyHeartbeat();
-    await heartbeatLobby();
-    if (lobbyState.active) {
-      startLobbyHeartbeat();
-      if (lobbyState.role === "guest" && !mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
+  // ---- Host Lobby Server (Pilot <-> Numpang lewat server lobby): controller di ./lobby-controller.ts ----
+  const lobbyCtl = createLobbyController({
+    life, crewState, mancingConfig, gameApi, pinnedInviteAt,
+    profile: () => pancingProfile,
+    ship: () => liveShipData,
+    extensionVersion: () => {
+      try {
+        return chrome.runtime.getManifest()?.version || "0.0.0";
+      } catch {
+        return "0.0.0";
       }
-    }
-    renderCrewPanel();
-    renderLobbyPanel();
-  }
-
-  function getLobbyBaseUrl() {
-    return normalizeLobbyBaseUrl(lobbyState.serverUrl);
-  }
-
-  const lobbyApiRequest = createLobbyRestClient({
-    baseUrl: getLobbyBaseUrl,
-    send: ({ url, method, body }, callback) => {
+    },
+    sendLobbyRequest: ({ url, method, body }, callback) => {
       chrome.runtime.sendMessage({ type: "ks_mancing_lobby_req", url, method, body }, (res: unknown) => {
         callback(res, chrome.runtime.lastError?.message);
       });
     },
-    onInvalidated: () => {
-      stopLobbyHeartbeat();
-      lobbyState.error = "Extension diperbarui. Refresh halaman untuk lanjut.";
-      return lobbyState.error;
-    }
-  });
-
-  function getMyCrewName(): string {
-    return pancingProfile.nama || crewState.kru?.sayaNama || "Warga";
-  }
-
-  // Nama asli dari profil game (bukan fallback "Warga"): wajib sebelum ikut lobby agar tidak bertabrakan.
-  function hasRealCrewName(): boolean {
-    return Boolean((pancingProfile.nama || crewState.kru?.sayaNama || "").trim());
-  }
-
-  async function ensureMyCrewName(): Promise<string> {
-    if (pancingProfile.nama) return pancingProfile.nama;
-    try {
-      const meRes = await fetch("/api/game/me", { credentials: "same-origin", cache: "no-store" });
-      const meData: unknown = meRes.ok ? await meRes.json().catch(() => null) : null;
-      const nick = parseMeNickname(meData);
-      if (nick) pancingProfile.nama = nick;
-    } catch (_) {}
-    return getMyCrewName();
-  }
-
-  function autoInviteLobbyGuests(lobby: LobbyView | null): void {
-    if (!lobby || !Array.isArray(crewState.teman)) return;
-
-    if (mancingConfig.crewMode !== "pilot" || crewState.busyId) return;
-    // Jangan kirim ajakan in-game melebihi kursi teman kapal (penumpang + ajakan terkirim)
-    const kursiKapal = Number(crewState.kru?.kursi) || 0;
-    const terpakaiKapal = (crewState.kru?.penumpang || []).length + (crewState.kru?.terkirim || []).length;
-    if (kursiKapal > 0 && terpakaiKapal >= kursiKapal) return;
-    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
-    const temanByName = new Map(crewState.teman.map(t => [String(t.nama || "").toLowerCase(), t]));
-    const terkirim = new Set((crewState.kru?.terkirim || []).map(p => String(p?.nama || "").toLowerCase()));
-    const penumpang = new Set((crewState.kru?.penumpang || []).map(p => String(p?.nama || "").toLowerCase()));
-    const nowMs = Date.now();
-    for (const m of lobby.members) {
-      if (!m.accepted || m.aboard) continue;
-      const key = String(m.name || "").trim().toLowerCase();
-      if (!key || terkirim.has(key) || penumpang.has(key)) continue;
-      if (!visible.has(key) || !isLobbyMemberVerified(m)) continue;
-      const t = temanByName.get(key);
-      const pinnedAt = pinnedInviteAt[t?.id ?? ""];
-      if (!t || (pinnedAt && nowMs - pinnedAt < 10000)) continue;
-      pinnedInviteAt[t.id] = nowMs;
-      updateStatusMsg("📨 Ajakan In-Game", `${t.nama} sudah ACC di lobby & terlihat dekat · mengirim ajakan naik...`, "#5eead4");
-      crewAction(`ajak:${t.id}`, { aksi: "ajak", teman: t.id });
-      break;
-    }
-  }
-
-  async function inviteFriendToLobby(name: string): Promise<void> {
-    if (!lobbyState.active || lobbyState.role !== "host" || !lobbyState.code || !name) return;
-    const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/invite`, "POST", { name, hostToken: lobbyState.hostToken });
-    if (res.ok && res.data?.lobby) {
-      lobbyState.lobby = parseLobbyView(res.data.lobby);
-      lobbyState.error = null;
-      syncBoatFriends(true);
-    } else {
-      lobbyState.error = responseError(res);
-    }
-    renderLobbyPanel();
-  }
-
-  // Host saja: accept = beri kursi, reject = keluarkan (server menahan nama tsb 10 menit).
-  async function decideLobbyMember(code: string, name: string, accept: boolean): Promise<void> {
-    if (!code || !name || lobbyState.role !== "host" || !lobbyState.hostToken) return;
-    const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(code)}/decide`, "POST", { name, accept, hostToken: lobbyState.hostToken });
-    if (res.ok && res.data?.lobby) {
-      if (lobbyState.active && lobbyState.code === code) lobbyState.lobby = parseLobbyView(res.data.lobby);
-      lobbyState.error = null;
-      if (accept) syncBoatFriends(true);
-    } else {
-      lobbyState.error = responseError(res);
-    }
-    if (lobbyState.active && lobbyState.role === "host") {
-      autoInviteLobbyGuests(lobbyState.lobby);
-    }
-    renderLobbyPanel();
-  }
-
-  // ---- Realtime lobby (WebSocket via background) dengan fallback REST ----
-  // Mutasi & heartbeat lewat WebSocket bila tersambung; bila putus otomatis kembali ke REST (polling 4 dtk)
-  // dan menyambung ulang dengan backoff. Server mem-push snapshot lobby di setiap perubahan.
-  const lobbyToken = () => (lobbyState.role === "host" ? lobbyState.hostToken : lobbyState.memberToken);
-  const lobbySocket = createLobbySocket({
-    target: () => ({ active: lobbyState.active, code: lobbyState.code, token: lobbyToken() }),
-    url: (code) => lobbyWsUrl(getLobbyBaseUrl(), code, getExtensionVersion(), LOBBY_PROTOCOL_VERSION, lobbyToken()),
-    connect: () => {
+    connectLobbyPort: () => {
       let port: chrome.runtime.Port;
       try {
         port = chrome.runtime.connect({ name: LOBBY_WS_PORT });
-      } catch (_) {
+      } catch {
         return null; // context invalidated: REST yang menangani & menampilkan pesan refresh
       }
       port.onDisconnect.addListener(() => { void chrome.runtime.lastError; });
       return port;
     },
-    onOpen: () => heartbeatLobby(), // segarkan status kita lewat kanal realtime
-    onServerMessage: (data) => handleLobbyWsMessage(data),
-    onStatusChange: () => renderLobbyPanel()
+    fetchCrewState: (force) => fetchCrewState(force),
+    crewAction: (busyId, body) => crewAction(busyId, body),
+    syncBoatFriends: (force) => syncBoatFriends(force),
+    readNumpangState: () => readNumpangState(),
+    getHostLobbyStatus: () => getHostLobbyStatus(),
+    isLobbyMemberVerified: (m) => isLobbyMemberVerified(m),
+    renderLobbyPanel: () => renderLobbyPanel(),
+    renderCrewPanel: () => renderCrewPanel(),
+    updateStatusMsg: (title, detail, color) => updateStatusMsg(title, detail, color),
+    saveMancingSettings: () => saveMancingSettings(),
+    storageError: (err) => storageError(err)
   });
-  let lobbyHbBusy = false;
-  let lobbyInstantSig = "";
-  let lobbyInstantAt = 0;
-  let lobbyMemberSig = "";
-
-  function applyLobbySnapshot(raw: unknown): void {
-    const lobby = parseLobbyView(raw);
-    if (!lobby || !lobbyState.active || lobby.code.toUpperCase() !== lobbyState.code) return;
-    lobbyState.lobby = lobby;
-    const sig = lobby.members.map(m => normName(m.name)).sort().join(",");
-    const isNewMember = sig !== lobbyMemberSig && sig.split(",").some(n => n && !lobbyMemberSig.split(",").includes(n));
-    lobbyMemberSig = sig;
-    // Anggota baru: langsung sinkron pertemanan (syarat ajakan in-game) tanpa menunggu jeda 30 dtk
-    syncBoatFriends(isNewMember);
-    if (lobbyState.role === "host") autoInviteLobbyGuests(lobby);
-  }
-
-  function handleLobbyWsMessage(raw: unknown): void {
-    const data = rec(raw);
-    if (!data || !lobbyState.active) return;
-    if (data.type === "lobby") {
-      applyLobbySnapshot(data.lobby);
-      renderLobbyPanel();
-    } else if (data.type === "closed") {
-      if (str(data.code).toUpperCase() !== lobbyState.code) return;
-      if (lobbyState.role === "host") {
-        heartbeatLobby(); // lobby kedaluwarsa di server: daftarkan ulang (tamu ikut dipulihkan)
-      } else if (data.grace) {
-        applyGuestHeartbeatResult({ ok: false, status: 404, data: { detail: "Host terputus sementara." } });
-        renderLobbyPanel();
-      } else {
-        leaveGuestLobbyLocally("Host menutup lobby.");
-        renderLobbyPanel();
-      }
-    } else if (data.type === "kicked") {
-      if (str(data.code).toUpperCase() !== lobbyState.code || lobbyState.role !== "guest") return;
-      leaveGuestLobbyLocally("Kamu dikeluarkan Host dari lobby ini.");
-      renderLobbyPanel();
-    } else if (data.type === "result") {
-      const res: LobbyResponse = { ok: Boolean(data.ok), status: Number(data.status) || 0, data: parseLobbyResponseData(data.data) };
-      if (data.op === "host" && lobbyState.role === "host") applyHostHeartbeatResult(res);
-      else if (data.op === "join" && lobbyState.role === "guest") applyGuestHeartbeatResult(res);
-      renderLobbyPanel();
-    } else if (data.type === "error" && Number(data.status) === 426) {
-      lobbySocket.disable();
-    }
-  }
-
-  function heartbeatContext(myName: string): HeartbeatContext {
-    return {
-      myName,
-      kru: crewState.kru,
-      ship: liveShipData,
-      extensionVersion: getExtensionVersion(),
-      protocol: LOBBY_PROTOCOL_VERSION
-    };
-  }
-
-  function applyHostHeartbeatResult(res: LobbyResponse): void {
-    const outcome = interpretHostHeartbeat(res);
-    if (outcome.kind === "ok") {
-      lobbyState.code = outcome.code;
-      if (outcome.hostToken) lobbyState.hostToken = outcome.hostToken;
-      lobbyState.error = null;
-      lobbyState.versionMismatch = null;
-      saveLobbySession();
-      applyLobbySnapshot(outcome.lobby);
-      return;
-    }
-    lobbyState.error = outcome.error;
-    if (outcome.kind === "version-rejected") {
-      lobbyState.versionMismatch = true;
-      lobbyState.active = false;
-      stopLobbyHeartbeat();
-      lobbySocket.disconnect(false);
-    } else if (outcome.kind === "code-taken") {
-      // Kode sudah dipakai Host lain (token beda): buat lobby baru dengan kode baru
-      lobbySocket.disconnect(false);
-      lobbyState.code = "";
-      lobbyState.hostToken = "";
-      saveLobbySession();
-      life.timeout(() => heartbeatLobby(), 0);
-    }
-  }
-
-  function leaveGuestLobbyLocally(message: string): void {
-
-    lobbyState.error = message || null;
-    lobbyState.active = false;
-    lobbyState.role = null;
-    lobbyState.code = "";
-    lobbyState.lobby = null;
-    lobbyState.memberToken = "";
-    lobbyState.reconnectSince = 0;
-    saveLobbySession();
-    stopLobbyHeartbeat();
-    lobbySocket.disconnect(false);
-    mancingConfig.crewMode = "pilot";
-    saveMancingSettings();
-    renderCrewPanel();
-  }
-
-  function applyGuestHeartbeatResult(res: LobbyResponse): void {
-    const outcome = interpretGuestHeartbeat(res, lobbyState.reconnectSince, Date.now());
-    if (outcome.kind === "ok") {
-      if (outcome.memberToken) lobbyState.memberToken = outcome.memberToken;
-      lobbyState.error = null;
-      lobbyState.versionMismatch = null;
-      lobbyState.reconnectSince = 0;
-      saveLobbySession();
-      applyLobbySnapshot(outcome.lobby);
-      lobbySocket.ensure();
-    } else if (outcome.kind === "leave") {
-      if (outcome.versionRejected) lobbyState.versionMismatch = true;
-      leaveGuestLobbyLocally(outcome.message); // protokol ditolak / dikeluarkan Host / lobby tutup
-    } else if (outcome.kind === "waiting-host") {
-      lobbyState.reconnectSince = outcome.reconnectSince;
-      lobbyState.error = outcome.message;
-    } else {
-      lobbyState.error = outcome.error; // error jaringan sementara: tetap di lobby, coba lagi heartbeat berikutnya
-    }
-  }
-
-  async function heartbeatLobby(): Promise<void> {
-
-    if (!lobbyState.active) {
-      lobbySocket.disconnect(false);
-      return;
-    }
-    const myName = await ensureMyCrewName();
-    if (!lobbyState.active) return;
-    const role = lobbyState.role;
-    const ctx = heartbeatContext(myName);
-    const payload = role === "host"
-      ? buildHostHeartbeatPayload(ctx, lobbyState, getHostLobbyStatus())
-      : buildGuestHeartbeatPayload(ctx, lobbyState.memberToken, Boolean(readNumpangState().aboard || crewState.kru?.kapten));
-    // Realtime: kirim lewat WebSocket (balasan 'result' diproses handleLobbyWsMessage)
-    if (lobbyState.code && lobbySocket.send({ type: role === "host" ? "host" : "join", reqId: lobbySocket.nextRequestId(), payload })) return;
-    // Fallback REST
-    if (lobbyHbBusy) return;
-    lobbyHbBusy = true;
-    try {
-      if (role === "host") {
-        applyHostHeartbeatResult(await lobbyApiRequest("/api/mancing-lobby/host", "POST", payload));
-      } else if (role === "guest" && lobbyState.code) {
-        applyGuestHeartbeatResult(await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/join`, "POST", payload));
-      }
-    } finally {
-      lobbyHbBusy = false;
-    }
-    lobbySocket.ensure();
-    renderLobbyPanel();
-  }
-
-  // Heartbeat instan saat status penting berubah (fase Host / tamu naik-turun / penumpang) — tidak menunggu 4 dtk
-  function maybeLobbyInstantHeartbeat() {
-    if (!lobbyState.active || !lobbyState.code) return;
-    let sig: string;
-    if (lobbyState.role === "host") {
-      const pen = (crewState.kru?.penumpang || []).map(p => p.nama).filter(Boolean).sort().join(",");
-      sig = `h|${getHostLobbyStatus()}|${pen}|${Number(crewState.kru?.kursi) || 0}`;
-    } else {
-      sig = `g|${Boolean(readNumpangState().aboard || crewState.kru?.kapten)}`;
-    }
-    if (sig === lobbyInstantSig) return;
-    const nowI = performance.now();
-    if (nowI - lobbyInstantAt < 300) return;
-    lobbyInstantSig = sig;
-    lobbyInstantAt = nowI;
-    heartbeatLobby();
-  }
-
-  async function startHostLobby() {
-    if (!crewState.kru || !pancingProfile.nama) await fetchCrewState(true);
-    const kursiTeman = Math.max(0, Number(crewState.kru?.kursi) || 0);
-    if (kursiTeman < 1) {
-      lobbyState.error = `Butuh kapal dengan kursi teman (> 1 slot) untuk buka Host Lobby (kapalmu 0 kursi teman).`;
-      renderLobbyPanel();
-      return;
-    }
-    await ensureMyCrewName();
-    if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman lalu coba lagi.";
-      renderLobbyPanel();
-      return;
-    }
-    stopLobbyHeartbeat();
-    mancingConfig.crewMode = "pilot";
-    saveMancingSettings();
-    lobbyState.active = true;
-    lobbyState.role = "host";
-    lobbyState.code = "";
-    lobbyState.hostToken = "";
-    lobbyState.error = null;
-    await heartbeatLobby();
-    if (lobbyState.active) startLobbyHeartbeat();
-    renderCrewPanel();
-  }
-
-  async function joinServerLobby(code: string): Promise<void> {
-
-    const clean = String(code || "").trim().toUpperCase();
-    if (!clean) {
-      lobbyState.error = "Masukkan kode lobby dulu.";
-      renderLobbyPanel();
-      return;
-    }
-    stopLobbyHeartbeat();
-    if (!crewState.kru || !pancingProfile.nama) await fetchCrewState(true);
-    await ensureMyCrewName();
-    if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman lalu coba lagi.";
-      renderLobbyPanel();
-      return;
-    }
-    mancingConfig.crewMode = "numpang";
-    saveMancingSettings();
-    lobbyState.active = true;
-    lobbyState.role = "guest";
-    if (lobbyState.code !== clean) lobbyState.memberToken = "";
-    lobbyState.code = clean;
-    lobbyState.reconnectSince = 0;
-    lobbyState.error = null;
-    await heartbeatLobby();
-    if (lobbyState.active) {
-      startLobbyHeartbeat();
-      if (!mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
-      }
-    }
-    renderCrewPanel();
-  }
-
-  async function stopServerLobby() {
-    stopLobbyHeartbeat();
-    lobbySocket.disconnect(false);
-    const prevCode = lobbyState.code;
-    const prevRole = lobbyState.role;
-    lobbyState.active = false;
-    lobbyState.role = null;
-    lobbyState.lobby = null;
-    lobbyState.error = null;
-    if (prevRole === "guest") {
-      mancingConfig.crewMode = "pilot";
-      saveMancingSettings();
-    }
-    const prevHostToken = lobbyState.hostToken;
-    const prevMemberToken = lobbyState.memberToken;
-    lobbyState.hostToken = "";
-    lobbyState.memberToken = "";
-    lobbyState.reconnectSince = 0;
-    if (prevRole === "guest" && (readNumpangState().aboard || crewState.kru?.kapten)) {
-      // Putus lobby saat masih di kapal Host: turun juga in-game agar tidak tertinggal di kapal
-      crewAction("turun-self", { aksi: "turun" });
-    }
-    if (prevCode) {
-      await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(prevCode)}/leave`, "POST", {
-        role: prevRole === "host" ? "host" : "guest",
-        name: getMyCrewName(),
-        hostToken: prevRole === "host" ? prevHostToken : undefined,
-        memberToken: prevRole === "guest" ? prevMemberToken : undefined
-      });
-    }
-    if (prevRole === "host") lobbyState.code = "";
-    saveLobbySession();
-    renderLobbyPanel();
-    renderCrewPanel();
-  }
-
-  async function scanServerLobbies() {
-    lobbyState.serverStatus = "checking";
-    renderLobbyPanel();
-    await ensureMyCrewName();
-    const myVer = getExtensionVersion();
-    const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}&p=${LOBBY_PROTOCOL_VERSION}`, "GET");
-    const scan = interpretLobbyScan(res, LOBBY_PROTOCOL_VERSION, myVer);
-    if (scan.kind === "ok") {
-      lobbyState.serverStatus = "connected";
-      lobbyState.versionMismatch = null;
-      lobbyState.scanned = parseLobbyList(scan.lobbies);
-      lobbyState.error = null;
-      syncBoatFriends(false);
-    } else if (scan.kind === "version-rejected") {
-      lobbyState.serverStatus = "connected";
-      lobbyState.versionMismatch = true;
-      lobbyState.scanned = [];
-      lobbyState.error = scan.error;
-    } else {
-      lobbyState.serverStatus = "disconnected";
-      lobbyState.scanned = [];
-      lobbyState.error = scan.error;
-    }
-    renderLobbyPanel();
-  }
-
+  const lobbyState = lobbyCtl.state;
+  const lobbySocket = lobbyCtl.socket;
+  const lobbyApiRequest = lobbyCtl.request;
+  const {
+    getMyCrewName, maybeInstantHeartbeat: maybeLobbyInstantHeartbeat, restoreSession: restoreLobbySession,
+    startHost: startHostLobby, join: joinServerLobby, stop: stopServerLobby, scan: scanServerLobbies,
+    stopHeartbeat: stopLobbyHeartbeat, invite: inviteFriendToLobby, decide: decideLobbyMember,
+    autoInviteGuests: autoInviteLobbyGuests
+  } = lobbyCtl;
   function renderLobbyPanel() {
     renderLobbyPanelView(document, {
       state: {
@@ -1043,13 +569,13 @@ function boot(life: Lifecycle): void {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) applySavedSettings(mancingConfig, JSON.parse(raw));
-    } catch (_) {}
+    } catch (err) { storageError(err); }
   }
 
   function saveMancingSettings() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(serializeSettings(mancingConfig)));
-    } catch (_) {}
+    } catch (err) { storageError(err); }
   }
 
   loadMancingSettings();
@@ -1091,7 +617,7 @@ function boot(life: Lifecycle): void {
         lastFish: mancingStats.lastFish,
         history: mancingStats.history
       }));
-    } catch (_) {}
+    } catch (err) { storageError(err); }
   }
 
   loadDailyMancingStats();
@@ -1146,7 +672,7 @@ function boot(life: Lifecycle): void {
   }
 
   function holdGulung() {
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid="pancing-gulung"]');
+    const btn = document.querySelector<HTMLButtonElement>(GAME_SEL.gulung);
     const isHolding = !!(btn && btn.hasAttribute("data-tahan"));
     if (isHolding && isGulungActive) return;
     isGulungActive = true;
@@ -1157,7 +683,7 @@ function boot(life: Lifecycle): void {
   }
 
   function releaseGulung() {
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid="pancing-gulung"]');
+    const btn = document.querySelector<HTMLButtonElement>(GAME_SEL.gulung);
     const isHoldingDom = !!(btn && btn.hasAttribute("data-tahan"));
     if (!isGulungActive && !isHoldingDom) return;
     isGulungActive = false;
@@ -1198,13 +724,13 @@ function boot(life: Lifecycle): void {
     if (strikePending) return;
     strikePending = true;
 
-    const initialBtn = document.querySelector<HTMLButtonElement>('[data-testid="pancing-sentak"]');
+    const initialBtn = document.querySelector<HTMLButtonElement>(GAME_SEL.sentak);
     const remSec = getSentakRemainingSec(initialBtn);
     const urgent = remSec !== null && remSec <= 3.0;
     const delay = urgent ? 0 : (mancingConfig.modeNatural ? humanJitter(220, 380) : 40);
 
     const doStrike = () => {
-      const btnSentak = document.querySelector<HTMLButtonElement>('[data-testid="pancing-sentak"]');
+      const btnSentak = document.querySelector<HTMLButtonElement>(GAME_SEL.sentak);
       if (btnSentak && !btnSentak.disabled) {
         naturalClick(btnSentak, () => {
           strikePending = false;
@@ -1242,7 +768,7 @@ function boot(life: Lifecycle): void {
   });
 
   function getEquippedUmpanType() {
-    const btnUmpan = document.querySelector<HTMLButtonElement>('[data-testid="pancing-umpan"]');
+    const btnUmpan = document.querySelector<HTMLButtonElement>(GAME_SEL.umpan);
     const label = [
       btnUmpan?.textContent || "",
       btnUmpan?.getAttribute("aria-label") || "",
@@ -1284,7 +810,7 @@ function boot(life: Lifecycle): void {
   });
 
   function readGameNoticeText(): NoticeHint {
-    const scope = document.querySelector<HTMLElement>('[data-testid="pancing"]');
+    const scope = document.querySelector<HTMLElement>(GAME_SEL.root);
     if (!scope) return "";
     return noticeHintFromText(scope.textContent || "");
   }
@@ -1371,14 +897,14 @@ function boot(life: Lifecycle): void {
   // Harga & aturan loot murni ada di ./loot.ts; fungsi ini hanya membaca kartu hasil dari DOM.
   function calcFishPrice(hasilCard: HTMLElement | null, fishName: string, fishClass: string, fishWeight: string): number {
     if (hasilCard) {
-      const btnJual = hasilCard.querySelector<HTMLButtonElement>('[data-testid="pancing-jual"]');
+      const btnJual = hasilCard.querySelector<HTMLButtonElement>(GAME_SEL.loot.jual.join(", "));
       const listed = parseListedPrice(hasilCard.textContent || "", btnJual ? btnJual.textContent || "" : null);
       if (listed !== null) return listed;
     }
     return estimateFishPrice(fishName, fishClass, fishWeight);
   }
 
-  function findCatchButton(hasilCard: HTMLElement | null, testIds: string[], textRegex: RegExp): HTMLButtonElement | null {
+  function findCatchButton(hasilCard: HTMLElement | null, testIds: readonly string[], textRegex: RegExp): HTMLButtonElement | null {
     const roots: ParentNode[] = hasilCard ? [hasilCard, document] : [document];
     for (const root of roots) {
       for (const sel of testIds) {
@@ -1400,7 +926,7 @@ function boot(life: Lifecycle): void {
   function isTrashCatch(hasilCard: HTMLElement | null, fishName: string, fishClass: string): boolean {
     const hasBuangInCard = !!(
       hasilCard &&
-      (hasilCard.querySelector<HTMLButtonElement>('[data-testid="pancing-buang"], [data-testid="pancing-buang-sampah"]') ||
+      (hasilCard.querySelector<HTMLButtonElement>(GAME_SEL.loot.buang.join(", ")) ||
         Array.from(hasilCard.querySelectorAll("button")).some(b => /\bbuang\b/i.test((b.textContent || "").trim())))
     );
     return isTrashLabel(fishName, fishClass, hasilCard?.textContent || "") || hasBuangInCard;
@@ -1413,10 +939,10 @@ function boot(life: Lifecycle): void {
     const hasilCard: HTMLElement = card;
 
     // Tunggu kartu hasil siap (data-siap) agar tidak mengklik tombol yang masih disabled
-    const btnBuangInit = findCatchButton(hasilCard, ['[data-testid="pancing-buang"]', '[data-testid="pancing-buang-sampah"]'], /\bbuang\b/i);
-    const btnSimpanInit = findCatchButton(hasilCard, ['[data-testid="pancing-simpan"]'], /\bsimpan\b/i);
-    const btnJualInit = findCatchButton(hasilCard, ['[data-testid="pancing-jual"]'], /\bjual\b/i);
-    const btnLepasInit = findCatchButton(hasilCard, ['[data-testid="pancing-lepas"]'], /\blepas\b/i);
+    const btnBuangInit = findCatchButton(hasilCard, GAME_SEL.loot.buang, /\bbuang\b/i);
+    const btnSimpanInit = findCatchButton(hasilCard, GAME_SEL.loot.simpan, /\bsimpan\b/i);
+    const btnJualInit = findCatchButton(hasilCard, GAME_SEL.loot.jual, /\bjual\b/i);
+    const btnLepasInit = findCatchButton(hasilCard, GAME_SEL.loot.lepas, /\blepas\b/i);
     const anyReadyBtn = [btnBuangInit, btnSimpanInit, btnJualInit, btnLepasInit].some(b => b && !b.disabled);
     if (!hasilCard.hasAttribute("data-siap") && !anyReadyBtn) {
       return;
@@ -1522,7 +1048,7 @@ function boot(life: Lifecycle): void {
       }
       const startedWait = performance.now();
       const pollDismiss = () => {
-        const curCard = document.querySelector<HTMLElement>('[data-testid="pancing-hasil"]');
+        const curCard = document.querySelector<HTMLElement>(GAME_SEL.hasil);
         const cardGone = !cardEl.isConnected || curCard !== cardEl;
         if (cardGone || performance.now() - startedWait >= 1800) {
           lastCatchId = null;
@@ -1601,14 +1127,14 @@ function boot(life: Lifecycle): void {
     }
 
     life.timeout(() => {
-      const btnBuang = findCatchButton(hasilCard, ['[data-testid="pancing-buang"]', '[data-testid="pancing-buang-sampah"]'], /\bbuang\b/i);
-      const btnSimpan = findCatchButton(hasilCard, ['[data-testid="pancing-simpan"]'], /\bsimpan\b/i);
-      const btnJual = findCatchButton(hasilCard, ['[data-testid="pancing-jual"]'], /\bjual\b/i);
-      const btnMakan = findCatchButton(hasilCard, ['[data-testid="pancing-makan"]'], /\bmakan\b/i);
-      const btnLepas = findCatchButton(hasilCard, ['[data-testid="pancing-lepas"]'], /\blepas\b/i);
+      const btnBuang = findCatchButton(hasilCard, GAME_SEL.loot.buang, /\bbuang\b/i);
+      const btnSimpan = findCatchButton(hasilCard, GAME_SEL.loot.simpan, /\bsimpan\b/i);
+      const btnJual = findCatchButton(hasilCard, GAME_SEL.loot.jual, /\bjual\b/i);
+      const btnMakan = findCatchButton(hasilCard, GAME_SEL.loot.makan, /\bmakan\b/i);
+      const btnLepas = findCatchButton(hasilCard, GAME_SEL.loot.lepas, /\blepas\b/i);
       const btnUmpanIkan = findCatchButton(
         hasilCard,
-        ['[data-testid="pancing-umpan-ikan"]', '[data-testid="pancing-jadikan-umpan"]'],
+        GAME_SEL.loot.umpanIkan,
         /jadikan\s*umpan|buat\s*umpan|umpan\s*hidup/i
       );
 
@@ -1718,6 +1244,11 @@ function boot(life: Lifecycle): void {
 
   // Helper: Cek apakah ada jendela modal/sheet game yang benar-benar terbuka dan terlihat
   // Panel penghalang, stok umpan, dan Sonar dibaca dari DOM game oleh ./game-dom.ts.
+  function isUmpanHabisNoticeVisible() {
+    // Toast game bisa di luar layar pancing, jadi tetap body (hanya dipanggil saat chip umpan hilang).
+    return Boolean(document.body?.innerText.includes("habis. Beli dulu"));
+  }
+
   function isSheetOpen() {
     return !!getOpenSheetElement();
   }
@@ -1769,15 +1300,11 @@ function boot(life: Lifecycle): void {
     pancingProfile.loadError = null;
     updateMancingUI();
     try {
-      const res = await fetch("/api/pancing");
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const data: unknown = await res.json();
+      const data = await gameApi.get("/api/pancing");
       let savedJoran: string | null = null;
       try {
         savedJoran = localStorage.getItem("ks-pancing-joran");
-      } catch (_) {}
+      } catch (err) { storageError(err); }
       const snapshot = parsePancingResponse(data, pancingProfile, savedJoran);
       if (snapshot) {
         Object.assign(pancingProfile, snapshot.profile);
@@ -1904,13 +1431,12 @@ function boot(life: Lifecycle): void {
         const cheapest = getCheapestTasFish(kulkasState.ikanLaut);
         const fishId = getTasFishId(cheapest);
         if (!cheapest || !fishId) return;
-        const res = await fetch("/api/pancing", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ aksi: "habiskan", id: cheapest.lemparId, pilihan: "makan" })
-        });
-        if (res.ok) {
+        const eaten = await gameApi.post("/api/pancing", { aksi: "habiskan", id: cheapest.lemparId, pilihan: "makan" })
+          .then(() => true, (err: unknown) => {
+            console.warn("[AutoMancing] Smart Tas (makan) gagal:", err);
+            return false;
+          });
+        if (eaten) {
           lastSmartTasAttempt = 0;
           kulkasState.ikanLaut = (kulkasState.ikanLaut || []).filter(f => getTasFishId(f) !== fishId);
           pancingProfile.tasIkan = Math.max(0, pancingProfile.tasIkan - 1);
@@ -2105,7 +1631,7 @@ function boot(life: Lifecycle): void {
   }
 
   function readBoundaryToastState() {
-    const scope = document.querySelector<HTMLElement>('[data-testid="pancing"]');
+    const scope = document.querySelector<HTMLElement>(GAME_SEL.root);
     if (!scope) return "";
     const text = (scope.textContent || "").toLowerCase();
     if (text.includes("batas kapalmu")) return "north_ship_limit";
@@ -2296,6 +1822,20 @@ function boot(life: Lifecycle): void {
     }
   }
 
+  // Alur sheet game (toko umpan, kapal) berjalan async di ./sheet-actions.ts; di sini hanya
+  // guard, state pending (selalu dilepas lewat finally), dan efek ke statistik/profil.
+  const sheetDeps: SheetActionDeps = {
+    root: document,
+    click: (el) => naturalClick(el),
+    pause: () => new Promise<void>((r) => { life.timeout(r, getActionDelay(0)); }),
+    sleep: (ms) => new Promise<void>((r) => { life.timeout(r, ms); }),
+    status: (title, detail, color) => updateStatusMsg(title, detail, color)
+  };
+
+  function reportFlowError(where: string, err: unknown) {
+    console.warn(`[AutoMancing] ${where} gagal:`, err);
+  }
+
   // 1. Ganti Umpan Milik Sendiri & (Opt-in) Auto Beli Umpan saat habis
   function scheduleBaitShopAction({ preferredBaitId = null, allowBuy = false }: { preferredBaitId?: string | null; allowBuy?: boolean } = {}) {
     if (autoUmpanPending) return;
@@ -2307,203 +1847,49 @@ function boot(life: Lifecycle): void {
       "#38bdf8"
     );
 
-    function proceedInShop(sheetToko: HTMLElement) {
-      function readShopBaitStok(id: string) {
-        const shortId = id.replace("umpan-", "");
-        const btnPilih = sheetToko.querySelector<HTMLButtonElement>(`[data-testid=\"pancing-pilih-${id}"], [data-testid="pancing-pilih-${shortId}"]`);
-        const txt = (btnPilih?.textContent || "").toLowerCase();
-        const m = txt.match(/punya\s*(\d+)/i);
-        const apiStok = pancingProfile.umpanList?.find(u => u.id === id)?.stok ?? 0;
-        const stok = m?.[1] ? parseInt(m[1], 10) : apiStok;
-        return { btnPilih, stok, shortId };
-      }
+    const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
+    const isJustGoMode = mancingConfig.strategiUmpan === "just-go";
+    const isLautLepasMode = usesIkanCumiBait();
+    // Prioritaskan umpan terpilih yang sudah dimiliki sebelum membeli baru
+    const selectedBait = preferredBaitId || getActiveSelectedBait();
+    const defaultOwnedOrder = isJustGoMode
+      ? [selectedBait]
+      : isLautLepasMode
+      ? ["umpan-ikan", "umpan-cumi"]
+      : isTernakMode
+      ? (allowBuy || mancingConfig.ternakMode === "agresif" ? ["umpan-cacing"] : ["umpan-ikan", "umpan-cacing"])
+      : [selectedBait];
+    const ownedOrder = [...(preferredBaitId ? [preferredBaitId] : []), ...defaultOwnedOrder]
+      .filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
-      function equipExistingBait(btnPilih: HTMLButtonElement, label: string) {
-        updateStatusMsg("🪱 Pakai Umpan Tersedia!", `Memasang ${label} tanpa beli baru...`, "#22c55e");
-        naturalClick(btnPilih);
-        life.timeout(() => {
-          const btnTutup = sheetToko.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-          if (btnTutup) naturalClick(btnTutup);
-          life.timeout(() => {
-            autoUmpanPending = false;
-            fetchPancingData(true);
-            updateMancingUI();
-          }, getActionDelay(0));
-        }, getActionDelay(0));
-      }
+    // Paket 5 bila sisa slot target <= 5 atau saldo < 5, selain itu 10
+    const sisaJual = pancingProfile.loaded ? Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni) : 30;
+    const sisaSlot = pancingProfile.loaded ? sisaJual + Math.max(0, pancingProfile.tasMaks - pancingProfile.tasIkan) : 50;
+    const remainingTargetSlots = mancingConfig.stopRule === "sell-full" ? sisaJual : sisaSlot;
+    const lowCoinPack5 = pancingProfile.loaded && pancingProfile.saldoKoin < 5.0;
+    const preferPack5 = (mancingConfig.stopRule !== "bait-empty" && remainingTargetSlots > 0 && remainingTargetSlots <= 5) || lowCoinPack5;
 
-      const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
-      const isJustGoMode = mancingConfig.strategiUmpan === "just-go";
-      const isLautLepasMode = usesIkanCumiBait();
-      const labelMap: Record<string, string> = {
-        "umpan-ikan": "Ikan Kecil Hidup",
-        "umpan-cacing": "Cacing Laut",
-        "umpan-cumi": "Potongan Cumi",
-        "umpan-udang": "Udang Hidup"
-      };
-
-      // Prioritaskan umpan terpilih yang sudah dimiliki sebelum membeli baru
-      const selectedBait = preferredBaitId || getActiveSelectedBait();
-      const defaultOwnedOrder = isJustGoMode
-        ? [selectedBait]
-        : isLautLepasMode
-        ? ["umpan-ikan", "umpan-cumi"]
-        : isTernakMode
-        ? (allowBuy || mancingConfig.ternakMode === "agresif" ? ["umpan-cacing"] : ["umpan-ikan", "umpan-cacing"])
-        : [selectedBait];
-      const checkOrder = [
-        ...(preferredBaitId ? [preferredBaitId] : []),
-        ...defaultOwnedOrder
-      ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
-
-      for (const baitId of checkOrder) {
-        const info = readShopBaitStok(baitId);
-        if (info.btnPilih && !info.btnPilih.disabled && info.stok > 0) {
-          equipExistingBait(info.btnPilih, `${labelMap[baitId] || baitId} (${info.stok})`);
-          return;
+    void runBaitShop(sheetDeps, {
+      ownedOrder,
+      canBuy: allowBuy && mancingConfig.autoUmpan,
+      buyTarget: isTernakMode ? "umpan-cacing" : isLautLepasMode ? "umpan-cumi" : selectedBait,
+      selectedBait,
+      isTernakMode,
+      preferPack5,
+      apiStock: (id) => pancingProfile.umpanList?.find(u => u.id === id)?.stok ?? 0
+    })
+      .then((res) => {
+        if (res.kind === "bought") mancingStats.umpanDibeli += res.qty;
+        if (res.kind === "equipped" || res.kind === "bought") {
+          fetchPancingData(true);
+          updateMancingUI();
+        } else if (res.kind === "stopped") {
+          autoUmpanPending = false;
+          toggleAutoMancing(false, res.notice);
         }
-      }
-
-      // Jika auto-beli dimatikan -> tutup toko & berhenti aman (TIDAK pernah membeli)
-      if (!allowBuy || !mancingConfig.autoUmpan) {
-        life.timeout(() => {
-          const btnTutup = sheetToko.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-          if (btnTutup) naturalClick(btnTutup);
-          life.timeout(() => {
-            autoUmpanPending = false;
-            toggleAutoMancing(false, {
-              title: "⚠️ Umpan Habis!",
-              detail: `Stok ${labelMap[selectedBait] || "umpan"} habis & Auto Umpan mati. Aktifkan Auto Umpan atau beli manual di toko.`,
-              color: "#f59e0b"
-            });
-          }, getActionDelay(0));
-        }, getActionDelay(0));
-        return;
-      }
-
-      // Umpan ikan tidak tersedia dibeli di toko (hanya dari hasil ternak)
-      const targetPref = isTernakMode ? "umpan-cacing" : isLautLepasMode ? "umpan-cumi" : selectedBait;
-      if (targetPref === "umpan-ikan") {
-        life.timeout(() => {
-          const btnTutup = sheetToko.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-          if (btnTutup) naturalClick(btnTutup);
-          life.timeout(() => {
-            autoUmpanPending = false;
-            toggleAutoMancing(false, {
-              title: "⚠️ Stok Umpan Ikan Habis!",
-              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Gas Aja atau gunakan template Ternak.",
-              color: "#f59e0b"
-            });
-          }, getActionDelay(0));
-        }, getActionDelay(0));
-        return;
-      }
-
-      // Step 2 (Opt-in Auto Beli Umpan): Pilih paket jumlah (5 jika sisa slot <= 5 atau saldo < 5, selain itu 10)
-      life.timeout(() => {
-        const qtyButtons = Array.from(sheetToko.querySelectorAll<HTMLButtonElement>('button[role="radio"]'));
-        const btn10 = qtyButtons.find(b => (b.textContent || "").trim() === "10");
-        const btn5 = qtyButtons.find(b => (b.textContent || "").trim() === "5");
-        const sisaJual = pancingProfile.loaded ? Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni) : 30;
-        const sisaSlot = pancingProfile.loaded
-          ? sisaJual + Math.max(0, pancingProfile.tasMaks - pancingProfile.tasIkan)
-          : 50;
-        const remainingTargetSlots = mancingConfig.stopRule === "sell-full" ? sisaJual : sisaSlot;
-        const lowCoinPack5 = pancingProfile.loaded && pancingProfile.saldoKoin < 5.0;
-        const preferPack5 = (mancingConfig.stopRule !== "bait-empty" && remainingTargetSlots > 0 && remainingTargetSlots <= 5) || lowCoinPack5;
-        if (preferPack5 && btn5) naturalClick(btn5);
-        else if (btn10) naturalClick(btn10);
-        else if (btn5) naturalClick(btn5);
-
-        // Step 3: Klik tombol beli umpan yang dipilih (kecuali Ternak selalu beli Cacing Laut)
-        life.timeout(() => {
-          const btnBeliCumi = sheetToko.querySelector<HTMLButtonElement>('[data-testid="pancing-beli-cumi"], [data-testid="pancing-beli-umpan-cumi"]');
-          const btnBeliUdang = sheetToko.querySelector<HTMLButtonElement>('[data-testid="pancing-beli-udang"], [data-testid="pancing-beli-umpan-udang"]');
-          const btnBeliCacing = sheetToko.querySelector<HTMLButtonElement>('[data-testid="pancing-beli-cacing"], [data-testid="pancing-beli-umpan-cacing"]');
-
-          let targetBeli: HTMLButtonElement | null = null;
-          let namaUmpan = labelMap[targetPref] || "Umpan";
-          let targetPilihId = targetPref.replace("umpan-", "");
-
-          if (targetPref === "umpan-cacing" && btnBeliCacing && !btnBeliCacing.disabled) {
-            targetBeli = btnBeliCacing;
-            namaUmpan = isTernakMode ? "Cacing Laut (Ternak Umpan Ikan)" : "Cacing Laut";
-            targetPilihId = "cacing";
-          } else if (targetPref === "umpan-udang" && btnBeliUdang && !btnBeliUdang.disabled) {
-            targetBeli = btnBeliUdang;
-            namaUmpan = "Udang Hidup";
-            targetPilihId = "udang";
-          } else if (targetPref === "umpan-cumi" && btnBeliCumi && !btnBeliCumi.disabled) {
-            targetBeli = btnBeliCumi;
-            namaUmpan = "Potongan Cumi";
-            targetPilihId = "cumi";
-          }
-
-          if (targetBeli) {
-            updateStatusMsg("🛒 Beli Umpan...", `Membeli ${namaUmpan}...`, "#22c55e");
-            naturalClick(targetBeli);
-            mancingStats.umpanDibeli += preferPack5 ? 5 : 10;
-
-            // Step 4: Klik tombol pakai/pilih umpan tersebut
-            life.timeout(() => {
-              const btnPilih = sheetToko.querySelector<HTMLButtonElement>(`[data-testid=\"pancing-pilih-${targetPilihId}"], [data-testid="pancing-pilih-umpan-${targetPilihId}"]`);
-              if (btnPilih) naturalClick(btnPilih);
-              updateStatusMsg("✅ Umpan Terpasang!", `${namaUmpan} siap digunakan`, "#22c55e");
-
-              // Step 5: Tutup sheet toko umpan
-              life.timeout(() => {
-                const btnTutup = sheetToko.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-                if (btnTutup) naturalClick(btnTutup);
-
-                // Step 6: Jeda alami setelah sheet tertutup sebelum lempar kail
-                life.timeout(() => {
-                  autoUmpanPending = false;
-                  fetchPancingData(true);
-                  updateMancingUI();
-                }, getActionDelay(0));
-              }, getActionDelay(0));
-            }, getActionDelay(0));
-          } else {
-            // Saldo koin tidak cukup untuk beli umpan
-            life.timeout(() => {
-              const btnTutup = sheetToko.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-              if (btnTutup) naturalClick(btnTutup);
-              life.timeout(() => {
-                autoUmpanPending = false;
-                toggleAutoMancing(false, {
-                  title: "⚠️ Saldo Koin Kurang!",
-                  detail: "Tidak cukup koin untuk beli umpan otomatis.",
-                  color: "#ef4444"
-                });
-              }, getActionDelay(0));
-            }, getActionDelay(0));
-          }
-        }, getActionDelay(0));
-      }, getActionDelay(0));
-    }
-
-    // Step 1: Jika toko sudah terbuka, langsung proses. Jika belum, klik tombol buka toko.
-    const existingSheet = document.querySelector<HTMLElement>('[data-testid="pancing-toko"]');
-    if (existingSheet) {
-      proceedInShop(existingSheet);
-      return;
-    }
-
-    const btnBukaToko = document.querySelector<HTMLButtonElement>('[data-testid="pancing-umpan"]');
-    if (!btnBukaToko) {
-      autoUmpanPending = false;
-      return;
-    }
-
-    naturalClick(btnBukaToko);
-    life.timeout(() => {
-      const sheetToko = document.querySelector<HTMLElement>('[data-testid="pancing-toko"]');
-      if (sheetToko) {
-        proceedInShop(sheetToko);
-      } else {
-        autoUmpanPending = false;
-      }
-    }, getActionDelay(0));
+      })
+      .catch((err: unknown) => reportFlowError("Toko umpan", err))
+      .finally(() => { autoUmpanPending = false; });
   }
 
   function scheduleSwitchOwnedBait(preferredBaitId: string | null = null) {
@@ -2530,58 +1916,28 @@ function boot(life: Lifecycle): void {
     const now = performance.now();
     if (now - lastTernakRodSwitchTime < 15000) return false;
     lastTernakRodSwitchTime = now;
-
-    const btnBukaKapal = document.querySelector<HTMLButtonElement>('[data-testid="pancing-buka-kapal"]');
-    if (!btnBukaKapal) return false;
+    if (!document.querySelector(GAME_SEL.bukaKapal)) return false;
 
     ternakRodSwitchPending = true;
     updateStatusMsg("🎣 Ganti Joran Ternak...", "Mengganti Joran karang ke joran terbaik non-karang...", "#22c55e");
-    naturalClick(btnBukaKapal);
-
-    life.timeout(() => {
-      const sheetKapal = document.querySelector<HTMLElement>('[data-testid="pancing-kapal"]');
-      if (!sheetKapal) {
+    void switchRod(sheetDeps, NON_KARANG_ROD_PRIORITY)
+      .then((chosen) => {
+        if (!chosen) return;
+        pancingProfile.joranId = chosen.id;
+        pancingProfile.joranNama = chosen.nama;
+        try {
+          localStorage.setItem("ks-pancing-joran", chosen.id);
+        } catch (err) {
+          console.debug("[AutoMancing] simpan joran ke localStorage gagal:", err);
+        }
+        ternakRodSwitchNotice = `✓ Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`;
+        updateStatusMsg("🎣 Joran Ternak Diganti", `Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`, "#22c55e");
+      })
+      .catch((err: unknown) => reportFlowError("Ganti joran ternak", err))
+      .finally(() => {
         ternakRodSwitchPending = false;
-        return;
-      }
-      const tabJoran = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-tab-joran"]');
-      if (!tabJoran) {
-        const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-        if (btnTutup) naturalClick(btnTutup);
-        life.timeout(() => { ternakRodSwitchPending = false; }, getActionDelay(0));
-        return;
-      }
-      naturalClick(tabJoran);
-
-      life.timeout(() => {
-        let chosen = null;
-        for (const cand of NON_KARANG_ROD_PRIORITY) {
-          const btn = sheetKapal.querySelector<HTMLButtonElement>(`[data-testid=\"pancing-joran-pilih-${cand.id}"]`);
-          if (btn && !btn.disabled) {
-            chosen = { ...cand, btn };
-            break;
-          }
-        }
-        if (chosen) {
-          naturalClick(chosen.btn);
-          pancingProfile.joranId = chosen.id;
-          pancingProfile.joranNama = chosen.nama;
-          try {
-            localStorage.setItem("ks-pancing-joran", chosen.id);
-          } catch (_) {}
-          ternakRodSwitchNotice = `✓ Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`;
-          updateStatusMsg("🎣 Joran Ternak Diganti", `Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`, "#22c55e");
-        }
-        life.timeout(() => {
-          const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-          if (btnTutup) naturalClick(btnTutup);
-          life.timeout(() => {
-            ternakRodSwitchPending = false;
-            updateMancingUI();
-          }, getActionDelay(0));
-        }, getActionDelay(0));
-      }, getActionDelay(0));
-    }, getActionDelay(0));
+        updateMancingUI();
+      });
     return true;
   }
 
@@ -2592,146 +1948,25 @@ function boot(life: Lifecycle): void {
     // Cek upgrade berkala tiap 60 detik agar tidak mengganggu lemparan
     if (now - lastUpgradeCheckTime < 60000) return;
     lastUpgradeCheckTime = now;
+    if (!document.querySelector(GAME_SEL.bukaKapal)) return;
+
     autoUpgradePending = true;
-
-    const btnBukaKapal = document.querySelector<HTMLButtonElement>('[data-testid="pancing-buka-kapal"]');
-    if (!btnBukaKapal) {
-      autoUpgradePending = false;
-      return;
-    }
-
-    updateStatusMsg("⚓ Cek Upgrade...", "Membuka katalog joran...", "#a855f7");
-    naturalClick(btnBukaKapal);
-
-    // Step 1: Tunggu natural jitter hingga sheet kapal terbuka
-    life.timeout(() => {
-      const sheetKapal = document.querySelector<HTMLElement>('[data-testid="pancing-kapal"]');
-      if (!sheetKapal) {
+    void runAutoUpgrade(sheetDeps, {
+      isTernakMode: mancingConfig.strategiUmpan === "ternak-ikan",
+      failed: upgradeFailedMap,
+      saldoKoin: pancingProfile.saldoKoin
+    })
+      .then((res) => {
+        if (!res) return;
+        mancingStats.upgradeTerpasang.push(...res.installed);
+        if (res.failedId) upgradeFailedMap[res.failedId] = true;
+        if (res.refetch) fetchPancingData(true);
+      })
+      .catch((err: unknown) => reportFlowError("Auto-upgrade", err))
+      .finally(() => {
         autoUpgradePending = false;
-        return;
-      }
-
-      // Step 2: Buka Tab Joran
-      const tabJoran = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-tab-joran"]');
-      if (!tabJoran) {
-        const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-        if (btnTutup) naturalClick(btnTutup);
-        life.timeout(() => { autoUpgradePending = false; }, getActionDelay(0));
-        return;
-      }
-
-      naturalClick(tabJoran);
-
-      life.timeout(() => {
-        // Step 3: Cari joran bernilai tinggi: Samudra (120k) -> Tonda (60k) -> Karang (30k)
-        const btnBeliSamudra = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-beli-joran-samudra"]');
-        const btnBeliTonda = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-beli-joran-tonda"]');
-        const btnBeliKarang = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-beli-joran-karang"]');
-
-        let targetJoran: HTMLButtonElement | null = null;
-        let namaJoran = "";
-        let idJoran = "";
-
-        const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
-        if (btnBeliSamudra && !btnBeliSamudra.disabled && !upgradeFailedMap["joran-samudra"]) {
-          targetJoran = btnBeliSamudra;
-          namaJoran = "Joran Samudra (2x Ikan Raksasa)";
-          idJoran = "joran-samudra";
-        } else if (btnBeliTonda && !btnBeliTonda.disabled && !upgradeFailedMap["joran-tonda"]) {
-          targetJoran = btnBeliTonda;
-          namaJoran = "Joran Tonda (1.8x Ikan Cepat)";
-          idJoran = "joran-tonda";
-        } else if (!isTernakMode && btnBeliKarang && !btnBeliKarang.disabled && !upgradeFailedMap["joran-karang"]) {
-          targetJoran = btnBeliKarang;
-          namaJoran = "Joran Karang (1.8x Ikan Karang)";
-          idJoran = "joran-karang";
-        }
-
-        if (targetJoran) {
-          updateStatusMsg("✨ Auto-Upgrade!", `Membeli ${namaJoran}...`, "#a855f7");
-          naturalClick(targetJoran);
-
-          // Step 4: Pilih joran yang baru dibeli
-          life.timeout(() => {
-            const btnPilih = sheetKapal.querySelector<HTMLButtonElement>(`[data-testid=\"pancing-joran-pilih-${idJoran}"]`);
-            if (btnPilih && !btnPilih.disabled) {
-              naturalClick(btnPilih);
-              mancingStats.upgradeTerpasang.push(namaJoran);
-            } else {
-              // Pembelian gagal (misal koin belum cukup) -> tandai agar tidak spam coba lagi dan pakai joran terbaik
-              upgradeFailedMap[idJoran] = true;
-              const pilihSamudra = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-samudra"]');
-              const pilihTonda = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-tonda"]');
-              const pilihKarang = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-karang"]');
-
-              if (pilihSamudra && !pilihSamudra.disabled) naturalClick(pilihSamudra);
-              else if (pilihTonda && !pilihTonda.disabled) naturalClick(pilihTonda);
-              else if (pilihKarang && !pilihKarang.disabled) naturalClick(pilihKarang);
-            }
-
-            // Step 5: Tutup sheet kapal
-            life.timeout(() => {
-              const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-              if (btnTutup) naturalClick(btnTutup);
-              life.timeout(() => {
-                autoUpgradePending = false;
-                updateMancingUI();
-              }, getActionDelay(0));
-            }, getActionDelay(0));
-          }, getActionDelay(0));
-        } else {
-          // Jika joran sudah dibeli, pastikan joran terbaik yang dimiliki aktif dipakai
-          const pilihSamudra = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-samudra"]');
-          const pilihTonda = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-tonda"]');
-          const pilihKarang = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-joran-pilih-joran-karang"]');
-
-          if (pilihSamudra && !pilihSamudra.disabled && !pilihSamudra.getAttribute("aria-pressed")) {
-            naturalClick(pilihSamudra);
-          } else if (pilihTonda && !pilihTonda.disabled && !pilihTonda.getAttribute("aria-pressed")) {
-            naturalClick(pilihTonda);
-          } else if (!isTernakMode && pilihKarang && !pilihKarang.disabled && !pilihKarang.getAttribute("aria-pressed")) {
-            naturalClick(pilihKarang);
-          }
-
-          // Cek Tab Tambahan (Pendingin: tambah kapasitas tas ikan untuk Max Cuan, sisakan minimal 10 koin untuk Umpan Cumi)
-          const tabTambahan = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-tab-tambahan"]');
-          const hasGoodRod = !!(
-            (pilihSamudra && !pilihSamudra.disabled) ||
-            (pilihTonda && !pilihTonda.disabled)
-          );
-          if (tabTambahan && hasGoodRod && pancingProfile.saldoKoin >= 10 && !upgradeFailedMap["pendingin"]) {
-            life.timeout(() => {
-              naturalClick(tabTambahan);
-              life.timeout(() => {
-                const btnPendingin = sheetKapal.querySelector<HTMLButtonElement>('[data-testid="pancing-tambahan-beli-pendingin"]');
-                if (btnPendingin && !btnPendingin.disabled) {
-                  updateStatusMsg("❄️ Upgrade Pendingin!", "Menambah kapasitas tas ikan...", "#a855f7");
-                  naturalClick(btnPendingin);
-                  mancingStats.upgradeTerpasang.push("pendingin");
-                }
-                life.timeout(() => {
-                  const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-                  if (btnTutup) naturalClick(btnTutup);
-                  life.timeout(() => {
-                    autoUpgradePending = false;
-                    fetchPancingData(true);
-                  }, getActionDelay(0));
-                }, getActionDelay(0));
-              }, getActionDelay(0));
-            }, getActionDelay(0));
-          } else {
-            // Tutup sheet kapal
-            life.timeout(() => {
-              const btnTutup = sheetKapal.querySelector<HTMLButtonElement>('button[aria-label="Tutup"], button[class*="tutup"]');
-              if (btnTutup) naturalClick(btnTutup);
-              life.timeout(() => {
-                autoUpgradePending = false;
-              }, getActionDelay(0));
-            }, getActionDelay(0));
-          }
-        }
-      }, getActionDelay(0));
-    }, getActionDelay(0));
+        updateMancingUI();
+      });
   }
 
   let stopStatusOverride: StopStatus | null = null;
@@ -2964,8 +2199,8 @@ function boot(life: Lifecycle): void {
         if (!mancingConfig.autoMancing) return;
         stopAfterCatch = !stopAfterCatch;
         if (stopAfterCatch) {
-          const curFase = document.querySelector<HTMLElement>('[data-testid="pancing"]')?.getAttribute("data-fase") || "";
-          const hasHasil = Boolean(document.querySelector<HTMLElement>('[data-testid="pancing-hasil"]'));
+          const curFase = document.querySelector<HTMLElement>(GAME_SEL.root)?.getAttribute("data-fase") || "";
+          const hasHasil = Boolean(document.querySelector<HTMLElement>(GAME_SEL.hasil));
           stopAfterCatchSawCast = Boolean(
             curFase === "tunggu" ||
             curFase === "sambar" ||
@@ -3158,7 +2393,7 @@ function boot(life: Lifecycle): void {
     if (lobbyUrlInput) {
       lobbyUrlInput.onchange = () => {
         lobbyState.serverUrl = lobbyUrlInput.value.trim() || DEFAULT_LOBBY_SERVER;
-        try { localStorage.setItem(LOBBY_SERVER_KEY, lobbyState.serverUrl); } catch (_) {}
+        try { localStorage.setItem(LOBBY_SERVER_KEY, lobbyState.serverUrl); } catch (err) { storageError(err); }
       };
     }
     const lobbyHostBtn = document.getElementById("ks-lobby-host-btn");
@@ -4003,7 +3238,7 @@ function boot(life: Lifecycle): void {
     button: (testId) => document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`),
     sonar: () => readSonar(),
     targetMinDepth: () => getTargetDepth()?.minDepth || 0,
-    isNight: () => isNightFromJamText(document.querySelector<HTMLElement>('[data-testid="pancing-jam"]')?.textContent),
+    isNight: () => isNightFromJamText(document.querySelector<HTMLElement>(GAME_SEL.jam)?.textContent),
     equippedBait: () => getEquippedUmpanType(),
     desiredRods: () => getDesiredRodCount(),
     readActiveRods: (btn) => readActiveRodCount(btn),
@@ -4024,19 +3259,34 @@ function boot(life: Lifecycle): void {
     document.getElementById("ks-mancing-hud")?.remove();
   });
 
-  // Loop Eksekusi Auto-Mancing (40ms)
-  life.interval(() => {
+  // Loop Eksekusi Auto-Mancing (40ms) hanya hidup di /mancing. Di halaman lain cukup penjaga
+  // ringan (1 dtk + popstate) yang menyalakan loop saat kembali ke /mancing.
+  let stopFastLoop: Disposer | null = null;
+  function syncLoopToPage() {
     const onMancingPage = isMancingPage();
-    protection.sync(onMancingPage && mancingConfig.autoMancing);
-    if (!onMancingPage) {
-      const hud = document.getElementById("ks-mancing-hud");
-      if (hud) hud.remove();
+    if (onMancingPage && !stopFastLoop) {
+      stopFastLoop = life.interval(mancingTick, 40);
+    } else if (!onMancingPage && stopFastLoop) {
+      stopFastLoop();
+      stopFastLoop = null;
+      protection.sync(false);
+      document.getElementById("ks-mancing-hud")?.remove();
+    }
+  }
+  life.interval(syncLoopToPage, 1000);
+  life.listen(window, "popstate", syncLoopToPage);
+  syncLoopToPage();
+
+  function mancingTick() {
+    if (!isMancingPage()) {
+      syncLoopToPage();
       return;
     }
+    protection.sync(mancingConfig.autoMancing);
 
     createMancingHUD();
 
-    const layar = document.querySelector<HTMLElement>('[data-testid="pancing"]');
+    const layar = document.querySelector<HTMLElement>(GAME_SEL.root);
     if (!layar) return;
 
     const fase = layar.getAttribute("data-fase") || "jalan";
@@ -4070,7 +3320,7 @@ function boot(life: Lifecycle): void {
     if (mancingConfig.crewMode === "pilot" && !mancingConfig.autoMancing && lobbyState.active && lobbyState.role === "host" && (fase === "jalan" || fase === "diam")) {
       pilotPickupStep();
     }
-    const hasilCard = document.querySelector<HTMLElement>('[data-testid="pancing-hasil"]');
+    const hasilCard = document.querySelector<HTMLElement>(GAME_SEL.hasil);
 
     // Passive tracker fase lemparan (fallback bila umpan dimakan / ikan lepas tanpa memunculkan kartu hasil)
     if (fase === "tunggu" || fase === "sambar" || fase === "tarik") {
@@ -4080,7 +3330,7 @@ function boot(life: Lifecycle): void {
         const nowWall = Date.now();
         const recentApiCast = lastApiCastBait && !lastApiCastBait.consumed && nowPerf - lastApiCastBait.at < 30000 ? lastApiCastBait : null;
         const resolvedCastBait = (recentApiCast ? recentApiCast.baitType : "") || getEquippedUmpanType();
-        const domRods = readActiveRodCount(document.querySelector<HTMLButtonElement>('[data-testid="pancing-kail"]'));
+        const domRods = readActiveRodCount(document.querySelector<HTMLButtonElement>(GAME_SEL.kail));
         const resolvedCastRods = recentApiCast ? castRodCount(recentApiCast) : (domRods || 1);
         const startedAt =
           recentApiCast && typeof recentApiCast.wallAt === "number"
@@ -4124,8 +3374,8 @@ function boot(life: Lifecycle): void {
       if (endedCast.seenInWater && !endedCast.caught && !endedCast.lossRecorded) {
         life.timeout(() => {
           if (endedCast.caught || endedCast.lossRecorded) return;
-          if (document.querySelector<HTMLElement>('[data-testid="pancing-hasil"]')) return;
-          const curFase = document.querySelector<HTMLElement>('[data-testid="pancing"]')?.getAttribute("data-fase") || "";
+          if (document.querySelector<HTMLElement>(GAME_SEL.hasil)) return;
+          const curFase = document.querySelector<HTMLElement>(GAME_SEL.root)?.getAttribute("data-fase") || "";
           if (curFase === "tunggu" || curFase === "sambar" || curFase === "tarik" || curFase === "dapat") return;
           const reason =
             endedCast.lastPhase === "tarik"
@@ -4175,9 +3425,9 @@ function boot(life: Lifecycle): void {
         activeEl.blur();
       }
       if (mancingConfig.autoGulung) {
-        const barTali = document.querySelector<HTMLElement>('[data-testid="pancing-bar-tali"]');
-        const barIkan = document.querySelector<HTMLElement>('[data-testid="pancing-bar-ikan"]');
-        const btnGulung = document.querySelector<HTMLButtonElement>('[data-testid="pancing-gulung"]');
+        const barTali = document.querySelector<HTMLElement>(GAME_SEL.barTali);
+        const barIkan = document.querySelector<HTMLElement>(GAME_SEL.barIkan);
+        const btnGulung = document.querySelector<HTMLButtonElement>(GAME_SEL.gulung);
         const isRed = barTali ? barTali.hasAttribute("data-merah") : false;
         const isYellow = barTali ? barTali.hasAttribute("data-kuning") : false;
         const isHolding = !!(btnGulung && btnGulung.hasAttribute("data-tahan"));
@@ -4270,7 +3520,7 @@ function boot(life: Lifecycle): void {
       const openSheetEl = getOpenSheetElement();
       if (openSheetEl) {
         stopAutopilot();
-        const sheetToko = document.querySelector<HTMLElement>('[data-testid="pancing-toko"]');
+        const sheetToko = document.querySelector<HTMLElement>(GAME_SEL.toko);
         if (sheetToko && isVisibleModalElement(sheetToko) && !autoUmpanPending && mancingConfig.autoUmpan && readUmpanStok() <= 0) {
           scheduleAutoBuyUmpan();
         } else if (!autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !ternakRodSwitchPending) {
@@ -4462,8 +3712,9 @@ function boot(life: Lifecycle): void {
 
       // 4c. Cek stok umpan aktif sebelum berlayar: kalau sudah ada umpan (> 0), jangan beli lagi!
       const stokUmpan = readUmpanStok();
-      const bodyText = document.body ? document.body.innerText : "";
-      const isUmpanHabis = stokUmpan === 0 || (stokUmpan < 0 && bodyText.includes("habis. Beli dulu"));
+      // Teks "habis. Beli dulu" hanya dicari bila chip umpan tidak ada: innerText memaksa layout,
+      // jadi jangan dibaca tiap tick 40ms.
+      const isUmpanHabis = stokUmpan === 0 || (stokUmpan < 0 && isUmpanHabisNoticeVisible());
 
       if (isUmpanHabis) {
         // Jika umpan terakhir baru saja dilempar (<3 detik), tunggu fase berpindah ke 'tunggu' dulu
@@ -4870,5 +4121,5 @@ function boot(life: Lifecycle): void {
     }
 
     updateStatusMsg(`⏸ Menunggu Fase (${fase})...`, "Belum berada di fase siap mancing.", "#f59e0b");
-  }, 40);
+  }
 }
