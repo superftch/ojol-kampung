@@ -191,3 +191,28 @@ test("diving-shark: pickSafeDetourShell memilih kerang lain terdekat yang aman d
   });
   assert.equal(detour?.i, 3);
 });
+
+test("diving-hunt: matchesFishWallhackFilter memfilter all, tombak, tangan, mahal, dan entri selesai", () => {
+  const barakuda = { i: 1, jenis: "barakuda", cara: "tombak", sudah: false };
+  const selar = { i: 2, jenis: "selar", cara: "tombak", sudah: false };
+  const udang = { i: 3, j: { id: "udang", cara: "tangan" }, sudah: false };
+  const kepiting = { i: 4, j: { id: "kepiting", cara: "tangan" }, sudah: false };
+  const caught = { i: 5, jenis: "barakuda", cara: "tombak", sudah: true };
+  const taken = { i: 6, jenis: "udang", cara: "tangan", diambil: true };
+
+  assert.equal(H.matchesFishWallhackFilter(barakuda, "all"), true);
+  assert.equal(H.matchesFishWallhackFilter(caught, "all"), false);
+  assert.equal(H.matchesFishWallhackFilter(taken, "all"), false);
+
+  assert.equal(H.matchesFishWallhackFilter(barakuda, "tombak"), true);
+  assert.equal(H.matchesFishWallhackFilter(udang, "tombak"), false);
+
+  assert.equal(H.matchesFishWallhackFilter(udang, "tangan"), true);
+  assert.equal(H.matchesFishWallhackFilter(kepiting, "tangan"), true);
+  assert.equal(H.matchesFishWallhackFilter(selar, "tangan"), false);
+
+  assert.equal(H.matchesFishWallhackFilter(barakuda, "mahal"), true);
+  assert.equal(H.matchesFishWallhackFilter(udang, "mahal"), true);
+  assert.equal(H.matchesFishWallhackFilter(selar, "mahal"), false);
+  assert.equal(H.matchesFishWallhackFilter(kepiting, "mahal"), false);
+});

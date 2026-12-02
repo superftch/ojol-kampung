@@ -524,3 +524,33 @@ test("HUD: respons OTA yang datang terlambat tidak menimpa scene game", async ()
   await new Promise(setImmediate);
   assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
 });
+
+test("HUD: tombol ESP 2D dan Chams 3D ikan default OFF dan mengirim ks_fish_wallhack_config saat diklik", () => {
+  const env = makeEnv({});
+  const wallhackEvents = [];
+  env.win.addEventListener("ks_fish_wallhack_config", (ev) => wallhackEvents.push(ev.detail));
+
+  const btnEsp = env.get("ks-fish-esp2d");
+  const btnChams = env.get("ks-fish-chams3d");
+  assert.ok(btnEsp, "tombol ESP 2D harus ada di HUD");
+  assert.ok(btnChams, "tombol Chams 3D harus ada di HUD");
+  assert.equal(btnEsp.ariaPressed, "false");
+  assert.equal(btnChams.ariaPressed, "false");
+
+  btnEsp.onclick();
+  assert.equal(btnEsp.ariaPressed, "true");
+  assert.match(btnEsp.textContent, /ESP 2D: ON/);
+  assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: false, filter: "all" });
+
+  btnChams.onclick();
+  assert.equal(btnChams.ariaPressed, "true");
+  assert.match(btnChams.textContent, /Chams 3D: ON/);
+  assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "all" });
+
+  const btnMahal = env.get("ks-fish-wh-flt-mahal");
+  assert.ok(btnMahal, "tombol filter mahal harus ada");
+  btnMahal.onclick();
+  assert.equal(btnMahal.ariaPressed, "true");
+  assert.equal(env.get("ks-fish-wh-flt-all").ariaPressed, "false");
+  assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "mahal" });
+});

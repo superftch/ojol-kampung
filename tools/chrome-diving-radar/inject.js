@@ -936,6 +936,301 @@
     if (!fishHunt.enabled) fishHunt.target = null;
   });
 
+  // 4b-2. Wallhack Ikan: 2D ESP Overlay + 3D Chams (default OFF)
+  const fishWallhackState = {
+    esp2d: false,
+    chams3d: false,
+    filter: "all"
+  };
+
+  function matchesFishWallhack(fish, filterMode) {
+    const HUNT = window.__KS_DIVING_HUNT;
+    if (HUNT && typeof HUNT.matchesFishWallhackFilter === "function") {
+      return HUNT.matchesFishWallhackFilter(fish, filterMode);
+    }
+    if (!fish || fish.sudah || fish.diambil) return false;
+    if (!filterMode || filterMode === "all") return true;
+    const cara = fish.cara || (fish.j && fish.j.cara) || "";
+    const jenis = fish.jenis || (fish.j && fish.j.id) || "";
+    if (filterMode === "tombak") return cara === "tombak";
+    if (filterMode === "tangan") return cara === "tangan";
+    if (filterMode === "mahal") return jenis === "barakuda" || jenis === "kerapu" || jenis === "udang";
+    return true;
+  }
+
+  function projectFishWorldToScreen(sc, worldPos, width, height) {
+    if (!sc || !sc.cam || !worldPos || !sc.cam.position) return null;
+    try {
+      const Ctor = sc.cam.position.constructor;
+      const v = new Ctor(worldPos.x, worldPos.y, worldPos.z);
+      if (typeof v.project !== "function") return null;
+
+      if (typeof sc.cam.getWorldDirection === "function") {
+        const dir = new Ctor();
+        sc.cam.getWorldDirection(dir);
+        const dx = worldPos.x - sc.cam.position.x;
+        const dy = worldPos.y - sc.cam.position.y;
+        const dz = worldPos.z - sc.cam.position.z;
+        if (dx * dir.x + dy * dir.y + dz * dir.z <= 0.1) return null;
+      }
+
+      v.project(sc.cam);
+      if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z) || v.z > 1) {
+        return null;
+      }
+      return {
+        x: (v.x * 0.5 + 0.5) * width,
+        y: (-v.y * 0.5 + 0.5) * height
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function ensureFishEspCanvas(targetCanvas) {
+    let overlay = document.getElementById("ks-diving-fish-esp-overlay");
+    if (!overlay) {
+      overlay = document.createElement("canvas");
+      overlay.id = "ks-diving-fish-esp-overlay";
+      overlay.style.cssText = [
+        "position:fixed",
+        "pointer-events:none",
+        "z-index:2147483639",
+        "display:none"
+      ].join(";");
+      document.body.appendChild(overlay);
+    }
+    if (!targetCanvas) {
+      overlay.style.display = "none";
+      return null;
+    }
+    const rect = targetCanvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) {
+      overlay.style.display = "none";
+      return null;
+    }
+    overlay.style.display = "block";
+    overlay.style.left = `${rect.left}px`;
+    overlay.style.top = `${rect.top}px`;
+    overlay.style.width = `${rect.width}px`;
+    overlay.style.height = `${rect.height}px`;
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (overlay.width !== w || overlay.height !== h) {
+      overlay.width = w;
+      overlay.height = h;
+    }
+    return { overlay, w, h };
+  }
+
+  function hideFishEspCanvas() {
+    const overlay = document.getElementById("ks-diving-fish-esp-overlay");
+    if (overlay) {
+      const ctx = overlay.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, overlay.width, overlay.height);
+      overlay.style.display = "none";
+    }
+  }
+
+  function getFishEspColor(e, isTarget) {
+    if (e.kaburT > 0) return "#ef4444";
+    if (isTarget) return "#4ade80";
+    const id = e.j && e.j.id;
+    if (id === "barakuda") return "#f97316";
+    if (id === "kerapu" || id === "udang") return "#facc15";
+    if (id === "kakap" || id === "baronang" || id === "kepiting") return "#22d3ee";
+    return "#c084fc";
+  }
+
+  function renderFishEsp2D(sc) {
+    if (!fishWallhackState.esp2d || !sc || !sc.cam || !sc.p || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
+      hideFishEspCanvas();
+      return;
+    }
+    const targetCanvas = sc.renderer?.domElement || document.querySelector("canvas");
+    const info = ensureFishEspCanvas(targetCanvas);
+    if (!info) return;
+    const { overlay, w, h } = info;
+    const ctx = overlay.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    if (typeof sc.cam.updateMatrixWorld === "function") {
+      sc.cam.updateMatrixWorld();
+    }
+
+    const activeTargetId = fishHunt.enabled && fishHunt.target ? fishHunt.target.i : null;
+    const ekor = sc.tangkapan.ekor;
+
+    for (let i = 0; i < ekor.length; i++) {
+      const e = ekor[i];
+      if (!e || !e.t || !e.j || !e.pos) continue;
+      if (!matchesFishWallhack(e, fishWallhackState.filter)) continue;
+
+      const halfH = Math.max(0.22, (e.t.panjang || 0.4) * 0.45);
+      const centerPos = { x: e.pos.x, y: e.pos.y, z: e.pos.z };
+      const topPos = { x: e.pos.x, y: e.pos.y + halfH, z: e.pos.z };
+
+      const pCenter = projectFishWorldToScreen(sc, centerPos, w, h);
+      const pTop = projectFishWorldToScreen(sc, topPos, w, h);
+      if (!pCenter && !pTop) continue;
+
+      const anchor = pCenter || pTop;
+      const dist = Math.round(Math.hypot(e.pos.x - sc.p.x, e.pos.y - sc.p.y, e.pos.z - sc.p.z));
+      const isTarget = activeTargetId !== null && activeTargetId === e.t.i;
+      const isFleeing = e.kaburT > 0;
+      const color = getFishEspColor(e, isTarget);
+
+      const boxH = pCenter && pTop
+        ? Math.max(16, Math.min(140, Math.abs(pCenter.y - pTop.y) * 2.2))
+        : Math.max(14, Math.min(100, 600 / Math.max(3, dist)));
+      const boxW = boxH * 1.4;
+      const bx = anchor.x - boxW / 2;
+      const by = anchor.y - boxH / 2;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isTarget || isFleeing ? 2 : 1.5;
+      ctx.strokeRect(bx, by, boxW, boxH);
+
+      // Dot tengah: hijau jika dalam jangkauan tangkap, merah jika kabur, kuning jika di luar jangkauan
+      const reachM = e.j.cara === "tangan" ? 2.2 : 7.0;
+      ctx.fillStyle = isFleeing ? "#ef4444" : (dist <= reachM ? "#4ade80" : "#fbbf24");
+      ctx.beginPath();
+      ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const icon = e.j.cara === "tangan" ? "✋" : "🐟";
+      const statusSuffix = isFleeing ? " [KABUR]" : isTarget ? " [TARGET]" : "";
+      const label = `${icon} ${e.j.nama || e.j.id} ${dist}m${statusSuffix}`;
+      ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const lx = anchor.x - tw / 2 - 4;
+      const ly = by - 17;
+      ctx.fillStyle = "rgba(6, 17, 26, 0.78)";
+      ctx.fillRect(lx, ly, tw + 8, 15);
+      ctx.fillStyle = color;
+      ctx.fillText(label, lx + 4, ly + 11);
+    }
+  }
+
+  const fishOrigObjProps = new WeakMap();
+  const fishOrigMatProps = new WeakMap();
+  const fishChamsModifiedNodes = new Set();
+
+  function restoreFishChamsNode(node) {
+    const objSaved = fishOrigObjProps.get(node);
+    if (objSaved) {
+      node.renderOrder = objSaved.renderOrder;
+      node.frustumCulled = objSaved.frustumCulled;
+      fishOrigObjProps.delete(node);
+    }
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      const matSaved = fishOrigMatProps.get(mat);
+      if (matSaved) {
+        mat.depthTest = matSaved.depthTest;
+        mat.fog = matSaved.fog;
+        if (mat.emissive && matSaved.emissive && typeof mat.emissive.copy === "function") {
+          mat.emissive.copy(matSaved.emissive);
+        }
+        if (typeof matSaved.emissiveIntensity === "number") {
+          mat.emissiveIntensity = matSaved.emissiveIntensity;
+        }
+        mat.needsUpdate = true;
+        fishOrigMatProps.delete(mat);
+      }
+    }
+    fishChamsModifiedNodes.delete(node);
+  }
+
+  function applyFishChamsNode(node) {
+    if (!node || !node.isMesh || !node.material) return;
+    if (!fishOrigObjProps.has(node)) {
+      fishOrigObjProps.set(node, {
+        renderOrder: node.renderOrder,
+        frustumCulled: node.frustumCulled
+      });
+    }
+    node.renderOrder = 999;
+    node.frustumCulled = false;
+
+    const mats = Array.isArray(node.material) ? node.material : [node.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      if (!fishOrigMatProps.has(mat)) {
+        fishOrigMatProps.set(mat, {
+          depthTest: mat.depthTest,
+          fog: mat.fog,
+          emissive: mat.emissive && typeof mat.emissive.clone === "function" ? mat.emissive.clone() : null,
+          emissiveIntensity: mat.emissiveIntensity
+        });
+        mat.needsUpdate = true;
+      }
+      mat.depthTest = false;
+      mat.fog = false;
+    }
+    fishChamsModifiedNodes.add(node);
+  }
+
+  function syncFishChams3D(sc) {
+    if (!fishWallhackState.chams3d || !sc || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
+      if (fishChamsModifiedNodes.size > 0) {
+        for (const node of Array.from(fishChamsModifiedNodes)) {
+          restoreFishChamsNode(node);
+        }
+      }
+      return;
+    }
+
+    const activeNodes = new Set();
+    const ekor = sc.tangkapan.ekor;
+    for (let i = 0; i < ekor.length; i++) {
+      const e = ekor[i];
+      if (!e || !e.g || typeof e.g.traverse !== "function") continue;
+      if (!matchesFishWallhack(e, fishWallhackState.filter)) continue;
+      e.g.traverse((node) => {
+        if (node.isMesh && node.material) {
+          activeNodes.add(node);
+          applyFishChamsNode(node);
+        }
+      });
+    }
+
+    for (const node of Array.from(fishChamsModifiedNodes)) {
+      if (!activeNodes.has(node)) {
+        restoreFishChamsNode(node);
+      }
+    }
+  }
+
+  let fishWallhackRafRunning = false;
+  function renderFishWallhackLoop() {
+    const active = fishWallhackState.esp2d || fishWallhackState.chams3d;
+    const sc = window.__KS_SCENE_INSTANCE;
+    renderFishEsp2D(sc);
+    syncFishChams3D(sc);
+    if (active && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(renderFishWallhackLoop);
+    } else {
+      fishWallhackRafRunning = false;
+    }
+  }
+
+  window.addEventListener("ks_fish_wallhack_config", (e) => {
+    const d = e.detail || {};
+    if (typeof d.esp2d === "boolean") fishWallhackState.esp2d = d.esp2d;
+    if (typeof d.chams3d === "boolean") fishWallhackState.chams3d = d.chams3d;
+    if (typeof d.filter === "string") fishWallhackState.filter = d.filter;
+    const sc = window.__KS_SCENE_INSTANCE;
+    renderFishEsp2D(sc);
+    syncFishChams3D(sc);
+    if ((fishWallhackState.esp2d || fishWallhackState.chams3d) && !fishWallhackRafRunning && typeof requestAnimationFrame === "function") {
+      fishWallhackRafRunning = true;
+      requestAnimationFrame(renderFishWallhackLoop);
+    }
+  });
+
   // 4c. Garis Rute 3D (pita tebal 3D) langsung di scene Three.js
   let routeLine3D = {
     enabled: (() => { try { return localStorage.getItem("ks_diving_route_3d") !== "0"; } catch (e) { return true; } })(),

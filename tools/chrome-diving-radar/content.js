@@ -524,6 +524,9 @@
   let fishHuntEnabled = false;
   let fishHuntMode = "near_route"; // "near_route" | "all"
   let fishForceEnabled = false;
+  let fishEsp2dEnabled = false;
+  let fishChams3dEnabled = false;
+  let fishWallhackFilter = "all"; // "all" | "tombak" | "tangan" | "mahal"
   let route3DEnabled = true;
   let swimSpeedMult = 1;
   let teleportEnabled = false;
@@ -649,6 +652,16 @@
         mode: fishHuntMode,
         force: fishForceEnabled,
         remainingShells: preloadedRoute ? preloadedRoute.order : []
+      }
+    }));
+  }
+
+  function broadcastFishWallhackConfig() {
+    window.dispatchEvent(new CustomEvent("ks_fish_wallhack_config", {
+      detail: {
+        esp2d: fishEsp2dEnabled,
+        chams3d: fishChams3dEnabled,
+        filter: fishWallhackFilter
       }
     }));
   }
@@ -1404,6 +1417,18 @@
               <div id="ks-fish-hunt-status" style="font-size:12px; color:var(--hud-accent); margin-top: 4px; font-weight: 600;">Tangkapan: 0/12 · Tas: 0/12</div>
             </div>
           </div>
+          <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+              <button type="button" id="ks-fish-esp2d" aria-pressed="false" style="cursor: pointer;">👁️ ESP 2D: OFF</button>
+              <button type="button" id="ks-fish-chams3d" aria-pressed="false" style="cursor: pointer;">🩻 Chams 3D: OFF</button>
+            </div>
+            <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+              <button type="button" id="ks-fish-wh-flt-all" data-fish-flt="all" aria-pressed="true" style="cursor: pointer; font-weight: 600;">Semua</button>
+              <button type="button" id="ks-fish-wh-flt-tombak" data-fish-flt="tombak" aria-pressed="false" style="cursor: pointer;">🔱 Tombak</button>
+              <button type="button" id="ks-fish-wh-flt-tangan" data-fish-flt="tangan" aria-pressed="false" style="cursor: pointer;">✋ Tangan</button>
+              <button type="button" id="ks-fish-wh-flt-mahal" data-fish-flt="mahal" aria-pressed="false" style="cursor: pointer;">💎 Mahal</button>
+            </div>
+          </div>
           <div id="ks-fish-spawn-list" class="ks-hud__section" style="font-size:12px; color:var(--hud-muted); display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto;">Menunggu data spawn ikan...</div>
         </div>
 
@@ -1648,6 +1673,55 @@
       };
     }
     broadcastFishHuntConfig();
+
+    const fishEsp2dBtn = document.getElementById("ks-fish-esp2d");
+    if (fishEsp2dBtn) {
+      fishEsp2dBtn.textContent = `👁️ ESP 2D: ${fishEsp2dEnabled ? "ON" : "OFF"}`;
+      fishEsp2dBtn.ariaPressed = String(fishEsp2dEnabled);
+      fishEsp2dBtn.onclick = () => {
+        fishEsp2dEnabled = !fishEsp2dEnabled;
+        fishEsp2dBtn.textContent = `👁️ ESP 2D: ${fishEsp2dEnabled ? "ON" : "OFF"}`;
+        fishEsp2dBtn.ariaPressed = String(fishEsp2dEnabled);
+        broadcastFishWallhackConfig();
+      };
+    }
+    const fishChams3dBtn = document.getElementById("ks-fish-chams3d");
+    if (fishChams3dBtn) {
+      fishChams3dBtn.textContent = `🩻 Chams 3D: ${fishChams3dEnabled ? "ON" : "OFF"}`;
+      fishChams3dBtn.ariaPressed = String(fishChams3dEnabled);
+      fishChams3dBtn.onclick = () => {
+        fishChams3dEnabled = !fishChams3dEnabled;
+        fishChams3dBtn.textContent = `🩻 Chams 3D: ${fishChams3dEnabled ? "ON" : "OFF"}`;
+        fishChams3dBtn.ariaPressed = String(fishChams3dEnabled);
+        broadcastFishWallhackConfig();
+      };
+    }
+    const FISH_WALLHACK_FLT_IDS = [
+      ["all", "ks-fish-wh-flt-all"],
+      ["tombak", "ks-fish-wh-flt-tombak"],
+      ["tangan", "ks-fish-wh-flt-tangan"],
+      ["mahal", "ks-fish-wh-flt-mahal"]
+    ];
+    const updateFishWallhackFilterButtons = () => {
+      for (const [flt, id] of FISH_WALLHACK_FLT_IDS) {
+        const btn = document.getElementById(id);
+        if (!btn) continue;
+        const active = flt === fishWallhackFilter;
+        btn.ariaPressed = String(active);
+        btn.style.fontWeight = active ? "700" : "";
+      }
+    };
+    for (const [flt, id] of FISH_WALLHACK_FLT_IDS) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.onclick = () => {
+        fishWallhackFilter = flt;
+        updateFishWallhackFilterButtons();
+        broadcastFishWallhackConfig();
+      };
+    }
+    updateFishWallhackFilterButtons();
+    broadcastFishWallhackConfig();
 
     document.getElementById("ks-radar-autopilot-btn").onclick = () => {
       toggleAutopilot();

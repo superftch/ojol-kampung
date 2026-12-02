@@ -242,11 +242,34 @@
     return { type: "wait" };
   }
 
+  /**
+   * Filter ikan/udang/kepiting untuk overlay ESP 2D dan Chams 3D.
+   * Mendukung bentuk objek hasil extractFishList maupun entri mentah sc.tangkapan.ekor.
+   */
+  function matchesFishWallhackFilter(fish, filterMode) {
+    if (!fish || fish.sudah || fish.diambil) return false;
+    const mode = filterMode || "all";
+    if (mode === "all") return true;
+    const cara = fish.cara || (fish.j && fish.j.cara) || "";
+    const jenis = fish.jenis || (fish.j && fish.j.id) || "";
+    if (mode === "tombak") return cara === "tombak";
+    if (mode === "tangan") return cara === "tangan";
+    if (mode === "mahal") {
+      return getFishPriceMilli({
+        jenis,
+        jualMilli: fish.jualMilli,
+        jual_milli: fish.jual_milli
+      }) >= 1400;
+    }
+    return true;
+  }
+
   return {
     CFG,
     FISH_PRICE_MILLI,
     getFishPriceMilli,
     summarizeFishSpawns,
+    matchesFishWallhackFilter,
     shouldPrioritizeShellFirst,
     dist3D,
     distPointToSegment3D,
