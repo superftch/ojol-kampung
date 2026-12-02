@@ -30,9 +30,7 @@ def _prune_expired(now: float) -> None:
 
     for lob in _LOBBIES.values():
         members = lob["members"]
-        stale = [
-            name for name, m in members.items() if now - m["updated_mono"] > MEMBER_TTL_SEC
-        ]
+        stale = [name for name, m in members.items() if now - m["updated_mono"] > MEMBER_TTL_SEC]
         for name in stale:
             members.pop(name, None)
 
