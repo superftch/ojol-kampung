@@ -14,7 +14,15 @@ test("Manifest V3 Configuration & Schema Validation", async (t) => {
     const manifest = JSON.parse(raw);
     assert.equal(manifest.manifest_version, 3, "Must be Manifest V3");
     assert.equal(typeof manifest.name, "string");
+    assert.ok(manifest.name.length > 0 && manifest.name.length <= 35, "Name should be concise");
+    assert.equal(typeof manifest.description, "string");
+    assert.ok(manifest.description.length > 0 && manifest.description.length <= 120, "Description should fit cleanly");
     assert.equal(typeof manifest.version, "string");
+    assert.ok(manifest.icons && typeof manifest.icons === "object", "Should define icons");
+    for (const sz of ["16", "48", "128"]) {
+      const iconPath = path.resolve(__dirname, "..", manifest.icons[sz]);
+      assert.ok(fs.existsSync(iconPath), `Icon ${sz} must exist on disk`);
+    }
   });
 
   await t.test("manifest permissions and host permissions are correct", () => {
