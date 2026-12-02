@@ -808,9 +808,23 @@
     const url = `${getLobbyBaseUrl()}${path}`;
     if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
       return new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: "ks_mancing_lobby_req", url, method, body }, (res) => {
-          resolve(res || { ok: false, status: 0, error: "Background tidak merespons" });
-        });
+        // Setelah extension di-reload/update, script lama kehilangan konteks (chrome.runtime.id hilang)
+        // dan sendMessage melempar "Extension context invalidated". Hentikan lobby & minta refresh.
+        const invalidated = () => {
+          if (lobbyState.timer) { clearInterval(lobbyState.timer); lobbyState.timer = null; }
+          lobbyState.error = "Extension diperbarui. Refresh halaman untuk lanjut.";
+          resolve({ ok: false, status: 0, error: lobbyState.error, contextInvalidated: true });
+        };
+        try {
+          chrome.runtime.sendMessage({ type: "ks_mancing_lobby_req", url, method, body }, (res) => {
+            const lastErr = chrome.runtime.lastError;
+            if (lastErr && /context invalidated/i.test(lastErr.message || "")) return invalidated();
+            resolve(res || { ok: false, status: 0, error: lastErr?.message || "Background tidak merespons" });
+          });
+        } catch (e) {
+          if (/context invalidated/i.test(e?.message || "")) return invalidated();
+          resolve({ ok: false, status: 0, error: e?.message || "Gagal menghubungi extension" });
+        }
       });
     }
     const init = { method, headers: { "content-type": "application/json" } };
