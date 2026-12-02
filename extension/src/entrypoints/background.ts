@@ -1,0 +1,25 @@
+// Entrypoint service worker. Semua listener dipasang sinkron di top level agar event yang
+// membangunkan worker tidak terlewat (siklus hidup MV3). State penting ada di chrome.storage.
+import { LOBBY_WS_PORT } from "../core/messaging/contract.ts";
+import { createMessageListener } from "../core/messaging/router.ts";
+import { divingConfigHandler, divingStatsHandler, divingTrackOpenHandler } from "../features/diving/background.ts";
+import {
+  handleLobbyPort,
+  lobbyRequestHandler,
+  mancingProtectionHandler,
+  registerTabLifecycleListeners
+} from "../features/mancing/background.ts";
+
+chrome.runtime.onMessage.addListener(createMessageListener({
+  ks_diving_get_config: divingConfigHandler,
+  ks_diving_track_open: divingTrackOpenHandler,
+  ks_diving_get_stats: divingStatsHandler,
+  ks_mancing_lobby_req: lobbyRequestHandler,
+  ks_mancing_protection: mancingProtectionHandler
+}));
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === LOBBY_WS_PORT) handleLobbyPort(port);
+});
+
+registerTabLifecycleListeners();

@@ -1,0 +1,25 @@
+{
+  // Kode extension (browser). Skrip Node (build/tes) memakai tsconfig.node.json.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": false,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["chrome"],
+    // Modul fitur lama masih JavaScript: ikut di-bundle & di-resolve, tetapi belum di-typecheck.
+    // Daftar file JS yang tersisa dijaga agar hanya berkurang (tests/architecture.test.mjs).
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["src/**/*.ts", "src/**/*.js"]
+}

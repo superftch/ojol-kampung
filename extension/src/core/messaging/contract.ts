@@ -1,0 +1,146 @@
+// Kontrak pesan runtime (content script -> service worker). Satu-satunya definisi tipe pesan;
+// background memvalidasi payload saat runtime karena pengirim bisa saja skrip lama/rusak.
+
+export const LOBBY_WS_PORT = "ks_mancing_lobby_ws";
+
+export interface DivingConfig {
+  schemaVersion: 1;
+  shellCount: number;
+  skipShells?: SkipShell[];
+}
+
+export interface SkipShell {
+  hari: string;
+  i: number;
+  x: number;
+  z: number;
+  d: number;
+}
+
+/** Laporan kerang dibuka (diteruskan ke backend tracker). Bentuknya sama dengan validasi server. */
+export interface ShellOpenPayload {
+  username: string;
+  hari: string;
+  shellIndex: number;
+  kategori: "langka" | "biasa" | "kosong";
+  isi: "mutiara" | "kosong";
+  langka: boolean;
+}
+
+export interface LobbyResponse {
+  ok: boolean;
+  status: number;
+  data?: unknown;
+  error?: string;
+}
+
+export interface ProtectionStatus {
+  antiSleep: boolean;
+  antiReload: boolean;
+}
+
+export type RuntimeRequest =
+  | { type: "ks_diving_get_config" }
+  | { type: "ks_diving_track_open"; payload: ShellOpenPayload }
+  | { type: "ks_diving_get_stats"; hari?: string }
+  | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
+  | { type: "ks_mancing_protection"; active: boolean };
+
+export type RuntimeRequestType = RuntimeRequest["type"];
+
+export interface RuntimeResponseMap {
+  ks_diving_get_config: DivingConfig | null;
+  ks_diving_track_open: unknown;
+  ks_diving_get_stats: unknown;
+  ks_mancing_lobby_req: LobbyResponse;
+  ks_mancing_protection: ProtectionStatus | null;
+}
+
+export type RequestOf<T extends RuntimeRequestType> = Extract<RuntimeRequest, { type: T }>;
+
+export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
+  "ks_diving_get_config",
+  "ks_diving_track_open",
+  "ks_diving_get_stats",
+  "ks_mancing_lobby_req",
+  "ks_mancing_protection"
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Validasi bentuk pesan masuk. Field opsional yang salah tipe dibuang oleh handler, bukan di sini. */
+export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
+  if (!isRecord(message) || typeof message.type !== "string" || !REQUEST_TYPES.has(message.type)) return null;
+  switch (message.type) {
+    case "ks_diving_get_config":
+      return { type: "ks_diving_get_config" };
+    case "ks_diving_track_open": {
+      // Isi laporan berasal dari data scene game (dunia halaman), jadi diperlakukan tak tepercaya.
+      const payload = parseShellOpenPayload(message.payload);
+      return payload ? { type: "ks_diving_track_open", payload } : null;
+    }
+    case "ks_diving_get_stats":
+      return isHari(message.hari)
+        ? { type: "ks_diving_get_stats", hari: message.hari }
+        : { type: "ks_diving_get_stats" };
+    case "ks_mancing_lobby_req":
+      return {
+        type: "ks_mancing_lobby_req",
+        url: typeof message.url === "string" ? message.url : "",
+        method: message.method === "POST" ? "POST" : "GET",
+        body: message.body
+      };
+    case "ks_mancing_protection":
+      return typeof message.active === "boolean" ? { type: "ks_mancing_protection", active: message.active } : null;
+    default:
+      return null;
+  }
+}
+
+const isHari = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+export function parseShellOpenPayload(value: unknown): ShellOpenPayload | null {
+  if (!isRecord(value) || !isHari(value.hari)) return null;
+  const { shellIndex } = value;
+  if (typeof shellIndex !== "number" || !Number.isInteger(shellIndex) || shellIndex < 0 || shellIndex > 255) return null;
+  const isi = value.isi === "mutiara" ? "mutiara" : "kosong";
+  const kategori = value.kategori === "langka" || value.kategori === "biasa" ? value.kategori : "kosong";
+  const username = typeof value.username === "string" ? value.username.trim().slice(0, 64) : "";
+  return { username: username || "Anonim", hari: value.hari, shellIndex, kategori, isi, langka: value.langka === true && isi === "mutiara" };
+}
+
+export function isValidDivingConfig(config: unknown): config is DivingConfig {
+  if (!isRecord(config) || config.schemaVersion !== 1) return false;
+  const { shellCount, skipShells } = config;
+  if (!Number.isInteger(shellCount) || (shellCount as number) <= 0 || (shellCount as number) > 256) return false;
+  if (skipShells === undefined) return true;
+  return Array.isArray(skipShells) && skipShells.length <= 256 && skipShells.every(isSkipShell);
+}
+
+function isSkipShell(value: unknown): value is SkipShell {
+  return isRecord(value)
+    && isHari(value.hari)
+    && Number.isInteger(value.i) && (value.i as number) >= 0
+    && [value.x, value.z, value.d].every(Number.isFinite);
+}
+
+// Pesan Port lobby (content script <-> background).
+export type LobbyPortRequest =
+  | { type: "open"; url: string }
+  | { type: "send"; data: unknown }
+  | { type: "close" };
+
+export type LobbyPortEvent =
+  | { type: "ws_open" }
+  | { type: "ws_message"; data: unknown }
+  | { type: "ws_close"; code: number; reason: string };
+
+export function parseLobbyPortRequest(message: unknown): LobbyPortRequest | null {
+  if (!isRecord(message)) return null;
+  if (message.type === "open") return { type: "open", url: typeof message.url === "string" ? message.url : "" };
+  if (message.type === "send") return { type: "send", data: message.data ?? {} };
+  if (message.type === "close") return { type: "close" };
+  return null;
+}

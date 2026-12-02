@@ -30,7 +30,7 @@ LOBBY_GRACE_SEC = 90.0
 KICK_BAN_SEC = 600.0
 # Kompatibilitas lobby memakai versi PROTOKOL lobby, bukan versi extension: rilis extension (patch/minor/major)
 # tidak pernah memblokir lobby. Naikkan LOBBY_PROTOCOL_VERSION + MIN_LOBBY_PROTOCOL hanya bila format pesan
-# REST/WebSocket lobby berubah tidak kompatibel (dan di extension: LOBBY_PROTOCOL_VERSION di mancing.js).
+# REST/WebSocket lobby berubah tidak kompatibel (dan di extension: extension/src/features/mancing/lobby-protocol.ts).
 LOBBY_PROTOCOL_VERSION = 1
 MIN_LOBBY_PROTOCOL = 1
 # Extension lama yang belum mengirim versi protokol: dipetakan dari versi extension (>= 2.18.0 = protokol 1).

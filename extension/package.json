@@ -1,0 +1,34 @@
+{
+  "name": "kampungsebelah-helper-extension",
+  "version": "3.0.0",
+  "description": "Chrome Extension (MV3) KampungSebelah Helper: Diving, Mancing, Ojol, Kerja, TPU, Berburu, Futsal & Airsoft.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "dev": "node scripts/build.ts --watch",
+    "package": "node scripts/build.ts --zip",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "lint": "node --check tests/*.mjs && npm run typecheck",
+    "test": "node tests/run-tests.mjs",
+    "check": "npm run lint && npm test && npm run build"
+  },
+  "keywords": [
+    "chrome-extension",
+    "manifest-v3",
+    "kampungsebelah"
+  ],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@types/chrome": "0.3.9",
+    "@types/node": "24.19.4",
+    "acorn": "8.19.0",
+    "acorn-walk": "8.3.5",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

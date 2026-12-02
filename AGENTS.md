@@ -13,7 +13,7 @@ Semua request ke API atau endpoint web KampungSebelah **WAJIB** menyertakan set 
 
 ## Versioning
 
-Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`) untuk semua versi, termasuk `version` di [manifest.json](tools/chrome-diving-radar/manifest.json) extension Chrome.
+Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`) untuk semua versi, termasuk `version` di [extension/package.json](extension/package.json) (sumber versi manifest extension Chrome).
 
 - **MAJOR**: perubahan yang tidak kompatibel dengan versi sebelumnya (mis. protokol/API lobby berubah sehingga extension lama harus update).
 - **MINOR**: fitur baru yang tetap kompatibel dengan versi sebelumnya.
@@ -24,14 +24,14 @@ Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 
 Kompatibilitas lobby ditentukan oleh **versi protokol lobby**, bukan versi extension. Rilis extension (patch, minor, maupun major) tidak boleh memblokir lobby.
 
-- Protokol didefinisikan di `LOBBY_PROTOCOL_VERSION` pada [app/web/mancing_lobby.py](app/web/mancing_lobby.py) dan [mancing.js](tools/chrome-diving-radar/mancing.js); nilainya harus sama. Server menolak klien dengan protokol `< MIN_LOBBY_PROTOCOL` (HTTP/WS 426).
+- Protokol didefinisikan di `LOBBY_PROTOCOL_VERSION` pada [app/web/mancing_lobby.py](app/web/mancing_lobby.py) dan [extension/src/features/mancing/lobby-protocol.ts](extension/src/features/mancing/lobby-protocol.ts); nilainya harus sama (ditegakkan `tests/unit/test_extension_lobby_protocol.py`). Server menolak klien dengan protokol `< MIN_LOBBY_PROTOCOL` (HTTP/WS 426).
 - Naikkan `LOBBY_PROTOCOL_VERSION` (dan `MIN_LOBBY_PROTOCOL` bila klien lama harus ditolak) **hanya** jika format payload/pesan REST atau WebSocket lobby berubah tidak kompatibel. Perubahan seperti ini juga menaikkan versi MAJOR atau MINOR extension.
 - `MIN_EXTENSION_VERSION` (`2.18.0`) dibekukan: hanya dipakai untuk memetakan extension lama yang belum mengirim `clientProtocol`. Jangan dinaikkan untuk rilis berikutnya.
 
 ## Config/Data OTA untuk Extension Chrome (MV3)
 
-Jika pembaruan pada extension Chrome ([tools/chrome-diving-radar/](tools/chrome-diving-radar/)) hanya berupa **angka, aturan, daftar, atau konfigurasi** (data JSON, bukan kode JS baru):
+Jika pembaruan pada extension Chrome ([extension/](extension/)) hanya berupa **angka, aturan, daftar, atau konfigurasi** (data JSON, bukan kode JS baru):
 
-- Jangan mengubah atau me-release ulang kode extension hanya untuk mengganti nilai konfigurasi statis; gunakan **data OTA** dengan mengambil JSON config dari API melalui `background.js` (dengan cache lokal di `chrome.storage.local` dan fallback default di kode).
+- Jangan mengubah atau me-release ulang kode extension hanya untuk mengganti nilai konfigurasi statis; gunakan **data OTA** dengan mengambil JSON config dari API melalui service worker (`extension/src/entrypoints/background.ts`) (dengan cache lokal di `chrome.storage.local` dan fallback default di kode).
 - **Dilarang** mengeksekusi kode JS jarak jauh (*remotely hosted code*, `eval`, `new Function`, atau `<script src>` eksternal) karena melanggar kebijakan Chrome Manifest V3 dan CSP halaman game.
 

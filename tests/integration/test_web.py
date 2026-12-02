@@ -64,7 +64,7 @@ def test_web_auth_registration_approval_flow(settings):
     assert registry.web.get_user_by_session(token) is None
 
 
-def test_web_routes_and_dashboard_api(settings, monkeypatch):
+def test_web_routes_and_dashboard_api(settings, monkeypatch, tmp_path):
     manager = MultiAccountService(settings)
     admin = manager.registry.web.register("web_admin", "admin-password")
     manager.start = AsyncMock()
@@ -189,64 +189,57 @@ def test_web_routes_and_dashboard_api(settings, monkeypatch):
             "skipShells": [{"hari": "2026-12-02", "i": 36, "x": 207.2, "z": -451.1, "d": 46.6}],
         }
 
+        # Hasil build extension (npm run build) dipalsukan: tes Python tidak menjalankan Node.
+        dist = tmp_path / "extension-dist"
+        (dist / "icons").mkdir(parents=True)
+        (dist / "manifest.json").write_text(json.dumps({"manifest_version": 3, "version": "9.8.7"}))
+        (dist / "content.js").write_text("// content")
+        (dist / "icons" / "icon16.png").write_bytes(b"png")
+        monkeypatch.setattr("app.web.router.EXTENSION_DIST_DIR", dist)
+
         dl_res = client.get("/api/extension/download")
         assert dl_res.status_code == 200
         assert dl_res.headers["content-type"] == "application/zip"
-        assert "kampungsebelah-extension.zip" in dl_res.headers["content-disposition"]
+        assert "kampungsebelah-extension-9.8.7.zip" in dl_res.headers["content-disposition"]
         with zipfile.ZipFile(io.BytesIO(dl_res.content), "r") as zf:
-            namelist = zf.namelist()
-            assert "kampungsebelah-extension/manifest.json" in namelist
-            assert "kampungsebelah-extension/ojol.js" in namelist
-            assert "kampungsebelah-extension/mancing.js" in namelist
-            assert "kampungsebelah-extension/diving-avoid.js" in namelist
-            assert "kampungsebelah-extension/diving-human.js" in namelist
-            assert "kampungsebelah-extension/diving-open.js" in namelist
-            assert "kampungsebelah-extension/diving-route.js" in namelist
-            assert "kampungsebelah-extension/diving-shark.js" in namelist
-            assert "kampungsebelah-extension/kebutuhan.js" in namelist
+            assert zf.namelist() == [
+                "kampungsebelah-extension/content.js",
+                "kampungsebelah-extension/icons/icon16.png",
+                "kampungsebelah-extension/manifest.json",
+            ]
 
         dl_alias = client.get("/download/extension.zip")
         assert dl_alias.status_code == 200
-        assert dl_alias.headers["content-type"] == "application/zip"
+        assert dl_alias.content == dl_res.content, "ZIP deterministik"
 
-        # 9c. CRX3, update.xml, and Enterprise Policy endpoints
         ext_info = client.get("/api/extension/info")
         assert ext_info.status_code == 200
-        info_json = ext_info.json()
-        assert len(info_json["extension_id"]) == 32
-        assert info_json["version"]
-        assert info_json["policy_value"] == f"{info_json['extension_id']};{info_json['update_url']}"
+        assert ext_info.json() == {"version": "9.8.7"}
 
-        crx_res = client.get("/api/extension/download.crx")
-        assert crx_res.status_code == 200
-        assert crx_res.headers["content-type"] == "application/x-chrome-extension"
-        assert crx_res.content[:4] == b"Cr24"
+        # Distribusi CRX/update.xml/enterprise policy sudah dihapus.
+        for removed in (
+            "/api/extension/download.crx",
+            "/api/extension/update.xml",
+            "/api/extension/policy/linux.json",
+        ):
+            assert client.get(removed).status_code == 404
 
-        crx_alias = client.get("/download/extension.crx")
-        assert crx_alias.status_code == 200
-        assert crx_alias.content == crx_res.content
+        monkeypatch.setattr("app.web.router.EXTENSION_DIST_DIR", tmp_path / "belum-build")
+        assert client.get("/api/extension/download").status_code == 503
 
-        xml_res = client.get("/api/extension/update.xml")
-        assert xml_res.status_code == 200
-        assert "application/xml" in xml_res.headers["content-type"]
-        assert info_json["extension_id"] in xml_res.text
-        assert info_json["crx_url"] in xml_res.text
-
-        xml_alias = client.get("/download/extension-update.xml")
-        assert xml_alias.status_code == 200
-        assert xml_alias.text == xml_res.text
-
-        win_reg = client.get("/api/extension/policy/windows.reg")
-        assert win_reg.status_code == 200
-        assert info_json["policy_value"] in win_reg.text
-
-        mac_cfg = client.get("/api/extension/policy/macos.mobileconfig")
-        assert mac_cfg.status_code == 200
-        assert info_json["policy_value"] in mac_cfg.text
-
-        linux_cfg = client.get("/api/extension/policy/linux.json")
-        assert linux_cfg.status_code == 200
-        assert linux_cfg.json()["ExtensionInstallForcelist"] == [info_json["policy_value"]]
+        # Build dev (sourcemap tertanam) tidak boleh disajikan.
+        dev_dist = tmp_path / "dev-dist"
+        dev_dist.mkdir()
+        (dev_dist / "manifest.json").write_text(
+            json.dumps({"manifest_version": 3, "version": "9.8.7"})
+        )
+        (dev_dist / "content.js").write_text(
+            "x;\n//# sourceMappingURL=data:application/json;base64,e30="
+        )
+        monkeypatch.setattr("app.web.router.EXTENSION_DIST_DIR", dev_dist)
+        dev_resp = client.get("/api/extension/download")
+        assert dev_resp.status_code == 503
+        assert "npm run build" in dev_resp.json()["detail"]
 
         # 10. Create account via Web API
         create_acc = client.post("/api/accounts/create", json={"name": "Akun Agus 1"})

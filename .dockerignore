@@ -15,3 +15,7 @@ __pycache__
 *.log*
 *.tar.gz
 .DS_Store
+extension/node_modules
+extension/dist
+extension/dist-dev
+extension/release
