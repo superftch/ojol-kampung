@@ -140,7 +140,7 @@ const onDivingPage = (): boolean => window.location.pathname.startsWith("/diving
 /** Jalankan HUD diving (dipanggil entrypoint content script). stop() melepas semua & membuang HUD. */
 export function start(): () => void {
   return startFeature((life) => {
-    console.log("[DivingCompass] Content script v1.8.0 loaded");
+    console.log("[DivingCompass] Content script", __EXTENSION_VERSION__, "loaded");
 
     // Listener global, pemantau rute, loop kompas, timer rantai, dan HUD dimiliki `life`.
 
@@ -505,6 +505,11 @@ export function start(): () => void {
       if (st.reason === "arrived") {
         renderList();
         return; // Rantai dilanjutkan setelah konfirmasi buka.
+      }
+      if (st.reason === "fish_done") {
+        renderList();
+        setNote(`🐟 ${stopReasonText(st.reason)}`, "#22c55e", 8000);
+        return;
       }
 
       const why = stopReasonText(st.reason);

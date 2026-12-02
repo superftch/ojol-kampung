@@ -399,7 +399,7 @@ test("diving-wallhack: chams 3D menggambar berlian untuk ikan tanpa model game d
     add: (fn) => { disposers.push(fn); return fn; }
   };
   // Global DOM minimal untuk overlay ESP 2D (tidak dipakai chams); dihapus lagi di akhir tes.
-  const stubs = { window: {}, document: { getElementById: () => null }, HTMLCanvasElement: class {} };
+  const stubs = { window: {}, document: { getElementById: () => null }, HTMLCanvasElement: class {}, location: { pathname: "/diving" } };
   const added = Object.keys(stubs).filter((k) => !(k in globalThis));
   for (const k of added) globalThis[k] = stubs[k];
   t.after(() => { for (const k of added) delete globalThis[k]; });

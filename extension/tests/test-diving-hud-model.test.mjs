@@ -97,6 +97,7 @@ test("status autopilot, kerang dibuka, hiu, dan mode hindar", () => {
   assert.equal(model.parseShellOpened("x"), null);
 
   assert.equal(model.stopReasonText("no_progress"), "tidak bisa didekati");
+  assert.equal(model.stopReasonText("fish_done"), "buru ikan selesai");
   assert.equal(model.stopReasonText("constructor"), "constructor", "properti prototipe bukan teks alasan");
   assert.equal(model.isDailySkipReason("manual_skip"), true);
   assert.equal(model.isDailySkipReason("open_failed"), false);

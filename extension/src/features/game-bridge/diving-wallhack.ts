@@ -111,6 +111,8 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
   let rafRunning = false;
 
   const anyActive = () => fishState.esp2d || fishState.chams3d || shellState.esp2d;
+  // Loop per-frame hanya hidup di /diving; ensureLoop() dipanggil lagi oleh liveTick saat kembali.
+  const onDivingPage = () => location.pathname.startsWith("/diving");
 
   function ensureCanvas(targetCanvas: unknown): { overlay: HTMLCanvasElement; w: number; h: number } | null {
     const existing = document.getElementById(OVERLAY_ID);
@@ -390,8 +392,9 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       rafRunning = false;
       return;
     }
-    const active = anyActive();
-    const sc = deps.scene();
+    const onPage = onDivingPage();
+    const active = anyActive() && onPage;
+    const sc = onPage ? deps.scene() : null; // di luar /diving: sembunyikan overlay & pulihkan material
     renderEsp(sc);
     syncChams(sc);
     if (active && typeof requestAnimationFrame === "function") requestAnimationFrame(loop);
@@ -399,7 +402,7 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
   }
 
   function ensureLoop(): void {
-    if (anyActive() && !rafRunning && typeof requestAnimationFrame === "function") {
+    if (anyActive() && onDivingPage() && !rafRunning && typeof requestAnimationFrame === "function") {
       rafRunning = true;
       requestAnimationFrame(loop);
     }
@@ -428,4 +431,6 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
     removeChamsMarkers();
     document.getElementById(OVERLAY_ID)?.remove();
   });
+
+  return { ensureLoop };
 }

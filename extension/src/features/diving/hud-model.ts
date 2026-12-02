@@ -270,7 +270,8 @@ const STOP_REASONS = new Map<string, string>([
   ["layout_changed", "peta kerang berubah"],
   ["locked", "kontrol dikunci game"],
   ["user_input", "dihentikan tombol Esc"],
-  ["manual_stop", "dihentikan manual"]
+  ["manual_stop", "dihentikan manual"],
+  ["fish_done", "buru ikan selesai"]
 ]);
 
 /** Teks alasan berhenti untuk judul HUD (alasan tak dikenal ditampilkan apa adanya). */

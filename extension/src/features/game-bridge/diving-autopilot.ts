@@ -96,13 +96,20 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       reachMap = reach;
       setShellReachable(reach);
       lastOpenedSignature = shellOpenSignature(kerang);
+      const day = sceneDay(sc);
       if (sc !== lastShellScene) {
         fishHunt.sessionFoundPearl = false;
         fishHunt.antiRugiActive = false;
       }
+      if (sc !== lastShellScene || day !== lastShellDay) {
+        // ID ikan berulang per scene/hari: daftar lewati lama tidak berlaku lagi.
+        fishHunt.skipped.clear();
+        fishHunt.target = null;
+        fishDistCache.clear();
+      }
       lastShellScene = sc;
       lastShellList = kerang;
-      lastShellDay = sceneDay(sc);
+      lastShellDay = day;
       setRealKerang(list);
       window.dispatchEvent(new CustomEvent("ks_real_kerang_loaded", {
         detail: { hari: lastShellDay, kerang: list, pearlShellIndex: pearlShellIndex(sc) }
@@ -150,9 +157,22 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     target: null as FishInfo | null,
     startedAt: 0,
     lastCatchAt: 0,
-    skipped: new Set<unknown>(),
+    lastReselectAt: 0,
+    skipped: divingHunt.createSkipList(),
     remainingShells: [] as RemainingShell[]
   };
+
+  /** Setelan berburu yang berlaku (anti-rugi aktif menimpa sementara, setelan pengguna tetap). */
+  const huntCfg = () => divingHunt.effectiveHuntSettings(fishHunt, fishHunt.antiRugiActive);
+
+  // Daftar ikan dibaca oleh loop sinkron dan loop auto-pilot pada tick yang sama: pakai ulang.
+  let fishListCache: { sc: Obj; at: number; list: FishInfo[] } | null = null;
+  function fishListOf(sc: Obj, now: number): FishInfo[] {
+    if (fishListCache && fishListCache.sc === sc && now - fishListCache.at < 40) return fishListCache.list;
+    const list = extractFishList(sc);
+    fishListCache = { sc, at: now, list };
+    return list;
+  }
 
   function applyFishHuntPatch(p: FishHuntPatch): void {
     if (p.enabled !== undefined) fishHunt.enabled = p.enabled;
@@ -167,13 +187,13 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
   life.listen<CustomEvent<unknown>>(window, "ks_fish_hunt_config", (e) => {
     applyFishHuntPatch(parseFishHuntConfig(e.detail));
-    if (!fishHunt.enabled && !fishHunt.antiRugiActive) fishHunt.target = null;
+    if (!huntCfg().enabled) fishHunt.target = null;
   });
 
-  createDivingWallhack(life, {
+  const wallhack = createDivingWallhack(life, {
     scene: () => getInstance("scene"),
     activeShellId: () => (autopilot.active && autopilot.target && !autopilot.target.fishOnly ? autopilot.target.i : null),
-    activeFishId: () => (fishHunt.enabled && fishHunt.target ? fishHunt.target.i : null),
+    activeFishId: () => (huntCfg().enabled && fishHunt.target ? fishHunt.target.i : null),
     reachable: () => reachMap
   });
 
@@ -233,7 +253,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
     const pts = divingRoute.buildRoutePoints3D({
       playerPos: { x: p.x, y: p.y, z: p.z },
-      fishTarget: fishHunt.enabled ? fishHunt.target : null,
+      fishTarget: huntCfg().enabled ? fishHunt.target : null,
       shellTarget: routeShellTarget(),
       remainingShells: fishHunt.remainingShells,
       rocks: sceneRocksRaw(sc),
@@ -271,7 +291,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     sc.gerakPemain = function (this: unknown, dt: unknown, t: unknown): unknown {
       let mult = life.disposed ? 1 : swimSpeedMult;
       const p = scenePos(sc);
-      if (mult > 1 && fishHunt.enabled && fishHunt.target && p) {
+      if (mult > 1 && huntCfg().enabled && fishHunt.target && p) {
         const ft = fishHunt.target;
         const dFish = Math.hypot(ft.x - p.x, (ft.y || 0) - p.y, ft.z - p.z);
         if (dFish <= 6.5) mult = 1; // perlambat dekat ikan agar tidak kabur (kabur_m = 5m)
@@ -602,7 +622,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       fishHunt.antiRugiActive = false;
     }
 
-    const fishes = extractFishList(sc);
+    fishHunt.skipped.prune(now);
+    const fishes = fishListOf(sc, now);
     const hariIni = fishes.filter((f) => f.sudah).length;
     const tasCount = document.querySelectorAll('[data-testid="diving-tas-jual"]').length;
     const quota = { hariIni, perHari: HUNT.CFG.perHari, tasCount, tasMaks: HUNT.CFG.tasMaks };
@@ -617,23 +638,22 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
         hasPearlInSession: fishHunt.sessionFoundPearl,
         remainingOxygenSec: remOx,
         fishes,
-        skippedSet: fishHunt.skipped,
+        skippedSet: fishHunt.skipped.ids,
         playerPos,
         quota,
         swimSpeedMult
       });
       if (ar.trigger) {
+        // Setelan pengguna tidak diubah; huntCfg() memaksa buru semua selama anti-rugi aktif.
         fishHunt.antiRugiActive = true;
-        fishHunt.enabled = true;
-        fishHunt.mode = "all";
-        fishHunt.force = true;
         if ("affordableIds" in ar && Array.isArray(ar.affordableIds)) antiRugiAffordableSet = new Set(ar.affordableIds);
       } else if (fishHunt.antiRugiActive && ar.reason !== "time_plenty") {
         fishHunt.antiRugiActive = false;
       }
     }
 
-    if (!fishHunt.enabled) {
+    const cfg = huntCfg();
+    if (!cfg.enabled) {
       fishHunt.target = null;
       return false;
     }
@@ -660,7 +680,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
         fishHunt.target = null;
         activeFish = null;
       } else if (now - fishHunt.startedAt > HUNT.CFG.targetTimeoutMs) {
-        fishHunt.skipped.add(activeFish.i);
+        fishHunt.skipped.add(activeFish.i, now);
         dlog("fish_timeout", { i: activeFish.i });
         fishHunt.target = null;
         activeFish = null;
@@ -669,9 +689,9 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
     if (!activeFish) {
       const pickedRaw = HUNT.pickNextFish({
-        mode: fishHunt.mode,
+        mode: cfg.mode,
         fishes: activeFishList,
-        skippedSet: fishHunt.skipped,
+        skippedSet: fishHunt.skipped.ids,
         playerPos,
         nextShell,
         remainingShells: fishHunt.remainingShells,
@@ -682,15 +702,18 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       if (!picked) return false;
       fishHunt.target = picked;
       fishHunt.startedAt = now;
+      fishHunt.lastReselectAt = now;
       activeFish = picked;
       dlog("fish_target", { i: picked.i, jenis: picked.jenis, cara: picked.cara });
     } else {
       const curDist = Math.hypot(activeFish.x - p.x, activeFish.y - p.y, activeFish.z - p.z);
-      if (curDist > 8) {
+      // Evaluasi ulang target lebih efisien cukup tiap reselectEveryMs, bukan tiap tick 50 ms.
+      if (curDist > 8 && now - fishHunt.lastReselectAt >= HUNT.CFG.reselectEveryMs) {
+        fishHunt.lastReselectAt = now;
         const betterRaw = HUNT.pickNextFish({
-          mode: fishHunt.mode,
-          fishes,
-          skippedSet: fishHunt.skipped,
+          mode: cfg.mode,
+          fishes: activeFishList,
+          skippedSet: fishHunt.skipped.ids,
           playerPos,
           nextShell,
           remainingShells: fishHunt.remainingShells,
@@ -698,7 +721,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
           currentTargetId: activeFish.i,
           distanceFn: fishDistanceFn(sc, p, now)
         });
-        const better = fishes.find((f) => f === betterRaw) ?? null;
+        const better = activeFishList.find((f) => f === betterRaw) ?? null;
         if (better && better.i !== activeFish.i) {
           fishHunt.target = better;
           fishHunt.startedAt = now;
@@ -710,7 +733,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
     const fish = activeFish;
     const dist3D = Math.hypot(fish.x - p.x, fish.y - p.y, fish.z - p.z);
-    if (!fishHunt.force && nextShell && HUNT.shouldPrioritizeShellFirst({ distToShell: shellDist, distToFish: dist3D })) {
+    if (!cfg.force && nextShell && HUNT.shouldPrioritizeShellFirst({ distToShell: shellDist, distToFish: dist3D })) {
       fishHunt.target = null;
       return false;
     }
@@ -754,14 +777,15 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       if (!fishPathCache.reachable) {
         // A* tidak menemukan celah ke ikan ini: lewati sekarang, jangan tunggu timeout 25 dtk.
         dlog("fish_unreachable", { i: fish.i });
-        fishHunt.skipped.add(fish.i);
+        fishHunt.skipped.add(fish.i, now, HUNT.CFG.unreachableSkipTtlMs);
         fishHunt.target = null;
         nv.hold(now);
         return true;
       }
       const out = nv.step({ now, pos: { x: p.x, y: p.y, z: p.z }, target: planned, ...navInputEnv(sc) });
       if (out.stop) {
-        fishHunt.skipped.add(fish.i);
+        dlog("fish_stuck", { i: fish.i, reason: out.stop });
+        fishHunt.skipped.add(fish.i, now);
         fishHunt.target = null;
         return true;
       }
@@ -1069,9 +1093,10 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       if (sharkTick(sc, p, now) || autopilot.target !== target0) return;
 
       // Mode Paksa Buru: abaikan kerang, langsung buru ikan sesuai aturan mode yang dipilih
-      if (fishHunt.enabled && fishHunt.force) {
+      const cfgNow = huntCfg();
+      if (cfgNow.enabled && cfgNow.force) {
         if (fishHuntTick(sc, p, now, null, Infinity)) return;
-        stopAutopilot("arrived");
+        stopAutopilot("fish_done");
         return;
       }
 
@@ -1084,7 +1109,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       // Berburu ikan sekalian (mode "near_route" atau "all") saat berenang
       if (fishHuntTick(sc, p, now, target0, gd)) return;
       if (target0.fishOnly) {
-        stopAutopilot("arrived");
+        stopAutopilot("fish_done");
         return;
       }
 
@@ -1106,10 +1131,9 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
       // Jeda "manusia" di jalan: diam sebentar sambil menoleh. Navigator diberi tahu supaya diam ini
       // tidak dihitung nyangkut atau tanpa kemajuan.
-      if (humanizeEnabled && motion && motion.paused(performance.now())) {
-        const nowH = performance.now();
-        nv.hold(nowH);
-        const lookYaw = motion.hold(nowH);
+      if (humanizeEnabled && motion && motion.paused(now)) {
+        nv.hold(now);
+        const lookYaw = motion.hold(now);
         sc.yaw = lookYaw;
         sc.hadap = lookYaw;
         setGerak(sc, 0, 0);
@@ -1127,7 +1151,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
       // Navigator: hindari batu, waypoint A* bila rute terhalang batu, pulihkan bila nyangkut.
       const planned = plannedWaypoint(sc, p, target, now);
-      const out: NavResult = nv.step({ now: performance.now(), pos: { x: p.x, y: p.y, z: p.z }, target: planned, ...navInputEnv(sc) });
+      const out: NavResult = nv.step({ now, pos: { x: p.x, y: p.y, z: p.z }, target: planned, ...navInputEnv(sc) });
 
       if (out.stop) {
         // stopAutopilot mencatat alasan beserta snapshot ke konsol dan buffer log.
@@ -1160,15 +1184,16 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
     const p = scenePos(sc);
     if (p) applyScenePose(data, sc, p, "direct_scene");
     if (sceneKerang(sc)) checkKerang(sc);
+    const now = performance.now();
     const ekor = sceneFishEntries(sc);
     if (ekor) {
       data.tangkapan = {
         hariIni: countCaught(ekor),
-        perHari: 12,
+        perHari: divingHunt.CFG.perHari,
         tasCount: document.querySelectorAll('[data-testid="diving-tas-jual"]').length,
-        tasMaks: 12,
+        tasMaks: divingHunt.CFG.tasMaks,
         total: ekor.length,
-        spawns: divingHunt.summarizeFishSpawns(extractFishList(sc))
+        spawns: divingHunt.summarizeFishSpawns(fishListOf(sc, now))
       };
     }
     const opener = autopilot.opener?.state ?? null;
@@ -1181,15 +1206,16 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       phase: autopilot.phase,
       target: autopilot.target,
       opener,
-      now: performance.now(),
-      fishTarget: fishHunt.enabled ? fishHunt.target : null,
+      now,
+      fishTarget: huntCfg().enabled ? fishHunt.target : null,
       antiRugiActive: fishHunt.antiRugiActive,
       teleport: teleportEnabled,
       swimSpeedMult,
-      manual: manual.status(performance.now())
+      manual: manual.status(now)
     });
     updateRouteLine(sc);
     patchFastSwim(sc);
+    wallhack.ensureLoop(); // mulai lagi loop ESP/Chams setelah kembali ke /diving
   }
 
   return { data, checkKerang, broadcastKerang, liveTick, autopilotTick };

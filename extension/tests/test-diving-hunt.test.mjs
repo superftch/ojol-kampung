@@ -286,3 +286,35 @@ test("diving-hunt: distanceFn (jarak jalur A*) menentukan ikan terdekat dan mele
   const straight = H.pickNextFish({ mode: "all", fishes: fishes.slice(0, 2), playerPos, quota });
   assert.equal(straight?.i, 0, "tanpa distanceFn tetap garis lurus");
 });
+
+test("diving-hunt: createSkipList melewati ikan sementara lalu mencoba lagi setelah TTL", () => {
+  const skip = H.createSkipList();
+  skip.add(3, 1000);
+  skip.add(4, 1000, 500);
+  assert.ok(skip.ids.has(3) && skip.ids.has(4));
+
+  skip.prune(1499);
+  assert.ok(skip.ids.has(4), "belum kedaluwarsa");
+  skip.prune(1500);
+  assert.equal(skip.ids.has(4), false, "TTL khusus kedaluwarsa");
+  assert.ok(skip.ids.has(3), "TTL bawaan masih berlaku");
+
+  skip.prune(1000 + H.CFG.skipTtlMs);
+  assert.equal(skip.ids.size, 0);
+
+  // Ikan yang dilewati tidak dipilih selama masih di daftar
+  const fishes = [{ i: 7, jenis: "barakuda", cara: "tombak", x: 1, z: 1, d: 5, sudah: false }];
+  const opts = { mode: "all", fishes, playerPos: { x: 0, z: 0, d: 5 }, quota: { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 } };
+  skip.add(7, 0);
+  assert.equal(H.pickNextFish({ ...opts, skippedSet: skip.ids }), null);
+  skip.clear();
+  assert.equal(H.pickNextFish({ ...opts, skippedSet: skip.ids })?.i, 7);
+});
+
+test("diving-hunt: effectiveHuntSettings memaksa buru saat anti-rugi tanpa mengubah setelan pengguna", () => {
+  const user = { enabled: false, mode: "near_route", force: false };
+  assert.deepEqual(H.effectiveHuntSettings(user, true), { enabled: true, mode: "all", force: true });
+  assert.deepEqual(user, { enabled: false, mode: "near_route", force: false });
+  assert.deepEqual(H.effectiveHuntSettings(user, false), user);
+  assert.notEqual(H.effectiveHuntSettings(user, false), user);
+});

@@ -48,6 +48,15 @@ export interface FishSpawnSummary {
   sisa: number;
 }
 
+export interface SkipList {
+  readonly ids: Set<unknown>;
+  add(id: unknown, now: number, ttlMs?: number): void;
+  prune(now: number): void;
+  clear(): void;
+}
+
+export interface HuntSettings<M extends string = string> { enabled: boolean; mode: M; force: boolean }
+
 export interface PickFishOptions {
   mode?: string;
   fishes?: unknown;
@@ -125,8 +134,48 @@ const api = (function () {
     tanganArriveDist: 1.85, // jarak aman mendekat untuk tangkap tangan
     routeNearRadiusM: 28.0, // radius kedekatan ikan terhadap rute kerang (mode "near_route")
     shellPriorityDist: 14.0,// jika kerang target dalam jarak ini (atau lebih dekat dari ikan), kerang didahulukan
-    targetTimeoutMs: 25000  // batas waktu mengejar 1 ikan sebelum dilewati
+    targetTimeoutMs: 25000, // batas waktu mengejar 1 ikan sebelum dilewati
+    skipTtlMs: 60000,       // ikan yang dilewati (timeout/nyangkut) dicoba lagi setelah ini
+    unreachableSkipTtlMs: 30000, // ikan tanpa jalur A*: coba lagi lebih cepat karena posisi berubah
+    reselectEveryMs: 500    // jeda minimal evaluasi ulang target ikan yang lebih efisien
   };
+
+  /**
+   * Daftar ikan yang sedang dilewati, dengan waktu kedaluwarsa per ikan. `ids` adalah Set hidup
+   * yang bisa langsung dipakai sebagai `skippedSet`; panggil `prune(now)` sebelum memakainya.
+   */
+  function createSkipList(): SkipList {
+    const until = new Map<unknown, number>();
+    const ids = new Set<unknown>();
+    return {
+      ids,
+      add(id, now, ttlMs = CFG.skipTtlMs) {
+        until.set(id, now + ttlMs);
+        ids.add(id);
+      },
+      prune(now) {
+        for (const [id, t] of until) {
+          if (now >= t) {
+            until.delete(id);
+            ids.delete(id);
+          }
+        }
+      },
+      clear() {
+        until.clear();
+        ids.clear();
+      }
+    };
+  }
+
+  /**
+   * Setelan berburu yang berlaku. Anti-rugi aktif memaksa buru semua ikan tanpa mengubah setelan
+   * pengguna, jadi setelan asli kembali berlaku begitu anti-rugi selesai.
+   */
+  function effectiveHuntSettings<M extends string>(user: HuntSettings<M>, antiRugiActive: boolean): HuntSettings<M | "all"> {
+    if (antiRugiActive) return { enabled: true, mode: "all", force: true };
+    return { enabled: user.enabled, mode: user.mode, force: user.force };
+  }
 
   // Harga jual resmi dari rules game (3pwd8lt3k17oq.js, 2 Des 2026)
   const FISH_PRICE_MILLI: Record<string, number> = {
@@ -517,7 +566,9 @@ const api = (function () {
     decideFishAction,
     parseOxygenSeconds,
     estimateFishHuntTimeSeconds,
-    evaluateAntiRugi
+    evaluateAntiRugi,
+    createSkipList,
+    effectiveHuntSettings
   };
 })();
 
