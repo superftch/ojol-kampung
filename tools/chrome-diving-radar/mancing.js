@@ -5939,43 +5939,6 @@
     renderCrewPanel();
     }
 
-    const lobbyUrlInput = document.getElementById("ks-lobby-server-url");
-    if (lobbyUrlInput) {
-      lobbyUrlInput.onchange = () => {
-        lobbyState.serverUrl = lobbyUrlInput.value.trim() || DEFAULT_LOBBY_SERVER;
-        try { localStorage.setItem(LOBBY_SERVER_KEY, lobbyState.serverUrl); } catch (_) {}
-      };
-    }
-    const lobbyHostBtn = document.getElementById("ks-lobby-host-btn");
-    if (lobbyHostBtn) {
-      lobbyHostBtn.onclick = () => {
-        if (lobbyState.active && lobbyState.role === "host") stopServerLobby();
-        else startHostLobby();
-      };
-    }
-    const lobbyJoinBtn = document.getElementById("ks-lobby-join-btn");
-    const lobbyCodeInput = document.getElementById("ks-lobby-code-input");
-    if (lobbyJoinBtn) {
-      lobbyJoinBtn.onclick = () => {
-        if (lobbyState.active && lobbyState.role === "guest") stopServerLobby();
-        else joinServerLobby(lobbyCodeInput ? lobbyCodeInput.value : "");
-      };
-    }
-    const lobbyScanBtn = document.getElementById("ks-lobby-scan-btn");
-    if (lobbyScanBtn) {
-      lobbyScanBtn.onclick = () => scanServerLobbies();
-    }
-    const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
-    if (lobbyGuestInfo) {
-      lobbyGuestInfo.addEventListener("click", (e) => {
-        const pick = e.target.closest("[data-lobby-pick]");
-        if (!pick) return;
-        const code = pick.dataset.lobbyPick;
-        if (lobbyCodeInput) lobbyCodeInput.value = code;
-        joinServerLobby(code);
-      });
-    }
-    renderLobbyPanel();
     document.getElementById("ks-crew-log-copy").onclick = () => {
       const btnLog = document.getElementById("ks-crew-log-copy");
       const finish = (pageEntries) => {
