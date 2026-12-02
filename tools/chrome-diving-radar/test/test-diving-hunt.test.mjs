@@ -216,3 +216,83 @@ test("diving-hunt: matchesFishWallhackFilter memfilter all, tombak, tangan, maha
   assert.equal(H.matchesFishWallhackFilter(selar, "mahal"), false);
   assert.equal(H.matchesFishWallhackFilter(kepiting, "mahal"), false);
 });
+
+test("diving-hunt: mempertahankan target terkunci kecuali ada kandidat jauh lebih dekat dan efisien", () => {
+  const playerPos = { x: 0, z: -100, d: 10 };
+  const fishes = [
+    { i: 1, jenis: "udang", cara: "tangan", x: 0, z: -130, d: 10, sudah: false },   // 30m (terkunci)
+    { i: 2, jenis: "udang", cara: "tangan", x: 0, z: -124, d: 10, sudah: false },   // 24m (hanya selisih 6m -> tetap #1)
+    { i: 3, jenis: "selar", cara: "tombak", x: 0, z: -106, d: 10, sudah: false }    // 6m tapi lebih murah -> tetap #1
+  ];
+  const keepLocked = H.pickNextFish({
+    mode: "all",
+    fishes,
+    playerPos,
+    quota: { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 },
+    currentTargetId: 1
+  });
+  assert.equal(keepLocked?.i, 1);
+
+  const fishesWithBetter = [
+    ...fishes,
+    { i: 4, jenis: "barakuda", cara: "tombak", x: 0, z: -112, d: 10, sudah: false } // 12m & lebih mahal -> pindah ke #4
+  ];
+  const switchBetter = H.pickNextFish({
+    mode: "all",
+    fishes: fishesWithBetter,
+    playerPos,
+    quota: { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 },
+    currentTargetId: 1
+  });
+  assert.equal(switchBetter?.i, 4);
+});
+
+test("diving-hunt: Mode Anti Rugi memicu paksa buru ikan mahal saat belum dapat mutiara dan mencegah overtime", () => {
+  assert.equal(H.parseOxygenSeconds("O₂ 12:34"), 754);
+  assert.equal(H.parseOxygenSeconds("O₂ 01:05"), 65);
+
+  const playerPos = { x: 0, z: -100, d: 20 };
+  const fishes = [
+    { i: 1, jenis: "barakuda", cara: "tombak", x: 0, z: -140, d: 25, sudah: false }, // ~15s + 5.8s
+    { i: 2, jenis: "kerapu", cara: "tombak", x: 0, z: -180, d: 25, sudah: false },
+    { i: 3, jenis: "udang", cara: "tangan", x: 0, z: -260, d: 25, sudah: false }
+  ];
+  const quota = { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 };
+
+  // Sudah dapat mutiara -> tidak memicu
+  const hasPearl = H.evaluateAntiRugi({
+    enabled: true,
+    hasPearlInSession: true,
+    remainingOxygenSec: 40,
+    fishes,
+    playerPos,
+    quota
+  });
+  assert.equal(hasPearl.trigger, false);
+  assert.equal(hasPearl.reason, "has_pearl");
+
+  // Waktu masih sangat banyak -> tidak memicu
+  const plenty = H.evaluateAntiRugi({
+    enabled: true,
+    hasPearlInSession: false,
+    remainingOxygenSec: 900,
+    fishes,
+    playerPos,
+    quota
+  });
+  assert.equal(plenty.trigger, false);
+  assert.equal(plenty.reason, "time_plenty");
+
+  // Waktu mepet (50s, estimasi 3 ikan ~80s) -> memicu & saring affordableIds agar tidak overtime
+  const triggered = H.evaluateAntiRugi({
+    enabled: true,
+    hasPearlInSession: false,
+    remainingOxygenSec: 50,
+    fishes,
+    playerPos,
+    quota
+  });
+  assert.equal(triggered.trigger, true);
+  assert.ok(triggered.affordableIds.length >= 1 && triggered.affordableIds.length < fishes.length,
+    "Harus membatasi target agar tidak overtime");
+});

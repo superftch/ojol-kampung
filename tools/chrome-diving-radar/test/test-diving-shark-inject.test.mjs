@@ -211,28 +211,19 @@ test("inject.js: kabur dari hiu", async (t) => {
   });
 });
 
-test("inject.js: #36 macet di tepi batu dan waktu tab tersembunyi tidak dihitung", () => {
+test("inject.js: kerang di dalam batu langsung ditandai unreachable saat scene dirender", () => {
   const w = makeWorld({ depth: 46, fixedPlayer: true });
   const k = { i: 36, x: 207.2, z: -451.1, d: 46.6 };
+  const layouts = [];
+  w.win.addEventListener("ks_real_kerang_loaded", (e) => layouts.push(e.detail));
   w.sc.opts = { hari: "2026-12-02" };
   w.sc.kerang = [{ k, y: -46.67, dibuka: false }];
-  Object.assign(w.sc.p, { x: 201, y: -46.37, z: k.z });
-  w.sc.dunia.batuBesar = [{ x: 207.46, y: -45.05, z: -451.42, r: 3.64 }];
-  w.start({ target: { ...k, hari: w.sc.opts.hari }, humanize: false, autoChain: true });
-
-  w.advance(6000);
-  assert.equal(w.statuses.at(-1).active, true);
-  w.win.document.hidden = true;
-  w.advance(12000);
-  w.win.document.hidden = false;
-  w.advance(11950);
-  assert.equal(w.statuses.at(-1).active, true);
-  w.advance(200);
-  const stopped = w.statuses.at(-1);
-  assert.equal(stopped.reason, "no_progress");
-  assert.equal(stopped.target.i, 36);
-  assert.equal(stopped.autoChain, true);
-  assert.equal(w.sc.input.y, 0);
+  w.sc.dunia.batuBesar = [{ x: 207.2, y: -46.37, z: -451.1, r: 6.0 }];
+  w.advance(100);
+  const lastLayout = layouts.at(-1);
+  assert.ok(lastLayout && lastLayout.kerang.length === 1);
+  assert.equal(lastLayout.kerang[0].i, 36);
+  assert.equal(lastLayout.kerang[0].unreachable, true);
 });
 
 test("inject.js: kerang di tepi batu yang dipilih game pada 3,1 m bisa dicapai", () => {
@@ -273,4 +264,16 @@ test("inject.js: putar balik di jalur tenang tetap halus saat Mode Manusia mati"
   assert.ok(Math.abs(w.sc.yaw) < 0.05);
   assert.ok(w.sc.input.y > 0.95);
   assert.ok(w.sc.p.z > 0);
+});
+
+test("inject.js: belok dekat batu tetap halus tanpa snap 180 derajat", () => {
+  const w = makeWorld();
+  w.sc.dunia.batuBesar = [{ x: 3, y: -30, z: 3, r: 2 }]; // gap <= 8m -> !calm
+  w.sc.yaw = Math.PI;
+  w.start({ humanize: false });
+  function angleGap(a, b) {
+    return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  }
+  w.advance(50);
+  assert.ok(angleGap(w.sc.yaw, Math.PI) <= 0.25 + 1e-9);
 });

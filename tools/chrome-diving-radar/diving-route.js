@@ -165,6 +165,240 @@
   }
 
   /**
+   * Bangun jalur A* 3D menghindari `batuBesar` dari `start` ke `goal`.
+   * Mengembalikan `{ points: [{x, y, z}, ...], reachable: boolean }`.
+   */
+  function planPath3D(opts) {
+    const o = opts || {};
+    const start = o.start;
+    const goal = o.goal;
+    if (!start || !goal || typeof start.x !== "number" || typeof start.z !== "number" ||
+        typeof goal.x !== "number" || typeof goal.z !== "number") {
+      return { points: [], reachable: false };
+    }
+    const sy = typeof start.y === "number" ? start.y : -Math.max(0.5, start.d || 1);
+    const gy = typeof goal.y === "number" ? goal.y : -Math.max(0.5, goal.d || 1);
+    const rocks = Array.isArray(o.rocks) ? o.rocks : [];
+    const floorFn = typeof o.floorFn === "function" ? o.floorFn : null;
+    const cellSize = typeof o.cellSize === "number" && o.cellSize >= 2 ? o.cellSize : 4;
+    const margin = typeof o.margin === "number" ? o.margin : 1.3;
+    const playerR = 0.45 + margin;
+
+    const clampSwimY = (x, z, rawY) => {
+      let y = Math.min(-0.15, rawY);
+      if (floorFn) {
+        const fy = floorFn(x, z);
+        if (Number.isFinite(fy)) y = Math.max(fy + 0.6, y);
+      }
+      return y;
+    };
+
+    const isBlocked = (x, z, y) => {
+      for (let i = 0; i < rocks.length; i++) {
+        const b = rocks[i];
+        if (!b) continue;
+        const dx = x - b.x;
+        const dz = z - b.z;
+        const limit = (b.r || 1) + playerR;
+        if (dx * dx + dz * dz >= limit * limit) continue;
+        const dy = y - b.y;
+        if (dx * dx + dy * dy + dz * dz < limit * limit) return true;
+      }
+      return false;
+    };
+
+    const hasLos3D = (a, b) => {
+      const dist = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const steps = Math.max(1, Math.ceil(dist / (cellSize * 0.45)));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        const x = a.x + (b.x - a.x) * t;
+        const z = a.z + (b.z - a.z) * t;
+        const y = clampSwimY(x, z, a.y + (b.y - a.y) * t);
+        if (isBlocked(x, z, y)) return false;
+      }
+      return true;
+    };
+
+    const p0 = { x: start.x, y: sy, z: start.z };
+    const p1 = { x: goal.x, y: gy, z: goal.z };
+    if (rocks.length === 0 || hasLos3D(p0, p1)) {
+      return { points: [p0, p1], reachable: true };
+    }
+
+    const pad = 44;
+    const minX = Math.min(start.x, goal.x) - pad;
+    const maxX = Math.max(start.x, goal.x) + pad;
+    const minZ = Math.min(start.z, goal.z) - pad;
+    const maxZ = Math.max(start.z, goal.z) + pad;
+    const cols = Math.max(3, Math.min(120, Math.ceil((maxX - minX) / cellSize)));
+    const rows = Math.max(3, Math.min(120, Math.ceil((maxZ - minZ) / cellSize)));
+    const effCellX = (maxX - minX) / cols;
+    const effCellZ = (maxZ - minZ) / rows;
+    const effStep = Math.max(effCellX, effCellZ);
+
+    const total = cols * rows;
+    const grid = new Uint8Array(total);
+    const totalDistXZ = Math.max(1, Math.hypot(goal.x - start.x, goal.z - start.z));
+    for (let gz = 0; gz < rows; gz++) {
+      const wz = minZ + (gz + 0.5) * effCellZ;
+      for (let gx = 0; gx < cols; gx++) {
+        const wx = minX + (gx + 0.5) * effCellX;
+        const projT = Math.max(0, Math.min(1, ((wx - start.x) * (goal.x - start.x) + (wz - start.z) * (goal.z - start.z)) / (totalDistXZ * totalDistXZ)));
+        const wy = clampSwimY(wx, wz, sy + (gy - sy) * projT);
+        grid[gz * cols + gx] = isBlocked(wx, wz, wy) ? 0 : 1;
+      }
+    }
+
+    const toCell = (x, z) => ({
+      gx: Math.max(0, Math.min(cols - 1, Math.floor((x - minX) / effCellX))),
+      gz: Math.max(0, Math.min(rows - 1, Math.floor((z - minZ) / effCellZ)))
+    });
+    const nearestOpen = (c) => {
+      if (grid[c.gz * cols + c.gx] === 1) return c;
+      for (let r = 1; r <= 6; r++) {
+        for (let dz = -r; dz <= r; dz++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+            const nx = c.gx + dx;
+            const nz = c.gz + dz;
+            if (nx >= 0 && nx < cols && nz >= 0 && nz < rows && grid[nz * cols + nx] === 1) {
+              return { gx: nx, gz: nz };
+            }
+          }
+        }
+      }
+      return c;
+    };
+
+    const sCell = nearestOpen(toCell(start.x, start.z));
+    const gCell = nearestOpen(toCell(goal.x, goal.z));
+    const sIdx = sCell.gz * cols + sCell.gx;
+    const gIdx = gCell.gz * cols + gCell.gx;
+    if (sIdx === gIdx) return { points: [p0, p1], reachable: true };
+
+    const gScore = new Float32Array(total);
+    gScore.fill(Infinity);
+    const parent = new Int32Array(total);
+    parent.fill(-1);
+    const closed = new Uint8Array(total);
+    const heapF = [];
+    const heapIdx = [];
+    const pushH = (f, idx) => {
+      heapF.push(f);
+      heapIdx.push(idx);
+      let i = heapF.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapF[p] <= heapF[i]) break;
+        [heapF[p], heapF[i]] = [heapF[i], heapF[p]];
+        [heapIdx[p], heapIdx[i]] = [heapIdx[i], heapIdx[p]];
+        i = p;
+      }
+    };
+    const popH = () => {
+      const top = heapIdx[0];
+      const lf = heapF.pop();
+      const li = heapIdx.pop();
+      if (heapF.length > 0) {
+        heapF[0] = lf;
+        heapIdx[0] = li;
+        let i = 0;
+        const n = heapF.length;
+        while (true) {
+          let best = i;
+          const l = i * 2 + 1;
+          const r = i * 2 + 2;
+          if (l < n && heapF[l] < heapF[best]) best = l;
+          if (r < n && heapF[r] < heapF[best]) best = r;
+          if (best === i) break;
+          [heapF[i], heapF[best]] = [heapF[best], heapF[i]];
+          [heapIdx[i], heapIdx[best]] = [heapIdx[best], heapIdx[i]];
+          i = best;
+        }
+      }
+      return top;
+    };
+    const octile = (ax, az, bx, bz) => {
+      const dx = Math.abs(ax - bx);
+      const dz = Math.abs(az - bz);
+      return Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz);
+    };
+
+    gScore[sIdx] = 0;
+    pushH(octile(sCell.gx, sCell.gz, gCell.gx, gCell.gz), sIdx);
+    const dirs = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]
+    ];
+
+    let found = false;
+    while (heapF.length > 0) {
+      const cur = popH();
+      if (cur === gIdx) { found = true; break; }
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      const cx = cur % cols;
+      const cz = (cur / cols) | 0;
+      const cg = gScore[cur];
+      for (const [dx, dz, cost] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+        const nIdx = nz * cols + nx;
+        if (closed[nIdx] || grid[nIdx] === 0) continue;
+        if (dx !== 0 && dz !== 0 && (grid[cz * cols + nx] === 0 || grid[nz * cols + cx] === 0)) continue;
+        const ng = cg + cost;
+        if (ng < gScore[nIdx]) {
+          gScore[nIdx] = ng;
+          parent[nIdx] = cur;
+          pushH(ng + octile(nx, nz, gCell.gx, gCell.gz), nIdx);
+        }
+      }
+    }
+
+    if (!found) {
+      return { points: [p0, p1], reachable: false };
+    }
+
+    const raw = [];
+    let cur = gIdx;
+    while (cur !== -1) {
+      const cx = cur % cols;
+      const cz = (cur / cols) | 0;
+      const wx = minX + (cx + 0.5) * effCellX;
+      const wz = minZ + (cz + 0.5) * effCellZ;
+      raw.push({ x: wx, y: 0, z: wz });
+      if (cur === sIdx) break;
+      cur = parent[cur];
+    }
+    raw.reverse();
+    raw[0] = p0;
+    raw[raw.length - 1] = p1;
+    for (let i = 1; i < raw.length - 1; i++) {
+      const t = i / (raw.length - 1);
+      raw[i].y = clampSwimY(raw[i].x, raw[i].z, sy + (gy - sy) * t);
+    }
+
+    // String-pulling smoothing
+    const smooth = [raw[0]];
+    let anchor = 0;
+    while (anchor < raw.length - 1) {
+      let far = anchor + 1;
+      for (let probe = raw.length - 1; probe > anchor + 1; probe--) {
+        if (hasLos3D(raw[anchor], raw[probe])) {
+          far = probe;
+          break;
+        }
+      }
+      smooth.push(raw[far]);
+      anchor = far;
+    }
+
+    return { points: smooth, reachable: true, cellSize: effStep };
+  }
+
+  /**
    * Bangun titik-titik 3D [x, y, z, ...] untuk garis rute di scene Three.js.
    */
   function buildRoutePoints3D(opts) {
@@ -174,20 +408,39 @@
     if (!p || typeof p.x !== "number" || typeof p.z !== "number") return [];
 
     const py = typeof p.y === "number" ? p.y : -Math.max(0.5, p.d || 1);
-    pts.push({ x: p.x, y: py, z: p.z });
-
-    const ft = o.fishTarget;
-    if (ft && typeof ft.x === "number" && typeof ft.z === "number") {
-      const fy = typeof ft.y === "number" ? ft.y : -Math.max(0.5, ft.d || 1);
-      pts.push({ x: ft.x, y: fy, z: ft.z });
-    }
+    const startPt = { x: p.x, y: py, z: p.z };
+    pts.push(startPt);
 
     const floorFn = typeof o.floorFn === "function" ? o.floorFn : null;
     const shellY = (s) => (floorFn ? floorFn(s.x, s.z) : -Math.max(1, s.d || 1)) + 0.6;
+    const rocks = Array.isArray(o.rocks) ? o.rocks : null;
 
+    const ft = o.fishTarget;
     const st = o.shellTarget;
-    if (st && !st.fishOnly && typeof st.x === "number" && typeof st.z === "number") {
-      pts.push({ x: st.x, y: shellY(st), z: st.z });
+    let firstGoal = null;
+    if (ft && typeof ft.x === "number" && typeof ft.z === "number") {
+      const fy = typeof ft.y === "number" ? ft.y : -Math.max(0.5, ft.d || 1);
+      firstGoal = { x: ft.x, y: fy, z: ft.z };
+    } else if (st && !st.fishOnly && typeof st.x === "number" && typeof st.z === "number") {
+      firstGoal = { x: st.x, y: shellY(st), z: st.z };
+    }
+
+    if (firstGoal && rocks && rocks.length > 0) {
+      const planned = planPath3D({ start: startPt, goal: firstGoal, rocks, floorFn });
+      for (let i = 1; i < planned.points.length; i++) {
+        pts.push(planned.points[i]);
+      }
+      if (ft && st && !st.fishOnly && typeof st.x === "number" && typeof st.z === "number") {
+        pts.push({ x: st.x, y: shellY(st), z: st.z });
+      }
+    } else {
+      if (ft && typeof ft.x === "number" && typeof ft.z === "number") {
+        const fy = typeof ft.y === "number" ? ft.y : -Math.max(0.5, ft.d || 1);
+        pts.push({ x: ft.x, y: fy, z: ft.z });
+      }
+      if (st && !st.fishOnly && typeof st.x === "number" && typeof st.z === "number") {
+        pts.push({ x: st.x, y: shellY(st), z: st.z });
+      }
     }
 
     const rem = Array.isArray(o.remainingShells) ? o.remainingShells : [];
@@ -254,5 +507,89 @@
     return segCount * 12;
   }
 
-  return { dist3, pathDistance, solveTSP, planRoute, buildRoutePoints3D, buildRouteRibbonVertices };
+  /**
+   * Hitung estimasi probabilitas per kerang untuk mutiara langka (300) dan biasa (100).
+   */
+  function computePearlProbabilities(opts) {
+    const o = opts || {};
+    const langkaAvail = Math.max(0, Number(o.langkaAvailable) || 0);
+    const biasaAvail = Math.max(0, Number(o.biasaAvailable) || 0);
+    const m = o.mutiara && typeof o.mutiara === "object" ? o.mutiara : null;
+
+    const serverTotal = m && Number.isFinite(Number(m.perHari)) ? Math.max(0, Number(m.perHari)) : 7;
+    const ketemu = m && Number.isFinite(Number(m.ketemu)) ? Math.max(0, Number(m.ketemu)) : 0;
+    const serverRemaining = m ? Math.max(0, serverTotal - ketemu) : null;
+
+    const langkaMax = m && Number.isFinite(Number(m.langka?.perHari)) ? Math.max(0, Number(m.langka.perHari)) : 2;
+    const biasaMax = Math.max(0, serverTotal - langkaMax);
+
+    let estLangka = langkaMax;
+    let estBiasa = biasaMax;
+    if (serverRemaining !== null) {
+      if (m && Number.isFinite(Number(m.langka?.ketemu))) {
+        estLangka = Math.max(0, langkaMax - Number(m.langka.ketemu));
+      } else {
+        estLangka = Math.min(langkaMax, serverRemaining);
+      }
+      estBiasa = Math.min(biasaMax, serverRemaining);
+    }
+
+    const prob300Pct = langkaAvail > 0 ? Math.min(100, Math.round((estLangka / langkaAvail) * 1000) / 10) : 0;
+    const prob100Pct = biasaAvail > 0 ? Math.min(100, Math.round((estBiasa / biasaAvail) * 1000) / 10) : 0;
+
+    return {
+      prob300Pct,
+      prob100Pct,
+      estLangka,
+      estBiasa,
+      serverRemaining,
+      serverTotal
+    };
+  }
+
+  /**
+   * Estimasi waktu selesai rute (detik & teks) berdasarkan jarak, jumlah kerang,
+   * pengali kecepatan (1x-3x), kedalaman rata-rata, dan kecepatan terukur langsung.
+   */
+  function estimateRouteEtaSeconds(opts) {
+    const o = opts || {};
+    const totalDist = Math.max(0, Number(o.totalDist) || 0);
+    const shellCount = Math.max(0, Number(o.shellCount) || 0);
+    const swimSpeedMult = Math.max(0.5, Number(o.swimSpeedMult) || 1);
+    const teleport = Boolean(o.teleport);
+    const avgDepth = Math.max(0, Number(o.avgDepth) || 25);
+    const measuredSpeedMps = Number.isFinite(Number(o.measuredSpeedMps)) && Number(o.measuredSpeedMps) > 0.4
+      ? Number(o.measuredSpeedMps)
+      : null;
+
+    if (shellCount === 0 && totalDist <= 0) {
+      return { seconds: 0, text: "0d", effectiveSpeedMps: 0 };
+    }
+
+    const depthFactor = 1 - (1 - 0.55) * Math.min(1, avgDepth / 60);
+    const theoreticalSpeed = 3.4 * depthFactor * swimSpeedMult;
+    const effectiveSpeedMps = measuredSpeedMps
+      ? (measuredSpeedMps * 0.5 + theoreticalSpeed * 0.5)
+      : theoreticalSpeed;
+
+    const swimSeconds = teleport ? shellCount * 0.8 : (totalDist / Math.max(0.5, effectiveSpeedMps));
+    const openSeconds = shellCount * 4.5;
+    const seconds = Math.max(0, Math.round(swimSeconds + openSeconds));
+
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    const text = mins >= 60
+      ? `${Math.floor(mins / 60)}j ${mins % 60}m`
+      : mins > 0
+        ? `${mins}m ${secs}d`
+        : `${secs}d`;
+
+    return {
+      seconds,
+      text,
+      effectiveSpeedMps: Math.round(effectiveSpeedMps * 10) / 10
+    };
+  }
+
+  return { dist3, pathDistance, solveTSP, planRoute, planPath3D, buildRoutePoints3D, buildRouteRibbonVertices, computePearlProbabilities, estimateRouteEtaSeconds };
 });

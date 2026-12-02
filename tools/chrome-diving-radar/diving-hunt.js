@@ -184,7 +184,27 @@
     // Prioritaskan ikan/udang/kepiting termahal dulu untuk memaksimalkan nilai tas (12 slot),
     // lalu pilih yang paling dekat sebagai tie-breaker.
     candidates.sort((a, b) => (b.price - a.price) || (a.dist - b.dist));
-    return candidates[0].fish;
+
+    const best = candidates[0];
+    if (o.currentTargetId != null) {
+      const current = candidates.find((c) => c.fish.i === o.currentTargetId);
+      if (current && best.fish.i !== current.fish.i) {
+        const sameOrBetterMuchCloser =
+          best.price >= current.price &&
+          best.dist <= current.dist * 0.5 &&
+          (current.dist - best.dist) >= 10;
+        const higherValueCloser =
+          best.price > current.price &&
+          best.dist <= current.dist * 0.65 &&
+          (current.dist - best.dist) >= 8;
+        if (!sameOrBetterMuchCloser && !higherValueCloser) {
+          return current.fish;
+        }
+      } else if (current) {
+        return current.fish;
+      }
+    }
+    return best.fish;
   }
 
   /**
@@ -264,6 +284,132 @@
     return true;
   }
 
+  function parseOxygenSeconds(text) {
+    if (typeof text !== "string") return null;
+    const m = text.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    if (m[3] != null) {
+      return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+    }
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+
+  /**
+   * Estimasi total waktu (detik) untuk memburu ikan-ikan termahal yang tersisa
+   * sesuai kuota harian & slot tas, agar tidak overtime.
+   */
+  function estimateFishHuntTimeSeconds(opts) {
+    const o = opts || {};
+    const fishes = Array.isArray(o.fishes) ? o.fishes : [];
+    const skippedSet = o.skippedSet || new Set();
+    const playerPos = o.playerPos || { x: 0, z: -26, d: 1 };
+    const quota = o.quota || {};
+    const swimSpeedMult = Math.max(0.5, Number(o.swimSpeedMult) || 1);
+
+    const perHari = typeof quota.perHari === "number" ? quota.perHari : CFG.perHari;
+    const hariIni = typeof quota.hariIni === "number" ? quota.hariIni : 0;
+    const tasMaks = typeof quota.tasMaks === "number" ? quota.tasMaks : CFG.tasMaks;
+    const tasCount = typeof quota.tasCount === "number" ? quota.tasCount : 0;
+    const slotsLeft = Math.max(0, Math.min(perHari - hariIni, tasMaks - tasCount));
+
+    if (slotsLeft === 0) {
+      return { neededSeconds: 0, targetCount: 0, estimatedValueMilli: 0, selectedFishes: [] };
+    }
+
+    const candidates = [];
+    for (let i = 0; i < fishes.length; i++) {
+      const f = fishes[i];
+      if (!f || f.sudah || skippedSet.has(f.i)) continue;
+      candidates.push({
+        fish: f,
+        price: getFishPriceMilli(f),
+        dist: dist3D(playerPos, f)
+      });
+    }
+    if (candidates.length === 0) {
+      return { neededSeconds: 0, targetCount: 0, estimatedValueMilli: 0, selectedFishes: [] };
+    }
+
+    candidates.sort((a, b) => (b.price - a.price) || (a.dist - b.dist));
+    const chosen = candidates.slice(0, slotsLeft);
+
+    let cur = { x: playerPos.x || 0, y: playerPos.y, z: playerPos.z || 0, d: playerPos.d || 1 };
+    let totalSec = 0;
+    let totalVal = 0;
+    const selectedFishes = [];
+
+    for (let i = 0; i < chosen.length; i++) {
+      const f = chosen[i].fish;
+      const segDist = dist3D(cur, f);
+      const avgD = ((typeof cur.d === "number" ? cur.d : Math.abs(cur.y || 1)) +
+        (typeof f.d === "number" ? f.d : Math.abs(f.y || 1))) * 0.5;
+      const depthFactor = 1 - (1 - 0.55) * Math.min(1, avgD / 60);
+      const speed = 3.4 * depthFactor * swimSpeedMult;
+      const segSec = (segDist / Math.max(0.5, speed)) + 5.8; // 5.1s jeda + ~0.7s bidik/tangkap
+      totalSec += segSec;
+      totalVal += chosen[i].price;
+      selectedFishes.push({ fish: f, segSec, price: chosen[i].price });
+      cur = f;
+    }
+
+    return {
+      neededSeconds: Math.round(totalSec),
+      targetCount: selectedFishes.length,
+      estimatedValueMilli: totalVal,
+      selectedFishes
+    };
+  }
+
+  /**
+   * Evaluasi Mode Anti Rugi: paksa berburu ikan mahal jika belum dapat mutiara
+   * dan sisa waktu oksigen <= estimasi waktu buru + buffer aman, serta saring target
+   * agar tidak overtime.
+   */
+  function evaluateAntiRugi(opts) {
+    const o = opts || {};
+    if (!o.enabled) return { trigger: false, reason: "disabled" };
+    if (o.hasPearlInSession) return { trigger: false, reason: "has_pearl" };
+    const rem = Number(o.remainingOxygenSec);
+    if (!Number.isFinite(rem) || rem <= 0) return { trigger: false, reason: "no_timer" };
+
+    const safetyBufferSec = typeof o.safetyBufferSec === "number" ? o.safetyBufferSec : 25;
+    const minExitReserveSec = typeof o.minExitReserveSec === "number" ? o.minExitReserveSec : 12;
+    const est = estimateFishHuntTimeSeconds(o);
+    if (est.targetCount === 0) return { trigger: false, reason: "no_fish_or_quota", neededSeconds: 0 };
+
+    if (rem > est.neededSeconds + safetyBufferSec) {
+      return {
+        trigger: false,
+        reason: "time_plenty",
+        neededSeconds: est.neededSeconds,
+        remainingOxygenSec: rem,
+        targetCount: est.targetCount
+      };
+    }
+
+    // Filter subset ikan yang masih sempat ditangkap sebelum oksigen habis (hindari overtime)
+    const budget = Math.max(0, rem - minExitReserveSec);
+    let used = 0;
+    const affordableIds = [];
+    for (let i = 0; i < est.selectedFishes.length; i++) {
+      const item = est.selectedFishes[i];
+      if (used + item.segSec <= budget) {
+        used += item.segSec;
+        affordableIds.push(item.fish.i);
+      }
+    }
+
+    return {
+      trigger: true,
+      reason: "anti_rugi_active",
+      neededSeconds: est.neededSeconds,
+      remainingOxygenSec: rem,
+      targetCount: est.targetCount,
+      estimatedValueMilli: est.estimatedValueMilli,
+      affordableIds
+    };
+  }
+
   return {
     CFG,
     FISH_PRICE_MILLI,
@@ -276,6 +422,9 @@
     isFishNearRoute,
     pickNextFish,
     computeAimAngles,
-    decideFishAction
+    decideFishAction,
+    parseOxygenSeconds,
+    estimateFishHuntTimeSeconds,
+    evaluateAntiRugi
   };
 });

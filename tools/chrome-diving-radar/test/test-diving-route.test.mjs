@@ -72,3 +72,88 @@ test("diving-route: mode 'all' mengikutkan semua kategori termasuk kosong", () =
   const res = R.planRoute({ mode: "all", startPos, shells });
   assert.deepEqual(res.order.map((k) => k.i), [1, 2, 3]);
 });
+
+test("diving-route: planPath3D dan buildRoutePoints3D memutari batuBesar", () => {
+  const rocks = [
+    { x: 0, y: -15, z: -120, r: 10 },
+    { x: -12, y: -15, z: -120, r: 8 }
+  ];
+  const floorFn = () => -30;
+  const start = { x: 0, y: -15, z: -90 };
+  const goal = { x: 0, y: -15, z: -150 };
+
+  const path = R.planPath3D({ start, goal, rocks, floorFn });
+  assert.equal(path.reachable, true);
+  assert.ok(path.points.length >= 3, "Jalur harus berbelok memutari batu");
+  for (let i = 0; i < path.points.length - 1; i++) {
+    const a = path.points[i];
+    const b = path.points[i + 1];
+    for (let t = 0; t <= 10; t++) {
+      const x = a.x + (b.x - a.x) * (t / 10);
+      const y = a.y + (b.y - a.y) * (t / 10);
+      const z = a.z + (b.z - a.z) * (t / 10);
+      for (const rk of rocks) {
+        assert.ok(Math.hypot(x - rk.x, y - rk.y, z - rk.z) >= rk.r + 0.45, "Jalur tidak boleh menembus batu");
+      }
+    }
+  }
+
+  const pts3D = R.buildRoutePoints3D({
+    playerPos: start,
+    shellTarget: { i: 7, x: 0, z: -150, d: 15 },
+    rocks,
+    floorFn
+  });
+  assert.ok(pts3D.length >= 3, "buildRoutePoints3D harus menyertakan waypoint pemutar batu");
+});
+
+test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 dengan benar", () => {
+  const est = R.computePearlProbabilities({
+    langkaAvailable: 20,
+    biasaAvailable: 37,
+    mutiara: null
+  });
+  assert.equal(est.prob300Pct, 10);
+  assert.equal(est.prob100Pct, 13.5);
+  assert.equal(est.serverRemaining, null);
+
+  const liveEmpty = R.computePearlProbabilities({
+    langkaAvailable: 19,
+    biasaAvailable: 37,
+    mutiara: { perHari: 7, ketemu: 7, langka: { perHari: 2 } }
+  });
+  assert.equal(liveEmpty.serverRemaining, 0);
+  assert.equal(liveEmpty.prob300Pct, 0);
+  assert.equal(liveEmpty.prob100Pct, 0);
+
+  const livePartial = R.computePearlProbabilities({
+    langkaAvailable: 10,
+    biasaAvailable: 20,
+    mutiara: { perHari: 7, ketemu: 6, langka: { perHari: 2 } }
+  });
+  assert.equal(livePartial.serverRemaining, 1);
+  assert.equal(livePartial.prob300Pct, 10);
+  assert.equal(livePartial.prob100Pct, 5);
+});
+
+test("diving-route: estimateRouteEtaSeconds menghitung estimasi selesai dinamis sesuai kecepatan", () => {
+  const eta1x = R.estimateRouteEtaSeconds({
+    totalDist: 1000,
+    shellCount: 10,
+    swimSpeedMult: 1,
+    avgDepth: 30
+  });
+  const eta3x = R.estimateRouteEtaSeconds({
+    totalDist: 1000,
+    shellCount: 10,
+    swimSpeedMult: 3,
+    avgDepth: 30
+  });
+  assert.ok(eta1x.seconds > eta3x.seconds, "Kecepatan 3x harus lebih cepat selesai daripada 1x");
+  assert.match(eta1x.text, /m/);
+  assert.ok(eta3x.effectiveSpeedMps > eta1x.effectiveSpeedMps);
+
+  const empty = R.estimateRouteEtaSeconds({ totalDist: 0, shellCount: 0 });
+  assert.equal(empty.seconds, 0);
+  assert.equal(empty.text, "0d");
+});

@@ -214,6 +214,7 @@
     if (!inst || !inst.me || !Array.isArray(inst.satwa)) {
       return { ready: false };
     }
+    ensureObstacleGrid(inst);
     let state = null;
     try {
       state = inst.keadaan();
@@ -319,9 +320,219 @@
 
   let autoWalkTarget = null;
   let walkInterval = null;
+  let cachedNavGrid = null;
+  let activeWalkPath = null;
+
+  const NAV_CELL_SIZE = 2;
+
+  function buildObstacleGrid(width, height, cellSize = NAV_CELL_SIZE, isPassableFn = () => true) {
+    const safeW = Math.max(cellSize, Number(width) || 360);
+    const safeH = Math.max(cellSize, Number(height) || 360);
+    const cols = Math.max(1, Math.ceil(safeW / cellSize));
+    const rows = Math.max(1, Math.ceil(safeH / cellSize));
+    const grid = new Uint8Array(cols * rows);
+    for (let gz = 0; gz < rows; gz++) {
+      const wz = (gz + 0.5) * cellSize;
+      for (let gx = 0; gx < cols; gx++) {
+        const wx = (gx + 0.5) * cellSize;
+        grid[gz * cols + gx] = isPassableFn(wx, wz) ? 1 : 0;
+      }
+    }
+    return { width: safeW, height: safeH, cellSize, cols, rows, grid };
+  }
+
+  function ensureObstacleGrid(inst) {
+    if (!inst?.H?.luas_m || typeof inst.bebas !== "function") return null;
+    const hutanId = inst.H.id || `${inst.H.luas_m.w}x${inst.H.luas_m.h}`;
+    if (cachedNavGrid && cachedNavGrid.hutanId === hutanId) return cachedNavGrid;
+    const built = buildObstacleGrid(inst.H.luas_m.w, inst.H.luas_m.h, NAV_CELL_SIZE, (x, z) => inst.bebas(x, z));
+    cachedNavGrid = { hutanId, ...built };
+    return cachedNavGrid;
+  }
+
+  function findNearestPassableCell(nav, cx, cz, maxRadius = 6) {
+    const { cols, rows, grid } = nav;
+    const clampX = Math.max(0, Math.min(cols - 1, cx));
+    const clampZ = Math.max(0, Math.min(rows - 1, cz));
+    if (grid[clampZ * cols + clampX] === 1) return { gx: clampX, gz: clampZ };
+    for (let r = 1; r <= maxRadius; r++) {
+      for (let dz = -r; dz <= r; dz++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+          const nx = clampX + dx;
+          const nz = clampZ + dz;
+          if (nx >= 0 && nx < cols && nz >= 0 && nz < rows && grid[nz * cols + nx] === 1) {
+            return { gx: nx, gz: nz };
+          }
+        }
+      }
+    }
+    return { gx: clampX, gz: clampZ };
+  }
+
+  function hasGridLineOfSight(nav, ax, az, bx, bz, isPassableFn) {
+    const dist = Math.hypot(bx - ax, bz - az);
+    const step = Math.max(0.5, nav.cellSize * 0.45);
+    const steps = Math.max(1, Math.ceil(dist / step));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = ax + (bx - ax) * t;
+      const z = az + (bz - az) * t;
+      const gx = Math.max(0, Math.min(nav.cols - 1, Math.floor(x / nav.cellSize)));
+      const gz = Math.max(0, Math.min(nav.rows - 1, Math.floor(z / nav.cellSize)));
+      if (nav.grid[gz * nav.cols + gx] === 0) return false;
+      if (isPassableFn && !isPassableFn(x, z)) return false;
+    }
+    return true;
+  }
+
+  function smoothPathPoints(nav, rawPoints, isPassableFn) {
+    if (rawPoints.length <= 2) return rawPoints;
+    const out = [rawPoints[0]];
+    let anchor = 0;
+    while (anchor < rawPoints.length - 1) {
+      let farthest = anchor + 1;
+      for (let probe = rawPoints.length - 1; probe > anchor + 1; probe--) {
+        if (hasGridLineOfSight(nav, rawPoints[anchor].x, rawPoints[anchor].z, rawPoints[probe].x, rawPoints[probe].z, isPassableFn)) {
+          farthest = probe;
+          break;
+        }
+      }
+      out.push(rawPoints[farthest]);
+      anchor = farthest;
+    }
+    return out;
+  }
+
+  function findForestPath(nav, startX, startZ, goalX, goalZ, isPassableFn = null) {
+    if (!nav || !nav.grid) {
+      return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: true };
+    }
+    const { cols, rows, cellSize, grid } = nav;
+    const startCell = findNearestPassableCell(nav, Math.floor(startX / cellSize), Math.floor(startZ / cellSize));
+    const goalCell = findNearestPassableCell(nav, Math.floor(goalX / cellSize), Math.floor(goalZ / cellSize));
+    const startIdx = startCell.gz * cols + startCell.gx;
+    const goalIdx = goalCell.gz * cols + goalCell.gx;
+
+    if (startIdx === goalIdx) {
+      return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: true };
+    }
+
+    const total = cols * rows;
+    const gScore = new Float32Array(total);
+    gScore.fill(Infinity);
+    const parent = new Int32Array(total);
+    parent.fill(-1);
+    const closed = new Uint8Array(total);
+
+    // Binary min-heap of [f, idx]
+    const heapF = [];
+    const heapIdx = [];
+    const pushHeap = (f, idx) => {
+      heapF.push(f);
+      heapIdx.push(idx);
+      let i = heapF.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapF[p] <= heapF[i]) break;
+        [heapF[p], heapF[i]] = [heapF[i], heapF[p]];
+        [heapIdx[p], heapIdx[i]] = [heapIdx[i], heapIdx[p]];
+        i = p;
+      }
+    };
+    const popHeap = () => {
+      const top = heapIdx[0];
+      const lastF = heapF.pop();
+      const lastIdx = heapIdx.pop();
+      if (heapF.length > 0) {
+        heapF[0] = lastF;
+        heapIdx[0] = lastIdx;
+        let i = 0;
+        const n = heapF.length;
+        while (true) {
+          let best = i;
+          const l = i * 2 + 1;
+          const r = i * 2 + 2;
+          if (l < n && heapF[l] < heapF[best]) best = l;
+          if (r < n && heapF[r] < heapF[best]) best = r;
+          if (best === i) break;
+          [heapF[i], heapF[best]] = [heapF[best], heapF[i]];
+          [heapIdx[i], heapIdx[best]] = [heapIdx[best], heapIdx[i]];
+          i = best;
+        }
+      }
+      return top;
+    };
+
+    const octile = (ax, az, bx, bz) => {
+      const dx = Math.abs(ax - bx);
+      const dz = Math.abs(az - bz);
+      return Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz);
+    };
+
+    gScore[startIdx] = 0;
+    pushHeap(octile(startCell.gx, startCell.gz, goalCell.gx, goalCell.gz), startIdx);
+
+    const dirs = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]
+    ];
+
+    let found = false;
+    while (heapF.length > 0) {
+      const cur = popHeap();
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+
+      const cx = cur % cols;
+      const cz = (cur / cols) | 0;
+      const curG = gScore[cur];
+
+      for (const [dx, dz, cost] of dirs) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
+        const nIdx = nz * cols + nx;
+        if (closed[nIdx] || grid[nIdx] === 0) continue;
+        if (dx !== 0 && dz !== 0) {
+          if (grid[cz * cols + nx] === 0 || grid[nz * cols + cx] === 0) continue;
+        }
+        const ng = curG + cost;
+        if (ng < gScore[nIdx]) {
+          gScore[nIdx] = ng;
+          parent[nIdx] = cur;
+          pushHeap(ng + octile(nx, nz, goalCell.gx, goalCell.gz), nIdx);
+        }
+      }
+    }
+
+    if (!found) {
+      return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: false };
+    }
+
+    const raw = [];
+    let cur = goalIdx;
+    while (cur !== -1) {
+      const cx = cur % cols;
+      const cz = (cur / cols) | 0;
+      raw.push({ x: (cx + 0.5) * cellSize, z: (cz + 0.5) * cellSize });
+      if (cur === startIdx) break;
+      cur = parent[cur];
+    }
+    raw.reverse();
+    raw[0] = { x: startX, z: startZ };
+    raw[raw.length - 1] = { x: goalX, z: goalZ };
+
+    return { points: smoothPathPoints(nav, raw, isPassableFn), reachable: true };
+  }
 
   function stopWalk() {
     autoWalkTarget = null;
+    activeWalkPath = null;
     if (walkInterval) {
       clearInterval(walkInterval);
       walkInterval = null;
@@ -348,10 +559,31 @@
     return targetYaw;
   }
 
+  function refreshWalkPath(inst, targetX, targetZ) {
+    const nav = ensureObstacleGrid(inst);
+    const passFn = typeof inst.bebas === "function" ? (x, z) => inst.bebas(x, z) : null;
+    const res = findForestPath(nav, inst.me.x, inst.me.z, targetX, targetZ, passFn);
+    activeWalkPath = {
+      points: res.points,
+      idx: 1,
+      goalX: targetX,
+      goalZ: targetZ,
+      reachable: res.reachable,
+      computedAt: Date.now()
+    };
+  }
+
   function startWalk(targetX, targetZ, stopRadius = 2.0, crouch = false, run = false) {
     const inst = window.__KS_BERBURU_INSTANCE;
     if (!inst) return;
     autoWalkTarget = { x: targetX, z: targetZ, stopRadius, crouch, run };
+    const needRecompute =
+      !activeWalkPath ||
+      Math.hypot(targetX - activeWalkPath.goalX, targetZ - activeWalkPath.goalZ) > 2.5 ||
+      Date.now() - activeWalkPath.computedAt > 700;
+    if (needRecompute) {
+      refreshWalkPath(inst, targetX, targetZ);
+    }
     if (typeof inst.setBidik === "function" && inst.mauBidik) {
       inst.setBidik(false);
     }
@@ -369,15 +601,33 @@
         stopWalk();
         return;
       }
-      const dx = autoWalkTarget.x - cur.me.x;
-      const dz = autoWalkTarget.z - cur.me.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist <= autoWalkTarget.stopRadius) {
+      const dxGoal = autoWalkTarget.x - cur.me.x;
+      const dzGoal = autoWalkTarget.z - cur.me.z;
+      const distGoal = Math.hypot(dxGoal, dzGoal);
+      if (distGoal <= autoWalkTarget.stopRadius) {
         stopWalk();
         window.dispatchEvent(new CustomEvent("ks_berburu_walk_done", { detail: { x: cur.me.x, z: cur.me.z } }));
         return;
       }
-      const desiredYaw = Math.atan2(dx, dz);
+
+      let steerX = autoWalkTarget.x;
+      let steerZ = autoWalkTarget.z;
+      if (activeWalkPath && Array.isArray(activeWalkPath.points) && activeWalkPath.points.length >= 2) {
+        while (
+          activeWalkPath.idx < activeWalkPath.points.length - 1 &&
+          Math.hypot(
+            activeWalkPath.points[activeWalkPath.idx].x - cur.me.x,
+            activeWalkPath.points[activeWalkPath.idx].z - cur.me.z
+          ) < 2.2
+        ) {
+          activeWalkPath.idx++;
+        }
+        const wp = activeWalkPath.points[Math.min(activeWalkPath.idx, activeWalkPath.points.length - 1)];
+        steerX = wp.x;
+        steerZ = wp.z;
+      }
+
+      const desiredYaw = Math.atan2(steerX - cur.me.x, steerZ - cur.me.z);
       cur.yaw = pickClearWalkYaw(cur, desiredYaw);
       cur.pitch = 0;
       if (cur.input) {
@@ -547,8 +797,267 @@
     }
   }
 
+  function getGroundY(inst, x, z) {
+    if (inst?.L && typeof inst.L.tinggi === "function") {
+      try {
+        const y = inst.L.tinggi(x, z);
+        if (Number.isFinite(y)) return y;
+      } catch {}
+    }
+    return Number.isFinite(inst?.me?.y) ? inst.me.y : 0;
+  }
+
+  function renderWalkPath3D(inst, ctx, w, h) {
+    if (!activeWalkPath || !Array.isArray(activeWalkPath.points) || activeWalkPath.points.length < 2) return;
+    const pts = [
+      { x: inst.me.x, z: inst.me.z },
+      ...activeWalkPath.points.slice(Math.min(activeWalkPath.idx, activeWalkPath.points.length - 1))
+    ];
+    if (pts.length < 2) return;
+
+    const sampled = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segDist = Math.hypot(b.x - a.x, b.z - a.z);
+      const steps = Math.max(1, Math.ceil(segDist / 2.5));
+      for (let s = i === 0 ? 0 : 1; s <= steps; s++) {
+        const t = s / steps;
+        const x = a.x + (b.x - a.x) * t;
+        const z = a.z + (b.z - a.z) * t;
+        sampled.push({ x, y: getGroundY(inst, x, z) + 0.18, z });
+      }
+    }
+
+    const projected = sampled.map((p) => projectWorldToScreen(inst, p, w, h));
+    const isRun = !!autoWalkTarget?.run;
+    const strokeColor = isRun ? "#4ade80" : "#38bdf8";
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    const drawPolyline = (color, width, dashed) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dashed ? [8, 6] : []);
+      ctx.beginPath();
+      let penDown = false;
+      for (const p of projected) {
+        if (!p) {
+          penDown = false;
+          continue;
+        }
+        if (!penDown) {
+          ctx.moveTo(p.x, p.y);
+          penDown = true;
+        } else {
+          ctx.lineTo(p.x, p.y);
+        }
+      }
+      ctx.stroke();
+    };
+
+    drawPolyline("rgba(6, 17, 26, 0.78)", 5.5, false);
+    drawPolyline(strokeColor, 2.5, true);
+    ctx.setLineDash([]);
+
+    // Draw turn waypoints
+    for (let i = 1; i < pts.length - 1; i++) {
+      const wp = pts[i];
+      const p = projectWorldToScreen(inst, { x: wp.x, y: getGroundY(inst, wp.x, wp.z) + 0.2, z: wp.z }, w, h);
+      if (!p) continue;
+      ctx.fillStyle = strokeColor;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Draw destination ring
+    const goal = pts[pts.length - 1];
+    const pGoal = projectWorldToScreen(inst, { x: goal.x, y: getGroundY(inst, goal.x, goal.z) + 0.2, z: goal.z }, w, h);
+    if (pGoal) {
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pGoal.x, pGoal.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  let worldPathMesh = null;
+  let worldPathCtors = null;
+  let lastWorldPathKey = "";
+
+  function findWorldPathConstructors(inst) {
+    if (worldPathCtors) return worldPathCtors;
+    if (!inst?.scene || typeof inst.scene.traverse !== "function") return null;
+    let MeshCtor = null;
+    let GeoCtor = null;
+    let AttrCtor = null;
+    let basicMat = null;
+    let anyMat = null;
+
+    inst.scene.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.geometry || !obj.material) return;
+      if (!MeshCtor) MeshCtor = obj.constructor;
+      const posAttr = obj.geometry.attributes?.position;
+      if (posAttr && posAttr.array instanceof Float32Array) {
+        if (!GeoCtor && obj.geometry.type === "BufferGeometry") {
+          GeoCtor = obj.geometry.constructor;
+        }
+        if (!AttrCtor) AttrCtor = posAttr.constructor;
+      }
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (mat && typeof mat.clone === "function") {
+        if ((mat.isMeshBasicMaterial || mat.type === "MeshBasicMaterial") && !basicMat) {
+          basicMat = mat;
+        }
+        if (!anyMat) anyMat = mat;
+      }
+    });
+
+    const baseMat = basicMat || anyMat;
+    if (!MeshCtor || !GeoCtor || !AttrCtor || !baseMat) return null;
+    worldPathCtors = { MeshCtor, GeoCtor, AttrCtor, baseMat };
+    return worldPathCtors;
+  }
+
+  function buildWorldPathPositions(inst, pts) {
+    const sampled = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segDist = Math.hypot(b.x - a.x, b.z - a.z);
+      const steps = Math.max(1, Math.ceil(segDist / 2.0));
+      for (let s = i === 0 ? 0 : 1; s <= steps; s++) {
+        const t = s / steps;
+        const x = a.x + (b.x - a.x) * t;
+        const z = a.z + (b.z - a.z) * t;
+        sampled.push({ x, y: getGroundY(inst, x, z) + 0.08, z });
+      }
+    }
+    if (sampled.length < 2) return null;
+
+    const halfW = 0.2;
+    const verts = [];
+    for (let i = 0; i < sampled.length - 1; i++) {
+      const a = sampled[i];
+      const b = sampled[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      const nx = (-dz / len) * halfW;
+      const nz = (dx / len) * halfW;
+
+      const axL = a.x - nx;
+      const azL = a.z - nz;
+      const axR = a.x + nx;
+      const azR = a.z + nz;
+      const bxL = b.x - nx;
+      const bzL = b.z - nz;
+      const bxR = b.x + nx;
+      const bzR = b.z + nz;
+
+      verts.push(
+        axL, a.y, azL,
+        axR, a.y, azR,
+        bxR, b.y, bzR,
+        axL, a.y, azL,
+        bxR, b.y, bzR,
+        bxL, b.y, bzL
+      );
+    }
+
+    // Small ground marker diamond at goal
+    const goal = sampled[sampled.length - 1];
+    const r = 0.65;
+    const gy = goal.y + 0.02;
+    verts.push(
+      goal.x, gy, goal.z - r,
+      goal.x + r, gy, goal.z,
+      goal.x, gy, goal.z + r,
+      goal.x, gy, goal.z - r,
+      goal.x, gy, goal.z + r,
+      goal.x - r, gy, goal.z
+    );
+
+    return new Float32Array(verts);
+  }
+
+  function syncWorldWalkPath3D(inst) {
+    const hasWalkPath = Boolean(activeWalkPath && Array.isArray(activeWalkPath.points) && activeWalkPath.points.length >= 2);
+    if (!hasWalkPath || !inst?.scene || !inst.me) {
+      if (worldPathMesh) worldPathMesh.visible = false;
+      return false;
+    }
+
+    const ctors = findWorldPathConstructors(inst);
+    if (!ctors) {
+      if (worldPathMesh) worldPathMesh.visible = false;
+      return false;
+    }
+
+    const colorHex = autoWalkTarget?.run ? 0x4ade80 : 0x38bdf8;
+    const pathKey = `${Math.round(inst.me.x * 2)},${Math.round(inst.me.z * 2)}:${activeWalkPath.idx}:${Math.round(activeWalkPath.goalX)},${Math.round(activeWalkPath.goalZ)}:${colorHex}`;
+
+    if (!worldPathMesh) {
+      const mat = ctors.baseMat.clone();
+      if (mat.color && typeof mat.color.setHex === "function") mat.color.setHex(colorHex);
+      if (mat.emissive && typeof mat.emissive.setHex === "function") mat.emissive.setHex(colorHex);
+      if ("emissiveIntensity" in mat) mat.emissiveIntensity = 0.85;
+      if ("map" in mat) mat.map = null;
+      if ("vertexColors" in mat) mat.vertexColors = false;
+      mat.transparent = true;
+      mat.opacity = 0.78;
+      mat.depthTest = true;
+      mat.depthWrite = false;
+      mat.side = 2;
+      mat.needsUpdate = true;
+
+      const geo = new ctors.GeoCtor();
+      worldPathMesh = new ctors.MeshCtor(geo, mat);
+      worldPathMesh.name = "__ks_berburu_world_path__";
+      worldPathMesh.frustumCulled = false;
+      worldPathMesh.renderOrder = 1;
+      inst.scene.add(worldPathMesh);
+    } else if (worldPathMesh.parent !== inst.scene) {
+      inst.scene.add(worldPathMesh);
+    }
+
+    if (pathKey !== lastWorldPathKey) {
+      lastWorldPathKey = pathKey;
+      const pts = [
+        { x: inst.me.x, z: inst.me.z },
+        ...activeWalkPath.points.slice(Math.min(activeWalkPath.idx, activeWalkPath.points.length - 1))
+      ];
+      const positions = buildWorldPathPositions(inst, pts);
+      if (!positions || positions.length === 0) {
+        worldPathMesh.visible = false;
+        return true;
+      }
+      const nextGeo = new ctors.GeoCtor();
+      nextGeo.setAttribute("position", new ctors.AttrCtor(positions, 3));
+      if (typeof nextGeo.computeBoundingSphere === "function") nextGeo.computeBoundingSphere();
+      if (worldPathMesh.geometry && typeof worldPathMesh.geometry.dispose === "function") {
+        worldPathMesh.geometry.dispose();
+      }
+      worldPathMesh.geometry = nextGeo;
+      if (worldPathMesh.material?.color?.setHex) worldPathMesh.material.color.setHex(colorHex);
+      if (worldPathMesh.material?.emissive?.setHex) worldPathMesh.material.emissive.setHex(colorHex);
+    }
+
+    worldPathMesh.visible = true;
+    return true;
+  }
+
   function renderEsp2D(inst) {
-    if (!wallhackState.esp2d || !inst || !inst.cam || !Array.isArray(inst.satwa)) {
+    const worldLineAttached = syncWorldWalkPath3D(inst);
+    const hasWalkPath = Boolean(activeWalkPath && Array.isArray(activeWalkPath.points) && activeWalkPath.points.length >= 2);
+    const needFallback2DPath = hasWalkPath && !worldLineAttached;
+    if ((!wallhackState.esp2d && !needFallback2DPath) || !inst || !inst.cam || !Array.isArray(inst.satwa)) {
       hideEspCanvas();
       return;
     }
@@ -563,6 +1072,11 @@
     if (typeof inst.cam.updateMatrixWorld === "function") {
       inst.cam.updateMatrixWorld();
     }
+
+    if (needFallback2DPath) {
+      renderWalkPath3D(inst, ctx, w, h);
+    }
+    if (!wallhackState.esp2d) return;
 
     const snapAnimals = window.__KS_BERBURU_STATE?.animals || [];
     const losById = new Map();
@@ -795,6 +1309,8 @@
   window.__KS_BERBURU_SOLVER = {
     stepBullet,
     getZeroOffset,
-    solveBallisticAim
+    solveBallisticAim,
+    buildObstacleGrid,
+    findForestPath
   };
 })();

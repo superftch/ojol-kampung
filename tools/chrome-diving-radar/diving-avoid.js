@@ -367,8 +367,69 @@
     return { step, hold, reset, get state() { return st; } };
   }
 
+  /**
+   * Cek saat render apakah kerang (k.x, item.y + 0.3, k.z) bisa didekati < 3.05 m
+   * di luar semua `batuBesar` dan di atas dasar laut (`tinggi + floorClear`).
+   */
+  function isShellReachable(shellPos, rocks, floorFn) {
+    if (!shellPos || typeof shellPos.x !== "number" || typeof shellPos.z !== "number") return true;
+    const list = Array.isArray(rocks) ? rocks : [];
+    if (list.length === 0) return true;
+
+    const sx = shellPos.x;
+    const sy = typeof shellPos.y === "number" ? shellPos.y : -1;
+    const sz = shellPos.z;
+    const maxOpenDist = 3.05;
+
+    const isStandable = (px, py, pz) => {
+      if (py > DEFAULTS.surfaceY) return false;
+      if (floorFn) {
+        const fy = floorFn(px, pz);
+        if (Number.isFinite(fy) && py < fy + DEFAULTS.floorClear - 0.05) return false;
+      }
+      if (Math.hypot(px - sx, py - sy, pz - sz) >= maxOpenDist) return false;
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!b || typeof b.x !== "number") continue;
+        if (Math.hypot(px - b.x, py - b.y, pz - b.z) < b.r + PLAYER_R + 0.05) return false;
+      }
+      return true;
+    };
+
+    if (isStandable(sx, Math.min(DEFAULTS.surfaceY, sy), sz)) return true;
+
+    const dirs = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const len = Math.hypot(dx, dy, dz);
+          dirs.push([dx / len, dy / len, dz / len]);
+        }
+      }
+    }
+
+    const radii = [0.9, 1.6, 2.3, 2.9];
+    for (let ri = 0; ri < radii.length; ri++) {
+      const r = radii[ri];
+      for (let di = 0; di < dirs.length; di++) {
+        const [ux, uy, uz] = dirs[di];
+        const px = sx + ux * r;
+        let py = sy + uy * r;
+        const pz = sz + uz * r;
+        if (py > DEFAULTS.surfaceY) py = DEFAULTS.surfaceY;
+        if (floorFn) {
+          const fy = floorFn(px, pz);
+          if (Number.isFinite(fy) && py < fy + DEFAULTS.floorClear) py = fy + DEFAULTS.floorClear;
+        }
+        if (isStandable(px, py, pz)) return true;
+      }
+    }
+    return false;
+  }
+
   return {
     PLAYER_R, DEFAULTS, NAV,
-    planSteering, findApproachPoint, createNavigator, pitchDrift, wrapAngle
+    planSteering, findApproachPoint, createNavigator, isShellReachable, pitchDrift, wrapAngle
   };
 });

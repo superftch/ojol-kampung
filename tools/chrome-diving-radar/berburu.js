@@ -236,7 +236,7 @@
     });
   }
 
-  function selectBestTarget(animals = [], filterMode = "high-roi") {
+  function selectBestTarget(animals = [], filterMode = "high-roi", lockedId = null) {
     const filtered = filterAnimals(animals, filterMode).filter((a) => a.hidup);
     if (filtered.length === 0) return null;
 
@@ -258,7 +258,29 @@
       return (a.dist ?? 999) - (b.dist ?? 999);
     });
 
-    return sorted[0];
+    const best = sorted[0];
+    if (lockedId != null) {
+      const locked = filtered.find((a) => a.i === lockedId);
+      if (locked && best && best.i !== locked.i) {
+        const bestCharging = best.keadaan === "seruduk" && locked.keadaan !== "seruduk";
+        const bestEco = SATWA_ECONOMY[best.jenis]?.prioritas ?? 9;
+        const lockedEco = SATWA_ECONOMY[locked.jenis]?.prioritas ?? 9;
+        const bestDist = best.dist ?? 999;
+        const lockedDist = locked.dist ?? 999;
+        const muchCloserAndEfficient =
+          bestEco <= lockedEco &&
+          bestDist <= lockedDist * 0.55 &&
+          (lockedDist - bestDist) >= 12 &&
+          (best.los || !locked.los);
+        if (!bestCharging && !muchCloserAndEfficient) {
+          return locked;
+        }
+      } else if (locked) {
+        return locked;
+      }
+    }
+
+    return best;
   }
 
   function canAutoShoot(snapshot, target) {
@@ -282,7 +304,7 @@
     };
   }
 
-  function decideAutoHuntAction(snap, filterMode = "high-roi") {
+  function decideAutoHuntAction(snap, filterMode = "high-roi", lockedId = null) {
     if (!snap?.ready || !snap.state) {
       return { type: "idle", reason: "Menunggu hutan 3D..." };
     }
@@ -305,35 +327,36 @@
     const targetAnimals = filterAnimals(snap.animals || [], filterMode);
     const anyTargetLivingNear = targetAnimals.some((a) => a.hidup && a.dist < 58);
 
-    // 3. Walk to nearest dead animal (sprint if far & no target living animal near; crouch if target near)
+    // 3. Select best living target; if one is ready to shoot right now, shoot it first
+    // so nearby herd animals are taken down before we stand up & sprint to loot corpses.
+    const target = selectBestTarget(snap.animals || [], filterMode, lockedId);
+    if (target && (st.peluru || 0) > 0) {
+      const maxShootDist = target.jenis === "celeng" ? 35 : target.jenis === "babi-hutan" ? 32 : 25;
+      const notFleeingFar = target.keadaan !== "kabur" || target.dist <= 16;
+      const lethalReady = target.los && (target.energiSampai || 0) >= (target.energiKepala || 0.3);
+      if (lethalReady && notFleeingFar && target.dist <= maxShootDist) {
+        return {
+          type: "aim_shoot",
+          target,
+          reason: `🎯 Membidik ${target.nama} (${target.dist}m)`
+        };
+      }
+    }
+
+    // 4. Walk to nearest dead animal (always sprint, ignore nearby living animals)
     const corpses = (snap.animals || []).filter((a) => !a.hidup).sort((a, b) => a.dist - b.dist);
     if (corpses.length > 0) {
       const c = corpses[0];
-      const canRun = !anyTargetLivingNear && c.dist > 60;
-      const shouldCrouch = anyTargetLivingNear || c.dist < 50;
       return {
         type: "walk",
         target: c,
-        walkOpts: { x: c.x, z: c.z, stopRadius: 1.6, crouch: shouldCrouch, run: canRun },
-        reason: `📦 Menuju bangkai ${c.nama} (${c.dist}m)`
+        walkOpts: { x: c.x, z: c.z, stopRadius: 1.6, crouch: false, run: true },
+        reason: `🏃 Menuju bangkai ${c.nama} (${c.dist}m)`
       };
     }
 
-    // 4. Select best living target
-    const target = selectBestTarget(snap.animals || [], filterMode);
     if (!target) {
       return { type: "idle", reason: "🔍 Tidak ada satwa pada filter ini" };
-    }
-
-    const maxShootDist = target.jenis === "celeng" ? 35 : target.jenis === "babi-hutan" ? 32 : 25;
-    const notFleeingFar = target.keadaan !== "kabur" || target.dist <= 16;
-    const lethalReady = target.los && (target.energiSampai || 0) >= (target.energiKepala || 0.3);
-    if (lethalReady && notFleeingFar && target.dist <= maxShootDist) {
-      return {
-        type: "aim_shoot",
-        target,
-        reason: `🎯 Membidik ${target.nama} (${target.dist}m)`
-      };
     }
 
     // 5. Walk closer to target: sprint when far (>60m & no target near), crouch quietly when <58m
@@ -1038,7 +1061,7 @@
 
       // 0b. Full Auto-Hunt state machine
       if (uiState.autoHunt) {
-        const decision = decideAutoHuntAction(snap, uiState.filter);
+        const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId);
         uiState.autoStatus = decision.reason;
         if (decision.target?.i != null) {
           uiState.lockedId = decision.target.i;

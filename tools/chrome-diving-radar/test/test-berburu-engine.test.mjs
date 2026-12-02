@@ -128,14 +128,32 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const d2 = berburu.decideAutoHuntAction(snapShoot, "high-roi");
     assert.equal(d2.type, "aim_shoot");
 
+    const snapCorpseMulti = {
+      ready: true,
+      state: baseState,
+      animals: [
+        { i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 20, z: 20, dist: 12, hidup: false, keadaan: "mati" },
+        { i: 2, jenis: "celeng", nama: "Celeng", x: 15, z: 15, dist: 18, hidup: true, los: true, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }
+      ]
+    };
+    // Living shootable target nearby should be shot first before sprinting to loot corpse
+    const dMultiShoot = berburu.decideAutoHuntAction(snapCorpseMulti, "high-roi");
+    assert.equal(dMultiShoot.type, "aim_shoot");
+    assert.equal(dMultiShoot.target.i, 2);
+
     const snapCorpse = {
       ready: true,
       state: baseState,
-      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 20, z: 20, dist: 12, hidup: false, keadaan: "mati" }]
+      animals: [
+        { i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 20, z: 20, dist: 12, hidup: false, keadaan: "mati" },
+        { i: 2, jenis: "celeng", nama: "Celeng", x: 45, z: 45, dist: 45, hidup: true, los: false, energiSampai: 0.5, energiKepala: 0.5, keadaan: "tenang" }
+      ]
     };
     const d3 = berburu.decideAutoHuntAction(snapCorpse, "high-roi");
     assert.equal(d3.type, "walk");
     assert.equal(d3.walkOpts.stopRadius, 1.6);
+    assert.equal(d3.walkOpts.run, true);
+    assert.equal(d3.walkOpts.crouch, false);
 
     const snapAmbil = {
       ready: true,
@@ -213,5 +231,81 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.match(hudSrc, /id="ks-bb-plan-celeng"/);
     assert.match(hudSrc, /id="ks-bb-plan-babi"/);
     assert.match(hudSrc, /data-flt="celeng"/);
+  });
+
+  await t.test("berburu-inject precomputes obstacle grid, finds A* path around obstacles, and renders 3D walk line", async () => {
+    const vm = await import("node:vm");
+    const injSrc = fs.readFileSync(path.resolve(__dirname, "../berburu-inject.js"), "utf8");
+    const ctx = {
+      window: {
+        location: { pathname: "/berburu" },
+        addEventListener() {},
+        dispatchEvent() {}
+      },
+      document: {
+        getElementById() { return null; },
+        querySelector() { return null; }
+      },
+      requestAnimationFrame() {},
+      setInterval() {},
+      clearInterval() {},
+      setTimeout,
+      clearTimeout,
+      Math,
+      Number,
+      Array,
+      Map,
+      Set,
+      WeakMap,
+      Uint8Array,
+      Float32Array,
+      Int32Array,
+      Date,
+      CustomEvent: class CustomEvent {}
+    };
+    vm.runInNewContext(injSrc, ctx);
+    const solver = ctx.window.__KS_BERBURU_SOLVER;
+    assert.ok(solver?.buildObstacleGrid, "buildObstacleGrid should be exported");
+    assert.ok(solver?.findForestPath, "findForestPath should be exported");
+
+    // 40x40 map with an obstacle wall at x in [18, 22], z in [0, 30] (gap at z > 30)
+    const isPassable = (x, z) => !(x >= 18 && x <= 22 && z <= 30);
+    const nav = solver.buildObstacleGrid(40, 40, 2, isPassable);
+    assert.equal(nav.cols, 20);
+    assert.equal(nav.rows, 20);
+
+    const res = solver.findForestPath(nav, 6, 10, 34, 10, isPassable);
+    assert.equal(res.reachable, true);
+    assert.ok(res.points.length >= 3, "Path should route around obstacle wall");
+    assert.ok(res.points.some((p) => p.z > 30), "Path should go around the gap at z > 30");
+    for (let i = 0; i < res.points.length - 1; i++) {
+      const a = res.points[i];
+      const b = res.points[i + 1];
+      for (let t = 0; t <= 10; t++) {
+        const x = a.x + (b.x - a.x) * (t / 10);
+        const z = a.z + (b.z - a.z) * (t / 10);
+        assert.ok(isPassable(x, z), `Path segment crosses obstacle at (${x.toFixed(1)}, ${z.toFixed(1)})`);
+      }
+    }
+
+    assert.match(injSrc, /function syncWorldWalkPath3D\(/);
+    assert.match(injSrc, /function renderWalkPath3D\(/);
+    assert.match(injSrc, /ensureObstacleGrid\(inst\)/);
+  });
+
+  await t.test("selectBestTarget keeps locked target unless a new target is much closer and more efficient", () => {
+    const animals = [
+      { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 28, hidup: true, los: true, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" },
+      { i: 2, jenis: "babi-hutan", nama: "Babi hutan", dist: 24, hidup: true, los: true, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }
+    ];
+    // Slightly closer (24m vs 28m) -> stay locked on #1
+    assert.equal(berburu.selectBestTarget(animals, "high-roi", 1)?.i, 1);
+
+    // Much closer and >= same ROI (12m vs 28m, diff 16m >= 12m and 12 <= 28*0.55) -> switch to #2
+    const muchCloser = [
+      animals[0],
+      { i: 2, jenis: "celeng", nama: "Celeng", dist: 12, hidup: true, los: true, energiSampai: 0.9, energiKepala: 0.5, keadaan: "tenang" }
+    ];
+    assert.equal(berburu.selectBestTarget(muchCloser, "high-roi", 1)?.i, 2);
   });
 });

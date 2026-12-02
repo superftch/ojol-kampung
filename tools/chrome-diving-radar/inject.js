@@ -386,9 +386,16 @@
     if (!sc || !Array.isArray(sc.kerang) || sc.kerang.length === 0) return;
 
     try {
+      const AVOID = window.__KS_DIVING_AVOID;
+      const rocks = sc.dunia && Array.isArray(sc.dunia.batuBesar) ? sc.dunia.batuBesar : null;
+      const floorFn = sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null;
       const realList = sc.kerang.map(item => {
         const k = item.k || {};
         const d = typeof k.d === "number" ? k.d : Math.abs(item.y || 0);
+        const shellY = (typeof item.y === "number" ? item.y : -d) + 0.3;
+        const reachable = !AVOID || typeof AVOID.isShellReachable !== "function" || !rocks
+          ? true
+          : AVOID.isShellReachable({ x: k.x ?? 0, y: shellY, z: k.z ?? 0 }, rocks, floorFn);
 
         return {
           i: k.i,
@@ -396,11 +403,16 @@
           z: Math.round((k.z ?? 0) * 10) / 10,
           d: Math.round(d * 10) / 10,
           y: item.y,
-          dibuka: !!item.dibuka
+          dibuka: !!item.dibuka,
+          unreachable: !reachable
         };
       });
 
       lastOpenedSignature = sc.kerang.map(k => k.dibuka ? "1" : "0").join("");
+      if (sc !== lastShellScene) {
+        fishHunt.sessionFoundPearl = false;
+        fishHunt.antiRugiActive = false;
+      }
       lastShellScene = sc;
       lastShellList = sc.kerang;
       lastShellDay = sc.opts?.hari;
@@ -920,6 +932,9 @@
     enabled: (() => { try { return localStorage.getItem("ks_diving_fish_hunt") === "1"; } catch (e) { return false; } })(),
     mode: (() => { try { return localStorage.getItem("ks_diving_fish_mode") === "all" ? "all" : "near_route"; } catch (e) { return "near_route"; } })(),
     force: (() => { try { return localStorage.getItem("ks_diving_fish_force") === "1"; } catch (e) { return false; } })(),
+    antiRugi: (() => { try { return localStorage.getItem("ks_diving_anti_rugi") === "1"; } catch (e) { return false; } })(),
+    antiRugiActive: false,
+    sessionFoundPearl: false,
     target: null,
     startedAt: 0,
     lastCatchAt: 0,
@@ -932,8 +947,12 @@
     if (typeof d.enabled === "boolean") fishHunt.enabled = d.enabled;
     if (d.mode === "all" || d.mode === "near_route") fishHunt.mode = d.mode;
     if (typeof d.force === "boolean") fishHunt.force = d.force;
+    if (typeof d.antiRugi === "boolean") {
+      fishHunt.antiRugi = d.antiRugi;
+      if (!d.antiRugi) fishHunt.antiRugiActive = false;
+    }
     if (Array.isArray(d.remainingShells)) fishHunt.remainingShells = d.remainingShells;
-    if (!fishHunt.enabled) fishHunt.target = null;
+    if (!fishHunt.enabled && !fishHunt.antiRugiActive) fishHunt.target = null;
   });
 
   // 4b-2. Wallhack Ikan: 2D ESP Overlay + 3D Chams (default OFF)
@@ -1395,6 +1414,7 @@
       fishTarget: fishHunt.enabled ? fishHunt.target : null,
       shellTarget: autopilot.active ? autopilot.target : routeLine3D.selectedShell,
       remainingShells: fishHunt.remainingShells,
+      rocks: sc.dunia && sc.dunia.batuBesar,
       floorFn: sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null
     });
 
@@ -1450,7 +1470,8 @@
       const f = fishHunt.target;
       const d = Math.hypot(f.x - sc.p.x, (f.y || 0) - sc.p.y, f.z - sc.p.z).toFixed(1);
       const actLabel = f.cara === "tangan" ? "Menangkap" : "Memburu";
-      return `🐟 ${actLabel} ${f.nama || f.jenis} (${d} m)`;
+      const prefix = fishHunt.antiRugiActive ? "🛡️ Anti Rugi:" : "🐟";
+      return `${prefix} ${actLabel} ${f.nama || f.jenis} (${d} m)`;
     }
     if (t && !t.fishOnly) {
       const d = Math.hypot((t.x || 0) - sc.p.x, (t.z || 0) - sc.p.z, -(t.d || 0) - sc.p.y).toFixed(1);
@@ -1462,11 +1483,15 @@
 
   function fishHuntTick(sc, now, nextShellTarget, shellDist) {
     const HUNT = window.__KS_DIVING_HUNT;
-    if (!fishHunt.enabled || !HUNT || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
+    if (!HUNT || !sc.tangkapan || !Array.isArray(sc.tangkapan.ekor)) {
       fishHunt.target = null;
       return false;
     }
-    if (sc.permukaan) return false;
+
+    if (sc.mutiara != null) {
+      fishHunt.sessionFoundPearl = true;
+      fishHunt.antiRugiActive = false;
+    }
 
     const fishes = extractFishList(sc);
     let hariIni = 0;
@@ -1476,10 +1501,47 @@
     const tasCount = document.querySelectorAll('[data-testid="diving-tas-jual"]').length;
     const quota = { hariIni, perHari: HUNT.CFG.perHari, tasCount, tasMaks: HUNT.CFG.tasMaks };
 
+    let antiRugiAffordableSet = null;
+    if (fishHunt.antiRugi && typeof HUNT.evaluateAntiRugi === "function" && typeof HUNT.parseOxygenSeconds === "function") {
+      const oxEl = document.querySelector('[data-testid="diving-oksigen"]');
+      const remOx = HUNT.parseOxygenSeconds(oxEl?.textContent || "");
+      const ar = HUNT.evaluateAntiRugi({
+        enabled: fishHunt.antiRugi,
+        hasPearlInSession: fishHunt.sessionFoundPearl,
+        remainingOxygenSec: remOx,
+        fishes,
+        skippedSet: fishHunt.skipped,
+        playerPos: { x: sc.p.x, y: sc.p.y, z: sc.p.z, d: Math.max(0, -sc.p.y - 0.35) },
+        quota,
+        swimSpeedMult
+      });
+      if (ar.trigger) {
+        fishHunt.antiRugiActive = true;
+        fishHunt.enabled = true;
+        fishHunt.mode = "all";
+        fishHunt.force = true;
+        if (Array.isArray(ar.affordableIds)) {
+          antiRugiAffordableSet = new Set(ar.affordableIds);
+        }
+      } else if (fishHunt.antiRugiActive && ar.reason !== "time_plenty") {
+        fishHunt.antiRugiActive = false;
+      }
+    }
+
+    if (!fishHunt.enabled) {
+      fishHunt.target = null;
+      return false;
+    }
+    if (sc.permukaan && !fishHunt.antiRugiActive) return false;
+
     if (hariIni >= HUNT.CFG.perHari || tasCount >= HUNT.CFG.tasMaks) {
       fishHunt.target = null;
       return false;
     }
+
+    const activeFishList = antiRugiAffordableSet
+      ? fishes.filter((f) => antiRugiAffordableSet.has(f.i))
+      : fishes;
 
     let activeFish = null;
     if (fishHunt.target) {
@@ -1500,7 +1562,7 @@
     if (!activeFish) {
       const picked = HUNT.pickNextFish({
         mode: fishHunt.mode,
-        fishes,
+        fishes: activeFishList,
         skippedSet: fishHunt.skipped,
         playerPos: { x: sc.p.x, y: sc.p.y, z: sc.p.z, d: Math.max(0, -sc.p.y - 0.35) },
         nextShell: nextShellTarget && !nextShellTarget.fishOnly ? nextShellTarget : null,
@@ -1512,6 +1574,26 @@
       fishHunt.startedAt = now;
       activeFish = picked;
       dlog("fish_target", { i: picked.i, jenis: picked.jenis, cara: picked.cara });
+    } else {
+      const curDist = Math.hypot(activeFish.x - sc.p.x, activeFish.y - sc.p.y, activeFish.z - sc.p.z);
+      if (curDist > 8) {
+        const better = HUNT.pickNextFish({
+          mode: fishHunt.mode,
+          fishes,
+          skippedSet: fishHunt.skipped,
+          playerPos: { x: sc.p.x, y: sc.p.y, z: sc.p.z, d: Math.max(0, -sc.p.y - 0.35) },
+          nextShell: nextShellTarget && !nextShellTarget.fishOnly ? nextShellTarget : null,
+          remainingShells: fishHunt.remainingShells,
+          quota,
+          currentTargetId: activeFish.i
+        });
+        if (better && better.i !== activeFish.i) {
+          fishHunt.target = better;
+          fishHunt.startedAt = now;
+          activeFish = better;
+          dlog("fish_switch_efficient", { i: better.i, jenis: better.jenis, cara: better.cara });
+        }
+      }
     }
 
     const dist3D = Math.hypot(activeFish.x - sc.p.x, activeFish.y - sc.p.y, activeFish.z - sc.p.z);
@@ -1567,10 +1649,11 @@
         }, now);
         return true;
       }
+      const plannedFishTarget = resolvePlannedDiveWaypoint(sc, fishNavTarget, now);
       const out = nv.step({
         now,
         pos: { x: sc.p.x, y: sc.p.y, z: sc.p.z },
-        target: fishNavTarget,
+        target: plannedFishTarget,
         rocks: sc.dunia && sc.dunia.batuBesar,
         pitch: sc.pitch,
         surfaceY: sc.pen && typeof sc.pen.apung === "number" ? sc.pen.apung : undefined,
@@ -1596,8 +1679,10 @@
         sc.bidikKe(activeFish.i);
       } else if (sc.cam && sc.cam.position) {
         const ang = HUNT.computeAimAngles(sc.cam.position, activeFish);
-        sc.yaw = ang.yaw;
-        sc.pitch = ang.pitch;
+        sc.yaw = turnAngleSmooth(sc.yaw, ang.yaw, 0.22);
+        const curPitch = Number.isFinite(sc.pitch) ? sc.pitch : 0;
+        const pDiff = ang.pitch - curPitch;
+        sc.pitch = curPitch + Math.max(-0.15, Math.min(0.15, pDiff));
       }
       if (act.type === "equip_tombak" && btnTombak) {
         btnTombak.click();
@@ -1687,8 +1772,46 @@
   // Navigator anti-nyangkut (diving-avoid.js): hindari batu, waypoint bila kerang
   // terkurung batu, pemulihan nyangkut, dan watchdog kemajuan. Dimuat terpisah,
   // jadi dibuat saat pertama dipakai.
+  const divePathCache = { points: null, idx: 1, goalX: 0, goalZ: 0, computedAt: 0 };
+
+  function resolvePlannedDiveWaypoint(sc, goal, now) {
+    const ROUTE = window.__KS_DIVING_ROUTE;
+    const rocks = sc?.dunia?.batuBesar;
+    if (!ROUTE || typeof ROUTE.planPath3D !== "function" || !Array.isArray(rocks) || rocks.length === 0) {
+      return goal;
+    }
+    const goalChanged =
+      !divePathCache.points ||
+      Math.hypot(goal.x - divePathCache.goalX, goal.z - divePathCache.goalZ) > 2.5 ||
+      now - divePathCache.computedAt > 750;
+    if (goalChanged) {
+      const floorFn = sc.dunia && typeof sc.dunia.tinggi === "function" ? (x, z) => sc.dunia.tinggi(x, z) : null;
+      const res = ROUTE.planPath3D({
+        start: { x: sc.p.x, y: sc.p.y, z: sc.p.z },
+        goal,
+        rocks,
+        floorFn
+      });
+      divePathCache.points = res.points;
+      divePathCache.idx = 1;
+      divePathCache.goalX = goal.x;
+      divePathCache.goalZ = goal.z;
+      divePathCache.computedAt = now;
+    }
+    const pts = divePathCache.points;
+    if (!Array.isArray(pts) || pts.length < 2) return goal;
+    while (
+      divePathCache.idx < pts.length - 1 &&
+      Math.hypot(pts[divePathCache.idx].x - sc.p.x, pts[divePathCache.idx].z - sc.p.z) < 3.5
+    ) {
+      divePathCache.idx++;
+    }
+    if (divePathCache.idx >= pts.length - 1) return goal;
+    const wp = pts[divePathCache.idx];
+    return { x: wp.x, y: wp.y, z: wp.z, d: Math.max(0.5, -wp.y) };
+  }
+
   let navigator = null;
-  let approachWatchdog = null;
   let lastAvoidMode = "none";
 
   function getNavigator() {
@@ -1715,7 +1838,6 @@
 
   function resetNav() {
     if (navigator) navigator.reset();
-    approachWatchdog = null;
     motion = null;
   }
 
@@ -1742,6 +1864,14 @@
     return best;
   }
 
+  function turnAngleSmooth(cur, target, maxStep) {
+    if (!Number.isFinite(cur)) return target;
+    let diff = target - cur;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
+    while (diff <= -Math.PI) diff += 2 * Math.PI;
+    return cur + Math.max(-maxStep, Math.min(maxStep, diff));
+  }
+
   function applySwimMotion(sc, nv, command, now, { humanize = false, nearTarget = false } = {}) {
     if (!motion) motion = getHuman()?.createMotion();
     const calm = (command.mode === "none" || command.mode === "direct") &&
@@ -1753,14 +1883,19 @@
     });
     if (turn?.startPause) {
       nv?.hold(now);
-      approachWatchdog?.pause();
       sc.setGerak(0, 0);
       sc.setTegak(0);
       return;
     }
 
-    // Saat belok lebar, kurangi dorongan ke depan agar tidak menjauh dari rute.
-    sc.yaw = turn?.yaw ?? command.yaw;
+    // Saat belok lebar (termasuk saat avoid/dekat batu), belok tetap halus per tick agar tidak langsung snap.
+    const rawYaw = turn?.yaw ?? command.yaw;
+    if (calm) {
+      sc.yaw = rawYaw;
+    } else {
+      const maxStep = (command.mode === "recover" || command.mode === "blocked") ? 0.30 : 0.22;
+      sc.yaw = turnAngleSmooth(sc.yaw, rawYaw, maxStep);
+    }
     const forward = Math.max(0, Math.cos(command.yaw - sc.yaw));
     if (forward < 0.5) nv?.hold(now);
     sc.setGerak(command.gerak.x, command.gerak.y * forward);
@@ -1925,6 +2060,10 @@
       fishHunt.enabled = !!cmd.fishHunt.enabled;
       fishHunt.mode = cmd.fishHunt.mode === "all" ? "all" : "near_route";
       if (typeof cmd.fishHunt.force === "boolean") fishHunt.force = cmd.fishHunt.force;
+      if (typeof cmd.fishHunt.antiRugi === "boolean") {
+        fishHunt.antiRugi = cmd.fishHunt.antiRugi;
+        if (!cmd.fishHunt.antiRugi) fishHunt.antiRugiActive = false;
+      }
       if (Array.isArray(cmd.fishHunt.remainingShells)) {
         fishHunt.remainingShells = cmd.fishHunt.remainingShells;
       }
@@ -2177,8 +2316,7 @@
       // bukan nyangkut. Tahan pengukuran; berhenti hanya bila terkunci lama.
       if (sc.kunci || sc.tertangkap) {
         if (nvEarly) nvEarly.hold(now);
-        approachWatchdog?.pause();
-        if (!autopilot.lockedSince) {
+          if (!autopilot.lockedSince) {
           autopilot.lockedSince = now;
           dlog("locked", { kunci: !!sc.kunci, tertangkap: !!sc.tertangkap });
           console.warn("[DivingAutopilot] Game mengunci kontrol", sc.kunci ? "(kunci)" : "(tertangkap)");
@@ -2196,35 +2334,30 @@
       // saat itu bukan nyangkut, jadi pengukuran ditahan dan dilanjut saat tab kembali.
       if (document.hidden) {
         if (nvEarly) nvEarly.hold(now);
-        approachWatchdog?.pause();
-        return;
+          return;
       }
 
       // Hiu: prioritas di atas semua (navigasi, buka kerang). Naik dan menjauh sampai aman.
       if (sharkTick(sc, now) || autopilot.target !== target0) {
-        approachWatchdog?.pause();
-        return;
+          return;
       }
 
       // Mode Paksa Buru: abaikan kerang, langsung buru ikan sesuai aturan mode yang dipilih
       if (fishHunt.enabled && fishHunt.force) {
-        approachWatchdog?.pause();
-        if (fishHuntTick(sc, now, null, Infinity)) return;
+          if (fishHuntTick(sc, now, null, Infinity)) return;
         stopAutopilot("arrived");
         return;
       }
 
       const gameSelectedTarget = !!item && sc.kerangDekat?.() === target0.i;
       if (autopilot.phase === "open" && autopilot.opener) {
-        approachWatchdog?.pause();
-        openTick(sc, target0, item, gd, now, gameSelectedTarget);
+          openTick(sc, target0, item, gd, now, gameSelectedTarget);
         return;
       }
 
       // Berburu ikan sekalian (mode "near_route" atau "all") saat berenang
       if (fishHuntTick(sc, now, target0, gd)) {
-        approachWatchdog?.pause();
-        return;
+          return;
       }
       if (target0 && target0.fishOnly) {
         stopAutopilot("arrived");
@@ -2235,8 +2368,7 @@
       const arriveDist = OPEN ? OPEN.CFG.arriveDist : 2.8;
       const openRange = OPEN ? OPEN.CFG.jangkau : 3.2;
       if (gd <= arriveDist || (gameSelectedTarget && gd < openRange)) {
-        approachWatchdog?.pause();
-        if (autopilot.autoOpen && OPEN) {
+          if (autopilot.autoOpen && OPEN) {
           beginOpen(sc, target0, now);
         } else {
           stopAutopilot("arrived");
@@ -2256,8 +2388,7 @@
       if (nv && humanizeEnabled && motion && motion.paused(performance.now())) {
         const nowH = performance.now();
         nv.hold(nowH);
-        approachWatchdog?.pause();
-        const lookYaw = motion.hold(nowH);
+          const lookYaw = motion.hold(nowH);
         sc.yaw = lookYaw;
         sc.hadap = lookYaw;
         sc.setGerak(0, 0);
@@ -2266,11 +2397,6 @@
         return;
       }
 
-      if (OPEN && item && !approachWatchdog) approachWatchdog = OPEN.createApproachWatchdog();
-      if (approachWatchdog?.step(now, gd)) {
-        stopAutopilot("no_progress", "near_target_timeout");
-        return;
-      }
       if (teleportEnabled) {
         const destY = item ? item.y + 0.8 : -Math.max(1, target0.d || 1);
         teleportTo(sc, target0.x, destY, target0.z);
@@ -2287,11 +2413,12 @@
         return;
       }
 
-      // Navigator: hindari batu, waypoint bila kerang terkurung batu, pulihkan bila nyangkut.
+      // Navigator: hindari batu, waypoint A* bila rute terhalang batu, pulihkan bila nyangkut.
+      const plannedShellTarget = resolvePlannedDiveWaypoint(sc, target, now);
       const out = nv.step({
         now: performance.now(),
         pos: { x: px, y: py, z: pz },
-        target,
+        target: plannedShellTarget,
         rocks: sc.dunia && sc.dunia.batuBesar,
         pitch: sc.pitch,
         surfaceY: sc.pen && typeof sc.pen.apung === "number" ? sc.pen.apung : undefined,

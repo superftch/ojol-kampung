@@ -292,4 +292,15 @@ describe("Diving navigator (kerang tersembunyi di batu)", () => {
     nav.step({ now: 951, pos, target: { i: 2, x: 5, z: 30, d: 9.65 }, rocks: [] });
     assert.equal(nav.state.stuckLevel, 0);
   });
+
+  it("isShellReachable mendeteksi kerang di dalam batu vs kerang yang masih bisa dijangkau", () => {
+    const floorFn = () => -30;
+    const bigRock = [{ x: 0, y: -15, z: -100, r: 8 }];
+    // Kerang di pusat batu (jarak permukaan 8 + 0.45 = 8.45 m >> 3.05 m jangkauan buka) -> tidak bisa diambil
+    assert.equal(avoid.isShellReachable({ x: 0, y: -15, z: -100 }, bigRock, floorFn), false);
+    // Kerang di permukaan batu (masih ada titik berdiri < 3.05 m di luar batu) -> bisa diambil
+    assert.equal(avoid.isShellReachable({ x: 0, y: -15, z: -107.2 }, bigRock, floorFn), true);
+    // Kerang di ruang terbuka -> bisa diambil
+    assert.equal(avoid.isShellReachable({ x: 20, y: -20, z: -120 }, bigRock, floorFn), true);
+  });
 });

@@ -258,7 +258,7 @@
   }
 
   function isSkipped(k) {
-    return dailySkipped.has(shellKey(k)) || isRuleSkipped(k);
+    return dailySkipped.has(shellKey(k)) || isRuleSkipped(k) || Boolean(k?.unreachable);
   }
 
   function isRuleSkipped(k) {
@@ -317,7 +317,10 @@
         openedChanged = true;
       }
     }
-    if (openedChanged) saveOpened();
+    if (openedChanged) {
+      saveOpened();
+      refreshMutiaraStatus();
+    }
     loadDailySkipped();
     refreshShellRoute();
   }
@@ -338,7 +341,7 @@
     for (const k of kerang) {
       if (k && Number.isInteger(k.i) && k.i >= 0 && [k.x, k.z, k.d].every(Number.isFinite)
           && !shells.has(k.i)) {
-        shells.set(k.i, describeShell({ i: k.i, x: k.x, z: k.z, d: k.d, dibuka: k.dibuka === true }));
+        shells.set(k.i, describeShell({ i: k.i, x: k.x, z: k.z, d: k.d, dibuka: k.dibuka === true, unreachable: k.unreachable === true }));
       }
     }
     if (!shells.size) return;
@@ -369,6 +372,26 @@
 
   window.addEventListener("ks_diving_tick", (e) => {
     if (e.detail && typeof e.detail.x === "number") {
+      const nowSample = Date.now();
+      if (lastSpeedSample && nowSample - lastSpeedSample.t >= 250 && nowSample - lastSpeedSample.t <= 2000) {
+        const dt = (nowSample - lastSpeedSample.t) / 1000;
+        const moved = Math.hypot(
+          e.detail.x - lastSpeedSample.x,
+          e.detail.z - lastSpeedSample.z,
+          (e.detail.kedalaman || 0) - lastSpeedSample.d
+        );
+        const instSpeed = moved / dt;
+        if (instSpeed > 0.4 && instSpeed < 18) {
+          measuredSwimSpeedMps = measuredSwimSpeedMps == null
+            ? instSpeed
+            : measuredSwimSpeedMps * 0.75 + instSpeed * 0.25;
+        }
+      }
+      lastSpeedSample = { x: e.detail.x, z: e.detail.z, d: e.detail.kedalaman || 0, t: nowSample };
+      if (nowSample - lastEtaUiUpdateAt >= 1000) {
+        lastEtaUiUpdateAt = nowSample;
+        updatePotensiStatsUI();
+      }
       livePlayer.x = e.detail.x;
       livePlayer.z = e.detail.z;
       livePlayer.kedalaman = e.detail.kedalaman;
@@ -520,10 +543,12 @@
   const ROUTE_3D_STORAGE_KEY = "ks_diving_route_3d";
   const SWIM_SPEED_STORAGE_KEY = "ks_diving_swim_speed";
   const TELEPORT_STORAGE_KEY = "ks_diving_teleport";
+  const ANTI_RUGI_STORAGE_KEY = "ks_diving_anti_rugi";
   const VALID_SWIM_SPEEDS = new Set([1, 1.5, 2, 3]);
   let fishHuntEnabled = false;
   let fishHuntMode = "near_route"; // "near_route" | "all"
   let fishForceEnabled = false;
+  let antiRugiEnabled = false;
   let fishEsp2dEnabled = false;
   let fishChams3dEnabled = false;
   let fishWallhackFilter = "all"; // "all" | "tombak" | "tangan" | "mahal"
@@ -534,6 +559,9 @@
   try {
     if (localStorage.getItem(FISH_HUNT_STORAGE_KEY) === "1") {
       fishHuntEnabled = true;
+    }
+    if (localStorage.getItem(ANTI_RUGI_STORAGE_KEY) === "1") {
+      antiRugiEnabled = true;
     }
     const savedFishMode = localStorage.getItem(FISH_MODE_STORAGE_KEY);
     if (savedFishMode === "all" || savedFishMode === "near_route") {
@@ -597,11 +625,13 @@
     const val = Number(mult);
     if (!VALID_SWIM_SPEEDS.has(val)) return;
     swimSpeedMult = val;
+    measuredSwimSpeedMps = null;
     try {
       localStorage.setItem(SWIM_SPEED_STORAGE_KEY, String(val));
     } catch (e) {}
     updateSwimSpeedButtons();
     broadcastSwimSpeedConfig();
+    updatePotensiStatsUI();
     const teleportCheck = document.getElementById("ks-teleport-check");
     if (teleportCheck) {
       teleportCheck.checked = teleportEnabled;
@@ -651,6 +681,7 @@
         enabled: fishHuntEnabled,
         mode: fishHuntMode,
         force: fishForceEnabled,
+        antiRugi: antiRugiEnabled,
         remainingShells: preloadedRoute ? preloadedRoute.order : []
       }
     }));
@@ -664,6 +695,16 @@
         filter: fishWallhackFilter
       }
     }));
+  }
+
+  function setAntiRugiEnabled(enabled) {
+    antiRugiEnabled = !!enabled;
+    try {
+      localStorage.setItem(ANTI_RUGI_STORAGE_KEY, antiRugiEnabled ? "1" : "0");
+    } catch (e) {}
+    const cb = document.getElementById("ks-anti-rugi-check");
+    if (cb) cb.checked = antiRugiEnabled;
+    broadcastFishHuntConfig();
   }
 
   function setFishForceEnabled(enabled) {
@@ -726,6 +767,7 @@
           enabled: fishHuntEnabled,
           mode: fishHuntMode,
           force: fishForceEnabled,
+          antiRugi: antiRugiEnabled,
           remainingShells: preloadedRoute ? preloadedRoute.order : []
         }
       }
@@ -1382,15 +1424,22 @@
             </div>
             <div id="ks-stat-skipped" role="status" style="font-size:11px; color:#fbbf24; margin-bottom:6px;" hidden></div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center;">
-                <span style="color:var(--hud-accent); font-weight: bold; font-size:11px;">💎 300</span>
-                <span id="ks-stat-langka-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 2px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="color:var(--hud-accent); font-weight: bold; font-size:11px;">💎 300</span>
+                  <span id="ks-stat-langka-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+                </div>
+                <div id="ks-stat-langka-prob" style="font-size:10px; color:var(--hud-muted); text-align:right;">Peluang: --%</div>
               </div>
-              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center;">
-                <span style="color:#facc15; font-weight: bold; font-size:11px;">🟡 100</span>
-                <span id="ks-stat-biasa-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+              <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 2px;">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <span style="color:#facc15; font-weight: bold; font-size:11px;">🟡 100</span>
+                  <span id="ks-stat-biasa-count" style="font-size:11px; font-weight: 800;">-- sisa</span>
+                </div>
+                <div id="ks-stat-biasa-prob" style="font-size:10px; color:var(--hud-muted); text-align:right;">Peluang: --%</div>
               </div>
             </div>
+            <div id="ks-stat-mutiara-server" style="font-size:10.5px; color:var(--hud-muted); margin-top:5px;" hidden></div>
           </div>
         </div>
 
@@ -1416,6 +1465,10 @@
               </label>
               <div id="ks-fish-hunt-status" style="font-size:12px; color:var(--hud-accent); margin-top: 4px; font-weight: 600;">Tangkapan: 0/12 · Tas: 0/12</div>
             </div>
+            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:#86efac; cursor: pointer; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08);">
+              <input type="checkbox" id="ks-anti-rugi-check" ${antiRugiEnabled ? "checked" : ""} style="cursor: pointer;">
+              <span>🛡️ <b>Mode Anti Rugi</b> (Paksa buru ikan mahal jika belum dapat mutiara &amp; waktu menipis)</span>
+            </label>
           </div>
           <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
@@ -1429,7 +1482,7 @@
               <button type="button" id="ks-fish-wh-flt-mahal" data-fish-flt="mahal" aria-pressed="false" style="cursor: pointer;">💎 Mahal</button>
             </div>
           </div>
-          <div id="ks-fish-spawn-list" class="ks-hud__section" style="font-size:12px; color:var(--hud-muted); display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow-y: auto;">Menunggu data spawn ikan...</div>
+          <div id="ks-fish-spawn-list" class="ks-hud__section" style="font-size:12px; color:var(--hud-muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; align-content: start; max-height: 240px; overflow-y: auto;">Menunggu data spawn ikan...</div>
         </div>
 
         <!-- TAB 3: KERANG -->
@@ -1438,7 +1491,7 @@
             <span style="font-size:11.5px; color:var(--hud-muted);">Cetek (&lt;18m): 100% kosong</span>
             <button type="button" id="ks-reset-opened-btn" style="cursor: pointer;">🔄 Reset Kerang</button>
           </div>
-          <div id="ks-kerang-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto;"></div>
+          <div id="ks-kerang-list" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; max-height: 300px; overflow-y: auto;"></div>
         </div>
 
         <!-- TAB 4: SETELAN -->
@@ -1672,6 +1725,13 @@
         setFishForceEnabled(!!fishForceCheck.checked);
       };
     }
+    const antiRugiCheck = document.getElementById("ks-anti-rugi-check");
+    if (antiRugiCheck) {
+      antiRugiCheck.checked = antiRugiEnabled;
+      antiRugiCheck.onchange = () => {
+        setAntiRugiEnabled(!!antiRugiCheck.checked);
+      };
+    }
     broadcastFishHuntConfig();
 
     const fishEsp2dBtn = document.getElementById("ks-fish-esp2d");
@@ -1791,6 +1851,27 @@
       totalPotensi: langkaTotal + biasaTotal, availablePotensi: langkaAvailable + biasaAvailable };
   }
 
+  let liveMutiara = null;
+  let lastMutiaraFetchAt = 0;
+  let measuredSwimSpeedMps = null;
+  let lastSpeedSample = null;
+  let lastEtaUiUpdateAt = 0;
+
+  async function refreshMutiaraStatus(force = false) {
+    const now = Date.now();
+    if (!force && now - lastMutiaraFetchAt < 5000) return;
+    lastMutiaraFetchAt = now;
+    try {
+      const res = await fetch("/api/diving", { credentials: "same-origin", cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && data.mutiara) {
+        liveMutiara = data.mutiara;
+        updatePotensiStatsUI();
+      }
+    } catch (_) {}
+  }
+
   function updatePotensiStatsUI() {
     const stats = getPotensiStats();
 
@@ -1802,6 +1883,38 @@
 
     const elBiasa = document.getElementById("ks-stat-biasa-count");
     if (elBiasa) elBiasa.textContent = `${stats.biasaAvailable} / ${stats.biasaTotal} sisa`;
+
+    const routeApi = (typeof window !== "undefined" && window.__KS_DIVING_ROUTE) ||
+      (typeof globalThis !== "undefined" && globalThis.__KS_DIVING_ROUTE) || null;
+    const prob = routeApi && typeof routeApi.computePearlProbabilities === "function"
+      ? routeApi.computePearlProbabilities({
+          langkaAvailable: stats.langkaAvailable,
+          biasaAvailable: stats.biasaAvailable,
+          mutiara: liveMutiara
+        })
+      : null;
+    if (prob) {
+      const elLangkaProb = document.getElementById("ks-stat-langka-prob");
+      if (elLangkaProb) {
+        elLangkaProb.textContent = `Peluang: ~${prob.prob300Pct}%`;
+        elLangkaProb.style.color = prob.prob300Pct > 0 ? "var(--hud-accent)" : "#ef4444";
+      }
+      const elBiasaProb = document.getElementById("ks-stat-biasa-prob");
+      if (elBiasaProb) {
+        elBiasaProb.textContent = `Peluang: ~${prob.prob100Pct}%`;
+        elBiasaProb.style.color = prob.prob100Pct > 0 ? "#facc15" : "#ef4444";
+      }
+      const elServer = document.getElementById("ks-stat-mutiara-server");
+      if (elServer) {
+        if (prob.serverRemaining !== null) {
+          elServer.hidden = false;
+          elServer.textContent = `💎 Mutiara hari ini: ${prob.serverRemaining} / ${prob.serverTotal} tersisa di laut`;
+          elServer.style.color = prob.serverRemaining > 0 ? "#4ade80" : "#ef4444";
+        } else {
+          elServer.hidden = true;
+        }
+      }
+    }
 
     const elOpened = document.getElementById("ks-stat-total-opened");
     if (elOpened) elOpened.textContent = `Sudah dibuka: ${stats.totalOpened} / ${allKerang.length} kerang`;
@@ -1834,7 +1947,23 @@
         all: "Semua"
       }[currentFilterMode] || currentFilterMode;
       const distStr = Math.round(preloadedRoute.totalDist || 0);
-      routeSummary.innerHTML = `<span>🗺️ Rute ${modeLabel}: <b>${activeCount}</b> kerang</span><span>~${distStr}m</span>`;
+      const avgDepth = activeCount > 0
+        ? preloadedRoute.order.reduce((acc, s) => acc + (Number(s.d) || 0), 0) / activeCount
+        : 25;
+      const eta = routeApi && typeof routeApi.estimateRouteEtaSeconds === "function"
+        ? routeApi.estimateRouteEtaSeconds({
+            totalDist: preloadedRoute.totalDist || 0,
+            shellCount: activeCount,
+            swimSpeedMult,
+            teleport: teleportEnabled,
+            avgDepth,
+            measuredSpeedMps: measuredSwimSpeedMps
+          })
+        : null;
+      const etaHtml = eta && activeCount > 0
+        ? `<span style="color:#4ade80; font-weight:700;">⏱️ ~${eta.text}${teleportEnabled ? "" : ` (${eta.effectiveSpeedMps}m/s)`}</span>`
+        : `<span>~${distStr}m</span>`;
+      routeSummary.innerHTML = `<span>🗺️ Rute ${modeLabel}: <b>${activeCount}</b> kerang (~${distStr}m)</span>${etaHtml}`;
     }
   }
 
@@ -1885,6 +2014,11 @@
       const item = document.createElement(available ? "button" : "div");
       item.id = `ks-item-${k.i}`;
       item.style.cssText = `
+        width: 100%;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
         padding: 8px;
         text-align: left;
         background: ${isSelected ? "rgba(0, 229, 255, 0.22)" : opened ? "rgba(255,255,255,0.02)" : "rgba(255,255,255,0.06)"};
@@ -1965,6 +2099,7 @@
     initRadarUI();
     startCompassLoop();
     loadDivingConfig();
+    refreshMutiaraStatus(true);
   }
 
   // Pantau perpindahan rute SPA (Next.js client-side navigation)
