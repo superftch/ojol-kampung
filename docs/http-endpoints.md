@@ -62,8 +62,8 @@ Setiap request ke `https://www.kampungsebelah.com` kini menyertakan header brows
 | GET `/api/daily/garden` | Status kebun dan kolam: `now`, `gardens[]` (`id`, `kind`, `state`, `readyAt`, `cared`, `seedMilli`, dll.), `perlengkapan`, `letak`, `ukuran`, `tas` | Bundle client `0wwcgg-bq-sxa.js`, `3g13rrtpxw-ld.js`, dan GET live terotorisasi 19 November 2026 |
 | POST `/api/daily/garden/{id}` | Aksi kebun/kolam: `{"action": "panen" \| "rawat" \| "tanam"}` | Bundle client `0wwcgg-bq-sxa.js` (komponen `#ks-kebun`, fungsi `a6`) dan bundle `3g13rrtpxw-ld.js` (modul 649755) |
 | GET `/api/realtime/token` | Token koneksi realtime / presence client | Bundle client `0wwcgg-bq-sxa.js`, `087o49eachamv.js`, dan katalog API. Mengembalikan `{url}` token realtime; dipanggil bersama `/api/game/me` dan `/api/time` untuk menjaga status akun tetap online |
-| GET `/api/diving` | Status diving Pulau Seberang: `nama`, `aktif`, `tiketMilli` (10.000 m-koin), `tabungMenit` (30 menit oksigen), `rekreasi: 30`, `mutiara` (`perHari`, `ketemu`, `dipegang`, `hargaMilli`, `langka`), `diPulau`, `bisaBeli`, `sesi` (`id`, `mulai`, `hangus`, `buka[]`) | Chunk `1j_v3n6k6p7js.js`, rules `2p8n67a_wffd0.js`, dan GET live terotorisasi 23 November 2026. |
-| POST `/api/diving` | Aksi diving: `{"aksi": "masuk"}` (beli tiket 10 koin / lanjut tabung); `{"aksi": "kerang", "id", "kerang": int}` (buka kerang 0-47); `{"aksi": "jual"}` (jual mutiara ke desa, 100 koin biasa / 300 koin langka); `{"aksi": "selesai", "id"}` (selesai menyelam, +30 rekreasi); `{"aksi": "hiu", "id"}` (terkena hiu) | Chunk `1j_v3n6k6p7js.js`, rules `2p8n67a_wffd0.js`, dan GET/POST live terotorisasi 23 November 2026. |
+| GET `/api/diving` | Status diving Pulau Seberang: `nama`, `aktif`, `tiketMilli` (10.000 m-koin), `tabungMenit` (30 menit oksigen), `rekreasi: 30`, `mutiara` (`perHari`, `ketemu`, `dipegang`, `hargaMilli`, `langka`), `tangkapan` (`perHari`, `hariIni`, `sudah[]`, `tas[]`), `diPulau`, `bisaBeli`, `sesi` (`id`, `mulai`, `hangus`, `buka[]`) | Chunk `1j_v3n6k6p7js.js`, `3ij3dydvbaopj.js`, rules `3pwd8lt3k17oq.js`, dan GET live terotorisasi 23 November 2026 (diperbarui statis 2 Desember 2026). |
+| POST `/api/diving` | Aksi diving: `{"aksi": "masuk"}` (beli tiket 10 koin / lanjut tabung); `{"aksi": "kerang", "id", "kerang": int}` (buka kerang 0-47); `{"aksi": "tangkap", "id", "nomor": int}` (tangkap ikan/udang/kepiting); `{"aksi": "jual-tangkapan", "id"}` / `{"aksi": "bawa-tangkapan", "id"}` (jual/bawa pulang hasil tangkapan tas selam); `{"aksi": "jual"}` (jual mutiara ke desa, 100 koin biasa / 300 koin langka); `{"aksi": "selesai", "id"}` (selesai menyelam, +30 rekreasi); `{"aksi": "hiu", "id"}` (terkena hiu) | Chunk `1j_v3n6k6p7js.js`, `3ij3dydvbaopj.js`, rules `3pwd8lt3k17oq.js`, dan GET/POST live terotorisasi 23 November 2026 (diperbarui statis 2 Desember 2026). |
 | GET `/api/diving/realtime` | Endpoint URL realtime websocket posisi penyelam lain di perairan | Chunk `1j_v3n6k6p7js.js` |
 
 Capture historis `/api/ojol` dalam `.local/http-discovery/ojol.json` memuat `todayCount` dan receipt `history[]` dengan `id`, `doneAt`, `kind`, `from.label`, `to.label`, serta `netMilli`. Trip aktif memuat `id` dan `arriveAt`. Adapter memakai ID receipt dan waktu server untuk rekonsiliasi, serta `netMilli` untuk ongkos diterima. Snapshot menyimpan penghitung dan riwayat yang tersedia pada respons, bukan seluruh riwayat akun. Tidak ada endpoint baru atau asumsi idempotensi POST untuk fitur ini.
@@ -412,6 +412,13 @@ Inspeksi chunk `1j_v3n6k6p7js.js`, rules game `2p8n67a_wffd0.js` (modul `239710`
 4. **Patroli Hiu & Zona Aman**:
    - Hiu berpatroli tiap 8 menit selama 70–100 detik di kedalaman $> 6$ meter (`laju: 2.5` m/s, `sergap: 4.4` m/s).
    - Kedalaman $< 6$ meter (`aman_m: 6.0`) adalah zona aman mutlak di mana hiu tidak mengejar. Tertangkap hiu memicu rawat rumah sakit 12 jam.
+5. **Berburu Ikan, Udang & Kepiting (`tangkapan`, statis 2 Desember 2026)**:
+   - Sumber: `3ij3dydvbaopj.js` dan `3pwd8lt3k17oq.js`.
+   - Spawn harian deterministik (`diving:tangkapan:${hari}`) dengan batas `per_hari: 12`, `tas_maks: 12`, `jeda_detik: 5`.
+   - Dua cara tangkap:
+     - **Tombak** (`cara: "tombak"`, `tempat: "air"`, `jangkau_m: 7`, `isi_ulang_detik: 2.5`): `selar` (400 m-koin), `baronang` (800), `kakap` (800), `kerapu` (1.400), `barakuda` (2.500). Tombol UI: `[data-testid="diving-tombak"]` (bidik) dan `[data-testid="diving-tembak"]` (tembak saat `siap >= 1` & `bidikan != null`).
+     - **Tangan** (`cara: "tangan"`, `tangan_m: 2.2`, `tangkap_detik: 1.2`): `udang` di batu (1.400 m-koin), `kepiting` di pasir (800 m-koin). Tombol UI: `[data-testid="diving-tangkap-tangan"]`.
+   - Jika penyelam mendekat lebih cepat dari `1.6` m/dtk dalam jarak `kabur_m: 5` (air) atau `2.6` (batu/pasir), target akan kabur sementara.
 
 ## Bukti Pekerjaan Kantor & Pekerjaan Umum (25 November 2026)
 
@@ -541,3 +548,28 @@ Mekanik menurut config: laga tim Merah lawan Biru, maksimal 5 lawan 5, dari sudu
 Pesan WebSocket keluar yang terlihat di client: `{t:"pi", c, r?}` (ping tiap 2 detik), `{t:"p", x, z, h, dg, jk}` (pose tiap `50` ms), `{t:"y", k}` (isyarat), dan `{t:"pindah"}` (pindah tim). Extension **tidak** membuka atau mengirim apa pun lewat WebSocket ini.
 
 `data-testid` UI: `airsoft` (root, atribut `data-tahap` loket/laga/latihan, `data-st`, `data-fase`), `airsoft-tiket`, `airsoft-keadaan`, `airsoft-masuk`, `airsoft-latihan`, `airsoft-papan`, `airsoft-tunggu`, `airsoft-hitung`, `airsoft-menunggu`, `airsoft-skor` / `airsoft-skor-{0,1}` (div tim memakai `data-tim` dan `data-saya`), `airsoft-waktu`, `airsoft-peluru` (`data-tipis` jika peluru ≤5, `data-isi` saat mengisi ulang), `airsoft-sinyal`, `airsoft-akhir`, `airsoft-menonton`, `airsoft-latihan-skor`, `airsoft-latihan-selesai`, `airsoft-kabar`, `airsoft-ke-loket`, dan `airsoft-rak*` (rak hiasan).
+
+## Bukti Endpoint Snapshot 30 November 2026 (Berburu, Mancing, Chat/Teman, Selfie & App/Billing)
+
+**Status bukti: temuan statis dari chunk snapshot 30 November 2026 (`.local/berburu-chunks-20261130/`, `.local/new-chunks-20261130/`, `.local/airsoft-chunks-20261130/`), belum ada probe live khusus untuk daftar di bawah.**
+
+| Endpoint | Pemakaian | Bukti |
+|---|---|---|
+| GET `/api/berburu?hutan={id}` | Status pondok berburu: `tas`, `hariIni`, dll. | Statis, `3wjg3bemos-la.js` (`.local/berburu-chunks-20261130/`). |
+| POST `/api/berburu` | Aksi berburu: `{"aksi": "izin", "hutan"}` (mulai/lanjut izin, mengembalikan `{id, hangus, tembakan, lanjut}`), `{"aksi": "lapor", "id", "tembakan", "keluar"}` (sinkron peluru/keluar, juga via `keepalive` saat `pagehide`), `{"aksi": "ambil", "id", "satwa", "jenis", "zona", "jarak", "tembakan", "hari"}` (ambil buruan), `{"aksi": "seruduk", "id"}` (terkena seruduk satwa, mengembalikan `{luka, lukaMaks, rawat}`). | Statis, `3wjg3bemos-la.js` (`.local/berburu-chunks-20261130/`). |
+| GET `/api/pancing/obrolan?tempat={tempat}` | Ambil pesan obrolan di area mancing (`tempat` default `"laut"`), polling tiap 3–6 detik saat aktif. | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/pancing/obrolan` | Kirim pesan obrolan mancing: `{"isi", "replyTo", "tempat"}` atau pamer tangkapan `{"pamer": true}`. | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| GET `/api/pancing/suara` | Ambil `{url, bisu[]}` untuk obrolan suara WebSocket di mancing. | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/pancing/suara` | Kontrol obrolan suara: `{"aksi": "bisu", "h", "bisu": bool}` atau `{"aksi": "lapor", "h", "alasan", "bukti": base64}`. | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/pancing/kapal/bayar` | Pembayaran kapal/peralatan pancing (pembayaran uang asli; **dilarang dipakai otomasi**). | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/rooms/report/{id}` | Laporkan pesan warga di ruang obrolan: `{"reason"}`. | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| GET `/api/selfie?spot={spot}` | Cek kuota & dimensi selfie (`{today, perDay, image: {w, h}}`). | Statis, `2vnqmyf49gqoa.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/selfie` | Simpan foto selfie: `{"spot", "ids", "image", "phase", "rain", "golden"}` → `{members, skipped}`. | Statis, `1-gun585orrgo.js` (`.local/new-chunks-20261130/`). |
+| GET `/api/teman/pesan?pesan={id}` | Cek status pertemanan pengirim pesan (`{teman: {canAdd, state}}`). | Statis, `23lca_yiq7lwd.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/teman/pesan` | Tambah teman dari pesan obrolan: `{"pesan": id}` → `{state}`. | Statis, `23lca_yiq7lwd.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/chat/ubah` | Ubah/hapus pesan chat: `{"jenis", "pesan", "aksi", "teks"}`. | Statis, `23lca_yiq7lwd.js` (`.local/new-chunks-20261130/`). |
+| GET/POST `/api/chat/suara/pengaturan` | Baca atau ubah pengaturan pesan suara chat. | Statis, `23lca_yiq7lwd.js` (`.local/new-chunks-20261130/`). |
+| GET `/api/chat/suara/{id}` | Streaming audio pesan suara (dipakai sebagai `src` elemen `Audio`). | Statis, `23lca_yiq7lwd.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/intent` | Catat intent login/aplikasi (`{"intent": ...}`) sebelum alur login Apple/Google di aplikasi. | Statis, `0etk3v2jhspi8.js` (`.local/new-chunks-20261130/`). |
+| POST `/api/client-error` | Pelaporan error client otomatis (`sendBeacon` / `fetch` `keepalive`). | Statis, `0bazlo-d78dsy.js`, `23lca_yiq7lwd.js`, `0-o_ktygygnmk.js`. |
+| POST `/api/topups/play`, `/api/warga-plus/play`, `/api/play/barang`, `/api/cari-bayu/play` | Alur pembelian in-app / langganan Play Store & App Store (`{"aksi": "mulai" \| "klaim", ...}`; **dilarang dipakai otomasi**). | Statis, `23lca_yiq7lwd.js` & `0-o_ktygygnmk.js`. |

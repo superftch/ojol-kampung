@@ -7,7 +7,7 @@
   function injectMainScript() {
     // diving-avoid.js, diving-human.js, dan diving-open.js dibaca saat tick auto-pilot,
     // jadi urutan muat tidak penting.
-    for (const file of ["diving-avoid.js", "diving-human.js", "diving-open.js", "diving-shark.js", "inject.js"]) {
+    for (const file of ["diving-avoid.js", "diving-human.js", "diving-hunt.js", "diving-open.js", "diving-route.js", "diving-shark.js", "inject.js"]) {
       try {
         const s = document.createElement("script");
         s.src = chrome.runtime.getURL(file);
@@ -188,6 +188,13 @@
     console.log("[DivingChain] pilih berikutnya:", next ? "#" + next.i : "tidak ada",
       "| dibuka:", openedSet.size, "| dilewati:", Array.from(skippedSet).join(",") || "-", "| mode:", currentFilterMode);
     if (!next) {
+      if (fishHuntEnabled && fishHuntMode === "all" &&
+          liveTangkapan.hariIni < liveTangkapan.perHari &&
+          liveTangkapan.tasCount < liveTangkapan.tasMaks) {
+        sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
+        setNote("🐟 Berburu sisa ikan terdekat...", "#38bdf8", 30000);
+        return;
+      }
       updateAutopilotUI({ active: false });
       setNote("🎉 Semua kerang pada mode ini selesai!", "#22c55e", 60000);
       return;
@@ -261,6 +268,28 @@
       livePlayer.yaw = typeof e.detail.yaw === "number" ? e.detail.yaw : e.detail.arah;
       livePlayer.valid = true;
       livePlayer.source = e.detail.source || "injected";
+    }
+    if (e.detail && e.detail.tangkapan) {
+      const tk = e.detail.tangkapan;
+      liveTangkapan.hariIni = typeof tk.hariIni === "number" ? tk.hariIni : liveTangkapan.hariIni;
+      liveTangkapan.perHari = typeof tk.perHari === "number" ? tk.perHari : liveTangkapan.perHari;
+      liveTangkapan.tasCount = typeof tk.tasCount === "number" ? tk.tasCount : liveTangkapan.tasCount;
+      liveTangkapan.tasMaks = typeof tk.tasMaks === "number" ? tk.tasMaks : liveTangkapan.tasMaks;
+      const stEl = document.getElementById("ks-fish-hunt-status");
+      if (stEl) {
+        stEl.textContent = `Tangkapan: ${liveTangkapan.hariIni}/${liveTangkapan.perHari} · Tas: ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}`;
+      }
+      const listEl = document.getElementById("ks-fish-spawn-list");
+      if (listEl && Array.isArray(tk.spawns) && tk.spawns.length > 0) {
+        const totalSpawn = tk.spawns.reduce((acc, s) => acc + (s.total || 0), 0);
+        const totalSisa = tk.spawns.reduce((acc, s) => acc + (s.sisa || 0), 0);
+        const rows = tk.spawns.map((s) => {
+          const koin = (s.jualMilli / 1000).toFixed(1).replace(/\.0$/, "");
+          const icon = s.jenis === "udang" ? "🦐" : s.jenis === "kepiting" ? "🦀" : "🐟";
+          return `<div style="display:flex;justify-content:space-between;gap:6px;"><span>${icon} ${s.nama} <span style="color:#fbbf24;">(${koin} koin)</span></span><span style="color:${s.sisa > 0 ? "#4ade80" : "#64748b"};">${s.sisa}/${s.total}</span></div>`;
+        }).join("");
+        listEl.innerHTML = `<div style="font-weight:bold;color:#bae6fd;margin-bottom:2px;">Total Spawn Laut: ${totalSisa}/${totalSpawn}</div>${rows}`;
+      }
     }
   });
 
@@ -349,6 +378,79 @@
     }
   } catch (e) {}
 
+  const FISH_HUNT_STORAGE_KEY = "ks_diving_fish_hunt";
+  const FISH_MODE_STORAGE_KEY = "ks_diving_fish_mode";
+  const ROUTE_3D_STORAGE_KEY = "ks_diving_route_3d";
+  let fishHuntEnabled = false;
+  let fishHuntMode = "near_route"; // "near_route" | "all"
+  let route3DEnabled = true;
+  let liveTangkapan = { hariIni: 0, perHari: 12, tasCount: 0, tasMaks: 12 };
+  try {
+    if (localStorage.getItem(FISH_HUNT_STORAGE_KEY) === "1") {
+      fishHuntEnabled = true;
+    }
+    const savedFishMode = localStorage.getItem(FISH_MODE_STORAGE_KEY);
+    if (savedFishMode === "all" || savedFishMode === "near_route") {
+      fishHuntMode = savedFishMode;
+    }
+    if (localStorage.getItem(ROUTE_3D_STORAGE_KEY) === "0") {
+      route3DEnabled = false;
+    }
+  } catch (e) {}
+
+  function broadcastRouteLineConfig() {
+    window.dispatchEvent(new CustomEvent("ks_route_line_config", {
+      detail: {
+        enabled: route3DEnabled,
+        selectedShell: selectedKerang || null
+      }
+    }));
+  }
+
+  function setRoute3DEnabled(enabled) {
+    route3DEnabled = !!enabled;
+    try {
+      localStorage.setItem(ROUTE_3D_STORAGE_KEY, route3DEnabled ? "1" : "0");
+    } catch (e) {}
+    const cb = document.getElementById("ks-route-3d-check");
+    if (cb) cb.checked = route3DEnabled;
+    broadcastRouteLineConfig();
+  }
+
+  function broadcastFishHuntConfig() {
+    window.dispatchEvent(new CustomEvent("ks_fish_hunt_config", {
+      detail: {
+        enabled: fishHuntEnabled,
+        mode: fishHuntMode,
+        remainingShells: preloadedRoute ? preloadedRoute.order : []
+      }
+    }));
+  }
+
+  function setFishHuntEnabled(enabled) {
+    fishHuntEnabled = !!enabled;
+    try {
+      localStorage.setItem(FISH_HUNT_STORAGE_KEY, fishHuntEnabled ? "1" : "0");
+    } catch (e) {}
+    const cb = document.getElementById("ks-fish-hunt-check");
+    if (cb) cb.checked = fishHuntEnabled;
+    const opts = document.getElementById("ks-fish-hunt-options");
+    if (opts) opts.style.display = fishHuntEnabled ? "flex" : "none";
+    broadcastFishHuntConfig();
+  }
+
+  function setFishHuntMode(mode) {
+    fishHuntMode = mode === "all" ? "all" : "near_route";
+    try {
+      localStorage.setItem(FISH_MODE_STORAGE_KEY, fishHuntMode);
+    } catch (e) {}
+    const rNear = document.getElementById("ks-fish-mode-near");
+    const rAll = document.getElementById("ks-fish-mode-all");
+    if (rNear) rNear.checked = fishHuntMode === "near_route";
+    if (rAll) rAll.checked = fishHuntMode === "all";
+    broadcastFishHuntConfig();
+  }
+
   function setHumanizeEnabled(enabled) {
     humanizeEnabled = !!enabled;
     try {
@@ -363,7 +465,18 @@
 
   function sendAutopilotCommand(action, target, autoOpen = true, autoChain = true) {
     window.dispatchEvent(new CustomEvent("ks_autopilot_command", {
-      detail: { action, target, autoOpen, autoChain, humanize: humanizeEnabled }
+      detail: {
+        action,
+        target,
+        autoOpen,
+        autoChain,
+        humanize: humanizeEnabled,
+        fishHunt: {
+          enabled: fishHuntEnabled,
+          mode: fishHuntMode,
+          remainingShells: preloadedRoute ? preloadedRoute.order : []
+        }
+      }
     }));
   }
 
@@ -386,6 +499,7 @@
       rankById,
       totalDist: plan.totalDist
     };
+    broadcastFishHuntConfig();
     return preloadedRoute;
   }
   preloadOptimalRoute();
@@ -1103,6 +1217,32 @@
           <label for="ks-humanize-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">🧍 <b>Mode Manusia</b> (goyang arah, jeda, acak target)</label>
         </div>
 
+        <div style="display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; margin-bottom: 8px;">
+          <input type="checkbox" id="ks-route-3d-check" ${route3DEnabled ? "checked" : ""} style="cursor: pointer;">
+          <label for="ks-route-3d-check" style="font-size: 11px; color: #cbd5e1; cursor: pointer;">🗺️ <b>Garis Rute 3D</b> (tampilkan jalur di laut)</label>
+        </div>
+
+        <div style="padding: 6px 8px; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; margin-bottom: 8px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="checkbox" id="ks-fish-hunt-check" ${fishHuntEnabled ? "checked" : ""} style="cursor: pointer;">
+              <label for="ks-fish-hunt-check" style="font-size: 11px; color: #e0f2fe; cursor: pointer;">🐟 <b>Buru Ikan Sekalian</b> (Tombak &amp; Tangan)</label>
+            </div>
+          </div>
+          <div id="ks-fish-hunt-options" style="display: ${fishHuntEnabled ? "flex" : "none"}; flex-direction: column; gap: 4px; margin-top: 6px; padding-left: 18px; border-top: 1px solid rgba(56, 189, 248, 0.15); padding-top: 5px;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; cursor: pointer;">
+              <input type="radio" name="ks-fish-mode" id="ks-fish-mode-near" value="near_route" ${fishHuntMode === "near_route" ? "checked" : ""} style="cursor: pointer;">
+              <span>Hanya ikan terdekat dari rute kerang</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: #cbd5e1; cursor: pointer;">
+              <input type="radio" name="ks-fish-mode" id="ks-fish-mode-all" value="all" ${fishHuntMode === "all" ? "checked" : ""} style="cursor: pointer;">
+              <span>Semua ikan (prioritas paling mahal)</span>
+            </label>
+            <div id="ks-fish-hunt-status" style="font-size: 10px; color: #7dd3fc; margin-top: 2px;">Tangkapan: 0/12 · Tas: 0/12</div>
+            <div id="ks-fish-spawn-list" style="font-size: 10px; color: #cbd5e1; margin-top: 4px; padding: 4px 6px; background: rgba(15, 23, 42, 0.55); border-radius: 4px; display: flex; flex-direction: column; gap: 2px;">Menunggu data spawn ikan...</div>
+          </div>
+        </div>
+
         <div id="ks-target-tracker" style="display: none; background: rgba(0, 229, 255, 0.12); border: 1px dashed #00e5ff; border-radius: 6px; padding: 10px; margin-bottom: 8px;">
           <div style="font-weight: bold; color: #38bdf8; font-size: 12px; margin-bottom: 4px;" id="ks-target-title">Target: Kerang #X</div>
           <div style="font-size: 11px; margin-bottom: 8px;" id="ks-target-coords">X: 0, Z: 0, Dalam: 0m</div>
@@ -1240,6 +1380,31 @@
       };
     }
 
+    const fishHuntCheck = document.getElementById("ks-fish-hunt-check");
+    if (fishHuntCheck) {
+      fishHuntCheck.checked = fishHuntEnabled;
+      fishHuntCheck.onchange = () => {
+        setFishHuntEnabled(!!fishHuntCheck.checked);
+      };
+    }
+    const route3DCheck = document.getElementById("ks-route-3d-check");
+    if (route3DCheck) {
+      route3DCheck.checked = route3DEnabled;
+      route3DCheck.onchange = () => {
+        setRoute3DEnabled(!!route3DCheck.checked);
+      };
+    }
+    broadcastRouteLineConfig();
+    const fishModeNear = document.getElementById("ks-fish-mode-near");
+    const fishModeAll = document.getElementById("ks-fish-mode-all");
+    if (fishModeNear) {
+      fishModeNear.onchange = () => { if (fishModeNear.checked) setFishHuntMode("near_route"); };
+    }
+    if (fishModeAll) {
+      fishModeAll.onchange = () => { if (fishModeAll.checked) setFishHuntMode("all"); };
+    }
+    broadcastFishHuntConfig();
+
     document.getElementById("ks-radar-autopilot-btn").onclick = () => {
       toggleAutopilot();
     };
@@ -1260,6 +1425,7 @@
 
   function selectKerangTarget(k) {
     selectedKerang = k;
+    broadcastRouteLineConfig();
     const tracker = document.getElementById("ks-target-tracker");
     if (tracker) {
       tracker.style.display = "block";

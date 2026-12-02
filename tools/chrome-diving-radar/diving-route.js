@@ -164,5 +164,41 @@
     return { mode: "all", order: res.order, totalDist: res.totalDist };
   }
 
-  return { dist3, pathDistance, solveTSP, planRoute };
+  /**
+   * Bangun titik-titik 3D [x, y, z, ...] untuk garis rute di scene Three.js.
+   */
+  function buildRoutePoints3D(opts) {
+    const o = opts || {};
+    const pts = [];
+    const p = o.playerPos;
+    if (!p || typeof p.x !== "number" || typeof p.z !== "number") return [];
+
+    const py = typeof p.y === "number" ? p.y : -Math.max(0.5, p.d || 1);
+    pts.push({ x: p.x, y: py, z: p.z });
+
+    const ft = o.fishTarget;
+    if (ft && typeof ft.x === "number" && typeof ft.z === "number") {
+      const fy = typeof ft.y === "number" ? ft.y : -Math.max(0.5, ft.d || 1);
+      pts.push({ x: ft.x, y: fy, z: ft.z });
+    }
+
+    const floorFn = typeof o.floorFn === "function" ? o.floorFn : null;
+    const shellY = (s) => (floorFn ? floorFn(s.x, s.z) : -Math.max(1, s.d || 1)) + 0.6;
+
+    const st = o.shellTarget;
+    if (st && !st.fishOnly && typeof st.x === "number" && typeof st.z === "number") {
+      pts.push({ x: st.x, y: shellY(st), z: st.z });
+    }
+
+    const rem = Array.isArray(o.remainingShells) ? o.remainingShells : [];
+    for (let i = 0; i < rem.length; i++) {
+      const s = rem[i];
+      if (!s || typeof s.x !== "number" || typeof s.z !== "number") continue;
+      if (st && !st.fishOnly && s.i === st.i) continue;
+      pts.push({ x: s.x, y: shellY(s), z: s.z });
+    }
+    return pts;
+  }
+
+  return { dist3, pathDistance, solveTSP, planRoute, buildRoutePoints3D };
 });

@@ -1,0 +1,258 @@
+// KampungSebelah - Diving Fish Hunting Planner & State Machine (v1.0.0)
+// Modul murni (tanpa DOM) untuk memilih target ikan/udang/kepiting dan mengatur aksi tangkap.
+//
+// Bukti dari bundle game (3ij3dydvbaopj.js & 3pwd8lt3k17oq.js, 2 Desember 2026):
+//   - Batas harian: per_hari = 12, tas_maks = 12, jeda_detik = 5.
+//   - Dua cara tangkap:
+//     1. "tombak" (ikan air: selar, baronang, kakap, kerapu, barakuda):
+//        jangkauan 7 m, isi ulang 2.5 dtk, tombol [data-testid="diving-tombak"] & [data-testid="diving-tembak"].
+//     2. "tangan" (udang di batu, kepiting di pasir):
+//        jangkauan 2.2 m, lama tangkap 1.2 dtk, tombol [data-testid="diving-tangkap-tangan"].
+//   - Ikan kabur jika penyelam mendekat > 1.6 m/dtk dalam jarak 5 m (air) / 2.6 m (batu/pasir).
+
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  }
+  if (typeof globalThis !== "undefined") {
+    globalThis.__KS_DIVING_HUNT = api;
+  }
+})(typeof self !== "undefined" ? self : this, function () {
+  const CFG = {
+    perHari: 12,
+    tasMaks: 12,
+    jedaMs: 5400,           // jeda minimal antar tangkapan (server 5 dtk + margin 0.4 dtk)
+    tombakJangkauM: 7.0,
+    tombakShootDist: 6.2,   // tembak dari ~6 m agar ada margin & tidak memicu kabur_m (5 m)
+    tanganJangkauM: 2.2,
+    tanganArriveDist: 1.85, // jarak aman mendekat untuk tangkap tangan
+    routeNearRadiusM: 28.0, // radius kedekatan ikan terhadap rute kerang (mode "near_route")
+    shellPriorityDist: 14.0,// jika kerang target dalam jarak ini (atau lebih dekat dari ikan), kerang didahulukan
+    targetTimeoutMs: 25000  // batas waktu mengejar 1 ikan sebelum dilewati
+  };
+
+  // Harga jual resmi dari rules game (3pwd8lt3k17oq.js, 2 Des 2026)
+  const FISH_PRICE_MILLI = {
+    barakuda: 2500,
+    kerapu: 1400,
+    udang: 1400,
+    kakap: 800,
+    baronang: 800,
+    kepiting: 800,
+    selar: 400
+  };
+
+  function getFishPriceMilli(fish) {
+    if (!fish) return 0;
+    if (typeof fish.jualMilli === "number") return fish.jualMilli;
+    if (typeof fish.jual_milli === "number") return fish.jual_milli;
+    return FISH_PRICE_MILLI[fish.jenis] || 0;
+  }
+
+  /**
+   * Ringkasan total ikan spawn per jenis (diurutkan dari harga termahal).
+   */
+  function summarizeFishSpawns(fishes) {
+    const list = Array.isArray(fishes) ? fishes : [];
+    const byId = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!f || !f.jenis) continue;
+      let entry = byId.get(f.jenis);
+      if (!entry) {
+        entry = {
+          jenis: f.jenis,
+          nama: f.nama || f.jenis,
+          cara: f.cara || "tombak",
+          jualMilli: getFishPriceMilli(f),
+          total: 0,
+          sisa: 0
+        };
+        byId.set(f.jenis, entry);
+      }
+      entry.total++;
+      if (!f.sudah) entry.sisa++;
+    }
+    return Array.from(byId.values()).sort((a, b) => (b.jualMilli - a.jualMilli) || (b.sisa - a.sisa));
+  }
+
+  /**
+   * Jika kerang dekat (<= shellPriorityDist) atau kerang lebih dekat daripada ikan,
+   * prioritaskan membuka kerang terlebih dahulu baru berburu ikan.
+   */
+  function shouldPrioritizeShellFirst(opts) {
+    const o = opts || {};
+    const distToShell = typeof o.distToShell === "number" ? o.distToShell : Infinity;
+    const distToFish = typeof o.distToFish === "number" ? o.distToFish : Infinity;
+    if (!isFinite(distToShell)) return false;
+    if (distToShell <= CFG.shellPriorityDist) return true;
+    if (isFinite(distToFish) && distToShell <= distToFish) return true;
+    return false;
+  }
+
+  function getDepth(p) {
+    if (!p) return 0;
+    if (typeof p.d === "number") return p.d;
+    if (typeof p.kedalaman === "number") return p.kedalaman;
+    if (typeof p.y === "number") return Math.max(0, -p.y);
+    return 0;
+  }
+
+  function dist3D(a, b) {
+    return Math.hypot(
+      (a.x || 0) - (b.x || 0),
+      getDepth(a) - getDepth(b),
+      (a.z || 0) - (b.z || 0)
+    );
+  }
+
+  /**
+   * Jarak 3D terpendek dari titik p ke segmen garis a -> b.
+   */
+  function distPointToSegment3D(p, a, b) {
+    const ax = a.x || 0, ay = getDepth(a), az = a.z || 0;
+    const bx = b.x || 0, by = getDepth(b), bz = b.z || 0;
+    const px = p.x || 0, py = getDepth(p), pz = p.z || 0;
+
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    if (lenSq <= 1e-6) return Math.hypot(px - ax, py - ay, pz - az);
+
+    const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq));
+    const cx = ax + t * abx, cy = ay + t * aby, cz = az + t * abz;
+    return Math.hypot(px - cx, py - cy, pz - cz);
+  }
+
+  /**
+   * Cek apakah ikan berada di dekat rute pengambilan kerang saat ini.
+   */
+  function isFishNearRoute(fish, playerPos, nextShell, remainingShells, radiusM) {
+    const r = typeof radiusM === "number" ? radiusM : CFG.routeNearRadiusM;
+    if (playerPos && nextShell) {
+      if (distPointToSegment3D(fish, playerPos, nextShell) <= r) return true;
+    } else if (playerPos) {
+      if (dist3D(fish, playerPos) <= r) return true;
+    }
+
+    if (Array.isArray(remainingShells) && remainingShells.length > 0) {
+      for (let i = 0; i < remainingShells.length; i++) {
+        if (dist3D(fish, remainingShells[i]) <= r) return true;
+        if (i + 1 < remainingShells.length) {
+          if (distPointToSegment3D(fish, remainingShells[i], remainingShells[i + 1]) <= r) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Pilih target ikan berikutnya sesuai mode ("near_route" | "all").
+   * Keduanya selalu memilih kandidat terdekat dari posisi pemain.
+   */
+  function pickNextFish(opts) {
+    const o = opts || {};
+    const mode = o.mode === "all" ? "all" : "near_route";
+    const fishes = Array.isArray(o.fishes) ? o.fishes : [];
+    const caughtSet = o.caughtSet || new Set();
+    const skippedSet = o.skippedSet || new Set();
+    const playerPos = o.playerPos || { x: 0, z: -26, d: 1 };
+    const quota = o.quota || {};
+
+    const perHari = typeof quota.perHari === "number" ? quota.perHari : CFG.perHari;
+    const hariIni = typeof quota.hariIni === "number" ? quota.hariIni : 0;
+    const tasMaks = typeof quota.tasMaks === "number" ? quota.tasMaks : CFG.tasMaks;
+    const tasCount = typeof quota.tasCount === "number" ? quota.tasCount : 0;
+
+    if (hariIni >= perHari || tasCount >= tasMaks) return null;
+
+    const candidates = [];
+    for (let i = 0; i < fishes.length; i++) {
+      const f = fishes[i];
+      if (!f || f.sudah || caughtSet.has(f.i) || skippedSet.has(f.i)) continue;
+      if (mode === "near_route") {
+        if (!isFishNearRoute(f, playerPos, o.nextShell, o.remainingShells, o.radiusM)) continue;
+      }
+      candidates.push({
+        fish: f,
+        dist: dist3D(playerPos, f),
+        price: getFishPriceMilli(f)
+      });
+    }
+
+    if (candidates.length === 0) return null;
+    // Prioritaskan ikan/udang/kepiting termahal dulu untuk memaksimalkan nilai tas (12 slot),
+    // lalu pilih yang paling dekat sebagai tie-breaker.
+    candidates.sort((a, b) => (b.price - a.price) || (a.dist - b.dist));
+    return candidates[0].fish;
+  }
+
+  /**
+   * Hitung sudut yaw & pitch kamera persis seperti bidikKe() di game.
+   */
+  function computeAimAngles(camPos, fishPos) {
+    const dx = fishPos.x - camPos.x;
+    const dy = fishPos.y - camPos.y;
+    const dz = fishPos.z - camPos.z;
+    const r = Math.hypot(dx, dy, dz);
+    if (r < 1e-6) return { yaw: 0, pitch: 0 };
+    return {
+      yaw: Math.atan2(dx, dz),
+      pitch: Math.asin(Math.max(-1, Math.min(1, dy / r)))
+    };
+  }
+
+  /**
+   * Tentukan aksi pada tick saat sedang mengejar/menangkap ikan.
+   */
+  function decideFishAction(env) {
+    const e = env || {};
+    const cara = e.cara === "tangan" ? "tangan" : "tombak";
+    const dist = typeof e.dist3D === "number" ? e.dist3D : Infinity;
+    const now = typeof e.now === "number" ? e.now : 0;
+    const lastCatchAt = typeof e.lastCatchAt === "number" ? e.lastCatchAt : 0;
+    const cooldownOk = now - lastCatchAt >= CFG.jedaMs;
+
+    if (cara === "tombak") {
+      if (dist > CFG.tombakShootDist) {
+        return { type: "swim" };
+      }
+      if (!e.tombakEquipped) {
+        return { type: "equip_tombak" };
+      }
+      if (!cooldownOk || (typeof e.tombakSiap === "number" && e.tombakSiap < 1)) {
+        return { type: "aim_wait" };
+      }
+      if (e.bidikanMatch && e.shootReady) {
+        return { type: "shoot" };
+      }
+      return { type: "aim_wait" };
+    }
+
+    // cara === "tangan" (udang karang / kepiting rajungan)
+    if (dist > CFG.tanganArriveDist && !e.tanganDekatMatch) {
+      return { type: "swim" };
+    }
+    if (e.busy || !cooldownOk) {
+      return { type: "wait" };
+    }
+    if (e.handReady) {
+      return { type: "catch_hand" };
+    }
+    return { type: "wait" };
+  }
+
+  return {
+    CFG,
+    FISH_PRICE_MILLI,
+    getFishPriceMilli,
+    summarizeFishSpawns,
+    shouldPrioritizeShellFirst,
+    dist3D,
+    distPointToSegment3D,
+    isFishNearRoute,
+    pickNextFish,
+    computeAimAngles,
+    decideFishAction
+  };
+});
