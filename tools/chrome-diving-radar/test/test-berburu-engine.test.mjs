@@ -123,7 +123,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     };
     const dFlank = berburu.decideAutoHuntAction(snapFlank, "high-roi");
     assert.equal(dFlank.type, "walk");
-    assert.equal(dFlank.walkOpts.crouch, false);
+    assert.equal(dFlank.walkOpts.crouch, true);
     assert.notEqual(dFlank.walkOpts.x, 0);
 
     const snapRetreat = {
@@ -418,6 +418,16 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(berburu.shouldCrouchForStealth(bushSnap, bushSnap.animals[0], "high-roi"), true);
     const dBush = berburu.decideAutoHuntAction(bushSnap, "high-roi");
     assert.equal(dBush.walkOpts.crouch, true);
+
+    // Regression: crouching drops suara to 5m; must stay crouched at <= 28m (no stand/crouch spam)
+    const alreadyCrouchedNear = {
+      ready: true,
+      me: { x: 0, z: 0 },
+      state: { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true, suara: 5, sikap: "jongkok", diSemak: false, diAir: false },
+      animals: [{ i: 1, jenis: "babi-hutan", nama: "Babi hutan", x: 0, z: 25, dist: 25, hidup: true, los: false, energiSampai: 0.7, energiKepala: 0.5, keadaan: "tenang" }]
+    };
+    assert.equal(berburu.shouldCrouchForStealth(alreadyCrouchedNear, alreadyCrouchedNear.animals[0], "high-roi"), true);
+    assert.equal(berburu.decideAutoHuntAction(alreadyCrouchedNear, "high-roi").walkOpts.crouch, true);
 
     // Mortally wounded (sekarat) animal should not be shot again
     const sekaratSnap = {

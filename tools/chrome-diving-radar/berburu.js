@@ -260,7 +260,6 @@
   function shouldCrouchForStealth(snap, target, filterMode = "high-roi") {
     const st = snap?.state || {};
     const inCoverNoise = !!(st.diSemak || st.diAir);
-    const soundRadius = Number(st.suara) || 0;
     const livingTargets = filterAnimals(snap?.animals || [], filterMode).filter((a) => a.hidup);
 
     // 1. Valid crouch if any nearby target is already alert (waspada) so it doesn't spook into kabur
@@ -272,8 +271,9 @@
     // 2. Valid crouch if moving in bush/water (1.45x noise multiplier) near living targets
     if (inCoverNoise && livingTargets.some((a) => (a.dist ?? 999) <= 42)) return true;
 
-    // 3. Valid crouch if current noise is Terdengar/Berisik (> 7.5m) while a target is within 28m
-    if (soundRadius > 7.5 && livingTargets.some((a) => (a.dist ?? 999) <= 28)) return true;
+    // 3. Valid crouch if a living target is within 28m (standing walk emits 16m noise, crouch emits 5m)
+    // Checked purely by distance (not current suara) so crouching doesn't oscillate stand/crouch every tick.
+    if (livingTargets.some((a) => (a.dist ?? 999) <= 28)) return true;
 
     return false;
   }
@@ -1269,9 +1269,6 @@
           sendCmd({ action: "walk", ...decision.walkOpts });
         } else if (decision.type === "aim_shoot" && decision.target) {
           sendCmd({ action: "stopWalk" });
-          if (snap.state?.sikap === "jongkok") {
-            sendCmd({ action: "crouch", value: false });
-          }
           sendCmd({ action: "aim", satwaId: decision.target.i, zona: "kepala", scope: true, breath: true });
           if (canAutoShoot(snap, decision.target) && now - uiState.lastShotAt > 450) {
             if (clickTestId("berburu-tembak")) {
