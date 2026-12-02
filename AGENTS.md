@@ -11,6 +11,23 @@ Semua request ke API atau endpoint web KampungSebelah **WAJIB** menyertakan set 
   `"Peramban ini tidak dikenali. Perbarui aplikasi Kampung Sebelah atau pakai Chrome, Safari, atau Firefox terbaru."`
 - Setiap pembuatan modul worker, skrip penelusuran, atau pengujian live wajib memanfaatkan `OjolHttpApi` atau memanggil generator header resmi `browser_headers(path=...)`.
 
+## Versioning
+
+Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`) untuk semua versi, termasuk `version` di [manifest.json](tools/chrome-diving-radar/manifest.json) extension Chrome.
+
+- **MAJOR**: perubahan yang tidak kompatibel dengan versi sebelumnya (mis. protokol/API lobby berubah sehingga extension lama harus update).
+- **MINOR**: fitur baru yang tetap kompatibel dengan versi sebelumnya.
+- **PATCH**: perbaikan bug atau penyesuaian kecil (termasuk perubahan tampilan) tanpa fitur baru.
+- Saat MINOR naik, PATCH kembali ke `0`; saat MAJOR naik, MINOR dan PATCH kembali ke `0`.
+
+### Kompatibilitas lobby mancing
+
+Kompatibilitas lobby ditentukan oleh **versi protokol lobby**, bukan versi extension. Rilis extension (patch, minor, maupun major) tidak boleh memblokir lobby.
+
+- Protokol didefinisikan di `LOBBY_PROTOCOL_VERSION` pada [app/web/mancing_lobby.py](app/web/mancing_lobby.py) dan [mancing.js](tools/chrome-diving-radar/mancing.js); nilainya harus sama. Server menolak klien dengan protokol `< MIN_LOBBY_PROTOCOL` (HTTP/WS 426).
+- Naikkan `LOBBY_PROTOCOL_VERSION` (dan `MIN_LOBBY_PROTOCOL` bila klien lama harus ditolak) **hanya** jika format payload/pesan REST atau WebSocket lobby berubah tidak kompatibel. Perubahan seperti ini juga menaikkan versi MAJOR atau MINOR extension.
+- `MIN_EXTENSION_VERSION` (`2.18.0`) dibekukan: hanya dipakai untuk memetakan extension lama yang belum mengirim `clientProtocol`. Jangan dinaikkan untuk rilis berikutnya.
+
 ## Config/Data OTA untuk Extension Chrome (MV3)
 
 Jika pembaruan pada extension Chrome ([tools/chrome-diving-radar/](tools/chrome-diving-radar/)) hanya berupa **angka, aturan, daftar, atau konfigurasi** (data JSON, bukan kode JS baru):

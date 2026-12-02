@@ -28,6 +28,13 @@ LOBBY_TTL_SEC = 10.0
 MEMBER_TTL_SEC = 45.0
 LOBBY_GRACE_SEC = 90.0
 KICK_BAN_SEC = 600.0
+# Kompatibilitas lobby memakai versi PROTOKOL lobby, bukan versi extension: rilis extension (patch/minor/major)
+# tidak pernah memblokir lobby. Naikkan LOBBY_PROTOCOL_VERSION + MIN_LOBBY_PROTOCOL hanya bila format pesan
+# REST/WebSocket lobby berubah tidak kompatibel (dan di extension: LOBBY_PROTOCOL_VERSION di mancing.js).
+LOBBY_PROTOCOL_VERSION = 1
+MIN_LOBBY_PROTOCOL = 1
+# Extension lama yang belum mengirim versi protokol: dipetakan dari versi extension (>= 2.18.0 = protokol 1).
+# Nilai ini dibekukan; jangan dinaikkan untuk rilis berikutnya.
 MIN_EXTENSION_VERSION = "2.18.0"
 _ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _TOKEN_MIN_LEN = 20
@@ -54,20 +61,30 @@ def _parse_version(version: str | None) -> tuple[int, ...]:
     return tuple(parts) if parts else (0,)
 
 
-def _is_version_supported(version: str | None) -> bool:
+def _client_protocol(version: str | None, protocol: int | str | None) -> int:
+    """Versi protokol lobby klien; klien lama tanpa protokol dipetakan dari versi extension."""
+    if protocol is not None and str(protocol).strip():
+        try:
+            return int(str(protocol).strip())
+        except ValueError:
+            return 0
     if not version or not str(version).strip():
-        return False
-    return _parse_version(version) >= _parse_version(MIN_EXTENSION_VERSION)
+        return 0
+    return 1 if _parse_version(version) >= _parse_version(MIN_EXTENSION_VERSION) else 0
 
 
-def _require_supported_version(version: str | None) -> None:
-    if not _is_version_supported(version):
+def _is_version_supported(version: str | None, protocol: int | str | None = None) -> bool:
+    return _client_protocol(version, protocol) >= MIN_LOBBY_PROTOCOL
+
+
+def _require_supported_version(version: str | None, protocol: int | None = None) -> None:
+    if not _is_version_supported(version, protocol):
         detected = str(version or "tidak diketahui").strip() or "tidak diketahui"
         raise HTTPException(
             status_code=426,
             detail=(
-                f"Versi extension tidak didukung ({detected}). "
-                f"Wajib >= v{MIN_EXTENSION_VERSION}; silakan update & reload extension."
+                f"Extension ({detected}) memakai protokol lobby lama. "
+                "Silakan update & reload extension."
             ),
         )
 
@@ -289,6 +306,7 @@ class HostLobbyPayload(BaseModel):
     spot: SpotModel | None = None
     passengers: list[str] = Field(default_factory=list, max_length=10)
     clientVersion: str | None = Field(default=None, max_length=32)
+    clientProtocol: int | None = Field(default=None, ge=0, le=1000)
 
 
 class JoinLobbyPayload(BaseModel):
@@ -297,6 +315,7 @@ class JoinLobbyPayload(BaseModel):
     aboard: bool = False
     pos: SpotModel | None = None
     clientVersion: str | None = Field(default=None, max_length=32)
+    clientProtocol: int | None = Field(default=None, ge=0, le=1000)
 
 
 class LeaveLobbyPayload(BaseModel):
@@ -318,7 +337,7 @@ class DecideLobbyPayload(BaseModel):
 
 
 @router.get("")
-async def list_lobbies(v: str | None = None) -> dict[str, Any]:
+async def list_lobbies(v: str | None = None, p: str | None = None) -> dict[str, Any]:
     """List active Mancing Pilot lobbies (tanpa posisi pemain)."""
     now = _now()
     await _prune_and_notify(now)
@@ -327,13 +346,15 @@ async def list_lobbies(v: str | None = None) -> dict[str, Any]:
     return {
         "ok": True,
         "minVersion": MIN_EXTENSION_VERSION,
-        "versionOk": _is_version_supported(v) if v is not None else True,
+        "protocol": LOBBY_PROTOCOL_VERSION,
+        "minProtocol": MIN_LOBBY_PROTOCOL,
+        "versionOk": _is_version_supported(v, p) if (v is not None or p is not None) else True,
         "lobbies": items,
     }
 
 
 def _op_host(payload: HostLobbyPayload, now: float) -> dict[str, Any]:
-    _require_supported_version(payload.clientVersion)
+    _require_supported_version(payload.clientVersion, payload.clientProtocol)
     raw_code = (payload.code or "").strip().upper()
     lob: dict[str, Any] | None = _LOBBIES.get(raw_code) if raw_code else None
     if lob is not None:
@@ -395,7 +416,7 @@ async def get_lobby(code: str) -> dict[str, Any]:
 
 
 def _op_join(code: str, payload: JoinLobbyPayload, now: float) -> dict[str, Any]:
-    _require_supported_version(payload.clientVersion)
+    _require_supported_version(payload.clientVersion, payload.clientProtocol)
     lob = _get_lobby(code)
     guest_name = payload.name.strip()
     key = _key(guest_name)
@@ -607,7 +628,11 @@ async def _sweep_loop() -> None:
 
 @router.websocket("/ws/{code}")
 async def lobby_websocket(
-    websocket: WebSocket, code: str, v: str | None = None, token: str | None = None
+    websocket: WebSocket,
+    code: str,
+    v: str | None = None,
+    token: str | None = None,
+    p: str | None = None,
 ) -> None:
     """Kanal realtime lobby khusus peserta (wajib token Host/tamu).
 
@@ -616,7 +641,7 @@ async def lobby_websocket(
     """
     norm_code = code.strip().upper()
     await websocket.accept()
-    if not _is_version_supported(v):
+    if not _is_version_supported(v, p):
         await _send_safe(
             websocket, {"type": "error", "status": 426, "detail": "Versi extension tidak didukung."}
         )
