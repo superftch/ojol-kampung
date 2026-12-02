@@ -56,6 +56,8 @@ def _serialize_lobby(lob: dict[str, Any], now: float) -> dict[str, Any]:
             {
                 "name": m["name"],
                 "aboard": m["aboard"],
+                "accepted": bool(m.get("accepted", False)),
+                "invitedByHost": bool(m.get("invitedByHost", False)),
                 "pos": m["pos"],
                 "ageSec": round(max(0.0, now - m["updated_mono"]), 1),
             }
@@ -89,6 +91,15 @@ class JoinLobbyPayload(BaseModel):
 class LeaveLobbyPayload(BaseModel):
     role: str = Field(default="guest", pattern="^(host|guest)$")
     name: str | None = Field(default=None, max_length=64)
+
+
+class InviteLobbyPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+
+
+class DecideLobbyPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    accept: bool = True
 
 
 @router.get("")
@@ -151,12 +162,68 @@ async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
 
     guest_name = payload.name.strip()
+    existing = lob["members"].get(guest_name, {})
     lob["members"][guest_name] = {
         "name": guest_name,
         "aboard": payload.aboard,
+        "accepted": bool(existing.get("accepted", False)),
+        "invitedByHost": bool(existing.get("invitedByHost", False)),
         "pos": payload.pos.model_dump() if payload.pos else None,
         "updated_mono": now,
     }
+    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+
+
+@router.post("/{code}/invite")
+async def invite_lobby(code: str, payload: InviteLobbyPayload) -> dict[str, Any]:
+    """Send an extension-level invite from Host to a friend after lobby is created."""
+    now = _now()
+    _prune_expired(now)
+    lob = _LOBBIES.get(code.strip().upper())
+    if lob is None:
+        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
+
+    guest_name = payload.name.strip()
+    existing = lob["members"].get(guest_name, {})
+    lob["members"][guest_name] = {
+        "name": guest_name,
+        "aboard": bool(existing.get("aboard", False)),
+        "accepted": bool(existing.get("accepted", False)),
+        "invitedByHost": True,
+        "pos": existing.get("pos"),
+        "updated_mono": now,
+    }
+    return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+
+
+@router.post("/{code}/decide")
+async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]:
+    """Accept or reject an extension-level lobby invite/join request."""
+    now = _now()
+    _prune_expired(now)
+    lob = _LOBBIES.get(code.strip().upper())
+    if lob is None:
+        raise HTTPException(status_code=404, detail="Lobby tidak ditemukan atau sudah tutup.")
+
+    guest_name = payload.name.strip()
+    member = lob["members"].get(guest_name)
+    if not payload.accept:
+        lob["members"].pop(guest_name, None)
+        return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+
+    if member is None:
+        member = {
+            "name": guest_name,
+            "aboard": False,
+            "invitedByHost": False,
+            "pos": None,
+            "accepted": True,
+            "updated_mono": now,
+        }
+        lob["members"][guest_name] = member
+    else:
+        member["accepted"] = True
+        member["updated_mono"] = now
     return {"ok": True, "lobby": _serialize_lobby(lob, now)}
 
 

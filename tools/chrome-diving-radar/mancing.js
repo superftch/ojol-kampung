@@ -598,6 +598,10 @@
   let lastAjakanNaikTime = 0;
   function autoAcceptAjakan() {
     if (mancingConfig.crewMode !== "numpang") return false;
+    if (!lobbyState.active || lobbyState.role !== "guest" || !lobbyState.lobby) return false;
+    const myName = String(getMyCrewName() || "").trim().toLowerCase();
+    const myMember = (lobbyState.lobby.members || []).find(m => String(m.name || "").trim().toLowerCase() === myName);
+    if (!myMember || !myMember.accepted) return false;
     const st = readNumpangState();
     if (st.aboard || !st.btnNaik || st.btnNaik.disabled || st.btnNaik.getAttribute("aria-busy")) return false;
     // Terima hanya bila kapal pengajak terlihat; bila jauh, client game akan auto "turun" 12 dtk setelah naik.
@@ -648,54 +652,33 @@
         badgeText = "Di kapal teman";
       } else if (st.hasAjakan || (Array.isArray(kru?.ajakan) && kru.ajakan.length)) {
         const dari = st.pengajak || kru?.ajakan?.[0]?.nama || "teman";
-        html = `<div style="color:#fbbf24;font-weight:700;">📨 Ajakan dari ${escapeHtml(dari)} · menerima otomatis...</div>`;
+        html = `<div style="color:#fbbf24;font-weight:700;">📨 Ajakan in-game dari ${escapeHtml(dari)} · menerima otomatis jika lobby sudah ACC...</div>`;
         badgeText = "Ada ajakan";
       } else {
-        html = `<div>🚣 Menunggu ajakan. Minta teman (Pilot) mengajakmu naik kapalnya — ajakan diterima otomatis.</div>` +
+        html = `<div>🚣 Mode Penumpang Lobby. Gabung &amp; ACC di Server Lobby dulu, lalu Host akan menjemput dan mengirim ajakan in-game.</div>` +
           `<div style="color:#6b7280;">Tidak melempar dari perahu sendiri selama mode Numpang.</div>`;
-        badgeText = "Menunggu ajakan";
+        badgeText = "Penumpang Lobby";
       }
     } else if (!kru) {
-      html = crewState.loading ? "Memuat kru..." : "Kru belum dimuat.";
+      html = crewState.loading ? "Memuat status kapal..." : "Status kapal belum dimuat.";
       badgeText = "Pilot";
     } else if (kru.kapten) {
-      html = `<div style="color:#fbbf24;">Kamu sedang ikut kapal ${escapeHtml(kru.kapten.nama || "teman")}. Pindah ke mode Numpang, atau turun dulu untuk jadi Pilot.</div>` +
+      html = `<div style="color:#fbbf24;">Kamu sedang ikut kapal ${escapeHtml(kru.kapten.nama || "teman")}.</div>` +
         `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:5px;width:100%;">⬇️ Turun ke perahuku</button>`;
       badgeText = "Sedang numpang";
     } else {
       const sum = summarizeCrew(kru, crewState.teman);
-      badgeText = `Kru ${sum.used}/${sum.kursi}${mancingConfig.pinnedCrew.length ? ` · 📌${mancingConfig.pinnedCrew.length}` : ""}`;
-      const temanByName = new Map((crewState.teman || []).map(t => [t.nama, t]));
-      const pinBtn = (friendId, nama) => {
-        if (!friendId) return "";
-        const pinned = isCrewPinned(friendId);
-        return `<button type="button" class="ks-tpl-btn" data-crew-action="pin" data-crew-id="${escapeHtml(String(friendId))}" data-crew-nama="${escapeHtml(String(nama || ""))}" title="${pinned ? "Lepas pin" : "Pin kru: otomatis diajak ulang bila turun/ter-kick"}" aria-label="${pinned ? "Lepas pin kru" : "Pin kru"}" aria-pressed="${pinned}" style="flex-shrink:0;">📌</button>`;
-      };
-      const row = (label, sub, action, id, btnLabel, disabled, friendId = null, nama = "") =>
+      badgeText = `Kru ${sum.used}/${sum.kursi}`;
+      const row = (label, sub, action, id, btnLabel, disabled, nama = "") =>
         `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-top:1px solid rgba(255,255,255,0.05);">` +
         `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b style="color:#e5e7eb;">${escapeHtml(label)}</b> <span style="color:#6b7280;">${escapeHtml(sub)}</span></span>` +
-        `<span style="display:flex;gap:4px;flex-shrink:0;">${pinBtn(friendId, nama)}` +
-        `<button type="button" class="ks-tpl-btn" data-crew-action="${action}" data-crew-id="${escapeHtml(String(id))}" data-crew-nama="${escapeHtml(String(nama || ""))}" style="padding:3px 8px;font-size:9.6px;"${disabled ? " disabled" : ""}>${crewState.busyId === `${action}:${id}` ? "⏳" : escapeHtml(btnLabel)}</button></span></div>`;
+        `<button type="button" class="ks-tpl-btn" data-crew-action="${action}" data-crew-id="${escapeHtml(String(id))}" data-crew-nama="${escapeHtml(String(nama || ""))}" style="padding:3px 8px;font-size:9.6px;"${disabled ? " disabled" : ""}>${crewState.busyId === `${action}:${id}` ? "⏳" : escapeHtml(btnLabel)}</button></div>`;
       html = (sum.penumpang.length ? `<div style="color:#fbbf24;">⚠️ Jangan sembunyikan tab kapten: penumpang otomatis turun bila kapalmu tak terlihat &gt;12 dtk.</div>` : "") +
-        `<div>${escapeHtml(sum.namaKapal)}: ${sum.kursi > 0 ? `${sum.used}/${sum.kursi} kursi teman terisi` : "belum ada kursi teman (naikkan jenjang kapal atau sewa)"}.</div>`;
-      html += sum.penumpang.map(p => row(`🪑 ${p.nama}`, "di kapal", "turunkan", p.id, "Turunkan", !!crewState.busyId, temanByName.get(p.nama)?.id, p.nama)).join("");
-      html += sum.terkirim.map(p => row(`⏳ ${p.nama}`, "menunggu jawaban", "batal", p.id, "Batal", !!crewState.busyId, temanByName.get(p.nama)?.id, p.nama)).join("");
-      if (sum.kursi > 0) {
-        if (crewState.teman == null) {
-          html += `<div style="color:#6b7280;">Memuat teman...</div>`;
-        } else if (sum.friends.length === 0 && sum.used === 0) {
-          html += `<div style="color:#6b7280;">Belum ada teman. Tambah teman lewat menu Chat, bagian Teman.</div>`;
-        } else {
-          const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
-          html += sum.friends.map(t => {
-            const near = visibleNow.has(String(t.nama || "").trim().toLowerCase());
-            const sub = `· ${t.statusLabel}${near ? " · dekat" : " · jauh"}${isCrewPinned(t.id) ? " · 📌 auto-ajak" : ""}`;
-            return row(t.nama, sub, "ajak", t.id, near ? "Ajak" : "Jauh", sum.full || !!crewState.busyId || !near, t.id, t.nama);
-          }).join("");
-          if (sum.friends.some(t => !visibleNow.has(String(t.nama || "").trim().toLowerCase()))) {
-            html += `<div style="color:#6b7280;">Ajak hanya bisa saat perahu teman terlihat dekat (realtime game hanya mengirim perahu di sekitarmu). Kru 📌 dijemput otomatis di titik jemput (tepi utara teluk, batas pelampung).</div>`;
-          }
-        }
+        `<div>${escapeHtml(sum.namaKapal)}: ${sum.kursi > 0 ? `${sum.used}/${sum.kursi} kursi teman terisi` : "belum ada kursi teman (butuh kapal > 1 kursi untuk Host Lobby)"}.</div>`;
+      html += sum.penumpang.map(p => row(`🪑 ${p.nama}`, "di kapal", "turunkan", p.id, "Turunkan", !!crewState.busyId, p.nama)).join("");
+      html += sum.terkirim.map(p => row(`⏳ ${p.nama}`, "menunggu ACC in-game", "batal", p.id, "Batal", !!crewState.busyId, p.nama)).join("");
+      if (!sum.penumpang.length && !sum.terkirim.length) {
+        html += `<div style="color:#6b7280;">Semua ajakan kru memakai fitur Lobby di bawah (invite di extension → ACC → jemput &amp; terima in-game).</div>`;
       }
     }
     if (badge) {
@@ -756,15 +739,50 @@
   function autoInviteLobbyGuests(lobby) {
     if (!lobby || !Array.isArray(lobby.members) || !Array.isArray(crewState.teman)) return;
     if (mancingConfig.crewMode !== "pilot" || crewState.busyId) return;
+    const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
     const temanByName = new Map(crewState.teman.map(t => [String(t.nama || "").toLowerCase(), t]));
+    const terkirim = new Set((crewState.kru?.terkirim || []).map(p => String(p?.nama || "").toLowerCase()));
+    const penumpang = new Set((crewState.kru?.penumpang || []).map(p => String(p?.nama || "").toLowerCase()));
+    const nowMs = Date.now();
     for (const m of lobby.members) {
-      const t = temanByName.get(String(m.name || "").toLowerCase());
-      if (t && !isCrewPinned(t.id)) {
-        mancingConfig.pinnedCrew = normalizePinnedCrew([...mancingConfig.pinnedCrew, { id: t.id, nama: t.nama }]);
-        saveMancingSettings();
-      }
+      if (!m.accepted || m.aboard) continue;
+      const key = String(m.name || "").trim().toLowerCase();
+      if (!key || terkirim.has(key) || penumpang.has(key)) continue;
+      if (!visible.has(key)) continue;
+      const t = temanByName.get(key);
+      if (!t || (pinnedInviteAt[t.id] && nowMs - pinnedInviteAt[t.id] < 10000)) continue;
+      pinnedInviteAt[t.id] = nowMs;
+      updateStatusMsg("📨 Ajakan In-Game", `${t.nama} sudah ACC di lobby & terlihat dekat · mengirim ajakan naik...`, "#5eead4");
+      crewAction(`ajak:${t.id}`, { aksi: "ajak", teman: t.id });
+      break;
     }
-    maybeReinvitePinnedCrew();
+  }
+
+  async function inviteFriendToLobby(name) {
+    if (!lobbyState.active || lobbyState.role !== "host" || !lobbyState.code || !name) return;
+    const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/invite`, "POST", { name });
+    if (res.ok && res.data?.lobby) {
+      lobbyState.lobby = res.data.lobby;
+      lobbyState.error = null;
+    } else {
+      lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+    }
+    renderLobbyPanel();
+  }
+
+  async function decideLobbyMember(code, name, accept) {
+    if (!code || !name) return;
+    const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(code)}/decide`, "POST", { name, accept });
+    if (res.ok && res.data?.lobby) {
+      if (lobbyState.active && lobbyState.code === code) lobbyState.lobby = res.data.lobby;
+      lobbyState.error = null;
+    } else {
+      lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
+    }
+    if (lobbyState.active && lobbyState.role === "host") {
+      autoInviteLobbyGuests(lobbyState.lobby);
+    }
+    renderLobbyPanel();
   }
 
   async function heartbeatLobby() {
@@ -922,10 +940,35 @@
         hostInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
       } else if (lobbyState.active && lobbyState.role === "host" && lobbyState.lobby) {
         const mems = lobbyState.lobby.members || [];
-        const memText = mems.length
-          ? mems.map(m => `${escapeHtml(m.name)}${m.aboard ? " ✓" : ""}`).join(", ")
-          : "Belum ada tamu terhubung";
-        hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length})</div><div>${memText}</div>`;
+        const memNames = new Set(mems.map(m => String(m.name || "").trim().toLowerCase()));
+        const inviteCandidates = (crewState.teman || []).filter(t => t?.nama && !memNames.has(String(t.nama).trim().toLowerCase()));
+        const inviteHtml = inviteCandidates.length
+          ? `<div style="display:flex;gap:4px;margin-top:5px;">` +
+            `<select id="ks-lobby-invite-select" style="flex:1;min-width:0;padding:3px 5px;font-size:11px;">` +
+            inviteCandidates.map(t => `<option value="${escapeHtml(t.nama)}">${escapeHtml(t.nama)} (${escapeHtml(t.statusLabel || "teman")})</option>`).join("") +
+            `</select>` +
+            `<button type="button" id="ks-lobby-invite-btn" class="ks-tpl-btn" style="padding:3px 8px;font-size:11px;background:#0284c7;color:#fff;">📨 Undang</button></div>`
+          : `<div style="color:#6b7280;margin-top:4px;">Tidak ada teman lain untuk diundang.</div>`;
+        const memHtml = mems.length
+          ? mems.map(m => {
+              const nm = escapeHtml(m.name);
+              if (m.aboard) {
+                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:4px;padding:3px 5px;background:rgba(34,197,94,0.12);border-radius:5px;"><span style="color:#4ade80;">✓ <b>${nm}</b> · di kapal</span></div>`;
+              }
+              if (m.accepted) {
+                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:4px;padding:3px 5px;background:rgba(56,189,248,0.12);border-radius:5px;"><span style="color:#7dd3fc;">🚗 <b>${nm}</b> · ACC (jemput &amp; ajak in-game)</span><button type="button" data-lobby-decide="reject" data-lobby-name="${nm}" class="ks-tpl-btn" style="padding:2px 6px;font-size:10px;">✕</button></div>`;
+              }
+              if (m.invitedByHost) {
+                return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:4px;padding:3px 5px;background:rgba(255,255,255,0.04);border-radius:5px;"><span style="color:#fbbf24;">📨 <b>${nm}</b> · diundang (tunggu ACC tamu)</span><button type="button" data-lobby-decide="reject" data-lobby-name="${nm}" class="ks-tpl-btn" style="padding:2px 6px;font-size:10px;">Batal</button></div>`;
+              }
+              return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:4px;padding:3px 5px;background:rgba(250,204,21,0.12);border-radius:5px;">` +
+                `<span style="color:#fde047;">⏳ <b>${nm}</b> · minta gabung</span>` +
+                `<span style="display:flex;gap:3px;">` +
+                `<button type="button" data-lobby-decide="accept" data-lobby-name="${nm}" class="ks-tpl-btn" style="padding:2px 6px;font-size:10px;background:#059669;color:#fff;">✓ ACC</button>` +
+                `<button type="button" data-lobby-decide="reject" data-lobby-name="${nm}" class="ks-tpl-btn" style="padding:2px 6px;font-size:10px;">✕</button></span></div>`;
+            }).join("")
+          : `<div style="color:#9ca3af;margin-top:4px;">Belum ada tamu. Undang teman atau bagikan kode di atas.</div>`;
+        hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length})</div>${inviteHtml}${memHtml}`;
       } else {
         hostInfo.textContent = "Lobby belum dibuka di server.";
       }
@@ -936,14 +979,32 @@
       joinBtn.style.background = joined ? "#dc2626" : "#059669";
     }
     if (guestInfo) {
+      const myNameLower = String(getMyCrewName() || "").trim().toLowerCase();
       if (lobbyState.error && lobbyState.role !== "host") {
         guestInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
       } else if (lobbyState.active && lobbyState.role === "guest" && lobbyState.lobby) {
         const l = lobbyState.lobby;
         const spot = l.spot ? ` · (${l.spot.x}, ${l.spot.z})` : "";
-        guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Terhubung ke ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>Status: ${escapeHtml(l.status)}${spot}</div>`;
+        const myMem = (l.members || []).find(m => String(m.name || "").trim().toLowerCase() === myNameLower);
+        let stateMsg = `<div style="color:#fbbf24;">⏳ Menunggu ACC dari Host di extension...</div>`;
+        if (myMem?.aboard) {
+          stateMsg = `<div style="color:#4ade80;">✓ Sudah naik kapal Host!</div>`;
+        } else if (myMem?.accepted) {
+          stateMsg = `<div style="color:#7dd3fc;">✓ Di-ACC! Menunggu Host menjemput &amp; mengirim ajakan in-game...</div>`;
+        } else if (myMem?.invitedByHost) {
+          stateMsg = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:3px;"><span style="color:#fde047;">📨 Undangan dari Host!</span><button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 8px;font-size:11px;background:#059669;color:#fff;">✓ ACC</button></div>`;
+        }
+        guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Terhubung ke ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>Status: ${escapeHtml(l.status)}${spot}</div>${stateMsg}`;
       } else if (lobbyState.scanned.length > 0) {
-        guestInfo.innerHTML = `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Lobby Aktif (${lobbyState.scanned.length}):</div>` +
+        const invites = lobbyState.scanned.filter(l => (l.members || []).some(m => String(m.name || "").trim().toLowerCase() === myNameLower && m.invitedByHost && !m.accepted));
+        const inviteBanner = invites.map(l =>
+          `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px;padding:4px 6px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.4);border-radius:5px;">` +
+          `<span style="color:#e0f2fe;">📨 Undangan dari <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)})</span>` +
+          `<span style="display:flex;gap:3px;">` +
+          `<button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;background:#059669;color:#fff;">✓ ACC</button>` +
+          `<button type="button" data-lobby-reject-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">✕</button></span></div>`
+        ).join("");
+        guestInfo.innerHTML = inviteBanner + `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Lobby Aktif (${lobbyState.scanned.length}):</div>` +
           lobbyState.scanned.map(l =>
             `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:3px;padding:3px 5px;background:rgba(255,255,255,0.04);border-radius:5px;">` +
             `<span>🧭 <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)}) · ${escapeHtml(l.status)}</span>` +
@@ -3964,40 +4025,32 @@
   const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false };
   function pilotPickupStep() {
     if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi) return false;
-    // Cek tamu dari Host Lobby yang belum naik ke kapal: kembali ke titik penjemputan!
+    // Cek tamu dari Host Lobby yang sudah di-ACC di extension tapi belum naik ke kapal: kembali ke titik penjemputan!
     const pendingLobbyGuests = (lobbyState.active && lobbyState.role === "host" && Array.isArray(lobbyState.lobby?.members))
-      ? lobbyState.lobby.members.filter(m => !m.aboard)
+      ? lobbyState.lobby.members.filter(m => m.accepted && !m.aboard)
       : [];
-    const hasPinned = mancingConfig.pinnedCrew.length > 0;
-    if (!hasPinned && pendingLobbyGuests.length === 0) return false;
-    const nowP = performance.now();
-    if (nowP < pilotPickup.cooldownUntil) return false;
-    const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
-    notePinnedPresence(crewState.teman, mancingConfig.pinnedCrew, pinnedLastSeen, visibleNow);
-    const missing = hasPinned
-      ? getMissingPinnedCrew(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, visibleNow, pinnedLastSeen)
-          .filter(t => !pinnedAbsentSince[t.id] || Date.now() - pinnedAbsentSince[t.id] >= PIN_ABSENT_GRACE_MS)
-      : [];
-    const lobbyPendingNames = pendingLobbyGuests.map(m => m.name);
-    if (!missing.length && !lobbyPendingNames.length) {
+    if (pendingLobbyGuests.length === 0) {
       pilotPickup.arrivedAt = 0;
       pilotPickup.logged = false;
       pickupArrived = false;
       return false;
     }
-    const names = Array.from(new Set([...missing.map(t => t.nama), ...lobbyPendingNames])).join(", ");
+    const nowP = performance.now();
+    if (nowP < pilotPickup.cooldownUntil) return false;
+    const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
+    const names = pendingLobbyGuests.map(m => m.name).join(", ");
     if (!pilotPickup.logged) {
       pilotPickup.logged = true;
       extKruLogPush("jemput-mulai", { kru: names });
     }
-    const nearCrew = missing.filter(t => visibleNow.has(String(t.nama || "").trim().toLowerCase()));
+    const nearLobbyGuests = pendingLobbyGuests.filter(m => visibleNow.has(String(m.name || "").trim().toLowerCase()));
     let res = "arrived";
-    if (nearCrew.length) {
-      // Kru terlihat di dekat: diam di sini & ajak (tidak perlu ke titik jemput)
+    if (nearLobbyGuests.length) {
+      // Kru terlihat di dekat: diam di sini & kirim ajakan in-game (tidak perlu ke titik jemput)
       stopAutopilot();
-      maybeReinvitePinnedCrew();
+      autoInviteLobbyGuests(lobbyState.lobby);
     } else {
-      res = sailToPickup(`Menjemput kru 📌 ${names} (kapal harus saling terlihat agar tidak ter-kick)`);
+      res = sailToPickup(`Menjemput kru lobby ${names} (kapal harus saling terlihat agar bisa diajak in-game)`);
     }
     if (res === "arrived") {
       if (!pilotPickup.arrivedAt) pilotPickup.arrivedAt = nowP;
@@ -4011,8 +4064,8 @@
         return false;
       }
       updateStatusMsg(
-        nearCrew.length ? `📨 Mengajak Kru · ${nearCrew.map(t => t.nama).join(", ")}` : "🚏 Menunggu Kru di Titik Jemput",
-        nearCrew.length ? `Kru terlihat dekat · menunggu naik (${left}s)` : `${names} belum terlihat · tunggu ${left}s lalu lanjut mancing`,
+        nearLobbyGuests.length ? `📨 Mengajak Kru · ${nearLobbyGuests.map(m => m.name).join(", ")}` : "🚏 Menunggu Kru di Titik Jemput",
+        nearLobbyGuests.length ? `Kru terlihat dekat · menunggu naik in-game (${left}s)` : `${names} belum terlihat · tunggu ${left}s lalu lanjut mancing`,
         "#38bdf8"
       );
     }
@@ -5449,14 +5502,14 @@
                 <div id="ks-crew-numpang-status">Menunggu ajakan...</div>
               </div>
               <div id="ks-crew-lobby-box" style="margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 12px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
                   <span style="color: #7dd3fc; font-weight: 700;">🌐 Server Lobby</span>
-                  <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                  <span style="display: flex; align-items: center; gap: 6px;">
+                    <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                    <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby" style="padding: 2px 6px; font-size: 11px;">🔄</button>
+                  </span>
                 </div>
-                <div style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
-                  <input type="text" id="ks-lobby-server-url" value="${escapeHtml(lobbyState.serverUrl)}" placeholder="https://ojol.jnck.pl" style="flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px;">
-                  <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby">🔄</button>
-                </div>
+                <input type="hidden" id="ks-lobby-server-url" value="${escapeHtml(lobbyState.serverUrl)}">
                 <div id="ks-lobby-host-controls" style="display: block; margin-bottom: 6px;">
                   <button type="button" id="ks-lobby-host-btn" class="ks-tpl-btn" style="width: 100%; background: #0284c7; color: #fff; font-weight: 700;">🏠 Buka Host Lobby (Min. 2 Kursi)</button>
                   <div id="ks-lobby-host-info" style="margin-top: 4px; color: #9ca3af; font-size: 11px;">Lobby belum dibuka di server.</div>
@@ -5998,9 +6051,44 @@
     if (lobbyScanBtn) {
       lobbyScanBtn.onclick = () => scanServerLobbies();
     }
+    const lobbyHostInfo = document.getElementById("ks-lobby-host-info");
+    if (lobbyHostInfo) {
+      lobbyHostInfo.addEventListener("click", (e) => {
+        const invBtn = e.target.closest("#ks-lobby-invite-btn");
+        if (invBtn) {
+          const sel = document.getElementById("ks-lobby-invite-select");
+          if (sel && sel.value) inviteFriendToLobby(sel.value);
+          return;
+        }
+        const decideBtn = e.target.closest("[data-lobby-decide]");
+        if (decideBtn && lobbyState.code) {
+          const name = decideBtn.dataset.lobbyName;
+          const accept = decideBtn.dataset.lobbyDecide === "accept";
+          if (name) decideLobbyMember(lobbyState.code, name, accept);
+        }
+      });
+    }
     const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
     if (lobbyGuestInfo) {
-      lobbyGuestInfo.addEventListener("click", (e) => {
+      lobbyGuestInfo.addEventListener("click", async (e) => {
+        const acceptInv = e.target.closest("[data-lobby-accept-invite]");
+        if (acceptInv) {
+          const code = acceptInv.dataset.lobbyAcceptInvite;
+          if (!code) return;
+          if (lobbyCodeInput) lobbyCodeInput.value = code;
+          await decideLobbyMember(code, getMyCrewName(), true);
+          if (!lobbyState.active) joinServerLobby(code);
+          return;
+        }
+        const rejectInv = e.target.closest("[data-lobby-reject-invite]");
+        if (rejectInv) {
+          const code = rejectInv.dataset.lobbyRejectInvite;
+          if (code) {
+            await decideLobbyMember(code, getMyCrewName(), false);
+            scanServerLobbies();
+          }
+          return;
+        }
         const pick = e.target.closest("[data-lobby-pick]");
         if (!pick) return;
         const code = pick.dataset.lobbyPick;

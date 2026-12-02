@@ -44,7 +44,7 @@ def test_host_join_list_and_leave_lobby():
     assert len(res_list.json()["lobbies"]) == 1
     assert res_list.json()["lobbies"][0]["code"] == code
 
-    # 3. Numpang guest connects to lobby
+    # 3. Numpang guest connects to lobby -> pending extension ACC
     res_join = client.post(
         f"/api/mancing-lobby/{code}/join",
         json={"name": "KruSiti", "aboard": False, "pos": {"x": 0, "z": -46}},
@@ -53,6 +53,42 @@ def test_host_join_list_and_leave_lobby():
     members = res_join.json()["lobby"]["members"]
     assert len(members) == 1
     assert members[0]["name"] == "KruSiti"
+    assert members[0]["accepted"] is False
+
+    # 3b. Host invites another friend from extension after lobby opens
+    res_invite = client.post(
+        f"/api/mancing-lobby/{code}/invite",
+        json={"name": "KruBudi"},
+    )
+    assert res_invite.status_code == 200
+    inv_members = {m["name"]: m for m in res_invite.json()["lobby"]["members"]}
+    assert inv_members["KruBudi"]["invitedByHost"] is True
+    assert inv_members["KruBudi"]["accepted"] is False
+
+    # 3c. Extension ACC sets accepted=True and heartbeats preserve it
+    res_acc = client.post(
+        f"/api/mancing-lobby/{code}/decide",
+        json={"name": "KruSiti", "accept": True},
+    )
+    assert res_acc.status_code == 200
+    acc_members = {m["name"]: m for m in res_acc.json()["lobby"]["members"]}
+    assert acc_members["KruSiti"]["accepted"] is True
+
+    res_hb = client.post(
+        f"/api/mancing-lobby/{code}/join",
+        json={"name": "KruSiti", "aboard": False, "pos": {"x": 0, "z": -46}},
+    )
+    assert res_hb.status_code == 200
+    hb_members = {m["name"]: m for m in res_hb.json()["lobby"]["members"]}
+    assert hb_members["KruSiti"]["accepted"] is True
+
+    # 3d. Rejecting removes member
+    res_rej = client.post(
+        f"/api/mancing-lobby/{code}/decide",
+        json={"name": "KruBudi", "accept": False},
+    )
+    assert res_rej.status_code == 200
+    assert [m["name"] for m in res_rej.json()["lobby"]["members"]] == ["KruSiti"]
 
     # 4. Guest leaves lobby
     res_leave_guest = client.post(
