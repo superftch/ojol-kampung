@@ -1229,6 +1229,8 @@
   let postLootCooldownMs = 0;
   let castButtonDisabledSince = 0;
   let lastCastRecoveryAttempt = 0;
+  let pendingBlockedSince = 0;
+  let lemparPhaseSince = 0;
   let lastCatchId = null;
   let strikePending = false;
   let castPending = null;
@@ -2147,15 +2149,54 @@
     }
   });
 
-  // Helper: Cek apakah ada jendela modal/sheet game yang sedang terbuka
+  // Helper: Cek apakah ada jendela modal/sheet game yang benar-benar terbuka dan terlihat
+  function isVisibleModalElement(el) {
+    if (!el) return false;
+    if (typeof el.closest === "function" && el.closest("#ks-mancing-hud")) return false;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
+    if (typeof getComputedStyle === "function") {
+      try {
+        const st = getComputedStyle(el);
+        if (st && (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0)) {
+          return false;
+        }
+      } catch (_) {}
+    }
+    if (typeof el.getBoundingClientRect === "function") {
+      try {
+        const rect = el.getBoundingClientRect();
+        if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  function getOpenSheetElement() {
+    const knownSelectors = [
+      '[data-testid="pancing-toko"]',
+      '[data-testid="pancing-kapal"]',
+      '[data-testid="pancing-tas"]',
+      '[data-testid="pancing-kru"]',
+      '[data-testid="pancing-cara"]'
+    ];
+    for (const sel of knownSelectors) {
+      const el = document.querySelector(sel);
+      if (isVisibleModalElement(el)) return el;
+    }
+    const pancingRoot = document.querySelector('[data-testid="pancing"]');
+    if (pancingRoot && typeof pancingRoot.querySelectorAll === "function") {
+      const dialogs = pancingRoot.querySelectorAll('[role="dialog"]');
+      for (const dlg of dialogs) {
+        const testId = typeof dlg.getAttribute === "function" ? dlg.getAttribute("data-testid") : "";
+        if (testId === "pancing-hasil") continue;
+        if (isVisibleModalElement(dlg)) return dlg;
+      }
+    }
+    return null;
+  }
+
   function isSheetOpen() {
-    return !!(
-      document.querySelector('[data-testid="pancing-toko"]') ||
-      document.querySelector('[data-testid="pancing-kapal"]') ||
-      document.querySelector('[data-testid="pancing-tas"]') ||
-      document.querySelector('[data-testid="pancing-kru"]') ||
-      document.querySelector('[class*="sheet"], ._06TmsW_sheet, .O26Avq_sheet')
-    );
+    return !!getOpenSheetElement();
   }
 
   // Helper: Baca jumlah sisa stok umpan dari tombol chip HUD
@@ -4110,6 +4151,14 @@
     kailAdjustStartedAt = 0;
     if (nextState) {
       stopStatusOverride = null;
+      strikePending = false;
+      castPending = null;
+      lootPending = false;
+      autoUmpanPending = false;
+      autoUpgradePending = false;
+      autoKulkasPending = false;
+      pendingBlockedSince = 0;
+      lemparPhaseSince = 0;
       updateStatusMsg("🔄 Sinkronisasi Data...", "Mengambil data mancing hari ini...", "#38bdf8");
       await fetchPancingData(true);
 
@@ -6725,9 +6774,13 @@
           ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
           : '<span style="color:#6b7280;">·</span>';
 
+      const step2Label = target.maxDepth == null
+        ? "2. Ke &gt;30m (5/5)"
+        : `2. Area ${target.minDepth}–${target.maxDepth}m`;
+
       planEl.innerHTML =
         `<div style="color:#d1d5db;"><b>Plan Gas Aja (${escapeHtml(activeName)} · ${castLabel})</b></div>` +
-        `<div>${markG(1, g1Done)} 1. ${escapeHtml(activeName)} (${Math.max(0, getOwnedBaitStock(selectedBait))}) · ${markG(2, g2Done)} 2. Ke &gt;30m (5/5) · ${markG(3, false)} 3. ${castLabel} &amp; ${lootStepLabel}</div>`;
+        `<div>${markG(1, g1Done)} 1. ${escapeHtml(activeName)} (${Math.max(0, getOwnedBaitStock(selectedBait))}) · ${markG(2, g2Done)} ${step2Label} · ${markG(3, false)} 3. ${castLabel} &amp; ${lootStepLabel}</div>`;
       return;
     }
 
@@ -7145,17 +7198,35 @@
     }
 
     // 4. Fase Jalan / Diam (Siap Menurunkan Kail / Celup)
-    if (fase === "jalan" || fase === "diam") {
+    const isUnknownIdlePhase =
+      fase !== "jalan" &&
+      fase !== "diam" &&
+      fase !== "lempar" &&
+      fase !== "tunggu" &&
+      fase !== "sambar" &&
+      fase !== "tarik" &&
+      fase !== "dapat" &&
+      (isCelupButtonReady(findCelupButton()) || isCelupButtonReady(findLemparButton()));
+
+    if (fase === "jalan" || fase === "diam" || isUnknownIdlePhase) {
+      lemparPhaseSince = 0;
       strikePending = false;
       releaseGulung();
       resetReelCycle();
 
-      // 4a. Jika ada jendela sheet (toko / kapal / tas) sedang terbuka di layar, JANGAN CELUP KAIL!
-      if (isSheetOpen()) {
+      // 4a. Jika ada jendela modal/sheet game (toko / kapal / tas / kru) yang benar-benar terbuka, JANGAN CELUP KAIL!
+      const openSheetEl = getOpenSheetElement();
+      if (openSheetEl) {
         stopAutopilot();
         const sheetToko = document.querySelector('[data-testid="pancing-toko"]');
-        if (sheetToko && !autoUmpanPending && mancingConfig.autoUmpan && getUmpanStok() <= 0) {
+        if (sheetToko && isVisibleModalElement(sheetToko) && !autoUmpanPending && mancingConfig.autoUmpan && getUmpanStok() <= 0) {
           scheduleAutoBuyUmpan();
+        } else if (!autoUmpanPending && !autoUpgradePending && !autoKulkasPending) {
+          const sheetName =
+            openSheetEl.getAttribute?.("aria-label") ||
+            openSheetEl.getAttribute?.("data-testid") ||
+            "panel game";
+          updateStatusMsg("⏸ Menunggu Panel Game...", `Tutup ${sheetName} untuk lanjut memancing otomatis.`, "#f59e0b");
         }
         return;
       }
@@ -7163,8 +7234,34 @@
       // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, upgrade, atau pindah kulkas sedang berlangsung
       if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending) {
         stopAutopilot();
+        const nowPending = performance.now();
+        if (!pendingBlockedSince) pendingBlockedSince = nowPending;
+        const blockedMs = nowPending - pendingBlockedSince;
+        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending) {
+          castPending = null;
+          pendingBlockedSince = 0;
+        } else if (blockedMs > 20000) {
+          lootPending = false;
+          castPending = null;
+          autoUmpanPending = false;
+          autoUpgradePending = false;
+          autoKulkasPending = false;
+          pendingBlockedSince = 0;
+        } else if (blockedMs > 3000) {
+          const activeOp = lootPending
+            ? "proses hasil ikan"
+            : castPending
+            ? "melempar kail"
+            : autoUmpanPending
+            ? "mengatur umpan"
+            : autoUpgradePending
+            ? "cek upgrade"
+            : "pindah ke kulkas";
+          updateStatusMsg("⏳ Menunggu Aksi...", `Menyelesaikan ${activeOp}...`, "#38bdf8");
+        }
         return;
       }
+      pendingBlockedSince = 0;
 
       if (mancingConfig.autoPindahKulkas && pancingProfile.tasIkan > 0 && !kulkasNoFridge) {
         if (maybeAutoMoveTasToKulkas()) {
@@ -7641,6 +7738,7 @@
 
     // 5. Fase Tunggu (Pelampung Mengapung di Air)
     if (fase === "tunggu") {
+      lemparPhaseSince = 0;
       castButtonDisabledSince = 0;
       releaseGulung();
       resetReelCycle();
@@ -7656,5 +7754,21 @@
       updateStatusMsg("⏳ Menunggu Sambaran...", waitDetail, "#2dd4bf");
       return;
     }
+
+    // 6. Fase Lempar (Animasi kail terbang ke air) & fallback fase tak dikenal
+    if (fase === "lempar") {
+      const nowLempar = performance.now();
+      if (!lemparPhaseSince) lemparPhaseSince = nowLempar;
+      if (nowLempar - lemparPhaseSince >= 5000 && nowLempar - lastCastRecoveryAttempt >= 4000) {
+        lastCastRecoveryAttempt = nowLempar;
+        window.dispatchEvent(new CustomEvent("ks_mancing_recover_cast"));
+        updateStatusMsg("🔧 Memulihkan Lemparan...", "Animasi lempar tertahan >5 dtk, melepas otomatis...", "#38bdf8");
+      } else {
+        updateStatusMsg("🎣 Melempar Kail...", "Menunggu pelampung masuk ke air...", "#2dd4bf");
+      }
+      return;
+    }
+
+    updateStatusMsg(`⏸ Menunggu Fase (${fase})...`, "Belum berada di fase siap mancing.", "#f59e0b");
   }, 40);
 })();

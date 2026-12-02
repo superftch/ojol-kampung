@@ -3108,4 +3108,70 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /!lastApiCastBait\.consumed/);
     assert.match(src, /baitRodSuffix = castRods > 1/);
   });
+
+  await t.test("isSheetOpen ignores non-dialog/hidden [class*=sheet] elements and detects visible fishing modals", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+    const fnStart = src.indexOf("function isVisibleModalElement(");
+    const fnEnd = src.indexOf("function getUmpanStok(");
+    assert.ok(fnStart > 0 && fnEnd > fnStart, "sheet modal helpers must exist in mancing.js");
+
+    let bySelector = {};
+    let dialogs = [];
+    const mockDoc = {
+      querySelector(sel) {
+        if (sel === '[data-testid="pancing"]') {
+          return {
+            querySelectorAll(subSel) {
+              return subSel === '[role="dialog"]' ? dialogs : [];
+            }
+          };
+        }
+        return bySelector[sel] || null;
+      }
+    };
+    const makeEl = ({ testId = "", hidden = false, display = "block", width = 320, height = 240, inHud = false } = {}) => ({
+      closest(sel) { return sel === "#ks-mancing-hud" && inHud ? {} : null; },
+      getAttribute(name) {
+        if (name === "aria-hidden") return hidden ? "true" : null;
+        if (name === "data-testid") return testId || null;
+        return null;
+      },
+      _style: { display, visibility: "visible", opacity: "1" },
+      getBoundingClientRect() { return { width, height }; }
+    });
+
+    const ctx = vm.createContext({
+      document: mockDoc,
+      getComputedStyle: (el) => el._style
+    });
+    vm.runInContext(
+      src.slice(fnStart, fnEnd) + "this.isSheetOpen = isSheetOpen; this.getOpenSheetElement = getOpenSheetElement;",
+      ctx
+    );
+
+    // Global [class*="sheet"] or hidden dialogs must NOT block fishing
+    bySelector = { '[class*="sheet"]': makeEl() };
+    dialogs = [];
+    assert.equal(ctx.isSheetOpen(), false, "must not match unrelated global [class*=sheet]");
+
+    bySelector = { '[data-testid="pancing-toko"]': makeEl({ testId: "pancing-toko", display: "none" }) };
+    assert.equal(ctx.isSheetOpen(), false, "must ignore display:none sheet");
+
+    bySelector = { '[data-testid="pancing-toko"]': makeEl({ testId: "pancing-toko", width: 0, height: 0 }) };
+    assert.equal(ctx.isSheetOpen(), false, "must ignore zero-size sheet");
+
+    // Visible fishing modals and [data-testid="pancing"] [role="dialog"] (excluding pancing-hasil) MUST block
+    bySelector = { '[data-testid="pancing-toko"]': makeEl({ testId: "pancing-toko" }) };
+    assert.equal(ctx.isSheetOpen(), true, "must detect visible pancing-toko");
+
+    bySelector = {};
+    dialogs = [makeEl({ testId: "pancing-hasil" })];
+    assert.equal(ctx.isSheetOpen(), false, "pancing-hasil is handled by handleCatch, not isSheetOpen");
+
+    dialogs = [makeEl({ testId: "pancing-cara" })];
+    assert.equal(ctx.isSheetOpen(), true, "must detect visible role=dialog inside pancing");
+
+    assert.match(src, /isUnknownIdlePhase/, "must handle unknown idle data-fase values when cast button is ready");
+    assert.match(src, /if \(fase === "lempar"\)/, "must handle lempar phase explicitly without silent freeze");
+  });
 });
