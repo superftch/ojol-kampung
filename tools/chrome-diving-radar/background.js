@@ -1,6 +1,43 @@
 const protectionKey = "ks_mancing_protected_tabs";
 let pendingUpdate = Promise.resolve();
 
+const DIVING_CONFIG_KEY = "ks_diving_ota_config";
+const DIVING_CONFIG_URL = "https://ojol.jnck.pl/api/extension/config/diving";
+const DIVING_CONFIG_TTL = 5 * 60 * 1000;
+let divingConfigRequest = null;
+
+function validDivingConfig(config) {
+  return config?.schemaVersion === 1 && Number.isInteger(config.shellCount)
+    && config.shellCount > 0 && config.shellCount <= 256;
+}
+
+async function refreshDivingConfig() {
+  let cached;
+  try {
+    ({ [DIVING_CONFIG_KEY]: cached } = await chrome.storage.local.get(DIVING_CONFIG_KEY));
+  } catch (_) {}
+  const fallback = validDivingConfig(cached?.config) ? cached.config : null;
+  const age = Date.now() - cached?.fetchedAt;
+  if (fallback && age >= 0 && age < DIVING_CONFIG_TTL) return fallback;
+
+  try {
+    const response = await fetch(DIVING_CONFIG_URL, {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!response.ok) return fallback;
+    const data = await response.json();
+    if (!validDivingConfig(data)) return fallback;
+    const config = { schemaVersion: 1, shellCount: data.shellCount };
+    await chrome.storage.local.set({ [DIVING_CONFIG_KEY]: { config, fetchedAt: Date.now() } }).catch(() => {});
+    return config;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 function setMancingProtection(tabId, active, restoreTab = true) {
   // Serialize changes so stopping one tab cannot release another tab's wake lock.
   const update = pendingUpdate.then(async () => {
@@ -57,6 +94,16 @@ function isAllowedLobbyUrl(raw, protocols) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "ks_diving_get_config") {
+    if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+        !/^https:\/\/(?:www\.)?kampungsebelah\.com\/diving\/?(?:[?#]|$)/.test(sender.url || "")) return;
+    if (!divingConfigRequest) {
+      divingConfigRequest = refreshDivingConfig().finally(() => { divingConfigRequest = null; });
+    }
+    divingConfigRequest.then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+
   if (message?.type === "ks_mancing_lobby_req") {
     const url = String(message.url || "");
     if (sender.id !== chrome.runtime.id || !isAllowedLobbyUrl(url, ["https:", "http:"])) {

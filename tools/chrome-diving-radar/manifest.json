@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KampungSebelah - Diving, Mancing, Ojol, Kerja, TPU, Berburu & Airsoft",
-  "version": "2.18.0",
+  "version": "2.18.2",
   "description": "Radar & Auto-Pilot Diving, Mancing Pro, Auto-Ojol, Auto-Kerja Kantor/Malam, TPU, Berburu Sniper, Futsal, serta Asisten Airsoft untuk Kampung Sebelah.",
   "permissions": [
     "storage",
@@ -60,8 +60,7 @@
         "diving-route.js",
         "diving-shark.js",
         "berburu-inject.js",
-        "futsal-inject.js",
-        "airsoft-inject.js"
+        "futsal-inject.js"
       ],
       "matches": [
         "https://www.kampungsebelah.com/*",

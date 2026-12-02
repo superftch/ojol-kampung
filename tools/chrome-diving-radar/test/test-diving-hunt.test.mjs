@@ -141,7 +141,7 @@ test("diving-hunt: wiring HUD checklist dan manifest lengkap", () => {
   assert.ok(inject.includes("ks_teleport_config"));
   assert.ok(inject.includes("computeLiveAction"));
   assert.ok(inject.includes("pickSafeDetourShell"));
-  assert.ok(inject.includes("isPointInsideRock"));
+  assert.ok(inject.includes("isOpeningRangeInsideRock"));
   assert.ok(inject.includes("teleportTo"));
   assert.ok(inject.includes("ks_teleport_config"));
   assert.ok(content.includes("diving-hunt.js"));

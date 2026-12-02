@@ -34,6 +34,11 @@ def _resolve_origin_for_request(request: Request, ctx: WebContext) -> str:
     return resolve_public_origin(str(request.base_url), headers, configured)
 
 
+@router.get("/api/extension/config/diving")
+async def diving_extension_config() -> dict[str, int]:
+    return {"schemaVersion": 1, "shellCount": 72}
+
+
 @router.get("/api/extension/download")
 @router.get("/download/extension.zip")
 async def download_extension_zip():

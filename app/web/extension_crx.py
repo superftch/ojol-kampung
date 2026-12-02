@@ -42,7 +42,6 @@ EXTENSION_FILES = (
     "futsal.js",
     "futsal-inject.js",
     "airsoft.js",
-    "airsoft-inject.js",
     "inject.js",
     "popup.html",
     "popup.js",

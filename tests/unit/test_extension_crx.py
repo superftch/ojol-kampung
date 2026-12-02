@@ -54,7 +54,6 @@ def _parse_protobuf_fields(buf: bytes) -> dict[int, list[bytes]]:
 def test_build_extension_crx3_and_verify_signature(tmp_path: Path):
     crx_bytes, ext_id, version = build_extension_crx3(tmp_path)
     assert re.fullmatch(r"[a-p]{32}", ext_id)
-    assert version == "2.6.0"
 
     # Header magic + version + header_len
     assert crx_bytes[:4] == b"Cr24"
@@ -87,10 +86,14 @@ def test_build_extension_crx3_and_verify_signature(tmp_path: Path):
         assert not any(name.startswith("kampungsebelah-extension/") for name in names)
 
         manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert version == manifest["version"]
+        assert manifest["background"]["service_worker"] in names
         for block in manifest.get("content_scripts", []):
             for script in block.get("js", []):
                 assert script in names, f"Missing content_script {script} in CRX"
                 assert script in EXTENSION_FILES, f"Missing {script} in EXTENSION_FILES"
+            for stylesheet in block.get("css", []):
+                assert stylesheet in names
         for block in manifest.get("web_accessible_resources", []):
             for resource in block.get("resources", []):
                 assert resource in names, f"Missing web_accessible_resource {resource} in CRX"

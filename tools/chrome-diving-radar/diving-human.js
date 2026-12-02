@@ -1,13 +1,4 @@
-// KampungSebelah - Diving Human-like Behaviour (v1.0.0)
-// Modul murni (tanpa DOM) agar Auto-Pilot Diving tidak bergerak seperti mesin:
-//   - pilihan kerang berikutnya: tidak selalu yang terdekat, plus 1-2 kerang dangkal
-//     (pasti kosong) per sesi pada urutan acak,
-//   - jeda acak sebelum membuka kerang dan antar kerang,
-//   - arah renang yang bergoyang halus, belok berkecepatan terbatas, berhenti sebentar
-//     sambil menoleh.
-// Tujuannya meniru pola, bukan menjamin lolos deteksi: apa yang diperiksa server belum
-// terbukti. Perilaku keselamatan (hindari batu, anti-nyangkut) tidak diubah: motion
-// hanya aktif saat jalur tenang (calm), dan menyerahkan arah apa adanya saat menghindar.
+// Pilihan target untuk rantai kerang dan pengaturan gerak Auto-Pilot Diving.
 
 (function (root, factory) {
   const api = factory();
@@ -32,8 +23,7 @@
     pauseLook: 0.6,                // simpangan menoleh saat jeda (rad)
     lookRate: 1.2,                 // laju menoleh saat jeda (rad/detik)
     wanderAmp: 0.1,                // simpangan arah renang (rad)
-    turnRate: 3.0,                 // batas laju belok saat jalur tenang (rad/detik)
-    nearTargetDist: 6              // di bawah jarak ini tanpa goyang/jeda
+    turnRate: 3.0                  // batas laju belok saat jalur tenang (rad/detik)
   };
 
   function wrapAngle(a) {
@@ -51,7 +41,7 @@
     return Math.hypot(k.x - player.x, k.z - player.z, k.d - player.d);
   }
 
-  function createHuman(opts) {
+  function createTargetPicker(opts) {
     const o = opts || {};
     const rng = typeof o.rng === "function" ? o.rng : Math.random;
     const cfg = Object.assign({}, CFG, o.cfg || {});
@@ -114,6 +104,18 @@
       return sorted[idx];
     }
 
+    return {
+      pickNext,
+      resetSession() { session = null; },
+      get session() { return session; }
+    };
+  }
+
+  function createHuman(opts) {
+    const o = opts || {};
+    const rng = typeof o.rng === "function" ? o.rng : Math.random;
+    const cfg = Object.assign({}, CFG, o.cfg || {});
+
     function arrivalDelayMs() { return Math.round(skewed(rng, cfg.arrivalDelay)); }
     function chainGapMs() { return Math.round(skewed(rng, cfg.chainGap)); }
 
@@ -124,38 +126,43 @@
      */
     function createMotion() {
       const st = {
-        yaw: null, last: 0,
+        yaw: null, last: null, humanize: false,
         nextPauseAt: 0, pauseUntil: 0, look: 0,
         p1: rng() * 6.28, p2: rng() * 6.28, f1: range(rng, 1400, 2200), f2: range(rng, 3600, 5200)
       };
 
       function paused(now) { return now < st.pauseUntil; }
 
+      function turnToward(heading, target, maxTurn) {
+        const diff = wrapAngle(target - heading);
+        return wrapAngle(heading + Math.max(-maxTurn, Math.min(maxTurn, diff)));
+      }
+
+      function tickSeconds(gap) {
+        return gap > 500 ? 0.05 : Math.min(0.25, gap / 1000);
+      }
+
       function hold(now) {
-        const dt = st.last ? Math.min(0.25, (now - st.last) / 1000) : 0;
+        const dt = tickSeconds(now - st.last);
         st.last = now;
-        const lim = cfg.lookRate * dt;
-        const diff = wrapAngle(st.look - st.yaw);
-        st.yaw = wrapAngle(st.yaw + Math.max(-lim, Math.min(lim, diff)));
+        st.yaw = turnToward(st.yaw, st.look, cfg.lookRate * dt);
         return st.yaw;
       }
 
       /**
-       * @param {{now:number, desiredYaw:number, calm:boolean, canPause:boolean, nearTarget:boolean}} inp
+       * @param {{now:number, desiredYaw:number, currentYaw?:number, calm:boolean, canPause:boolean, nearTarget:boolean, humanize?:boolean}} inp
        * @returns {{yaw:number, startPause:boolean}}
        */
       function step(inp) {
-        const { now, desiredYaw } = inp;
-        const gapped = st.last && now - st.last > 500; // tab latar belakang: jangan langsung jeda
-        if (st.yaw === null) {
-          st.yaw = desiredYaw;
+        const { now, desiredYaw, humanize = true } = inp;
+        const gap = st.last === null ? 50 : now - st.last;
+        const currentYaw = Number.isFinite(inp.currentYaw) ? inp.currentYaw : (st.yaw ?? desiredYaw);
+        if (!humanize || !st.humanize || gap > 500) st.pauseUntil = 0;
+        if (humanize && (!st.humanize || gap > 500)) {
           st.nextPauseAt = now + skewed(rng, cfg.pauseEvery);
         }
-        if (gapped) {
-          st.pauseUntil = 0;
-          st.nextPauseAt = Math.max(st.nextPauseAt, now + skewed(rng, cfg.pauseEvery));
-        }
-        const dt = st.last ? Math.min(0.25, (now - st.last) / 1000) : 0;
+        st.humanize = humanize;
+        const dt = tickSeconds(gap);
         st.last = now;
 
         // Menghindar, memulihkan, atau dekat batu: arah persis dari navigator, tanpa batas belok.
@@ -164,31 +171,26 @@
           return { yaw: st.yaw, startPause: false };
         }
 
-        if (inp.canPause && !inp.nearTarget && now >= st.nextPauseAt) {
+        if (humanize && inp.canPause && !inp.nearTarget && now >= st.nextPauseAt) {
           st.pauseUntil = now + skewed(rng, cfg.pauseLen);
-          st.look = wrapAngle(st.yaw + range(rng, -cfg.pauseLook, cfg.pauseLook));
+          st.yaw = currentYaw;
+          st.look = wrapAngle(currentYaw + range(rng, -cfg.pauseLook, cfg.pauseLook));
           st.nextPauseAt = st.pauseUntil + skewed(rng, cfg.pauseEvery);
           return { yaw: st.yaw, startPause: true };
         }
 
-        const wander = inp.nearTarget ? 0 : cfg.wanderAmp * (
+        const wander = !humanize || inp.nearTarget ? 0 : cfg.wanderAmp * (
           0.6 * Math.sin(now / st.f1 + st.p1) + 0.4 * Math.sin(now / st.f2 + st.p2)
         );
-        const diff = wrapAngle(desiredYaw + wander - st.yaw);
-        const lim = cfg.turnRate * dt;
-        st.yaw = wrapAngle(st.yaw + Math.max(-lim, Math.min(lim, diff)));
+        st.yaw = turnToward(currentYaw, desiredYaw + wander, cfg.turnRate * dt);
         return { yaw: st.yaw, startPause: false };
       }
 
       return { step, hold, paused, get state() { return st; } };
     }
 
-    return {
-      pickNext, arrivalDelayMs, chainGapMs, createMotion,
-      resetSession() { session = null; },
-      get session() { return session; }
-    };
+    return { arrivalDelayMs, chainGapMs, createMotion };
   }
 
-  return { CFG, createHuman, wrapAngle };
+  return { CFG, createTargetPicker, createHuman, wrapAngle };
 });

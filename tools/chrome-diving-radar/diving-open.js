@@ -51,6 +51,33 @@
     return Object.assign({}, target, { d: -item.y - 0.65 });
   }
 
+  function createApproachWatchdog() {
+    let best = Infinity;
+    let elapsed = 0;
+    let lastTick = null;
+
+    function pause() {
+      lastTick = null;
+    }
+
+    function step(now, distance) {
+      if (distance > 8) {
+        pause();
+        return false;
+      }
+      if (distance <= best - 0.5) {
+        best = distance;
+        elapsed = 0;
+      } else if (lastTick !== null && now - lastTick <= 500) {
+        elapsed += now - lastTick;
+      }
+      lastTick = now;
+      return elapsed >= 18000;
+    }
+
+    return { step, pause };
+  }
+
   function createOpener(opts) {
     const o = opts || {};
     const rng = typeof o.rng === "function" ? o.rng : Math.random;
@@ -92,7 +119,7 @@
 
     /**
      * Dipanggil tiap tick (~50 ms) selama fase buka.
-     * env: { dist: jarak game ke kerang, buttonReady: bool, busy: bool, opened: bool }
+     * targetInRange berarti game sendiri memilih kerang target untuk tombol buka.
      * Hasil: { type: "wait" | "click" | "reapproach" | "success" | "fail", reason? }
      */
     function tick(now, env) {
@@ -116,7 +143,7 @@
         return { type: "wait", reason: "opening" };
       }
 
-      if (env.dist > cfg.inRangeDist) return reapproach(now, "out_of_range");
+      if (env.dist > cfg.inRangeDist && !env.targetInRange) return reapproach(now, "out_of_range");
 
       if (s.state === "settle" || s.state === "backoff") {
         if (now < s.settleUntil) return { type: "wait", reason: s.state };
@@ -155,5 +182,5 @@
     };
   }
 
-  return { CFG, createOpener, gameDistance, toNavTarget };
+  return { CFG, createApproachWatchdog, createOpener, gameDistance, toNavTarget };
 });

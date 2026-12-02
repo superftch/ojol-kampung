@@ -8,6 +8,14 @@ await import(path.resolve(__dirname, "../diving-open.js"));
 await import(path.resolve(__dirname, "../diving-avoid.js"));
 const O = globalThis.__KS_DIVING_OPEN;
 
+test("approach watchdog: kemajuan jarak mereset batas waktu", () => {
+  const watch = O.createApproachWatchdog();
+  for (let t = 0; t <= 41000; t += 50) {
+    const distance = 7 - Math.floor(t / 8000) * 0.55;
+    assert.equal(watch.step(t, distance), false);
+  }
+});
+
 function seeded(seed) {
   let a = seed >>> 0;
   return () => {
