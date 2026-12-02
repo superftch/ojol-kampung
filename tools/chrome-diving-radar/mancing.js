@@ -2710,6 +2710,9 @@
       for (const dlg of dialogs) {
         const testId = typeof dlg.getAttribute === "function" ? dlg.getAttribute("data-testid") : "";
         if (testId === "pancing-hasil") continue;
+        // Kartu ajakan naik kapal bukan panel penghalang: ditangani autoAcceptAjakan (mode Numpang).
+        // Bila dianggap sheet, loop berhenti di "Menunggu Panel Game" dan tombol Naik tak pernah diklik.
+        if (testId === "pancing-ajakan" || dlg.closest?.('[data-testid="pancing-ajakan"]') || dlg.querySelector?.('[data-testid="pancing-ajakan-naik"]')) continue;
         if (isVisibleModalElement(dlg)) return dlg;
       }
     }
