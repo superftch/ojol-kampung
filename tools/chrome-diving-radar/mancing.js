@@ -624,11 +624,13 @@
     const numpangPanel = document.getElementById("ks-crew-numpang-panel");
     const hostLobbyCtrl = document.getElementById("ks-lobby-host-controls");
     const guestLobbyCtrl = document.getElementById("ks-lobby-guest-controls");
+    const lobbyDivider = document.getElementById("ks-lobby-divider");
     const tplGrid = document.getElementById("ks-tpl-grid");
-    if (pilotPanel) pilotPanel.style.display = isNumpang ? "none" : "block";
-    if (numpangPanel) numpangPanel.style.display = isNumpang ? "block" : "none";
-    if (hostLobbyCtrl) hostLobbyCtrl.style.display = isNumpang ? "none" : "block";
-    if (guestLobbyCtrl) guestLobbyCtrl.style.display = (lobbyState.active && lobbyState.role === "host") ? "none" : "block";
+    const hosting = lobbyState.active && lobbyState.role === "host";
+    const joinedGuest = lobbyState.active && lobbyState.role === "guest";
+    if (hostLobbyCtrl) hostLobbyCtrl.style.display = (isNumpang || joinedGuest) ? "none" : "block";
+    if (guestLobbyCtrl) guestLobbyCtrl.style.display = hosting ? "none" : "flex";
+    if (lobbyDivider) lobbyDivider.style.display = (hosting || joinedGuest || isNumpang) ? "none" : "inline";
     // User yang join tetap bisa memilih preset & pengaturan mancingnya sendiri
     if (tplGrid) tplGrid.style.display = "grid";
     const badge = document.getElementById("ks-crew-badge");
@@ -637,6 +639,8 @@
     const errHtml = crewState.error ? `<div style="color:#fca5a5;">${escapeHtml(crewState.error)}</div>` : "";
     let html = "";
     let badgeText = "";
+    let showPilotPanel = false;
+    let showNumpangPanel = false;
     if (isNumpang) {
       const st = readNumpangState();
       const kapten = kru?.kapten || null;
@@ -646,41 +650,34 @@
         const kursi = kapten?.kursi ? ` · kursi ${kapten.kursi}` : "";
         const lain = Array.isArray(kapten?.teman) && kapten.teman.length ? `<div>Juga di kapal: ${escapeHtml(kapten.teman.join(", "))}</div>` : "";
         html = `<div style="color:#4ade80;font-weight:700;">✓ Ikut ${escapeHtml(kapal)}${escapeHtml(namaKapten)}${escapeHtml(kursi)}</div>${lain}` +
-          `<div>Kapten yang mengemudi · kamu mancing pakai umpan &amp; joran sendiri (1 joran).</div>` +
-          `<div style="color:#fbbf24;">⚠️ Jaga tab ini tetap terbuka. Game otomatis menurunkanmu bila kapal kapten tak terlihat &gt;12 dtk (tab kapten/kamu tersembunyi).</div>` +
-          `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:5px;width:100%;">${crewState.busyId === "turun-self" ? "⏳" : "⬇️"} Turun ke perahuku</button>`;
+          `<div style="color:#fbbf24;">⚠️ Jaga tab ini tetap terbuka.</div>` +
+          `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:4px;width:100%;">${crewState.busyId === "turun-self" ? "⏳" : "⬇️"} Turun ke perahuku</button>`;
         badgeText = "Di kapal teman";
+        showNumpangPanel = true;
       } else if (st.hasAjakan || (Array.isArray(kru?.ajakan) && kru.ajakan.length)) {
         const dari = st.pengajak || kru?.ajakan?.[0]?.nama || "teman";
-        html = `<div style="color:#fbbf24;font-weight:700;">📨 Ajakan in-game dari ${escapeHtml(dari)} · menerima otomatis jika lobby sudah ACC...</div>`;
+        html = `<div style="color:#fbbf24;font-weight:700;">📨 Ajakan in-game dari ${escapeHtml(dari)}...</div>`;
         badgeText = "Ada ajakan";
-      } else {
-        html = `<div>🚣 Mode Penumpang Lobby. Gabung &amp; ACC di Server Lobby dulu, lalu Host akan menjemput dan mengirim ajakan in-game.</div>` +
-          `<div style="color:#6b7280;">Tidak melempar dari perahu sendiri selama mode Numpang.</div>`;
-        badgeText = "Penumpang Lobby";
+        showNumpangPanel = true;
       }
-    } else if (!kru) {
-      html = crewState.loading ? "Memuat status kapal..." : "Status kapal belum dimuat.";
-      badgeText = "Pilot";
-    } else if (kru.kapten) {
+    } else if (kru?.kapten) {
       html = `<div style="color:#fbbf24;">Kamu sedang ikut kapal ${escapeHtml(kru.kapten.nama || "teman")}.</div>` +
-        `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:5px;width:100%;">⬇️ Turun ke perahuku</button>`;
+        `<button type="button" class="ks-tpl-btn" data-crew-action="turun-self" style="margin-top:4px;width:100%;">⬇️ Turun ke perahuku</button>`;
       badgeText = "Sedang numpang";
-    } else {
+      showPilotPanel = true;
+    } else if (kru) {
       const sum = summarizeCrew(kru, crewState.teman);
-      badgeText = `Kru ${sum.used}/${sum.kursi}`;
+      badgeText = sum.used > 0 ? `Kru ${sum.used}/${sum.kursi}` : "";
       const row = (label, sub, action, id, btnLabel, disabled, nama = "") =>
         `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 0;border-top:1px solid rgba(255,255,255,0.05);">` +
         `<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b style="color:#e5e7eb;">${escapeHtml(label)}</b> <span style="color:#6b7280;">${escapeHtml(sub)}</span></span>` +
         `<button type="button" class="ks-tpl-btn" data-crew-action="${action}" data-crew-id="${escapeHtml(String(id))}" data-crew-nama="${escapeHtml(String(nama || ""))}" style="padding:3px 8px;font-size:9.6px;"${disabled ? " disabled" : ""}>${crewState.busyId === `${action}:${id}` ? "⏳" : escapeHtml(btnLabel)}</button></div>`;
-      html = (sum.penumpang.length ? `<div style="color:#fbbf24;">⚠️ Jangan sembunyikan tab kapten: penumpang otomatis turun bila kapalmu tak terlihat &gt;12 dtk.</div>` : "") +
-        `<div>${escapeHtml(sum.namaKapal)}: ${sum.kursi > 0 ? `${sum.used}/${sum.kursi} kursi teman terisi` : "belum ada kursi teman (butuh kapal > 1 kursi untuk Host Lobby)"}.</div>`;
       html += sum.penumpang.map(p => row(`🪑 ${p.nama}`, "di kapal", "turunkan", p.id, "Turunkan", !!crewState.busyId, p.nama)).join("");
       html += sum.terkirim.map(p => row(`⏳ ${p.nama}`, "menunggu ACC in-game", "batal", p.id, "Batal", !!crewState.busyId, p.nama)).join("");
-      if (!sum.penumpang.length && !sum.terkirim.length) {
-        html += `<div style="color:#6b7280;">Semua ajakan kru memakai fitur Lobby di bawah (invite di extension → ACC → jemput &amp; terima in-game).</div>`;
-      }
+      showPilotPanel = Boolean(sum.penumpang.length || sum.terkirim.length || crewState.error || crewState.friendNote);
     }
+    if (pilotPanel) pilotPanel.style.display = showPilotPanel ? "block" : "none";
+    if (numpangPanel) numpangPanel.style.display = showNumpangPanel ? "block" : "none";
     if (badge) {
       badge.textContent = badgeText;
       badge.style.color = isNumpang ? "#38bdf8" : "#5eead4";
@@ -930,15 +927,39 @@
     const hostInfo = document.getElementById("ks-lobby-host-info");
     const joinBtn = document.getElementById("ks-lobby-join-btn");
     const guestInfo = document.getElementById("ks-lobby-guest-info");
+    const invitesEl = document.getElementById("ks-lobby-invites");
+    const myNameLower = String(getMyCrewName() || "").trim().toLowerCase();
+
+    if (invitesEl) {
+      const invites = !lobbyState.active
+        ? lobbyState.scanned.filter(l => (l.members || []).some(m => String(m.name || "").trim().toLowerCase() === myNameLower && m.invitedByHost && !m.accepted))
+        : [];
+      if (invites.length > 0) {
+        invitesEl.style.display = "block";
+        invitesEl.innerHTML = invites.map(l =>
+          `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px;padding:4px 6px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.4);border-radius:5px;">` +
+          `<span style="color:#e0f2fe;">📨 Undangan dari <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)})</span>` +
+          `<span style="display:flex;gap:3px;">` +
+          `<button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;background:#059669;color:#fff;">✓ ACC</button>` +
+          `<button type="button" data-lobby-reject-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">✕</button></span></div>`
+        ).join("");
+      } else {
+        invitesEl.style.display = "none";
+        invitesEl.innerHTML = "";
+      }
+    }
+
     if (hostBtn) {
       const hosting = lobbyState.active && lobbyState.role === "host";
-      hostBtn.textContent = hosting ? `🔴 Tutup Lobby (${lobbyState.code})` : "🏠 Buka Host Lobby";
+      hostBtn.textContent = hosting ? `🔴 Tutup Lobby (${lobbyState.code})` : "🏠 Create Lobby";
       hostBtn.style.background = hosting ? "#dc2626" : "#0284c7";
     }
     if (hostInfo) {
       if (lobbyState.error && lobbyState.role === "host") {
+        hostInfo.style.display = "block";
         hostInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
       } else if (lobbyState.active && lobbyState.role === "host" && lobbyState.lobby) {
+        hostInfo.style.display = "block";
         const mems = lobbyState.lobby.members || [];
         const memNames = new Set(mems.map(m => String(m.name || "").trim().toLowerCase()));
         const inviteCandidates = (crewState.teman || []).filter(t => t?.nama && !memNames.has(String(t.nama).trim().toLowerCase()));
@@ -970,16 +991,16 @@
           : `<div style="color:#9ca3af;margin-top:4px;">Belum ada tamu. Undang teman atau bagikan kode di atas.</div>`;
         hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length})</div>${inviteHtml}${memHtml}`;
       } else {
-        hostInfo.textContent = "Lobby belum dibuka di server.";
+        hostInfo.style.display = "none";
+        hostInfo.innerHTML = "";
       }
     }
     if (joinBtn) {
       const joined = lobbyState.active && lobbyState.role === "guest";
-      joinBtn.textContent = joined ? "Putus" : "🔗 Connect";
+      joinBtn.textContent = joined ? "Putus" : "Join";
       joinBtn.style.background = joined ? "#dc2626" : "#059669";
     }
     if (guestInfo) {
-      const myNameLower = String(getMyCrewName() || "").trim().toLowerCase();
       if (lobbyState.error && lobbyState.role !== "host") {
         guestInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
       } else if (lobbyState.active && lobbyState.role === "guest" && lobbyState.lobby) {
@@ -996,24 +1017,16 @@
         }
         guestInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">✓ Terhubung ke ${escapeHtml(l.hostName)} [${escapeHtml(l.code)}]</div><div>Status: ${escapeHtml(l.status)}${spot}</div>${stateMsg}`;
       } else if (lobbyState.scanned.length > 0) {
-        const invites = lobbyState.scanned.filter(l => (l.members || []).some(m => String(m.name || "").trim().toLowerCase() === myNameLower && m.invitedByHost && !m.accepted));
-        const inviteBanner = invites.map(l =>
-          `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px;padding:4px 6px;background:rgba(56,189,248,0.16);border:1px solid rgba(56,189,248,0.4);border-radius:5px;">` +
-          `<span style="color:#e0f2fe;">📨 Undangan dari <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)})</span>` +
-          `<span style="display:flex;gap:3px;">` +
-          `<button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;background:#059669;color:#fff;">✓ ACC</button>` +
-          `<button type="button" data-lobby-reject-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">✕</button></span></div>`
-        ).join("");
-        guestInfo.innerHTML = inviteBanner + `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Lobby Aktif (${lobbyState.scanned.length}):</div>` +
+        guestInfo.innerHTML = `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Daftar Lobby (${lobbyState.scanned.length}):</div>` +
           lobbyState.scanned.map(l =>
             `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:3px;padding:3px 5px;background:rgba(255,255,255,0.04);border-radius:5px;">` +
             `<span>🧭 <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)}) · ${escapeHtml(l.status)}</span>` +
-            `<button type="button" data-lobby-pick="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">Gabung</button></div>`
+            `<button type="button" data-lobby-pick="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">Join</button></div>`
           ).join("");
       } else if (lobbyState.serverStatus === "connected") {
-        guestInfo.textContent = "Server terhubung · belum ada lobby aktif saat ini.";
+        guestInfo.textContent = "Daftar Lobby: belum ada lobby aktif saat ini.";
       } else {
-        guestInfo.textContent = "Masukkan kode lobby atau klik 🔄 Refresh.";
+        guestInfo.textContent = "Daftar Lobby: klik 🔄 untuk cek server.";
       }
     }
   }
@@ -5490,39 +5503,36 @@
 
           <!-- PANEL 1B: LOBBY SERVER (Host & Join) -->
           <div id="ks-panel-lobby" data-panel="lobby" role="tabpanel" aria-labelledby="ks-tab-lobby" style="display: none;">
-            <div class="ks-card" id="ks-crew-card" style="margin-bottom: 0;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <span style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">Lobby &amp; Kru Kapal</span>
-                <span id="ks-crew-badge" style="font-size: 12px; color: #5eead4; font-weight: 700;">Solo / Pilot</span>
+            <div class="ks-card" id="ks-crew-card" style="margin-bottom: 0; font-size: 12px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <span style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">🌐 Lobby</span>
+                <span style="display: flex; align-items: center; gap: 6px;">
+                  <span id="ks-crew-badge" style="font-size: 11px; color: #5eead4; font-weight: 700;"></span>
+                  <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                  <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby" style="padding: 2px 6px; font-size: 11px;">🔄</button>
+                </span>
               </div>
-              <div id="ks-crew-pilot-panel" style="margin-top: 4px; font-size: 12px; color: #9ca3af; line-height: 1.4;">
-                <div id="ks-crew-list">Memuat kru...</div>
-              </div>
-              <div id="ks-crew-numpang-panel" style="display: none; margin-top: 4px; font-size: 12px; color: #9ca3af; line-height: 1.4;">
-                <div id="ks-crew-numpang-status">Menunggu ajakan...</div>
-              </div>
-              <div id="ks-crew-lobby-box" style="margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 12px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
-                  <span style="color: #7dd3fc; font-weight: 700;">🌐 Server Lobby</span>
-                  <span style="display: flex; align-items: center; gap: 6px;">
-                    <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
-                    <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby" style="padding: 2px 6px; font-size: 11px;">🔄</button>
-                  </span>
+              <input type="hidden" id="ks-lobby-server-url" value="${escapeHtml(lobbyState.serverUrl)}">
+              <div id="ks-lobby-invites" style="display: none; margin-bottom: 6px;"></div>
+              <div id="ks-crew-lobby-box" style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                <div id="ks-lobby-host-controls" style="flex-shrink: 0;">
+                  <button type="button" id="ks-lobby-host-btn" class="ks-tpl-btn" style="background: #0284c7; color: #fff; font-weight: 700; padding: 4px 8px; font-size: 11px;">🏠 Create Lobby</button>
                 </div>
-                <input type="hidden" id="ks-lobby-server-url" value="${escapeHtml(lobbyState.serverUrl)}">
-                <div id="ks-lobby-host-controls" style="display: block; margin-bottom: 6px;">
-                  <button type="button" id="ks-lobby-host-btn" class="ks-tpl-btn" style="width: 100%; background: #0284c7; color: #fff; font-weight: 700;">🏠 Buka Host Lobby (Min. 2 Kursi)</button>
-                  <div id="ks-lobby-host-info" style="margin-top: 4px; color: #9ca3af; font-size: 11px;">Lobby belum dibuka di server.</div>
-                </div>
-                <div id="ks-lobby-guest-controls" style="display: block;">
-                  <div style="display: flex; gap: 4px;">
-                    <input type="text" id="ks-lobby-code-input" placeholder="Kode Lobby (Gabung = Numpang)" style="flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px; text-transform: uppercase;">
-                    <button type="button" id="ks-lobby-join-btn" class="ks-tpl-btn" style="background: #059669; color: #fff; font-weight: 700;">🔗 Connect</button>
-                  </div>
-                  <div id="ks-lobby-guest-info" style="margin-top: 5px; color: #9ca3af; font-size: 11px;">Menunggu daftar lobby...</div>
+                <span id="ks-lobby-divider" style="color: #4b5563; font-size: 12px;">|</span>
+                <div id="ks-lobby-guest-controls" style="flex: 1; min-width: 0; display: flex; gap: 4px;">
+                  <input type="text" id="ks-lobby-code-input" placeholder="Kode Lobby" style="flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px; text-transform: uppercase;">
+                  <button type="button" id="ks-lobby-join-btn" class="ks-tpl-btn" style="background: #059669; color: #fff; font-weight: 700; padding: 4px 8px; font-size: 11px;">Join</button>
                 </div>
               </div>
-              <button type="button" id="ks-crew-log-copy" class="ks-tpl-btn" title="Salin log diagnostik Naik bareng (siapa yang mengirim turun, kapan kapten tak terlihat) untuk dicek." style="margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 12px; opacity: 0.8;">📋 Salin log kru</button>
+              <div id="ks-lobby-host-info" style="display: none; margin-bottom: 6px; color: #9ca3af; font-size: 11px;"></div>
+              <div id="ks-crew-pilot-panel" style="display: none; margin-bottom: 6px; font-size: 11px; color: #9ca3af; line-height: 1.4;">
+                <div id="ks-crew-list"></div>
+              </div>
+              <div id="ks-crew-numpang-panel" style="display: none; margin-bottom: 6px; font-size: 11px; color: #9ca3af; line-height: 1.4;">
+                <div id="ks-crew-numpang-status"></div>
+              </div>
+              <div id="ks-lobby-guest-info" style="padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08); color: #9ca3af; font-size: 11px;">Menunggu daftar lobby...</div>
+              <button type="button" id="ks-crew-log-copy" class="ks-tpl-btn" title="Salin log diagnostik Naik bareng (siapa yang mengirim turun, kapan kapten tak terlihat) untuk dicek." style="margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 11px; opacity: 0.75;">📋 Salin log kru</button>
             </div>
           </div>
 
@@ -6068,34 +6078,35 @@
         }
       });
     }
-    const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
-    if (lobbyGuestInfo) {
-      lobbyGuestInfo.addEventListener("click", async (e) => {
-        const acceptInv = e.target.closest("[data-lobby-accept-invite]");
-        if (acceptInv) {
-          const code = acceptInv.dataset.lobbyAcceptInvite;
-          if (!code) return;
-          if (lobbyCodeInput) lobbyCodeInput.value = code;
-          await decideLobbyMember(code, getMyCrewName(), true);
-          if (!lobbyState.active) joinServerLobby(code);
-          return;
-        }
-        const rejectInv = e.target.closest("[data-lobby-reject-invite]");
-        if (rejectInv) {
-          const code = rejectInv.dataset.lobbyRejectInvite;
-          if (code) {
-            await decideLobbyMember(code, getMyCrewName(), false);
-            scanServerLobbies();
-          }
-          return;
-        }
-        const pick = e.target.closest("[data-lobby-pick]");
-        if (!pick) return;
-        const code = pick.dataset.lobbyPick;
+    const handleGuestLobbyClick = async (e) => {
+      const acceptInv = e.target.closest("[data-lobby-accept-invite]");
+      if (acceptInv) {
+        const code = acceptInv.dataset.lobbyAcceptInvite;
+        if (!code) return;
         if (lobbyCodeInput) lobbyCodeInput.value = code;
-        joinServerLobby(code);
-      });
-    }
+        await decideLobbyMember(code, getMyCrewName(), true);
+        if (!lobbyState.active) joinServerLobby(code);
+        return;
+      }
+      const rejectInv = e.target.closest("[data-lobby-reject-invite]");
+      if (rejectInv) {
+        const code = rejectInv.dataset.lobbyRejectInvite;
+        if (code) {
+          await decideLobbyMember(code, getMyCrewName(), false);
+          scanServerLobbies();
+        }
+        return;
+      }
+      const pick = e.target.closest("[data-lobby-pick]");
+      if (!pick) return;
+      const code = pick.dataset.lobbyPick;
+      if (lobbyCodeInput) lobbyCodeInput.value = code;
+      joinServerLobby(code);
+    };
+    const lobbyInvitesEl = document.getElementById("ks-lobby-invites");
+    if (lobbyInvitesEl) lobbyInvitesEl.addEventListener("click", handleGuestLobbyClick);
+    const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
+    if (lobbyGuestInfo) lobbyGuestInfo.addEventListener("click", handleGuestLobbyClick);
     renderLobbyPanel();
 
     const justGoUmpanSel = document.getElementById("ks-justgo-umpan");
