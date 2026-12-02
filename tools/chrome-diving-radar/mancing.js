@@ -790,7 +790,7 @@
         code: lobbyState.code || null,
         hostName: getMyCrewName(),
         shipName: crewState.kru?.namaKapal || null,
-        maxSeats: crewState.kru?.kapasitas || 4,
+        maxSeats: Math.max(2, (Number(crewState.kru?.kursi) || 0) + 1),
         status: mancingConfig.autoMancing ? "berlayar" : "standby",
         spot: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
           ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
@@ -830,9 +830,10 @@
   }
 
   async function startHostLobby() {
-    const kapasitas = Number(crewState.kru?.kapasitas || pancingProfile.kapasitas || 1);
-    if (kapasitas <= 1) {
-      lobbyState.error = `Butuh kapal kapasitas > 1 kursi untuk buka Host Lobby (kapalmu ${kapasitas} kursi).`;
+    if (!crewState.kru) await fetchCrewState(true);
+    const kursiTeman = Math.max(0, Number(crewState.kru?.kursi) || 0);
+    if (kursiTeman < 1) {
+      lobbyState.error = `Butuh kapal dengan kursi teman (> 1 slot) untuk buka Host Lobby (kapalmu 0 kursi teman).`;
       renderLobbyPanel();
       return;
     }

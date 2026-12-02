@@ -33,7 +33,7 @@ test("mancing-lobby: manifest, background.js proxy, dan mancing.js UI terpasang"
   assert.ok(mancing.includes("data-lobby-accept-invite"));
   assert.ok(mancing.includes("m.accepted && !m.aboard"));
   assert.ok(mancing.includes("pendingLobbyGuests"));
-  assert.ok(mancing.includes("kapasitas <= 1"));
+  assert.ok(mancing.includes("kursiTeman < 1"));
   assert.ok(!mancing.includes('id="ks-crew-pilot"'));
   assert.ok(!mancing.includes('id="ks-crew-numpang"'));
   assert.ok(!mancing.includes('data-crew-action="pin"'));
