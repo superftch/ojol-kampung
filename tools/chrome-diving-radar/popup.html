@@ -226,6 +226,7 @@
     .status-label { font-weight: 600; color: var(--text); }
     .status-val { font-weight: 700; color: var(--accent); }
     .status-val.ok { color: var(--success); }
+    .status-val.warn { color: #fbbf24; }
     .status-val.empty { color: var(--muted); }
     .status-sub { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .status-forests { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; }
@@ -307,6 +308,33 @@
             </div>
             <div class="status-sub" id="status-mutiara-sub">
               <span>Kuota laut harian · reset 00:00 WIB</span>
+            </div>
+          </div>
+          <div class="status-item">
+            <div class="status-row">
+              <span class="status-label">🎣 Mancing</span>
+              <span class="status-val" id="status-mancing-jual">Memuat...</span>
+            </div>
+            <div class="status-sub" id="status-mancing-sub">
+              <span>Tas: -</span>
+            </div>
+          </div>
+          <div class="status-item">
+            <div class="status-row">
+              <span class="status-label">👻 TPU (Jam Angker)</span>
+              <span class="status-val" id="status-tpu-angker">Memuat...</span>
+            </div>
+            <div class="status-sub" id="status-tpu-sub">
+              <span>Jam Angker: 23:00–03:00 WIB</span>
+            </div>
+          </div>
+          <div class="status-item">
+            <div class="status-row">
+              <span class="status-label">🛵 Ojol · 🧼 Kebutuhan · 🏢 Kerja</span>
+              <span class="status-val" id="status-aktivitas-summary">Memuat...</span>
+            </div>
+            <div class="status-sub" id="status-aktivitas-sub">
+              <span>Memuat status harian...</span>
             </div>
           </div>
         </div>

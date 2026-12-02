@@ -3,20 +3,51 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const KAMPUNG_ORIGINS = ["https://www.kampungsebelah.com", "https://kampungsebelah.com"];
 const DAILY_STATUS_CACHE_KEY = "ks_popup_daily_status";
 
+const HOUR_MS = 60 * 60 * 1000;
+const TPU_ANGKER_START_MS = 23 * HOUR_MS;
+const TPU_ANGKER_END_MS = 3 * HOUR_MS;
+
+function formatDurationHm(remainMs) {
+  const totalMinutes = Math.max(1, Math.ceil(remainMs / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return {
+    totalMinutes,
+    remainText: hours > 0 ? `${hours}j ${mins}m` : `${mins}m`
+  };
+}
+
 function formatWibResetCountdown(nowMs = Date.now()) {
   const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
   const wibMs = safeNow + WIB_OFFSET_MS;
   const msIntoDay = ((wibMs % DAY_MS) + DAY_MS) % DAY_MS;
   const remainMs = DAY_MS - msIntoDay;
-  const totalMinutes = Math.max(1, Math.ceil(remainMs / 60000));
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  const remainText = hours > 0 ? `${hours}j ${mins}m` : `${mins}m`;
+  const { totalMinutes, remainText } = formatDurationHm(remainMs);
   return {
     resetLabel: "00:00 WIB",
     remainText,
     totalMinutes,
     text: `Reset 00:00 WIB (${remainText})`
+  };
+}
+
+function formatTpuAngkerStatus(nowMs = Date.now()) {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const wibMs = safeNow + WIB_OFFSET_MS;
+  const msIntoDay = ((wibMs % DAY_MS) + DAY_MS) % DAY_MS;
+  const active = msIntoDay >= TPU_ANGKER_START_MS || msIntoDay < TPU_ANGKER_END_MS;
+  const remainMs = active
+    ? (msIntoDay >= TPU_ANGKER_START_MS ? DAY_MS - msIntoDay + TPU_ANGKER_END_MS : TPU_ANGKER_END_MS - msIntoDay)
+    : (TPU_ANGKER_START_MS - msIntoDay);
+  const { totalMinutes, remainText } = formatDurationHm(remainMs);
+  return {
+    active,
+    remainText,
+    totalMinutes,
+    label: active ? `Aktif · sisa ${remainText}` : `Mulai ${remainText}`,
+    sub: active
+      ? "Jam Angker 23:00–03:00 WIB sedang berlangsung"
+      : "Jam Angker: 23:00–03:00 WIB"
   };
 }
 
@@ -71,10 +102,104 @@ async function fetchKampungJson(path, fetchFn = typeof fetch === "function" ? fe
   return lastResult;
 }
 
+function parseMancingStatus(data) {
+  if (!data || typeof data !== "object" || (!data.jual && !data.tas)) {
+    return null;
+  }
+  const jualHariIni = Number.isFinite(Number(data.jual?.hariIni)) ? Math.max(0, Number(data.jual.hariIni)) : 0;
+  const jualMaks = Number.isFinite(Number(data.jual?.maks)) ? Math.max(0, Number(data.jual.maks)) : 30;
+  const tasIkan = Number.isFinite(Number(data.tas?.ikan)) ? Math.max(0, Number(data.tas.ikan)) : 0;
+  const tasMaks = Number.isFinite(Number(data.tas?.maks)) ? Math.max(0, Number(data.tas.maks)) : 20;
+  return {
+    jualHariIni,
+    jualMaks,
+    sisaJual: Math.max(0, jualMaks - jualHariIni),
+    tasIkan,
+    tasMaks,
+    sisaTas: Math.max(0, tasMaks - tasIkan)
+  };
+}
+
+function parseOjolStatus(data) {
+  if (!data || typeof data !== "object" || (!data.bars && typeof data.mitra !== "boolean" && typeof data.enabled !== "boolean")) {
+    return null;
+  }
+  const bars = data.bars && typeof data.bars === "object" ? data.bars : {};
+  const toNum = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : null);
+  return {
+    mitra: data.mitra === true,
+    enabled: data.enabled === true,
+    trip: Boolean(data.trip),
+    bensin: toNum(bars.bensin),
+    kendaraan: toNum(bars.kendaraan),
+    kuota: toNum(bars.kuota),
+    narikMenit: toNum(data.narikMenit),
+    narikMaksMenit: toNum(data.narikMaksMenit)
+  };
+}
+
+const KEBUTUHAN_LABELS = {
+  energi: "Energi",
+  lapar: "Lapar",
+  haus: "Haus",
+  kebersihan: "Kebersihan"
+};
+
+function parseKebutuhanStatus(data) {
+  if (!data || typeof data !== "object" || (!Array.isArray(data.needs) && typeof data.asleep !== "boolean" && typeof data.energi !== "number")) {
+    return null;
+  }
+  const needs = {};
+  if (Array.isArray(data.needs)) {
+    for (const row of data.needs) {
+      if (row && typeof row.id === "string" && Number.isFinite(Number(row.value))) {
+        needs[row.id] = Number(row.value);
+      }
+    }
+  }
+  for (const key of Object.keys(KEBUTUHAN_LABELS)) {
+    if (typeof needs[key] !== "number" && Number.isFinite(Number(data[key]))) {
+      needs[key] = Number(data[key]);
+    }
+  }
+  let minKey = null;
+  let minVal = null;
+  for (const [key, val] of Object.entries(needs)) {
+    if (minVal === null || val < minVal) {
+      minKey = key;
+      minVal = val;
+    }
+  }
+  return {
+    asleep: Boolean(data.asleep),
+    bau: Boolean(data.kondisi?.bau),
+    needs,
+    minKey,
+    minLabel: minKey ? (KEBUTUHAN_LABELS[minKey] || minKey) : null,
+    minVal: minVal !== null ? Math.round(minVal) : null
+  };
+}
+
+function parseKerjaMalamStatus(data) {
+  if (!data || typeof data !== "object") return null;
+  const enabled = Boolean(data.enabled || data.siang?.enabled || data.bersihku);
+  if (!enabled && typeof data.buka !== "boolean") return null;
+  return {
+    enabled,
+    buka: Boolean(data.buka),
+    lampuMati: Array.isArray(data.lampuMati) ? data.lampuMati.length : 0
+  };
+}
+
 const popupStatusApi = {
   formatWibResetCountdown,
+  formatTpuAngkerStatus,
   parseBerburuStatus,
   parseMutiaraStatus,
+  parseMancingStatus,
+  parseOjolStatus,
+  parseKebutuhanStatus,
+  parseKerjaMalamStatus,
   fetchKampungJson
 };
 
@@ -277,6 +402,12 @@ const statusBerburuCurugEl = document.getElementById("status-berburu-curug");
 const statusBerburuSeberangEl = document.getElementById("status-berburu-seberang");
 const statusMutiaraCountEl = document.getElementById("status-mutiara-count");
 const statusMutiaraSubEl = document.getElementById("status-mutiara-sub");
+const statusMancingJualEl = document.getElementById("status-mancing-jual");
+const statusMancingSubEl = document.getElementById("status-mancing-sub");
+const statusTpuAngkerEl = document.getElementById("status-tpu-angker");
+const statusTpuSubEl = document.getElementById("status-tpu-sub");
+const statusAktivitasSummaryEl = document.getElementById("status-aktivitas-summary");
+const statusAktivitasSubEl = document.getElementById("status-aktivitas-sub");
 const btnRefreshDailyStatus = document.getElementById("btn-refresh-daily-status");
 
 let lastServerClockOffsetMs = 0;
@@ -288,86 +419,176 @@ function formatForestCounts(parsed) {
   return `🐖 ${babi} · 🐗 ${celeng}`;
 }
 
-function updateResetLabel() {
-  if (!statusResetEl) return;
-  const reset = formatWibResetCountdown(Date.now() + lastServerClockOffsetMs);
-  statusResetEl.textContent = reset.text;
+function setStatusVal(el, text, tone = "") {
+  if (!el) return;
+  el.className = tone ? `status-val ${tone}` : "status-val";
+  el.textContent = text;
 }
 
-function renderDailyStatus({ curugRes, seberangRes, divingRes }) {
+function setSubText(el, text) {
+  if (!el) return;
+  el.innerHTML = "";
+  const span = document.createElement("span");
+  span.textContent = text;
+  el.appendChild(span);
+}
+
+function updateTimeBasedLabels() {
+  const effectiveNow = Date.now() + lastServerClockOffsetMs;
+  if (statusResetEl) {
+    statusResetEl.textContent = formatWibResetCountdown(effectiveNow).text;
+  }
+  if (statusTpuAngkerEl || statusTpuSubEl) {
+    const tpu = formatTpuAngkerStatus(effectiveNow);
+    setStatusVal(statusTpuAngkerEl, tpu.label, tpu.active ? "ok" : "empty");
+    setSubText(statusTpuSubEl, tpu.sub);
+  }
+}
+
+function renderAktivitasStatus({ ojolRes, kebutuhanRes, kerjaMalamRes }) {
+  const ojol = ojolRes?.ok ? parseOjolStatus(ojolRes.data) : null;
+  const keb = kebutuhanRes?.ok ? parseKebutuhanStatus(kebutuhanRes.data) : null;
+  const malam = kerjaMalamRes?.ok ? parseKerjaMalamStatus(kerjaMalamRes.data) : null;
+
+  const allAuthFail =
+    (ojolRes?.authError || kebutuhanRes?.authError) && !ojol && !keb && !malam;
+
+  if (!ojol && !keb && !malam) {
+    setStatusVal(statusAktivitasSummaryEl, allAuthFail ? "Perlu login" : "Gagal memuat", "empty");
+    setSubText(statusAktivitasSubEl, "Ojol, Kebutuhan & Kerja belum terbaca");
+    return;
+  }
+
+  let badgeText = "Aman";
+  let badgeTone = "ok";
+  const parts = [];
+
+  if (ojol) {
+    if (!ojol.mitra) {
+      parts.push("Ojol: Belum mitra");
+    } else {
+      const ojolBits = [];
+      if (ojol.bensin !== null) ojolBits.push(`⛽${Math.round(ojol.bensin)}%`);
+      if (ojol.kendaraan !== null) ojolBits.push(`🔧${Math.round(ojol.kendaraan)}%`);
+      if (ojol.narikMenit !== null && ojol.narikMaksMenit) {
+        ojolBits.push(`${Math.round(ojol.narikMenit)}/${Math.round(ojol.narikMaksMenit)}m`);
+      }
+      parts.push(`Ojol: ${ojolBits.length ? ojolBits.join(" ") : (ojol.trip ? "Sedang narik" : "Siap")}`);
+      if ((ojol.bensin !== null && ojol.bensin <= 25) || (ojol.kendaraan !== null && ojol.kendaraan <= 25)) {
+        badgeText = "Perlu isi/servis";
+        badgeTone = "warn";
+      }
+    }
+  }
+
+  if (keb) {
+    if (keb.asleep) {
+      parts.push("Kebutuhan: 😴 Tidur");
+      if (badgeTone === "ok") badgeText = "Sedang tidur";
+    } else if (keb.minVal !== null) {
+      const low = keb.minVal <= 30 || keb.bau;
+      parts.push(
+        low
+          ? `⚠️ ${keb.minLabel || "Kebutuhan"} ${keb.minVal}%${keb.bau ? " · Bau" : ""}`
+          : `Kebutuhan: Min ${keb.minVal}%`
+      );
+      if (low) {
+        badgeText = `⚠️ ${keb.minLabel || "Kebutuhan"} ${keb.minVal}%`;
+        badgeTone = "warn";
+      }
+    }
+  }
+
+  if (malam && malam.enabled) {
+    parts.push(
+      malam.buka
+        ? `Kerja Malam: Buka${malam.lampuMati > 0 ? ` (${malam.lampuMati} lampu)` : ""}`
+        : "Kerja Malam: Tutup"
+    );
+  }
+
+  setStatusVal(statusAktivitasSummaryEl, badgeText, badgeTone);
+  setSubText(statusAktivitasSubEl, parts.join(" · "));
+}
+
+function renderDailyStatus({ curugRes, seberangRes, divingRes, mancingRes, ojolRes, kebutuhanRes, kerjaMalamRes }) {
   const curug = curugRes?.ok ? parseBerburuStatus(curugRes.data) : null;
   const seberang = seberangRes?.ok ? parseBerburuStatus(seberangRes.data) : null;
   const diving = divingRes?.ok ? parseMutiaraStatus(divingRes.data) : null;
+  const mancing = mancingRes?.ok ? parseMancingStatus(mancingRes.data) : null;
 
   if (diving?.serverTimeMs) {
     lastServerClockOffsetMs = diving.serverTimeMs - Date.now();
   }
-  updateResetLabel();
+  updateTimeBasedLabels();
 
   const authOnlyFail =
     (curugRes?.authError || seberangRes?.authError) && !curug && !seberang;
   const sampleBerburu = curug || seberang;
-  if (statusBerburuJatahEl) {
-    statusBerburuJatahEl.className = "status-val";
-    if (sampleBerburu && sampleBerburu.hariIni !== null && sampleBerburu.perHari !== null) {
-      const sisaJatah = Math.max(0, sampleBerburu.perHari - sampleBerburu.hariIni);
-      statusBerburuJatahEl.textContent = `Jatah: ${sampleBerburu.hariIni}/${sampleBerburu.perHari} ekor`;
-      statusBerburuJatahEl.classList.add(sisaJatah > 0 ? "ok" : "empty");
-    } else if (authOnlyFail) {
-      statusBerburuJatahEl.textContent = "Perlu login";
-      statusBerburuJatahEl.classList.add("empty");
-    } else {
-      statusBerburuJatahEl.textContent = "Gagal memuat";
-      statusBerburuJatahEl.classList.add("empty");
-    }
+  if (sampleBerburu && sampleBerburu.hariIni !== null && sampleBerburu.perHari !== null) {
+    const sisaJatah = Math.max(0, sampleBerburu.perHari - sampleBerburu.hariIni);
+    setStatusVal(statusBerburuJatahEl, `Jatah: ${sampleBerburu.hariIni}/${sampleBerburu.perHari} ekor`, sisaJatah > 0 ? "ok" : "empty");
+  } else {
+    setStatusVal(statusBerburuJatahEl, authOnlyFail ? "Perlu login" : "Gagal memuat", "empty");
   }
   if (statusBerburuCurugEl) statusBerburuCurugEl.textContent = formatForestCounts(curug);
   if (statusBerburuSeberangEl) statusBerburuSeberangEl.textContent = formatForestCounts(seberang);
 
-  if (statusMutiaraCountEl) {
-    statusMutiaraCountEl.className = "status-val";
-    if (diving) {
-      statusMutiaraCountEl.textContent = `${diving.tersedia}/${diving.perHari} tersedia`;
-      statusMutiaraCountEl.classList.add(diving.tersedia > 0 ? "ok" : "empty");
-    } else if (divingRes?.authError) {
-      statusMutiaraCountEl.textContent = "Perlu login";
-      statusMutiaraCountEl.classList.add("empty");
-    } else {
-      statusMutiaraCountEl.textContent = "Gagal memuat";
-      statusMutiaraCountEl.classList.add("empty");
-    }
+  if (diving) {
+    setStatusVal(statusMutiaraCountEl, `${diving.tersedia}/${diving.perHari} tersedia`, diving.tersedia > 0 ? "ok" : "empty");
+  } else {
+    setStatusVal(statusMutiaraCountEl, divingRes?.authError ? "Perlu login" : "Gagal memuat", "empty");
   }
-  if (statusMutiaraSubEl) {
-    const reset = formatWibResetCountdown(Date.now() + lastServerClockOffsetMs);
-    if (diving) {
-      const parts = [];
-      if (diving.langkaPerHari > 0) parts.push(`${diving.langkaPerHari} langka/hari`);
-      if (diving.dipegang > 0) parts.push(`Dipegang: ${diving.dipegang}`);
-      parts.push(`Reset ${reset.resetLabel}`);
-      statusMutiaraSubEl.innerHTML = "";
-      const span = document.createElement("span");
-      span.textContent = parts.join(" · ");
-      statusMutiaraSubEl.appendChild(span);
-    } else {
-      statusMutiaraSubEl.innerHTML = "";
-      const span = document.createElement("span");
-      span.textContent = `Kuota laut harian · Reset ${reset.resetLabel}`;
-      statusMutiaraSubEl.appendChild(span);
-    }
+  const reset = formatWibResetCountdown(Date.now() + lastServerClockOffsetMs);
+  if (diving) {
+    const parts = [];
+    if (diving.langkaPerHari > 0) parts.push(`${diving.langkaPerHari} langka/hari`);
+    if (diving.dipegang > 0) parts.push(`Dipegang: ${diving.dipegang}`);
+    parts.push(`Reset ${reset.resetLabel}`);
+    setSubText(statusMutiaraSubEl, parts.join(" · "));
+  } else {
+    setSubText(statusMutiaraSubEl, `Kuota laut harian · Reset ${reset.resetLabel}`);
   }
+
+  if (mancing) {
+    setStatusVal(
+      statusMancingJualEl,
+      `Sisa jual: ${mancing.sisaJual}/${mancing.jualMaks}`,
+      mancing.sisaJual > 0 ? "ok" : "empty"
+    );
+    setSubText(statusMancingSubEl, `Tas: ${mancing.tasIkan}/${mancing.tasMaks} · Sisa slot: ${mancing.sisaTas}`);
+  } else {
+    setStatusVal(statusMancingJualEl, mancingRes?.authError ? "Perlu login" : "Gagal memuat", "empty");
+    setSubText(statusMancingSubEl, "Tas: -");
+  }
+
+  renderAktivitasStatus({ ojolRes, kebutuhanRes, kerjaMalamRes });
 }
 
 async function refreshDailyStatus() {
   if (btnRefreshDailyStatus) btnRefreshDailyStatus.disabled = true;
   try {
-    const [curugRes, seberangRes, divingRes] = await Promise.all([
+    const [curugRes, seberangRes, divingRes, mancingRes, ojolRes, kebutuhanRes, kerjaMalamRes] = await Promise.all([
       fetchKampungJson("/api/berburu?hutan=buru-curug"),
       fetchKampungJson("/api/berburu?hutan=buru-seberang"),
-      fetchKampungJson("/api/diving")
+      fetchKampungJson("/api/diving"),
+      fetchKampungJson("/api/pancing"),
+      fetchKampungJson("/api/ojol"),
+      fetchKampungJson("/api/kebutuhan"),
+      fetchKampungJson("/api/kerja-malam")
     ]);
-    const payload = { curugRes, seberangRes, divingRes, fetchedAt: Date.now() };
+    const payload = {
+      curugRes,
+      seberangRes,
+      divingRes,
+      mancingRes,
+      ojolRes,
+      kebutuhanRes,
+      kerjaMalamRes,
+      fetchedAt: Date.now()
+    };
     renderDailyStatus(payload);
-    if (chrome.storage?.local && (curugRes.ok || seberangRes.ok || divingRes.ok)) {
+    if (chrome.storage?.local && (curugRes.ok || seberangRes.ok || divingRes.ok || mancingRes.ok || ojolRes.ok || kebutuhanRes.ok)) {
       chrome.storage.local.set({ [DAILY_STATUS_CACHE_KEY]: payload });
     }
   } finally {
@@ -376,7 +597,7 @@ async function refreshDailyStatus() {
 }
 
 if (statusResetEl) {
-  updateResetLabel();
+  updateTimeBasedLabels();
   if (chrome.storage?.local) {
     chrome.storage.local.get([DAILY_STATUS_CACHE_KEY], (res) => {
       const cached = res?.[DAILY_STATUS_CACHE_KEY];
@@ -387,6 +608,6 @@ if (statusResetEl) {
   }
   if (btnRefreshDailyStatus) btnRefreshDailyStatus.onclick = () => void refreshDailyStatus();
   void refreshDailyStatus();
-  setInterval(updateResetLabel, 30000);
+  setInterval(updateTimeBasedLabels, 30000);
 }
 }

@@ -68,7 +68,7 @@
     sellMethod: "all",           // "all" (Jual semua) | "above-min" (Jual >= sellMinPrice, sisanya simpan)
     sellMinPrice: 1.0,           // Batas minimal harga jual (koin) saat sellMethod === "above-min" (mis. 1.0 -> > 0.99 dijual)
     stopRule: "all-full",        // "all-full" (50/50) | "sell-full" (30/30) | "bait-empty" (sampai umpan habis)
-    rodCountMode: "auto",        // "auto" | "1" | "2" | "3" (aktif jika kapal support >1 joran)
+    rodCountMode: "1",           // "1" (paksa 1 joran di semua preset) | "auto" | "2" | "3"
     selectiveRelease: false,     // Selalu OFF (tidak buang/lepas ikan ke laut)
     templateCustom: false,       // True bila pengguna mengubah Settings setelah memilih Template
     settingsCollapsed: false,    // Dipertahankan untuk kompatibilitas backward
@@ -116,7 +116,7 @@
       strategiUmpan: "just-go",
       lootMode: "jual-semua",
       sellMethod: "all",
-      rodCountMode: "auto",
+      rodCountMode: "1",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -126,6 +126,8 @@
       autoGulung: true,
       autoSimpan: true,
       autoNavigasi: true,
+      autoJaring: true,
+      autoLampu: true,
       autoJualTasPenuh: true,
       autoJualSampah: true,
       autoUmpan: false,
@@ -136,7 +138,7 @@
       preferredUmpan: "umpan-cumi",
       lootMode: "jual-semua",
       sellMethod: "all",
-      rodCountMode: "auto",
+      rodCountMode: "1",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -146,6 +148,8 @@
       autoGulung: true,
       autoSimpan: true,
       autoNavigasi: true,
+      autoJaring: true,
+      autoLampu: true,
       autoJualTasPenuh: true,
       autoJualSampah: true,
       autoUmpan: false,
@@ -156,7 +160,7 @@
       preferredUmpan: "umpan-cacing",
       lootMode: "jual-semua",
       sellMethod: "all",
-      rodCountMode: "auto",
+      rodCountMode: "1",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -166,6 +170,8 @@
       autoGulung: true,
       autoSimpan: true,
       autoNavigasi: true,
+      autoJaring: true,
+      autoLampu: true,
       autoJualTasPenuh: true,
       autoJualSampah: true,
       smartTas: true,
@@ -178,7 +184,7 @@
       preferredUmpan: "umpan-ikan",
       lootMode: "jual-semua",
       sellMethod: "all",
-      rodCountMode: "auto",
+      rodCountMode: "1",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -201,7 +207,7 @@
       preferredUmpan: "umpan-ikan",
       lootMode: "jual-semua",
       sellMethod: "all",
-      rodCountMode: "auto",
+      rodCountMode: "1",
       autoUmpanIkan: true,
       stopRule: "all-full",
       modeNatural: true,
@@ -1634,13 +1640,36 @@
   const LAUT_LEPAS_KAPAL_IDS = new Set(["kapal-nelayan", "kapal-besar"]);
   const LAUT_LEPAS_KAPAL_LABEL = "Kapal nelayan / Kapal besar";
 
-  function getLautLepasReadiness(profile = pancingProfile) {
+  function getLautLepasReadiness(profile = pancingProfile, isNumpangOverride = null) {
+    const isNumpang = isNumpangOverride !== null
+      ? Boolean(isNumpangOverride)
+      : (typeof mancingConfig !== "undefined" && mancingConfig?.crewMode === "numpang");
     const lepasM = profile?.lepasM || 0;
     const kapalId = String(profile?.kapalId || "").toLowerCase();
     const joranId = String(profile?.joranId || "").toLowerCase();
-    const kapalOk = LAUT_LEPAS_KAPAL_IDS.has(kapalId) || lepasM >= LAUT_LEPAS_MIN_LEPAS_M;
+    const kapalOk = isNumpang || LAUT_LEPAS_KAPAL_IDS.has(kapalId) || lepasM >= LAUT_LEPAS_MIN_LEPAS_M;
     const joranOk = joranId.includes("samudra");
-    return { kapalOk, joranOk, ready: kapalOk && joranOk, lepasM, kapalNama: profile?.kapalNama || "" };
+    return { kapalOk, joranOk, ready: kapalOk && (isNumpang || joranOk), isNumpang, lepasM, kapalNama: profile?.kapalNama || "" };
+  }
+
+  // Prioritas joran terbaik selain Joran Karang untuk Mode Ternak
+  const NON_KARANG_ROD_PRIORITY = [
+    { id: "joran-samudra", nama: "Joran Samudra" },
+    { id: "joran-tonda", nama: "Joran Tonda" },
+    { id: "joran-bambu", nama: "Joran Bambu" }
+  ];
+
+  function pickBestNonKarangRod(joranList = []) {
+    const owned = new Set(
+      (Array.isArray(joranList) ? joranList : [])
+        .filter(j => j && (j.punya || j.dipakai || j.id === "joran-bambu"))
+        .map(j => String(j.id || "").toLowerCase())
+    );
+    owned.add("joran-bambu"); // Joran awal selalu dimiliki
+    for (const cand of NON_KARANG_ROD_PRIORITY) {
+      if (owned.has(cand.id)) return cand;
+    }
+    return NON_KARANG_ROD_PRIORITY[NON_KARANG_ROD_PRIORITY.length - 1];
   }
 
   // Laut Lepas: pakai umpan-ikan (2.3x besar/raksasa) selama stok ada, selain itu Cumi
@@ -1648,10 +1677,9 @@
     return getOwnedBaitStock("umpan-ikan") > 0 ? "umpan-ikan" : "umpan-cumi";
   }
 
-  // Jumlah joran yang dipasang. Tiap joran memakai 1 umpan per lemparan (cumi 0,5 -> 3 joran = 1,5 koin/lemparan),
-  // tapi tetap 1 ikan per lemparan. Jumlah ikan per hari dibatasi (jual 30 + tas), jadi yang menentukan untung adalah
-  // laba PER IKAN, bukan kecepatan: joran ganda hanya dipakai bila umpan gratis (umpan-ikan, hargaMilli 0).
-  // Laut Lepas + umpan gratis = joran maks kapal (Kapal nelayan/besar = 3). Client game membatasi kail = min(joran, stok).
+  // Jumlah joran yang dipasang. Tiap joran memakai 1 umpan per lemparan tapi tetap 1 ikan per lemparan.
+  // Karena jatah harian dibatasi oleh jumlah ikan (jual 30 + tas), 1 joran selalu paling hemat umpan & paling cuan per ikan
+  // di semua profil (termasuk Laut Lepas saat memakai umpan-ikan). User tetap bisa memilih 2/3 secara manual di Settings.
   function getDesiredRodCount(
     strategi = mancingConfig.strategiUmpan,
     joranMaks = pancingProfile.joranMaks,
@@ -1663,9 +1691,7 @@
     if (rodMode === "1" || rodMode === "2" || rodMode === "3") {
       return Math.min(Number(rodMode), maxCap);
     }
-    if (strategi !== "laut-lepas") return 1;
-    if (Number(baitCostPerUnit) > 0) return 1;
-    return maxCap;
+    return 1;
   }
 
   function getCastRodCount(castState) {
@@ -2169,6 +2195,9 @@
   let lootPending = false;
   let autoUmpanPending = false;
   let autoUpgradePending = false;
+  let ternakRodSwitchPending = false;
+  let lastTernakRodSwitchTime = 0;
+  let ternakRodSwitchNotice = "";
   let smartTasPending = false;
   let lastSmartTasAttempt = 0;
   let stopAfterCatch = false;
@@ -3319,6 +3348,25 @@
       };
     }
 
+    // 0d. Mode Ternak Normal saat membakar umpan-ikan: bila kapal bisa ke laut lepas, sesuaikan kedalaman dengan batas kapal
+    if (mancingConfig.strategiUmpan === "ternak-ikan" && isIkanHidup && hasOffshoreAccess) {
+      const b = getBoatSafeBounds(pancingProfile.lepasM || 0);
+      const maxReach = calcDepth(0, b.safeZ0);
+      const minDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH, Math.max(25, Math.floor(maxReach - 5)));
+      const optimalDepth = Math.min(LAUT_LEPAS_TARGET_DEPTH + 5, Math.max(minDepth + 1, Math.floor(maxReach - 2)));
+      return {
+        minDepth,
+        optimalDepth,
+        allowCrowdStopAt: minDepth,
+        targetFish: minDepth >= LAUT_LEPAS_TARGET_DEPTH
+          ? "Marlin, Layaran, Tuna & Kuwe GT (2.3×)"
+          : minDepth >= 40
+          ? "Tuna, Layaran & Kuwe GT (2.3×)"
+          : "Kuwe GT & Barakuda (2.3×)",
+        reason: "Ternak · Umpan Ikan Hidup (2.3x Laut Lepas)"
+      };
+    }
+
     // 1. Umpan Ikan Hidup (2.3x), Umpan Cumi (1.7x), atau Joran Samudra: Target Ikan Raksasa
     if (hasSamudra || isIkanHidup || isCumi) {
       const targetFish = hasOffshoreAccess
@@ -3431,6 +3479,7 @@
     hasLampu: false,
     joranId: "joran-bambu",
     joranNama: "Joran Bambu",
+    joranList: [],
     umpanList: [],
     lastSync: 0,
     loaded: false,
@@ -3495,6 +3544,7 @@
 
         let resolvedJoran = null;
         if (Array.isArray(data.joran)) {
+          pancingProfile.joranList = data.joran;
           resolvedJoran =
             data.joran.find(j => j.dipakai) ||
             (savedJoran ? data.joran.find(j => j.id === savedJoran && j.punya) : null) ||
@@ -5101,6 +5151,77 @@
     scheduleBaitShopAction({ preferredBaitId, allowBuy: true });
   }
 
+  // 1b. Auto-ganti Joran Karang ke joran terbaik non-karang saat Mode Ternak (dengan notif)
+  function scheduleSwitchTernakRod() {
+    if (
+      ternakRodSwitchPending ||
+      autoUmpanPending ||
+      autoUpgradePending ||
+      isSheetOpen() ||
+      mancingConfig.strategiUmpan !== "ternak-ikan"
+    ) {
+      return false;
+    }
+    const curJoran = String(pancingProfile.joranId || "").toLowerCase();
+    if (!curJoran.includes("karang")) return false;
+    const now = performance.now();
+    if (now - lastTernakRodSwitchTime < 15000) return false;
+    lastTernakRodSwitchTime = now;
+
+    const btnBukaKapal = document.querySelector('[data-testid="pancing-buka-kapal"]');
+    if (!btnBukaKapal) return false;
+
+    ternakRodSwitchPending = true;
+    updateStatusMsg("🎣 Ganti Joran Ternak...", "Mengganti Joran karang ke joran terbaik non-karang...", "#22c55e");
+    naturalClick(btnBukaKapal);
+
+    setTimeout(() => {
+      const sheetKapal = document.querySelector('[data-testid="pancing-kapal"]');
+      if (!sheetKapal) {
+        ternakRodSwitchPending = false;
+        return;
+      }
+      const tabJoran = sheetKapal.querySelector('[data-testid="pancing-tab-joran"]');
+      if (!tabJoran) {
+        const btnTutup = sheetKapal.querySelector('button[aria-label="Tutup"], button[class*="tutup"]');
+        if (btnTutup) naturalClick(btnTutup);
+        setTimeout(() => { ternakRodSwitchPending = false; }, getActionDelay(0));
+        return;
+      }
+      naturalClick(tabJoran);
+
+      setTimeout(() => {
+        let chosen = null;
+        for (const cand of NON_KARANG_ROD_PRIORITY) {
+          const btn = sheetKapal.querySelector(`[data-testid="pancing-joran-pilih-${cand.id}"]`);
+          if (btn && !btn.disabled) {
+            chosen = { ...cand, btn };
+            break;
+          }
+        }
+        if (chosen) {
+          naturalClick(chosen.btn);
+          pancingProfile.joranId = chosen.id;
+          pancingProfile.joranNama = chosen.nama;
+          try {
+            localStorage.setItem("ks-pancing-joran", chosen.id);
+          } catch (_) {}
+          ternakRodSwitchNotice = `✓ Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`;
+          updateStatusMsg("🎣 Joran Ternak Diganti", `Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`, "#22c55e");
+        }
+        setTimeout(() => {
+          const btnTutup = sheetKapal.querySelector('button[aria-label="Tutup"], button[class*="tutup"]');
+          if (btnTutup) naturalClick(btnTutup);
+          setTimeout(() => {
+            ternakRodSwitchPending = false;
+            updateMancingUI();
+          }, getActionDelay(0));
+        }, getActionDelay(0));
+      }, getActionDelay(0));
+    }, getActionDelay(0));
+    return true;
+  }
+
   // 2. Auto Upgrade Peralatan Paling Worth It (Joran & Pendingin) dengan Natural Human Jitter
   function scheduleAutoUpgrade() {
     if (autoUpgradePending || isSheetOpen()) return;
@@ -5148,6 +5269,7 @@
         let namaJoran = "";
         let idJoran = "";
 
+        const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
         if (btnBeliSamudra && !btnBeliSamudra.disabled && !upgradeFailedMap["joran-samudra"]) {
           targetJoran = btnBeliSamudra;
           namaJoran = "Joran Samudra (2x Ikan Raksasa)";
@@ -5156,7 +5278,7 @@
           targetJoran = btnBeliTonda;
           namaJoran = "Joran Tonda (1.8x Ikan Cepat)";
           idJoran = "joran-tonda";
-        } else if (btnBeliKarang && !btnBeliKarang.disabled && !upgradeFailedMap["joran-karang"]) {
+        } else if (!isTernakMode && btnBeliKarang && !btnBeliKarang.disabled && !upgradeFailedMap["joran-karang"]) {
           targetJoran = btnBeliKarang;
           namaJoran = "Joran Karang (1.8x Ikan Karang)";
           idJoran = "joran-karang";
@@ -5204,7 +5326,7 @@
             naturalClick(pilihSamudra);
           } else if (pilihTonda && !pilihTonda.disabled && !pilihTonda.getAttribute("aria-pressed")) {
             naturalClick(pilihTonda);
-          } else if (pilihKarang && !pilihKarang.disabled && !pilihKarang.getAttribute("aria-pressed")) {
+          } else if (!isTernakMode && pilihKarang && !pilihKarang.disabled && !pilihKarang.getAttribute("aria-pressed")) {
             naturalClick(pilihKarang);
           }
 
@@ -6681,6 +6803,9 @@
       mancingConfig.zeroLossGuard = true;
       mancingConfig.selectiveRelease = false;
       mancingConfig.templateCustom = false;
+      if (mancingConfig.crewMode === "numpang") {
+        mancingConfig.autoNavigasi = false;
+      }
       if (isTernakAgresifMode()) {
         mancingConfig.autoUmpan = true;
       }
@@ -7566,10 +7691,12 @@
             : "↳ Tunggu ajakan teman ➔ auto Naik ➔ Celup di kapalnya (tidak melempar dari perahu sendiri).";
         } else if (mancingConfig.strategiUmpan === "laut-lepas") {
           const ready = getLautLepasReadiness();
-          const syarat = ready.ready
+          const syarat = ready.isNumpang
+            ? "Numpang kapal kapten"
+            : ready.ready
             ? `${ready.kapalNama || "Kapal"} & Joran Samudra siap`
             : `Kurang: ${[!ready.kapalOk ? LAUT_LEPAS_KAPAL_LABEL : "", !ready.joranOk ? "Joran samudra" : ""].filter(Boolean).join(" + ")}`;
-          tplDesc.textContent = `↳ Umpan-ikan/Cumi ➔ laut lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/layaran/tuna) · ${syarat}.`;
+          tplDesc.textContent = `↳ Umpan-ikan ➔ fallback Cumi · laut lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/layaran/tuna) · ${syarat}.`;
         } else {
           tplDesc.textContent = "Pilih template di atas untuk langsung mengisi Settings.";
         }
@@ -7905,10 +8032,12 @@
         const targetVal = Math.max(0, Math.round(Number(mancingConfig.ternakTarget) || 0));
         const targetProgress = targetVal > 0 ? `${umpanIkanStok}/${targetVal}` : `${umpanIkanStok}`;
 
+        const ternakNoteHtml = ternakRodSwitchNotice ? `<div style="color:#4ade80;">${escapeHtml(ternakRodSwitchNotice)}</div>` : "";
         planEl.innerHTML =
           `<div style="color:#fbbf24;"><b>Plan Ternak Agresif</b></div>` +
           `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Dangkal 2–10m</div>` +
-          `<div>${mark(3, false)} 3. Lempar · Jadi Umpan (${targetProgress}) / Jual-Simpan non-umpan</div>`;
+          `<div>${mark(3, false)} 3. Lempar · Jadi Umpan (${targetProgress}) / Jual-Simpan non-umpan</div>` +
+          ternakNoteHtml;
         return;
       }
       const s1Done = (equipped === "umpan-cacing" && stok > 0) || (equipped === "umpan-ikan" && stok > 0);
@@ -7922,11 +8051,13 @@
           ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
           : '<span style="color:#6b7280;">·</span>';
       const step1Label = mancingConfig.autoUmpan ? "1. Pakai/Beli Cacing" : "1. Pakai Cacing";
+      const ternakNoteHtml = ternakRodSwitchNotice ? `<div style="color:#4ade80;">${escapeHtml(ternakRodSwitchNotice)}</div>` : "";
 
       planEl.innerHTML =
         `<div style="color:#d1d5db;"><b>Plan Ternak Umpan</b></div>` +
         `<div>${mark(1, s1Done)} ${step1Label} · ${mark(2, s2Done)} 2. Kumpul Ikan (${umpanIkanStok}/${batchTarget})</div>` +
-        `<div>${mark(3, s3Done)} 3. Ke ≥25m (5/5) · ${mark(4, false)} 4. Celup 2.3× &amp; ${lootStepLabel}</div>`;
+        `<div>${mark(3, s3Done)} 3. Ke ≥25m (5/5) · ${mark(4, false)} 4. Celup 2.3× &amp; ${lootStepLabel}</div>` +
+        ternakNoteHtml;
       return;
     }
 
@@ -7967,10 +8098,16 @@
           : activeL === n
           ? '<span style="color:#2dd4bf;font-weight:800;">›</span>'
           : '<span style="color:#6b7280;">·</span>';
+      const l1Label = ready.isNumpang
+        ? `Numpang kapal kapten${ready.joranOk ? " + Joran samudra" : ""}`
+        : `${ready.kapalOk ? (ready.kapalNama || "Kapal") : LAUT_LEPAS_KAPAL_LABEL} + Joran samudra`;
+      const l3Label = ready.isNumpang
+        ? `Kapten ke laut lepas`
+        : `Ke laut lepas ≥${target.minDepth}m`;
       planEl.innerHTML =
         `<div style="color:#d1d5db;"><b>Plan Laut Lepas (Endgame · ${getDesiredRodCount()} joran)</b></div>` +
-        `<div>${markL(1, l1Done)} 1. ${escapeHtml(ready.kapalOk ? (ready.kapalNama || "Kapal") : LAUT_LEPAS_KAPAL_LABEL)} + Joran samudra · ${markL(2, l2Done)} 2. ${escapeHtml(baitName)} (ikan ${umpanIkanStok})</div>` +
-        `<div>${markL(3, l3Done)} 3. Ke laut lepas ≥${target.minDepth}m · ${markL(4, false)} 4. Celup &amp; ${lootStepLabel}</div>`;
+        `<div>${markL(1, l1Done)} 1. ${escapeHtml(l1Label)} · ${markL(2, l2Done)} 2. ${escapeHtml(baitName)} (ikan ${umpanIkanStok})</div>` +
+        `<div>${markL(3, l3Done)} 3. ${escapeHtml(l3Label)} · ${markL(4, false)} 4. Celup &amp; ${lootStepLabel}</div>`;
       return;
     }
 
@@ -8045,10 +8182,12 @@
   }
 
   // Lampu menambah rame +0.25 tapi juga memicu 1.5x kembung/selar/layang/tongkol/cakalang.
-  // Di Laut Lepas saat sudah 5/5 Ramai, matikan lampu agar tidak mengencerkan Marlin/Layaran/Tuna; saat < 5/5 di malam hari, nyalakan.
-  function decideLampuAction({ isNight, isPressed, strategi, sonarBars }) {
+  // Di Ternak (fase cacing dangkal): tetap nyala malam (1.5x kembung/selar/layang).
+  // Di Laut Lepas atau Ternak (fase bakar umpan-ikan) saat sudah 5/5 Ramai: matikan lampu agar tidak mengencerkan ikan raksasa.
+  function decideLampuAction({ isNight, isPressed, strategi, sonarBars, activeUmpan }) {
     if (!isNight) return isPressed ? "off" : null;
-    if (strategi === "laut-lepas" && typeof sonarBars === "number" && sonarBars >= 5) {
+    const isBurningBigBait = strategi === "laut-lepas" || (strategi === "ternak-ikan" && activeUmpan === "umpan-ikan");
+    if (isBurningBigBait && typeof sonarBars === "number" && sonarBars >= 5) {
       return isPressed ? "off" : null;
     }
     return !isPressed ? "on" : null;
@@ -8089,7 +8228,8 @@
           isNight: isNightHourFromChip(),
           isPressed: btnLampu.getAttribute("aria-pressed") === "true",
           strategi: mancingConfig.strategiUmpan,
-          sonarBars: sonarNow?.bars
+          sonarBars: sonarNow?.bars,
+          activeUmpan: getEquippedUmpanType()
         });
         if (action === "on" || action === "off") {
           naturalClick(btnLampu);
@@ -8384,7 +8524,7 @@
         const sheetToko = document.querySelector('[data-testid="pancing-toko"]');
         if (sheetToko && isVisibleModalElement(sheetToko) && !autoUmpanPending && mancingConfig.autoUmpan && getUmpanStok() <= 0) {
           scheduleAutoBuyUmpan();
-        } else if (!autoUmpanPending && !autoUpgradePending && !autoKulkasPending) {
+        } else if (!autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !ternakRodSwitchPending) {
           const sheetName =
             openSheetEl.getAttribute?.("aria-label") ||
             openSheetEl.getAttribute?.("data-testid") ||
@@ -8395,12 +8535,12 @@
       }
 
       // 4b. Cek jika proses loot hasil, lempar kail, auto umpan, upgrade, atau pindah kulkas sedang berlangsung
-      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending || smartTasPending) {
+      if (lootPending || castPending || autoUmpanPending || autoUpgradePending || autoKulkasPending || smartTasPending || ternakRodSwitchPending) {
         stopAutopilot();
         const nowPending = performance.now();
         if (!pendingBlockedSince) pendingBlockedSince = nowPending;
         const blockedMs = nowPending - pendingBlockedSince;
-        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !smartTasPending) {
+        if (blockedMs > 15000 && castPending && !lootPending && !autoUmpanPending && !autoUpgradePending && !autoKulkasPending && !smartTasPending && !ternakRodSwitchPending) {
           castPending = null;
           pendingBlockedSince = 0;
         } else if (blockedMs > 20000) {
@@ -8410,6 +8550,7 @@
           autoUpgradePending = false;
           autoKulkasPending = false;
           smartTasPending = false;
+          ternakRodSwitchPending = false;
           pendingBlockedSince = 0;
         } else if (blockedMs > 3000) {
           const activeOp = lootPending
@@ -8420,6 +8561,8 @@
             ? "mengatur umpan"
             : autoUpgradePending
             ? "cek upgrade"
+            : ternakRodSwitchPending
+            ? "mengganti joran ternak"
             : smartTasPending
             ? "merapikan Smart Tas"
             : "pindah ke kulkas";
@@ -8475,6 +8618,12 @@
       if (document.hidden) {
         stopAutopilot();
         updateStatusMsg("⏸ Menunggu Tab Mancing", "Buka kembali tab untuk melanjutkan lemparan otomatis.", "#f59e0b");
+        return;
+      }
+
+      // 4b-2b. Mode Ternak: otomatis ganti Joran Karang ke joran terbaik non-karang (dengan notif)
+      if (mancingConfig.strategiUmpan === "ternak-ikan" && scheduleSwitchTernakRod()) {
+        stopAutopilot();
         return;
       }
 

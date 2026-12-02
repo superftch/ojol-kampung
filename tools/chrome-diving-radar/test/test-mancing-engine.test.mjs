@@ -1209,9 +1209,12 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(api.getLautLepasReadiness({ lepasM: 600, joranId: "joran-samudra" }).ready, true, "Kapal besar also qualifies");
     assert.deepEqual(
       { ...api.getLautLepasReadiness({ lepasM: 300, joranId: "joran-samudra" }) },
-      { kapalOk: false, joranOk: true, ready: false, lepasM: 300, kapalNama: "" }
+      { kapalOk: false, joranOk: true, ready: false, isNumpang: false, lepasM: 300, kapalNama: "" }
     );
     assert.equal(api.getLautLepasReadiness({ lepasM: 450, joranId: "joran-tonda" }).joranOk, false);
+    // Penumpang di lobby (isNumpang=true) bisa memakai mode endgame tanpa perlu punya Kapal nelayan/besar sendiri
+    assert.equal(api.getLautLepasReadiness({ kapalId: "jukung", lepasM: 0, joranId: "joran-bambu" }, true).ready, true);
+    assert.equal(api.getLautLepasReadiness({ kapalId: "jukung", lepasM: 0, joranId: "joran-samudra" }, true).kapalOk, true);
     // Kapal nelayan & Kapal besar sama-sama lolos, dikenali dari id kapal walau lepasM belum terbaca
     assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-nelayan", lepasM: 0, joranId: "joran-samudra" }).ready, true);
     assert.equal(api.getLautLepasReadiness({ kapalId: "kapal-besar", lepasM: 0, joranId: "joran-samudra" }).ready, true);
@@ -1229,23 +1232,24 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const bj = api.getBoatSafeBounds(0);
     assert.ok(api.calcDepth(0, bj.safeZ0) < api.LAUT_LEPAS_TARGET_DEPTH);
 
-    // Jumlah joran: Laut Lepas = joran maks kapal (Kapal nelayan 3), profil lain tetap 1
+    // Jumlah joran: auto selalu 1 joran (hemat umpan di semua profil termasuk Laut Lepas); pilihan manual 2/3 tetap dihormati
     const rodCtx = vm.createContext({ Math, Number, mancingConfig: { strategiUmpan: "laut-lepas" }, pancingProfile: { joranMaks: 3 } });
     vm.runInContext(
       pick("function getDesiredRodCount(", "function getActiveSelectedBait") +
         "this.api = { getDesiredRodCount, getCastRodCount };",
       rodCtx
     );
-    // Umpan gratis (umpan-ikan) -> joran maks kapal; umpan berbayar (cumi 0,5) -> 1 joran (laba per ikan)
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0), 3);
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 2, 0), 2);
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 5, 0), 3);
+    // Semua profil di mode auto memakai 1 joran (termasuk Laut Lepas dengan umpan-ikan agar tidak boros 3x umpan)
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0), 1);
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 2, 0), 1);
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 5, 0), 1);
     assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0.5), 1, "cumi berbayar: 3 joran = -1,5/ikan, pakai 1 joran");
     assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0), 1);
     assert.equal(rodCtx.api.getDesiredRodCount("ternak-ikan", 3, 0), 1);
     assert.equal(rodCtx.api.getDesiredRodCount("cumi", 3, 0.5, "3"), 3, "explicit rodCountMode=3 overrides default 1 when boat supports 3");
     assert.equal(rodCtx.api.getDesiredRodCount("cumi", 2, 0.5, "3"), 2, "explicit rodCountMode=3 caps at boat max 2");
-    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "1"), 1, "explicit rodCountMode=1 forces 1 rod even in laut-lepas");
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "1"), 1, "explicit rodCountMode=1 forces 1 rod");
+    assert.equal(rodCtx.api.getDesiredRodCount("laut-lepas", 3, 0, "3"), 3, "explicit rodCountMode=3 allows 3 rods if user opts in");
     assert.equal(rodCtx.api.getDesiredRodCount("numpang", 3, 0, "3"), 1, "numpang is always capped at 1 rod");
 
     // Harga umpan per butir dibaca live dari /api/pancing umpan[].hargaMilli, fallback config (cumi 0,5)
@@ -3227,7 +3231,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
     const tplStart = src.indexOf('"laut-lepas": {');
     const tplBlock = src.slice(tplStart, src.indexOf("}", tplStart));
-    assert.match(tplBlock, /rodCountMode:\s*"auto"/);
+    assert.match(tplBlock, /rodCountMode:\s*"1"/);
     assert.match(tplBlock, /sellMethod:\s*"all"/);
 
     const fnStart = src.indexOf("function shouldDeployJaringNow(");
@@ -3332,5 +3336,92 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(src, /function maybeSmartTasTrim\(/);
     assert.match(src, /await moveTasToKulkas\(\)/);
     assert.match(src, /aksi:\s*"habiskan",\s*id:\s*cheapest\.lemparId,\s*pilihan:\s*"makan"/);
+  });
+
+  await t.test("Mode Ternak optimizes Lampu/Jaring/Depth for big boats & rods while working seamlessly for starter jukung + bambu", () => {
+    const src = fs.readFileSync(path.join(extDir, "mancing.js"), "utf-8");
+
+    // 1. ternak-ikan template enables autoJaring and autoLampu
+    const tplStart = src.indexOf('    "ternak-ikan": {');
+    const tplEnd = src.indexOf('    // Endgame: Kapal nelayan');
+    assert.ok(tplStart > 0 && tplEnd > tplStart);
+    const tplBlock = src.slice(tplStart, tplEnd);
+    assert.match(tplBlock, /autoJaring:\s*true/);
+    assert.match(tplBlock, /autoLampu:\s*true/);
+
+    // 2. pickBestNonKarangRod memilih joran terbaik selain joran-karang (Samudra > Tonda > Bambu) + auto-switch notifier
+    const rodStart = src.indexOf("  const NON_KARANG_ROD_PRIORITY = [");
+    const rodEnd = src.indexOf("  // Laut Lepas: pakai umpan-ikan");
+    assert.ok(rodStart > 0 && rodEnd > rodStart);
+    const rodPickCtx = {};
+    vm.runInNewContext(src.slice(rodStart, rodEnd), rodPickCtx);
+    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-bambu", punya: true }]).id, "joran-bambu");
+    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }]).id, "joran-tonda");
+    assert.equal(rodPickCtx.pickBestNonKarangRod([{ id: "joran-karang", punya: true }, { id: "joran-tonda", punya: true }, { id: "joran-samudra", punya: true }]).id, "joran-samudra");
+    assert.match(src, /function scheduleSwitchTernakRod\(/);
+    assert.match(src, /Joran karang diganti ke \$\{chosen\.nama\} \(terbaik non-karang\)\./);
+
+    // 3. decideLampuAction keeps Lampu ON at night (even 5/5) during cacing gathering, turns OFF at 5/5 when burning umpan-ikan
+    const lampStart = src.indexOf("  function decideLampuAction(");
+    const lampEnd = src.indexOf("  function checkBoatProfitTools(");
+    assert.ok(lampStart > 0 && lampEnd > lampStart);
+    const lampCtx = {};
+    vm.runInNewContext(src.slice(lampStart, lampEnd), lampCtx);
+    assert.equal(
+      lampCtx.decideLampuAction({ isNight: true, isPressed: false, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-cacing" }),
+      "on",
+      "Night lamp boosts kembung/selar/layang 1.5x even at 5/5"
+    );
+    assert.equal(
+      lampCtx.decideLampuAction({ isNight: true, isPressed: true, strategi: "ternak-ikan", sonarBars: 5, activeUmpan: "umpan-ikan" }),
+      "off",
+      "Turn off night lamp at 5/5 when burning umpan-ikan to avoid tongkol/cakalang dilution"
+    );
+
+    // 4. getTargetDepth adapts to boat lepasM when burning umpan-ikan, and falls back to 25-28m bay for starter jukung
+    const boundsStart = src.indexOf("  function getBoatSafeBounds(");
+    const boundsEnd = src.indexOf("  function clampPointToSafeBounds(");
+    const calcStart = src.indexOf("  function calcDepth(");
+    const calcEnd = src.indexOf("  function findSafeWaypointForDepth(");
+    const depthStart = src.indexOf("  function getTargetDepth(");
+    const depthEnd = src.indexOf("  let liveShipData = {");
+    assert.ok(boundsStart > 0 && boundsEnd > boundsStart);
+    assert.ok(calcStart > 0 && calcEnd > calcStart);
+    assert.ok(depthStart > 0 && depthEnd > depthStart);
+
+    const makeDepthCtx = (lepasM, joranId, activeUmpan) => {
+      const ctx = {
+        LAUT_BOUNDS: { x0: -700, x1: 700, z0: -640, z1: 0, margin: 20 },
+        LAUT_LEPAS_TARGET_DEPTH: 50,
+        mancingConfig: { strategiUmpan: "ternak-ikan", justGoCastMode: "celup" },
+        mancingStats: { upgradeTerpasang: [joranId] },
+        pancingProfile: { lepasM, joranId },
+        getEquippedUmpanType: () => activeUmpan,
+        Math,
+        Number
+      };
+      vm.runInNewContext(
+        src.slice(boundsStart, boundsEnd) + "\n" + src.slice(calcStart, calcEnd) + "\n" + src.slice(depthStart, depthEnd),
+        ctx
+      );
+      return ctx.getTargetDepth();
+    };
+
+    // Starter jukung + joran bambu: cacing shallow (2-10m), umpan-ikan bay (25-28m)
+    const jukungCacing = makeDepthCtx(0, "joran-bambu", "umpan-cacing");
+    assert.equal(jukungCacing.minDepth, 2);
+    assert.equal(jukungCacing.maxDepth, 10);
+    const jukungIkan = makeDepthCtx(0, "joran-bambu", "umpan-ikan");
+    assert.equal(jukungIkan.minDepth, 25);
+    assert.equal(jukungIkan.optimalDepth, 28);
+
+    // Kapal nelayan / besar + joran samudra: umpan-ikan reaches Marlin/Tuna depth (50-55m)
+    const nelayanIkan = makeDepthCtx(450, "joran-samudra", "umpan-ikan");
+    assert.equal(nelayanIkan.minDepth, 50);
+    assert.equal(nelayanIkan.optimalDepth, 55);
+
+    // Jukung motor (lepasM 150): adapts safely within its reach (~40m+)
+    const motorIkan = makeDepthCtx(150, "joran-bambu", "umpan-ikan");
+    assert.ok(motorIkan.minDepth >= 40 && motorIkan.minDepth <= 50, `jukung-motor minDepth=${motorIkan.minDepth}`);
   });
 });

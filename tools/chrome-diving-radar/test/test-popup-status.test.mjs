@@ -10,8 +10,13 @@ const extDir = path.resolve(__dirname, "..");
 await import(path.resolve(extDir, "popup.js"));
 const {
   formatWibResetCountdown,
+  formatTpuAngkerStatus,
   parseBerburuStatus,
   parseMutiaraStatus,
+  parseMancingStatus,
+  parseOjolStatus,
+  parseKebutuhanStatus,
+  parseKerjaMalamStatus,
   fetchKampungJson
 } = globalThis.__KS_POPUP_STATUS__ || {};
 
@@ -97,6 +102,76 @@ test("Popup daily status helpers", async (t) => {
     assert.equal(res.status, 401);
   });
 
+  await t.test("formatTpuAngkerStatus computes active & countdown around 23:00-03:00 WIB", () => {
+    // 2026-12-02 20:15:00 WIB = 13:15:00 UTC -> starts in 2j 45m
+    const beforeMs = Date.UTC(2026, 11, 2, 13, 15, 0);
+    const beforeRes = formatTpuAngkerStatus(beforeMs);
+    assert.equal(beforeRes.active, false);
+    assert.equal(beforeRes.remainText, "2j 45m");
+    assert.equal(beforeRes.label, "Mulai 2j 45m");
+
+    // 2026-12-02 23:30:00 WIB = 16:30:00 UTC -> active, 3j 30m left until 03:00 WIB
+    const activeNightMs = Date.UTC(2026, 11, 2, 16, 30, 0);
+    const activeNightRes = formatTpuAngkerStatus(activeNightMs);
+    assert.equal(activeNightRes.active, true);
+    assert.equal(activeNightRes.remainText, "3j 30m");
+    assert.equal(activeNightRes.label, "Aktif · sisa 3j 30m");
+
+    // 2026-12-03 01:45:00 WIB = 2026-12-02 18:45:00 UTC -> active, 1j 15m left
+    const earlyMorningMs = Date.UTC(2026, 11, 2, 18, 45, 0);
+    const earlyRes = formatTpuAngkerStatus(earlyMorningMs);
+    assert.equal(earlyRes.active, true);
+    assert.equal(earlyRes.remainText, "1j 15m");
+  });
+
+  await t.test("parseMancingStatus computes remaining sell quota and bag capacity", () => {
+    const parsed = parseMancingStatus({
+      jual: { hariIni: 12, maks: 30 },
+      tas: { ikan: 7, maks: 20 }
+    });
+    assert.deepEqual(parsed, {
+      jualHariIni: 12,
+      jualMaks: 30,
+      sisaJual: 18,
+      tasIkan: 7,
+      tasMaks: 20,
+      sisaTas: 13
+    });
+    assert.equal(parseMancingStatus({}), null);
+  });
+
+  await t.test("parseOjolStatus, parseKebutuhanStatus, and parseKerjaMalamStatus extract summaries", () => {
+    const ojol = parseOjolStatus({
+      mitra: true,
+      enabled: true,
+      bars: { bensin: 80, kendaraan: 95, kuota: 60 },
+      narikMenit: 120,
+      narikMaksMenit: 720,
+      trip: null
+    });
+    assert.equal(ojol.mitra, true);
+    assert.equal(ojol.bensin, 80);
+    assert.equal(ojol.narikMenit, 120);
+    assert.equal(parseOjolStatus({}), null);
+
+    const keb = parseKebutuhanStatus({
+      asleep: false,
+      kondisi: { bau: false },
+      needs: [
+        { id: "energi", value: 72 },
+        { id: "lapar", value: 24 },
+        { id: "haus", value: 65 }
+      ]
+    });
+    assert.equal(keb.minKey, "lapar");
+    assert.equal(keb.minLabel, "Lapar");
+    assert.equal(keb.minVal, 24);
+    assert.equal(parseKebutuhanStatus({}), null);
+
+    const malam = parseKerjaMalamStatus({ enabled: true, buka: true, lampuMati: ["a", "b"] });
+    assert.deepEqual(malam, { enabled: true, buka: true, lampuMati: 2 });
+  });
+
   await t.test("popup.html and popup.js wire daily status elements", () => {
     const html = fs.readFileSync(path.resolve(extDir, "popup.html"), "utf-8");
     const js = fs.readFileSync(path.resolve(extDir, "popup.js"), "utf-8");
@@ -108,7 +183,13 @@ test("Popup daily status helpers", async (t) => {
       "status-berburu-curug",
       "status-berburu-seberang",
       "status-mutiara-count",
-      "status-mutiara-sub"
+      "status-mutiara-sub",
+      "status-mancing-jual",
+      "status-mancing-sub",
+      "status-tpu-angker",
+      "status-tpu-sub",
+      "status-aktivitas-summary",
+      "status-aktivitas-sub"
     ]) {
       assert.match(html, new RegExp(`id="${id}"`), `popup.html missing #${id}`);
       assert.match(js, new RegExp(id), `popup.js missing #${id}`);
