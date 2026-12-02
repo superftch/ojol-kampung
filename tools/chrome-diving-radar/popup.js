@@ -1,3 +1,92 @@
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KAMPUNG_ORIGINS = ["https://www.kampungsebelah.com", "https://kampungsebelah.com"];
+const DAILY_STATUS_CACHE_KEY = "ks_popup_daily_status";
+
+function formatWibResetCountdown(nowMs = Date.now()) {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const wibMs = safeNow + WIB_OFFSET_MS;
+  const msIntoDay = ((wibMs % DAY_MS) + DAY_MS) % DAY_MS;
+  const remainMs = DAY_MS - msIntoDay;
+  const totalMinutes = Math.max(1, Math.ceil(remainMs / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const remainText = hours > 0 ? `${hours}j ${mins}m` : `${mins}m`;
+  return {
+    resetLabel: "00:00 WIB",
+    remainText,
+    totalMinutes,
+    text: `Reset 00:00 WIB (${remainText})`
+  };
+}
+
+function parseBerburuStatus(data) {
+  if (!data || typeof data !== "object" || !data.kuota || typeof data.kuota !== "object") {
+    return null;
+  }
+  const babiRaw = data.kuota["babi-hutan"];
+  const celengRaw = data.kuota.celeng;
+  const babiHutan = Number.isFinite(Number(babiRaw)) ? Math.max(0, Number(babiRaw)) : null;
+  const celeng = Number.isFinite(Number(celengRaw)) ? Math.max(0, Number(celengRaw)) : null;
+  const hariIni = Number.isFinite(Number(data.hariIni)) ? Math.max(0, Number(data.hariIni)) : null;
+  const perHari = Number.isFinite(Number(data.perHari)) ? Math.max(0, Number(data.perHari)) : null;
+  return { hariIni, perHari, babiHutan, celeng };
+}
+
+function parseMutiaraStatus(data) {
+  if (!data || typeof data !== "object" || !data.mutiara || typeof data.mutiara !== "object") {
+    return null;
+  }
+  const m = data.mutiara;
+  const perHari = Number.isFinite(Number(m.perHari)) ? Math.max(0, Number(m.perHari)) : null;
+  const ketemu = Number.isFinite(Number(m.ketemu)) ? Math.max(0, Number(m.ketemu)) : 0;
+  if (perHari === null) return null;
+  const tersedia = Math.max(0, perHari - ketemu);
+  const dipegang = Number.isFinite(Number(m.dipegang)) ? Math.max(0, Number(m.dipegang)) : 0;
+  const langkaPerHari = Number.isFinite(Number(m.langka?.perHari)) ? Math.max(0, Number(m.langka.perHari)) : 0;
+  const parsedServer = data.serverTime ? Date.parse(data.serverTime) : NaN;
+  const serverTimeMs = Number.isFinite(parsedServer) ? parsedServer : null;
+  return { tersedia, perHari, ketemu, dipegang, langkaPerHari, serverTimeMs };
+}
+
+async function fetchKampungJson(path, fetchFn = typeof fetch === "function" ? fetch.bind(globalThis) : null) {
+  if (!fetchFn) return { ok: false, status: 0, authError: false, data: null };
+  let lastResult = { ok: false, status: 0, authError: false, data: null };
+  for (const origin of KAMPUNG_ORIGINS) {
+    try {
+      const res = await fetchFn(`${origin}${path}`, { credentials: "include", cache: "no-store" });
+      if (res.status === 401 || res.status === 403) {
+        lastResult = { ok: false, status: res.status, authError: true, data: null };
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        return { ok: true, status: res.status, authError: false, data };
+      }
+      lastResult = { ok: false, status: res.status, authError: false, data };
+    } catch (_) {
+      lastResult = { ok: false, status: 0, authError: false, data: null };
+    }
+  }
+  return lastResult;
+}
+
+const popupStatusApi = {
+  formatWibResetCountdown,
+  parseBerburuStatus,
+  parseMutiaraStatus,
+  fetchKampungJson
+};
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__KS_POPUP_STATUS__ = popupStatusApi;
+}
+
+if (typeof module === "object" && module.exports) {
+  module.exports = popupStatusApi;
+}
+
+if (typeof document !== "undefined") {
 // Switch baris HUD/presence. defaultOn: kunci belum ada di storage dianggap aktif.
 function bindSwitch(id, key, { defaultOn = false, on = "Tampil", off = "Sembunyi" } = {}) {
   const el = document.getElementById(id);
@@ -181,3 +270,123 @@ try {
   const savedPopupTab = localStorage.getItem("ks_popup_active_tab");
   if (savedPopupTab && POPUP_TABS.includes(savedPopupTab)) switchPopupTab(savedPopupTab);
 } catch (_) {}
+
+const statusResetEl = document.getElementById("status-reset-time");
+const statusBerburuJatahEl = document.getElementById("status-berburu-jatah");
+const statusBerburuCurugEl = document.getElementById("status-berburu-curug");
+const statusBerburuSeberangEl = document.getElementById("status-berburu-seberang");
+const statusMutiaraCountEl = document.getElementById("status-mutiara-count");
+const statusMutiaraSubEl = document.getElementById("status-mutiara-sub");
+const btnRefreshDailyStatus = document.getElementById("btn-refresh-daily-status");
+
+let lastServerClockOffsetMs = 0;
+
+function formatForestCounts(parsed) {
+  if (!parsed) return "-";
+  const babi = parsed.babiHutan !== null ? `${parsed.babiHutan}` : "-";
+  const celeng = parsed.celeng !== null ? `${parsed.celeng}` : "-";
+  return `🐖 ${babi} · 🐗 ${celeng}`;
+}
+
+function updateResetLabel() {
+  if (!statusResetEl) return;
+  const reset = formatWibResetCountdown(Date.now() + lastServerClockOffsetMs);
+  statusResetEl.textContent = reset.text;
+}
+
+function renderDailyStatus({ curugRes, seberangRes, divingRes }) {
+  const curug = curugRes?.ok ? parseBerburuStatus(curugRes.data) : null;
+  const seberang = seberangRes?.ok ? parseBerburuStatus(seberangRes.data) : null;
+  const diving = divingRes?.ok ? parseMutiaraStatus(divingRes.data) : null;
+
+  if (diving?.serverTimeMs) {
+    lastServerClockOffsetMs = diving.serverTimeMs - Date.now();
+  }
+  updateResetLabel();
+
+  const authOnlyFail =
+    (curugRes?.authError || seberangRes?.authError) && !curug && !seberang;
+  const sampleBerburu = curug || seberang;
+  if (statusBerburuJatahEl) {
+    statusBerburuJatahEl.className = "status-val";
+    if (sampleBerburu && sampleBerburu.hariIni !== null && sampleBerburu.perHari !== null) {
+      const sisaJatah = Math.max(0, sampleBerburu.perHari - sampleBerburu.hariIni);
+      statusBerburuJatahEl.textContent = `Jatah: ${sampleBerburu.hariIni}/${sampleBerburu.perHari} ekor`;
+      statusBerburuJatahEl.classList.add(sisaJatah > 0 ? "ok" : "empty");
+    } else if (authOnlyFail) {
+      statusBerburuJatahEl.textContent = "Perlu login";
+      statusBerburuJatahEl.classList.add("empty");
+    } else {
+      statusBerburuJatahEl.textContent = "Gagal memuat";
+      statusBerburuJatahEl.classList.add("empty");
+    }
+  }
+  if (statusBerburuCurugEl) statusBerburuCurugEl.textContent = formatForestCounts(curug);
+  if (statusBerburuSeberangEl) statusBerburuSeberangEl.textContent = formatForestCounts(seberang);
+
+  if (statusMutiaraCountEl) {
+    statusMutiaraCountEl.className = "status-val";
+    if (diving) {
+      statusMutiaraCountEl.textContent = `${diving.tersedia}/${diving.perHari} tersedia`;
+      statusMutiaraCountEl.classList.add(diving.tersedia > 0 ? "ok" : "empty");
+    } else if (divingRes?.authError) {
+      statusMutiaraCountEl.textContent = "Perlu login";
+      statusMutiaraCountEl.classList.add("empty");
+    } else {
+      statusMutiaraCountEl.textContent = "Gagal memuat";
+      statusMutiaraCountEl.classList.add("empty");
+    }
+  }
+  if (statusMutiaraSubEl) {
+    const reset = formatWibResetCountdown(Date.now() + lastServerClockOffsetMs);
+    if (diving) {
+      const parts = [];
+      if (diving.langkaPerHari > 0) parts.push(`${diving.langkaPerHari} langka/hari`);
+      if (diving.dipegang > 0) parts.push(`Dipegang: ${diving.dipegang}`);
+      parts.push(`Reset ${reset.resetLabel}`);
+      statusMutiaraSubEl.innerHTML = "";
+      const span = document.createElement("span");
+      span.textContent = parts.join(" · ");
+      statusMutiaraSubEl.appendChild(span);
+    } else {
+      statusMutiaraSubEl.innerHTML = "";
+      const span = document.createElement("span");
+      span.textContent = `Kuota laut harian · Reset ${reset.resetLabel}`;
+      statusMutiaraSubEl.appendChild(span);
+    }
+  }
+}
+
+async function refreshDailyStatus() {
+  if (btnRefreshDailyStatus) btnRefreshDailyStatus.disabled = true;
+  try {
+    const [curugRes, seberangRes, divingRes] = await Promise.all([
+      fetchKampungJson("/api/berburu?hutan=buru-curug"),
+      fetchKampungJson("/api/berburu?hutan=buru-seberang"),
+      fetchKampungJson("/api/diving")
+    ]);
+    const payload = { curugRes, seberangRes, divingRes, fetchedAt: Date.now() };
+    renderDailyStatus(payload);
+    if (chrome.storage?.local && (curugRes.ok || seberangRes.ok || divingRes.ok)) {
+      chrome.storage.local.set({ [DAILY_STATUS_CACHE_KEY]: payload });
+    }
+  } finally {
+    if (btnRefreshDailyStatus) btnRefreshDailyStatus.disabled = false;
+  }
+}
+
+if (statusResetEl) {
+  updateResetLabel();
+  if (chrome.storage?.local) {
+    chrome.storage.local.get([DAILY_STATUS_CACHE_KEY], (res) => {
+      const cached = res?.[DAILY_STATUS_CACHE_KEY];
+      if (cached && typeof cached === "object") {
+        renderDailyStatus(cached);
+      }
+    });
+  }
+  if (btnRefreshDailyStatus) btnRefreshDailyStatus.onclick = () => void refreshDailyStatus();
+  void refreshDailyStatus();
+  setInterval(updateResetLabel, 30000);
+}
+}

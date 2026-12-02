@@ -180,6 +180,65 @@
     .check { display: flex; align-items: center; gap: 6px; align-self: end; min-height: 30px; cursor: pointer; }
     .check input { accent-color: var(--accent); margin: 0; }
 
+    .status-card { gap: 6px; }
+    .status-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .status-title { font-size: 12px; font-weight: 700; color: var(--text); }
+    .status-meta { display: flex; align-items: center; gap: 6px; }
+    .status-reset { font-size: 11px; color: var(--muted); }
+    .icon-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid var(--control);
+      background: var(--raised);
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--text); }
+    .icon-btn:disabled { opacity: 0.5; cursor: wait; }
+    .status-list { display: grid; gap: 5px; }
+    .status-item {
+      background: var(--raised);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 6px 8px;
+      display: grid;
+      gap: 3px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .status-label { font-weight: 600; color: var(--text); }
+    .status-val { font-weight: 700; color: var(--accent); }
+    .status-val.ok { color: var(--success); }
+    .status-val.empty { color: var(--muted); }
+    .status-sub { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .status-forests { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; }
+    .status-forest {
+      background: rgba(15, 18, 24, 0.45);
+      border-radius: 6px;
+      padding: 4px 6px;
+      display: grid;
+      gap: 1px;
+    }
+    .status-forest-name { color: var(--muted); font-size: 10.5px; font-weight: 600; }
+    .status-forest-counts { color: var(--text); font-weight: 600; }
+
     @media (prefers-reduced-motion: reduce) {
       * { transition: none !important; }
     }
@@ -214,6 +273,43 @@
           <button type="button" class="game" id="btn-open-airsoft"><span aria-hidden="true">🥽</span><span>Airsoft</span></button>
         </div>
         <button type="button" class="btn" id="btn-open-mancing-mini">📌 Mancing jendela mini</button>
+      </div>
+
+      <div class="group group--pad status-card" id="daily-status-card" aria-live="polite">
+        <div class="status-head">
+          <span class="status-title">📊 Status Hari Ini</span>
+          <div class="status-meta">
+            <span class="status-reset" id="status-reset-time">Reset 00:00 WIB</span>
+            <button type="button" class="icon-btn" id="btn-refresh-daily-status" title="Muat ulang status hari ini" aria-label="Muat ulang status hari ini">↻</button>
+          </div>
+        </div>
+        <div class="status-list">
+          <div class="status-item">
+            <div class="status-row">
+              <span class="status-label">🎯 Berburu</span>
+              <span class="status-val" id="status-berburu-jatah">Memuat...</span>
+            </div>
+            <div class="status-forests" id="status-berburu-forests">
+              <div class="status-forest">
+                <span class="status-forest-name">Hutan Curug</span>
+                <span class="status-forest-counts" id="status-berburu-curug">-</span>
+              </div>
+              <div class="status-forest">
+                <span class="status-forest-name">Pulau Seberang</span>
+                <span class="status-forest-counts" id="status-berburu-seberang">-</span>
+              </div>
+            </div>
+          </div>
+          <div class="status-item">
+            <div class="status-row">
+              <span class="status-label">💎 Mutiara Diving</span>
+              <span class="status-val" id="status-mutiara-count">Memuat...</span>
+            </div>
+            <div class="status-sub" id="status-mutiara-sub">
+              <span>Kuota laut harian · reset 00:00 WIB</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="group group--pad">
