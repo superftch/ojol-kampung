@@ -35,8 +35,12 @@ def _resolve_origin_for_request(request: Request, ctx: WebContext) -> str:
 
 
 @router.get("/api/extension/config/diving")
-async def diving_extension_config() -> dict[str, int]:
-    return {"schemaVersion": 1, "shellCount": 72}
+async def diving_extension_config() -> dict[str, object]:
+    return {
+        "schemaVersion": 1,
+        "shellCount": 72,
+        "skipShells": [{"hari": "2026-12-02", "i": 36, "x": 207.2, "z": -451.1, "d": 46.6}],
+    }
 
 
 @router.get("/api/extension/download")

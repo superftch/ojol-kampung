@@ -387,12 +387,37 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
 
 const REPORT_DAY = "2026-12-02";
 const REPORT_CLOCK = Date.UTC(2026, 11, 2, 7, 39);
-const REPORT_SHELL = { i: 36, x: 207.2, z: -451.1, d: 46.6 };
+const BLOCKED_SHELL = { i: 36, x: 207.2, z: -451.1, d: 46.6 };
+const REPORT_SHELL = { ...BLOCKED_SHELL, x: 205.2 };
 const NEXT_SHELL = { i: 51, x: 251.8, z: -527.9, d: 56.1 };
 
 function showShells(env, kerang, hari = REPORT_DAY) {
   env.send("ks_real_kerang_loaded", { hari, kerang });
 }
+
+test("HUD: #36 di lokasi yang dilaporkan langsung dilewati dan Auto Jalan memilih kerang lain", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [BLOCKED_SHELL, NEXT_SHELL]);
+  assert.equal(env.get("ks-item-36").tag, "div");
+  assert.match(env.get("ks-stat-skipped").textContent, /Dilewati: 1/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  assert.equal(env.commands.at(-1).target.i, 51);
+
+  const nextDay = makeEnv({}, { initialClock: REPORT_CLOCK + 86400000 });
+  showShells(nextDay, [BLOCKED_SHELL], "2026-12-03");
+  assert.equal(nextDay.get("ks-item-36").tag, "button");
+});
+
+test("HUD: daftar kosong dari OTA mengembalikan #36 walau jumlah kerang tetap", async () => {
+  const env = makeEnv({}, {
+    initialClock: REPORT_CLOCK, getConfig: async () => ({ schemaVersion: 1, shellCount: 72, skipShells: [] })
+  });
+  showShells(env, [BLOCKED_SHELL, NEXT_SHELL]);
+  await new Promise(setImmediate);
+  assert.equal(env.get("ks-item-36").tag, "button");
+  assert.equal(env.get("ks-stat-skipped").hidden, true);
+});
 
 test("HUD: skip manual #36 bertahan saat reload dan bisa dibatalkan per kerang", () => {
   const env = makeEnv({}, { initialClock: REPORT_CLOCK });

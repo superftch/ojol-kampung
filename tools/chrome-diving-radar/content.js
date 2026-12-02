@@ -125,6 +125,7 @@
   let today = getTodayWIB();
   let allKerang = generateKerangFallback(today);
   let shellCount = KERANG_CONFIG.jumlah;
+  let skipRules = [{ hari: "2026-12-02", i: 36, x: 207.2, z: -451.1, d: 46.6 }];
   let hasSceneLayout = false;
   let openedSet = new Set();
   const dailySkipped = new Set();
@@ -257,7 +258,12 @@
   }
 
   function isSkipped(k) {
-    return dailySkipped.has(shellKey(k));
+    return dailySkipped.has(shellKey(k)) || isRuleSkipped(k);
+  }
+
+  function isRuleSkipped(k) {
+    return skipRules.some(rule => rule.hari === today && rule.i === k.i &&
+      rule.x === k.x && rule.z === k.z && rule.d === k.d);
   }
 
   function isAvailable(k) {
@@ -344,11 +350,19 @@
     try {
       const config = await chrome.runtime.sendMessage({ type: "ks_diving_get_config" });
       if (config?.schemaVersion !== 1 || !Number.isInteger(config.shellCount) ||
-          config.shellCount < 1 || config.shellCount > 256 || config.shellCount === shellCount) return;
+          config.shellCount < 1 || config.shellCount > 256 ||
+          !window.location.pathname.startsWith("/diving")) return;
+      const countChanged = config.shellCount !== shellCount;
       shellCount = config.shellCount;
-      if (!hasSceneLayout && window.location.pathname.startsWith("/diving")) {
+      if (Array.isArray(config.skipShells)) {
+        skipRules = config.skipShells;
+        if (isAutopilotRunning && activeShell && isRuleSkipped(activeShell)) sendAutopilotCommand("skip");
+      }
+      if (!hasSceneLayout && countChanged) {
         const hari = getTodayWIB();
         replaceShellLayout(hari, generateKerangFallback(hari, shellCount));
+      } else if (Array.isArray(config.skipShells)) {
+        refreshShellRoute();
       }
     } catch (_) {}
   }
@@ -450,7 +464,7 @@
     const failedOpen = st.reason === "open_failed";
     const k = findCurrentShell(st.target);
     if ((dailySkip || failedOpen) && k && !isOpened(k)) {
-      if (dailySkip) setDailySkip(k, true);
+      if (dailySkip && !isRuleSkipped(k)) setDailySkip(k, true);
       const autoChain = st.autoChain ?? (document.getElementById("ks-auto-chain-check")?.checked ?? true);
       if (failedOpen && autoChain) chainFailures.add(shellKey(k));
       setSelectedKerang(null);
@@ -1824,20 +1838,23 @@
       if (skipped) {
         const status = document.createElement("div");
         status.style.color = "#fbbf24";
-        status.textContent = "Dilewati";
-        const retry = document.createElement("button");
-        retry.id = `ks-retry-shell-${k.i}`;
-        retry.type = "button";
-        retry.textContent = "Coba Lagi";
-        retry.ariaLabel = `Coba lagi kerang #${k.i}`;
-        retry.onclick = () => {
-          setDailySkip(k, false);
-          if (!isAutopilotRunning) setSelectedKerang(k);
-          refreshShellRoute();
-          document.getElementById(item.id)?.focus?.();
-        };
+        const ruleSkipped = isRuleSkipped(k);
+        status.textContent = ruleSkipped ? "Dilewati · lokasi bermasalah" : "Dilewati";
         item.appendChild(status);
-        item.appendChild(retry);
+        if (!ruleSkipped) {
+          const retry = document.createElement("button");
+          retry.id = `ks-retry-shell-${k.i}`;
+          retry.type = "button";
+          retry.textContent = "Coba Lagi";
+          retry.ariaLabel = `Coba lagi kerang #${k.i}`;
+          retry.onclick = () => {
+            setDailySkip(k, false);
+            if (!isAutopilotRunning) setSelectedKerang(k);
+            refreshShellRoute();
+            document.getElementById(item.id)?.focus?.();
+          };
+          item.appendChild(retry);
+        }
       }
       listContainer.appendChild(item);
     });

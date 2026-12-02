@@ -183,7 +183,11 @@ def test_web_routes_and_dashboard_api(settings, monkeypatch):
 
         diving_config = client.get("/api/extension/config/diving")
         assert diving_config.status_code == 200
-        assert diving_config.json() == {"schemaVersion": 1, "shellCount": 72}
+        assert diving_config.json() == {
+            "schemaVersion": 1,
+            "shellCount": 72,
+            "skipShells": [{"hari": "2026-12-02", "i": 36, "x": 207.2, "z": -451.1, "d": 46.6}],
+        }
 
         dl_res = client.get("/api/extension/download")
         assert dl_res.status_code == 200

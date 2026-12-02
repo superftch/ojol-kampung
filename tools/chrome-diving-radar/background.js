@@ -8,7 +8,11 @@ let divingConfigRequest = null;
 
 function validDivingConfig(config) {
   return config?.schemaVersion === 1 && Number.isInteger(config.shellCount)
-    && config.shellCount > 0 && config.shellCount <= 256;
+    && config.shellCount > 0 && config.shellCount <= 256
+    && (config.skipShells === undefined || (Array.isArray(config.skipShells)
+      && config.skipShells.length <= 256 && config.skipShells.every(k => k
+        && typeof k.hari === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k.hari)
+        && Number.isInteger(k.i) && k.i >= 0 && [k.x, k.z, k.d].every(Number.isFinite))));
 }
 
 async function refreshDivingConfig() {
@@ -31,6 +35,7 @@ async function refreshDivingConfig() {
     const data = await response.json();
     if (!validDivingConfig(data)) return fallback;
     const config = { schemaVersion: 1, shellCount: data.shellCount };
+    if (data.skipShells) config.skipShells = data.skipShells.map(({ hari, i, x, z, d }) => ({ hari, i, x, z, d }));
     await chrome.storage.local.set({ [DIVING_CONFIG_KEY]: { config, fetchedAt: Date.now() } }).catch(() => {});
     return config;
   } catch (_) {

@@ -69,6 +69,21 @@ test("OTA: JSON invalid dan API offline mempertahankan cache terakhir", async ()
   assert.equal(invalid.storage.get(cacheKey), cache);
 });
 
+test("OTA: daftar skip memuat koordinat dan menolak aturan rusak tanpa menimpa cache", async () => {
+  const rule = { hari: "2026-12-02", i: 36, x: 207.2, z: -451.1, d: 46.6 };
+  const fresh = background(async () => ({
+    ok: true,
+    json: async () => ({ schemaVersion: 1, shellCount: 72, skipShells: [rule] })
+  }));
+  assert.equal(JSON.stringify((await fresh.request()).skipShells), JSON.stringify([rule]));
+  const cached = { ...fresh.storage.get(cacheKey), fetchedAt: 0 };
+  const failed = background(async () => ({
+    ok: true,
+    json: async () => ({ schemaVersion: 1, shellCount: 72, skipShells: [{ ...rule, x: null }] })
+  }), cached);
+  assert.equal(await failed.request(), cached.config);
+});
+
 test("OTA: API offline tanpa cache memberi kesempatan pada default dan menolak sender lain", async () => {
   const client = background(async () => { throw new Error("offline"); });
   assert.equal(client.accepts({ ...divingTab, frameId: 1 }), undefined);
