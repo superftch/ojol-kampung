@@ -793,7 +793,7 @@
     if (lobbyState.active) {
       lobbyState.timer = setInterval(heartbeatLobby, 4000);
       if (lobbyState.role === "guest" && !mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Pilih preset & setting mancing lalu klik Mulai (penjemputan jalan otomatis setelah ACC).", "#4ade80");
+        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
       }
     }
     renderCrewPanel();
@@ -849,9 +849,25 @@
     return getMyCrewName();
   }
 
+  // Kursi tamu lobby = maxSeats (termasuk kapten) - 1. Terpakai = di-ACC / di kapal / penumpang in-game.
+  function lobbyGuestSeats(lobby) {
+    const cap = Math.max(0, (Number(lobby?.maxSeats) || 1) - 1);
+    const used = new Set();
+    for (const m of Array.isArray(lobby?.members) ? lobby.members : []) {
+      if (m?.accepted || m?.aboard) used.add(String(m.name || "").trim().toLowerCase());
+    }
+    for (const p of Array.isArray(lobby?.passengers) ? lobby.passengers : []) used.add(String(p || "").trim().toLowerCase());
+    used.delete("");
+    return { used: used.size, cap, full: used.size >= cap };
+  }
+
   function autoInviteLobbyGuests(lobby) {
     if (!lobby || !Array.isArray(lobby.members) || !Array.isArray(crewState.teman)) return;
     if (mancingConfig.crewMode !== "pilot" || crewState.busyId) return;
+    // Jangan kirim ajakan in-game melebihi kursi teman kapal (penumpang + ajakan terkirim)
+    const kursiKapal = Number(crewState.kru?.kursi) || 0;
+    const terpakaiKapal = (crewState.kru?.penumpang || []).length + (crewState.kru?.terkirim || []).length;
+    if (kursiKapal > 0 && terpakaiKapal >= kursiKapal) return;
     const visible = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
     const temanByName = new Map(crewState.teman.map(t => [String(t.nama || "").toLowerCase(), t]));
     const terkirim = new Set((crewState.kru?.terkirim || []).map(p => String(p?.nama || "").toLowerCase()));
@@ -910,7 +926,7 @@
         hostName: myName,
         shipName: crewState.kru?.namaKapal || null,
         maxSeats: Math.max(2, (Number(crewState.kru?.kursi) || 0) + 1),
-        status: mancingConfig.autoMancing ? "berlayar" : "standby",
+        status: getHostLobbyStatus(),
         spot: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
           ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
           : null,
@@ -952,8 +968,9 @@
         syncBoatFriends(false);
       } else {
         lobbyState.error = res.data?.detail || res.error || `HTTP ${res.status}`;
-        if (res.status === 404 || res.status === 426) {
+        if (res.status === 404 || res.status === 426 || res.status === 409) {
           if (res.status === 426) lobbyState.versionMismatch = true;
+          if (res.status === 409) { mancingConfig.crewMode = "pilot"; saveMancingSettings(); }
           lobbyState.active = false;
           lobbyState.role = null;
           lobbyState.code = "";
@@ -1004,7 +1021,7 @@
     if (lobbyState.active) {
       lobbyState.timer = setInterval(heartbeatLobby, 4000);
       if (!mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Pilih preset & setting mancing lalu klik Mulai (penjemputan jalan otomatis setelah ACC).", "#4ade80");
+        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
       }
     }
     renderCrewPanel();
@@ -1130,7 +1147,10 @@
             seenSea.add(key);
             return true;
           });
-        const inviteHtml = inviteCandidates.length
+        const seats = lobbyGuestSeats(lobbyState.lobby);
+        const inviteHtml = seats.full
+          ? `<div style="color:#fbbf24;margin-top:4px;">🚫 Kapal penuh (${seats.used}/${seats.cap} kursi tamu) · turunkan/batalkan tamu dulu untuk ACC lagi.</div>`
+          : inviteCandidates.length
           ? `<div style="display:flex;gap:4px;margin-top:5px;">` +
             `<select id="ks-lobby-invite-select" style="flex:1;min-width:0;padding:3px 5px;font-size:11px;">` +
             inviteCandidates.map(nm => {
@@ -1155,11 +1175,13 @@
               return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:4px;padding:3px 5px;background:rgba(250,204,21,0.12);border-radius:5px;">` +
                 `<span style="color:#fde047;">⏳ <b>${nm}</b> · minta gabung</span>` +
                 `<span style="display:flex;gap:3px;">` +
-                `<button type="button" data-lobby-decide="accept" data-lobby-name="${nm}" class="ks-tpl-btn" title="Terima" style="padding:2px 6px;font-size:10px;background:#059669;color:#fff;">✓</button>` +
+                (seats.full
+                  ? `<button type="button" class="ks-tpl-btn" disabled title="Kapal penuh" style="padding:2px 6px;font-size:10px;opacity:0.4;">✓</button>`
+                  : `<button type="button" data-lobby-decide="accept" data-lobby-name="${nm}" class="ks-tpl-btn" title="Terima" style="padding:2px 6px;font-size:10px;background:#059669;color:#fff;">✓</button>`) +
                 `<button type="button" data-lobby-decide="reject" data-lobby-name="${nm}" class="ks-tpl-btn" title="Tolak" style="padding:2px 6px;font-size:10px;">✕</button></span></div>`;
             }).join("")
           : `<div style="color:#9ca3af;margin-top:4px;">Belum ada tamu. Undang teman atau bagikan kode di atas.</div>`;
-        hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length})</div>${inviteHtml}${memHtml}`;
+        hostInfo.innerHTML = `<div style="color:#4ade80;font-weight:700;">Kode: <span style="letter-spacing:1px;color:#facc15;">${escapeHtml(lobbyState.code)}</span> · Tamu (${mems.length}) · Kursi ${seats.used}/${seats.cap}</div>${inviteHtml}${memHtml}`;
       } else {
         hostInfo.style.display = "none";
         hostInfo.innerHTML = "";
@@ -1178,16 +1200,15 @@
       } else if (lobbyState.active && lobbyState.role === "guest" && lobbyState.lobby) {
         const l = lobbyState.lobby;
         const spot = l.spot ? ` · (${l.spot.x}, ${l.spot.z})` : "";
-        const aboardCount = Array.isArray(l.passengers) ? l.passengers.length : (l.members || []).filter(m => m.aboard).length;
-        const usedSlots = 1 + aboardCount;
+        const usedSlots = 1 + lobbyGuestSeats(l).used;
         const maxSeats = l.maxSeats || 4;
         const shipTxt = l.shipName ? `${escapeHtml(l.shipName)} · ` : "";
         const myMem = (l.members || []).find(m => String(m.name || "").trim().toLowerCase() === myNameLower);
-        let stateMsg = `<div style="color:#fbbf24;">⏳ Menunggu ACC dari Host di extension...</div>`;
+        let stateMsg = `<div style="color:#fbbf24;">⏳ Mengambil kursi di lobby...</div>`;
         if (myMem?.aboard) {
           stateMsg = `<div style="color:#4ade80;">✓ Sudah naik kapal Host!</div>`;
         } else if (myMem?.accepted) {
-          stateMsg = `<div style="color:#7dd3fc;">✓ Di-ACC! Menuju titik jemput &amp; menunggu ajakan in-game...</div>`;
+          stateMsg = `<div style="color:#7dd3fc;">✓ Dapat kursi! Host menjemput (setelah selesai lemparan) · menunggu ajakan in-game...</div>`;
         } else if (myMem?.invitedByHost) {
           stateMsg = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:3px;"><span style="color:#fde047;">📨 Undangan dari Host!</span><span style="display:flex;gap:3px;"><button type="button" data-lobby-accept-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" title="Terima" style="padding:2px 7px;font-size:11px;background:#059669;color:#fff;">✓</button><button type="button" data-lobby-reject-invite="${escapeHtml(l.code)}" class="ks-tpl-btn" title="Tolak" style="padding:2px 7px;font-size:11px;">✕</button></span></div>`;
         }
@@ -1211,13 +1232,15 @@
       } else if (lobbyState.scanned.length > 0) {
         guestInfo.innerHTML = `<div style="color:#7dd3fc;font-weight:700;margin-bottom:3px;">Daftar Lobby (${lobbyState.scanned.length}):</div>` +
           lobbyState.scanned.map(l => {
-            const aboardCount = Array.isArray(l.passengers) ? l.passengers.length : (l.members || []).filter(m => m.aboard).length;
-            const usedSlots = 1 + aboardCount;
+            const seatInfo = lobbyGuestSeats(l);
+            const usedSlots = 1 + seatInfo.used;
             const maxSeats = l.maxSeats || 4;
             const shipTxt = l.shipName ? `${escapeHtml(l.shipName)} · ` : "";
             return `<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:3px;padding:3px 5px;background:rgba(255,255,255,0.04);border-radius:5px;">` +
               `<span>🧭 <b>${escapeHtml(l.hostName)}</b> (${escapeHtml(l.code)}) · ${shipTxt}${usedSlots}/${maxSeats} slot · ${escapeHtml(l.status)}</span>` +
-              `<button type="button" data-lobby-pick="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">Join</button></div>`;
+              (seatInfo.full
+                ? `<button type="button" class="ks-tpl-btn" disabled title="Semua kursi sudah diambil" style="padding:2px 6px;font-size:11px;opacity:0.45;">Penuh</button></div>`
+                : `<button type="button" data-lobby-pick="${escapeHtml(l.code)}" class="ks-tpl-btn" style="padding:2px 6px;font-size:11px;">Join</button></div>`);
           }).join("");
       } else if (lobbyState.serverStatus === "connected") {
         guestInfo.textContent = "Daftar Lobby: belum ada lobby aktif saat ini.";
@@ -1744,6 +1767,18 @@
   let reelTargetMin = mancingConfig.baseMinTension;
   let redDangerSince = 0;
   let isNavigating = false;
+  // Fase Host untuk lobby (dibaca penumpang agar tidak melempar sebelum kapal sampai spot):
+  // "jemput" saat menjemput/menunggu kru, "menuju-spot" saat berlayar, "mancing" setelah kail Host benar-benar turun.
+  let hostPickupActive = false;
+  let hostLastCastPhaseAt = 0;
+  const HOST_CAST_FRESH_MS = 90000;
+  function getHostLobbyStatus() {
+    if (!mancingConfig.autoMancing) return "standby";
+    if (hostPickupActive) return "jemput";
+    if (isNavigating) return "menuju-spot";
+    if (hostLastCastPhaseAt && performance.now() - hostLastCastPhaseAt < HOST_CAST_FRESH_MS) return "mancing";
+    return "menuju-spot";
+  }
   let navStartTime = 0;
   let lastCelupTime = 0;
   let lastLootClosedTime = 0;
@@ -4234,20 +4269,59 @@
     return "sailing";
   }
 
-  const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false };
+  const pilotPickup = { arrivedAt: 0, cooldownUntil: 0, logged: false, timedOutNames: new Set() };
   function pilotPickupStep() {
+    const active = pilotPickupStepInner();
+    hostPickupActive = active;
+    return active;
+  }
+  function pilotPickupStepInner() {
     if (mancingConfig.crewMode !== "pilot" || !mancingConfig.autoNavigasi) return false;
     // Cek tamu dari Host Lobby yang sudah di-ACC di extension tapi belum naik ke kapal: kembali ke titik penjemputan!
+    const lowerName = v => String(v || "").trim().toLowerCase();
+    const penumpangKapal = new Set((crewState.kru?.penumpang || []).map(p => lowerName(p?.nama)));
+    const terkirimKapal = new Set((crewState.kru?.terkirim || []).map(p => lowerName(p?.nama)));
+    const kursiKapal = Number(crewState.kru?.kursi) || 0;
+    const kapalPenuhInGame = kursiKapal > 0 && penumpangKapal.size >= kursiKapal;
     const pendingLobbyGuests = (lobbyState.active && lobbyState.role === "host" && Array.isArray(lobbyState.lobby?.members))
-      ? lobbyState.lobby.members.filter(m => m.accepted && !m.aboard)
+      ? lobbyState.lobby.members.filter(m => {
+          if (!m.accepted || m.aboard) return false;
+          const key = lowerName(m.name);
+          if (penumpangKapal.has(key)) return false; // sudah naik in-game, status lobby belum sinkron
+          // Kursi in-game sudah habis: tamu tanpa ajakan terkirim tidak mungkin naik, jangan ditunggu
+          if (kapalPenuhInGame && !terkirimKapal.has(key)) return false;
+          return true;
+        })
       : [];
     if (pendingLobbyGuests.length === 0) {
       pilotPickup.arrivedAt = 0;
       pilotPickup.logged = false;
+      pilotPickup.cooldownUntil = 0;
+      pilotPickup.timedOutNames.clear();
       pickupArrived = false;
       return false;
     }
     const nowP = performance.now();
+    const pendingKeys = pendingLobbyGuests.map(m => lowerName(m.name));
+    // Ajakan in-game sudah terkirim ke tamu lobby & belum dijawab: tahan posisi (jangan berangkat ke spot ramai)
+    const awaitingInGame = pendingLobbyGuests.filter(m => terkirimKapal.has(lowerName(m.name)));
+    if (awaitingInGame.length) {
+      stopAutopilot();
+      pilotPickup.arrivedAt = 0;
+      updateStatusMsg(
+        `📨 Menunggu ACC In-Game · ${awaitingInGame.map(m => m.name).join(", ")}`,
+        "Ajakan naik sudah terkirim · tahan posisi sampai tamu naik atau ajakan kedaluwarsa",
+        "#38bdf8"
+      );
+      return true;
+    }
+    // Tamu baru di-ACC setelah jemputan sebelumnya timeout: cooldown lama tidak berlaku untuknya
+    if (pilotPickup.cooldownUntil && pendingKeys.some(k => !pilotPickup.timedOutNames.has(k))) {
+      pilotPickup.cooldownUntil = 0;
+      pilotPickup.timedOutNames.clear();
+      pilotPickup.arrivedAt = 0;
+      pilotPickup.logged = false;
+    }
     if (nowP < pilotPickup.cooldownUntil) return false;
     const visibleNow = getVisibleBoatNames(liveShipData.others, liveShipData.x, liveShipData.z);
     const names = pendingLobbyGuests.map(m => m.name).join(", ");
@@ -4270,6 +4344,7 @@
       if (nowP - pilotPickup.arrivedAt > PICKUP_WAIT_MS) {
         extKruLogPush("jemput-timeout", { kru: names });
         pilotPickup.cooldownUntil = nowP + PICKUP_RETRY_MS;
+        pilotPickup.timedOutNames = new Set(pendingKeys);
         pilotPickup.arrivedAt = 0;
         pilotPickup.logged = false;
         pickupArrived = false;
@@ -7516,6 +7591,9 @@
     if (!layar) return;
 
     const fase = layar.getAttribute("data-fase") || "jalan";
+    if (mancingConfig.autoMancing && (fase === "lempar" || fase === "tunggu" || fase === "sambar" || fase === "tarik" || fase === "dapat")) {
+      hostLastCastPhaseAt = performance.now();
+    }
 
     // Mode Kapal: segarkan status kru (10 dtk) & mode Numpang terima ajakan otomatis walau Auto-Mancing belum Start
     if (!document.hidden) fetchCrewState(false);
@@ -7839,6 +7917,19 @@
         if (numpang.aboard) {
           stopAutopilot(); // kapten yang mengemudi
           pickupArrived = false;
+          // Tunggu Host lobby sampai di spot & mulai mancing (kapal bisa diam saat Host masih menjemput kru lain)
+          const lob = lobbyState.active && lobbyState.role === "guest" ? lobbyState.lobby : null;
+          const kaptenKey = String(numpang.kaptenNama || "").trim().toLowerCase();
+          const hostKey = String(lob?.hostName || "").trim().toLowerCase();
+          // Host lama (status "berlayar") / Host manual ("standby"): pakai cek kapal stabil saja di bawah.
+          const hostPhaseAware = lob && (lob.status === "jemput" || lob.status === "menuju-spot" || lob.status === "mancing");
+          if (hostPhaseAware && (!kaptenKey || kaptenKey === hostKey) && lob.status !== "mancing") {
+            const why = lob.status === "jemput"
+              ? `Kapten ${lob.hostName} masih menjemput kru lain`
+              : `Kapten ${lob.hostName} masih menuju spot`;
+            updateStatusMsg("⛵ Ikut Kapal · Belum Sampai", `${why} · lempar setelah kapten mulai mancing.`, "#38bdf8");
+            return;
+          }
           const stab = evaluateBoatStability(shipMotionSamples, performance.now());
           if (!stab.stable) {
             const waitSec = Math.max(0, Math.ceil((NUMPANG_STABLE_WINDOW_MS - stab.stillMs) / 1000));
@@ -7860,7 +7951,7 @@
             const myMem = (lobbyState.lobby.members || []).find(m => String(m.name || "").trim().toLowerCase() === myName);
             if (!myMem?.accepted) {
               stopAutopilot();
-              updateStatusMsg("⏳ Menunggu ACC Host", "Menunggu Host ACC di extension sebelum menuju titik jemput...", "#fbbf24");
+              updateStatusMsg("⏳ Mengambil Kursi Lobby", "Menunggu konfirmasi kursi dari server lobby...", "#fbbf24");
               return;
             }
           }

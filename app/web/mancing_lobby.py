@@ -96,6 +96,34 @@ def _serialize_lobby(lob: dict[str, Any], now: float) -> dict[str, Any]:
     }
 
 
+def _guest_capacity(lob: dict[str, Any]) -> int:
+    """Kursi tamu = maxSeats (termasuk kursi kapten/host) dikurangi 1."""
+    return max(0, int(lob.get("maxSeats") or 1) - 1)
+
+
+def _occupied_guests(lob: dict[str, Any], exclude: str | None = None) -> set[str]:
+    """Nama tamu (lowercase) yang sudah memakai kursi: di-ACC, sudah di kapal, atau penumpang in-game."""
+    skip = (exclude or "").strip().lower()
+    names = {
+        str(m.get("name", "")).strip().lower()
+        for m in lob["members"].values()
+        if m.get("accepted") or m.get("aboard")
+    }
+    names.update(str(p).strip().lower() for p in lob.get("passengers") or [])
+    names.discard("")
+    names.discard(skip)
+    return names
+
+
+def _ensure_seat_available(lob: dict[str, Any], guest_name: str) -> None:
+    capacity = _guest_capacity(lob)
+    if len(_occupied_guests(lob, exclude=guest_name)) >= capacity:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Kapal penuh ({capacity}/{capacity} kursi tamu). Turunkan/batalkan tamu lain dulu.",
+        )
+
+
 class SpotModel(BaseModel):
     x: float
     z: float
@@ -186,7 +214,7 @@ async def get_lobby(code: str) -> dict[str, Any]:
 
 @router.post("/{code}/join")
 async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
-    """Register or heartbeat a Numpang guest in a Pilot lobby."""
+    """Register or heartbeat a Numpang guest; joining claims a seat immediately (first come, first served)."""
     _require_supported_version(payload.clientVersion)
     now = _now()
     _prune_expired(now)
@@ -196,10 +224,14 @@ async def join_lobby(code: str, payload: JoinLobbyPayload) -> dict[str, Any]:
 
     guest_name = payload.name.strip()
     existing = lob["members"].get(guest_name, {})
+    # Tanpa ACC Host: siapa cepat dia dapat kursi. Tamu yang sudah duduk tetap boleh heartbeat walau penuh.
+    already_seated = bool(existing.get("accepted") or existing.get("aboard"))
+    if not already_seated and not payload.aboard:
+        _ensure_seat_available(lob, guest_name)
     lob["members"][guest_name] = {
         "name": guest_name,
         "aboard": payload.aboard,
-        "accepted": bool(existing.get("accepted", False)),
+        "accepted": True,
         "invitedByHost": bool(existing.get("invitedByHost", False)),
         "pos": payload.pos.model_dump() if payload.pos else None,
         "updated_mono": now,
@@ -218,6 +250,8 @@ async def invite_lobby(code: str, payload: InviteLobbyPayload) -> dict[str, Any]
 
     guest_name = payload.name.strip()
     existing = lob["members"].get(guest_name, {})
+    if not (existing.get("accepted") or existing.get("aboard")):
+        _ensure_seat_available(lob, guest_name)
     lob["members"][guest_name] = {
         "name": guest_name,
         "aboard": bool(existing.get("aboard", False)),
@@ -243,6 +277,10 @@ async def decide_lobby(code: str, payload: DecideLobbyPayload) -> dict[str, Any]
     if not payload.accept:
         lob["members"].pop(guest_name, None)
         return {"ok": True, "lobby": _serialize_lobby(lob, now)}
+
+    already_seated = member is not None and (member.get("accepted") or member.get("aboard"))
+    if not already_seated:
+        _ensure_seat_available(lob, guest_name)
 
     if member is None:
         member = {

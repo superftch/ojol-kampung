@@ -45,7 +45,7 @@ def test_host_join_list_and_leave_lobby():
     assert len(res_list.json()["lobbies"]) == 1
     assert res_list.json()["lobbies"][0]["code"] == code
 
-    # 3. Numpang guest connects to lobby -> pending extension ACC
+    # 3. Numpang guest connects to lobby -> langsung dapat kursi (tanpa ACC Host)
     res_join = client.post(
         f"/api/mancing-lobby/{code}/join",
         json={
@@ -59,7 +59,7 @@ def test_host_join_list_and_leave_lobby():
     members = res_join.json()["lobby"]["members"]
     assert len(members) == 1
     assert members[0]["name"] == "KruSiti"
-    assert members[0]["accepted"] is False
+    assert members[0]["accepted"] is True
 
     # 3b. Host invites another friend from extension after lobby opens
     res_invite = client.post(
@@ -156,3 +156,53 @@ def test_lobby_rejects_outdated_extension_version():
     assert res_list_old.status_code == 200
     assert res_list_old.json()["minVersion"] == mancing_lobby.MIN_EXTENSION_VERSION
     assert res_list_old.json()["versionOk"] is False
+
+
+def test_accept_blocked_when_guest_seats_full():
+    client = _client()
+    code = client.post(
+        "/api/mancing-lobby/host",
+        json={
+            "hostName": "KaptenPenuh",
+            "maxSeats": 3,  # 2 kursi tamu
+            "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION,
+        },
+    ).json()["code"]
+
+    for name in ("Tamu1", "Tamu2"):
+        assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": name, "accept": True}).status_code == 200
+
+    res_full = client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu3", "accept": True})
+    assert res_full.status_code == 409
+    assert client.post(f"/api/mancing-lobby/{code}/invite", json={"name": "Tamu3"}).status_code == 409
+
+    # Re-ACC tamu yang sudah duduk tetap boleh, dan setelah satu tamu keluar kursi kembali tersedia
+    assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu1", "accept": True}).status_code == 200
+    client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu2", "accept": False})
+    assert client.post(f"/api/mancing-lobby/{code}/decide", json={"name": "Tamu3", "accept": True}).status_code == 200
+
+
+def test_join_first_come_first_served_until_full():
+    client = _client()
+    code = client.post(
+        "/api/mancing-lobby/host",
+        json={"hostName": "KaptenCepat", "maxSeats": 3, "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION},
+    ).json()["code"]
+
+    def join(name: str, aboard: bool = False):
+        return client.post(
+            f"/api/mancing-lobby/{code}/join",
+            json={"name": name, "aboard": aboard, "clientVersion": mancing_lobby.MIN_EXTENSION_VERSION},
+        )
+
+    assert join("Cepat1").status_code == 200
+    assert join("Cepat2").status_code == 200
+    assert join("Telat").status_code == 409
+    # Heartbeat tamu yang sudah dapat kursi tetap diterima walau lobby penuh
+    assert join("Cepat1").status_code == 200
+    members = {m["name"]: m for m in client.get(f"/api/mancing-lobby/{code}").json()["lobby"]["members"]}
+    assert set(members) == {"Cepat1", "Cepat2"}
+    assert all(m["accepted"] for m in members.values())
+
+    client.post(f"/api/mancing-lobby/{code}/leave", json={"role": "guest", "name": "Cepat2"})
+    assert join("Telat").status_code == 200
