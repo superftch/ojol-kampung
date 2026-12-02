@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f) => fs.readFileSync(path.join(dir, f), "utf-8");
 
-function makeEnv(initialStorage = {}) {
-  let clock = Date.UTC(2026, 10, 26, 3, 0, 0);
+function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3), getConfig, random = Math.random } = {}) {
+  let clock = initialClock;
   let seq = 0;
   const timers = [];
   const rafs = [];
@@ -41,10 +41,13 @@ function makeEnv(initialStorage = {}) {
       this._html = "";
       this._id = "";
       this.textContent = "";
+      this.children = [];
     }
     set id(v) { this._id = v; if (v) ids.set(v, this); }
     get id() { return this._id; }
     set innerHTML(v) {
+      for (const child of this.children) child.remove();
+      this.children = [];
       this._html = String(v);
       for (const m of this._html.matchAll(/\sid="([^"]+)"/g)) {
         if (!ids.has(m[1])) { const c = new El("div"); c.id = m[1]; }
@@ -54,8 +57,11 @@ function makeEnv(initialStorage = {}) {
     addEventListener() {}
     removeEventListener() {}
     querySelector() { return null; }
-    appendChild(c) { appended.push(c); return c; }
-    remove() { if (this._id) ids.delete(this._id); }
+    appendChild(c) { this.children.push(c); appended.push(c); return c; }
+    remove() {
+      for (const child of this.children) child.remove();
+      if (this._id) ids.delete(this._id);
+    }
     select() {}
     closest() { return null; }
     setPointerCapture() {}
@@ -69,9 +75,10 @@ function makeEnv(initialStorage = {}) {
       warn: (...a) => logs.push(["warn", a.join(" ")]),
       error: (...a) => logs.push(["error", a.join(" ")])
     },
+    Math: Object.assign(Object.create(Math), { random }),
     Date: FakeDate,
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
-    chrome: { runtime: { getURL: (f) => "chrome-extension://x/" + f } },
+    chrome: { runtime: { getURL: (f) => "chrome-extension://x/" + f, sendMessage: getConfig } },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -150,7 +157,6 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     assert.ok(btn, "tombol HUD harus ada");
     assert.equal(btn.dataset.apMode, "idle");
     assert.match(btn.textContent, /Auto Jalan/);
-    assert.equal(btn.dataset.apMode, "idle");
   });
 
   function startRun(env) {
@@ -170,7 +176,6 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "run");
     assert.match(btn.textContent, /STOP/);
-    assert.equal(btn.dataset.apMode, "run");
     const radar = env.get("ks-radar-autopilot-btn");
     assert.match(radar.textContent, /Batalkan/);
     assert.equal(radar.dataset.apMode, "run");
@@ -186,7 +191,6 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "idle");
     assert.match(btn.textContent, /Auto Jalan/);
-    assert.equal(btn.dataset.apMode, "idle");
     assert.match(env.get("ks-compass-title").textContent, /dihentikan manual/);
   });
 
@@ -199,7 +203,6 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "wait");
     assert.match(btn.textContent, /STOP \(jeda\)/);
-    assert.equal(btn.dataset.apMode, "wait");
     assert.match(env.get("ks-compass-title").textContent, /lanjut \d+ dtk/);
 
     const before = env.commands.length;
@@ -270,19 +273,43 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     return cmd.target.i;
   }
 
-  // Urutan kerang mengikuti toggle Mode Manusia (ks-humanize-check, kunci ks_diving_humanize).
-  await t.test("urutan kerang: Mode Manusia aktif (default) = acak", () => {
-    const env = makeEnv();
-    assert.equal(env.get("ks-humanize-check").checked, true);
+  await t.test("Acak Target tetap memilih acak saat Mode Manusia mati", () => {
     const picks = new Set();
-    for (let n = 0; n < 40; n++) picks.add(chainPick(makeEnv()));
+    for (const choice of [0.05, 0.95]) {
+      const env = makeEnv({ ks_diving_humanize: "0", ks_diving_random_targets: "1" }, { random: () => choice });
+      assert.equal(env.get("ks-random-targets-check").checked, true);
+      picks.add(chainPick(env));
+      assert.equal(env.commands.at(-1).humanize, false);
+    }
     assert.ok(picks.size >= 2, "mode acak harus memberi lebih dari satu pilihan, dapat: " + [...picks].join(","));
   });
 
-  await t.test("urutan kerang: Mode Manusia mati = selalu terdekat, hasil sama tiap kali", () => {
+  await t.test("rute tetap terurut saat Acak Target mati dan Mode Manusia aktif", () => {
     const picks = new Set();
-    for (let n = 0; n < 25; n++) picks.add(chainPick(makeEnv({ ks_diving_humanize: "0" })));
+    for (const choice of [0.05, 0.95]) {
+      const env = makeEnv({ ks_diving_humanize: "1", ks_diving_random_targets: "0" }, { random: () => choice });
+      assert.equal(env.get("ks-random-targets-check").checked, false);
+      picks.add(chainPick(env));
+      assert.equal(env.commands.at(-1).humanize, true);
+    }
     assert.equal(picks.size, 1, "terdekat berurutan harus deterministik, dapat: " + [...picks].join(","));
+  });
+
+  await t.test("upgrade menyalin Mode Manusia sekali, lalu setiap pilihan tersimpan terpisah", () => {
+    const env = makeEnv({ ks_diving_humanize: "0" });
+    const mode = env.get("ks-humanize-check");
+    const random = env.get("ks-random-targets-check");
+    assert.equal(random.checked, false);
+    assert.equal(env.storage.get("ks_diving_random_targets"), "0");
+    mode.checked = true;
+    mode.onchange();
+    const reload = makeEnv(Object.fromEntries(env.storage));
+    assert.equal(reload.get("ks-humanize-check").checked, true);
+    assert.equal(reload.get("ks-random-targets-check").checked, false);
+    random.checked = true;
+    random.onchange();
+    assert.equal(env.storage.get("ks_diving_random_targets"), "1");
+    assert.equal(env.storage.get("ks_diving_humanize"), "1");
   });
 
   await t.test("tombol Salin Log memanggil dump dan menyalin hasilnya", async () => {
@@ -356,4 +383,144 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     assert.equal(env.storage.get("ks_diving_route_mode"), "potensial");
     assert.match(env.get("ks-route-summary").innerHTML, /Semua Terdekat/);
   });
+});
+
+const REPORT_DAY = "2026-12-02";
+const REPORT_CLOCK = Date.UTC(2026, 11, 2, 7, 39);
+const BLOCKED_SHELL = { i: 36, x: 207.2, z: -451.1, d: 46.6 };
+const REPORT_SHELL = { ...BLOCKED_SHELL, x: 205.2 };
+const NEXT_SHELL = { i: 51, x: 251.8, z: -527.9, d: 56.1 };
+
+function showShells(env, kerang, hari = REPORT_DAY) {
+  env.send("ks_real_kerang_loaded", { hari, kerang });
+}
+
+test("HUD: #36 di lokasi yang dilaporkan langsung dilewati dan Auto Jalan memilih kerang lain", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [BLOCKED_SHELL, NEXT_SHELL]);
+  assert.equal(env.get("ks-item-36").tag, "div");
+  assert.match(env.get("ks-stat-skipped").textContent, /Dilewati: 1/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  assert.equal(env.commands.at(-1).target.i, 51);
+
+  const nextDay = makeEnv({}, { initialClock: REPORT_CLOCK + 86400000 });
+  showShells(nextDay, [BLOCKED_SHELL], "2026-12-03");
+  assert.equal(nextDay.get("ks-item-36").tag, "button");
+});
+
+test("HUD: daftar kosong dari OTA mengembalikan #36 walau jumlah kerang tetap", async () => {
+  const env = makeEnv({}, {
+    initialClock: REPORT_CLOCK, getConfig: async () => ({ schemaVersion: 1, shellCount: 72, skipShells: [] })
+  });
+  showShells(env, [BLOCKED_SHELL, NEXT_SHELL]);
+  await new Promise(setImmediate);
+  assert.equal(env.get("ks-item-36").tag, "button");
+  assert.equal(env.get("ks-stat-skipped").hidden, true);
+});
+
+test("HUD: skip manual #36 bertahan saat reload dan bisa dibatalkan per kerang", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-skip-shell").onclick();
+  assert.match(env.get("ks-stat-skipped").textContent, /Dilewati: 1/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  assert.match(env.get("ks-route-summary").innerHTML, /<b>1<\/b>/);
+  assert.equal(env.commands.length, 0);
+
+  const reload = makeEnv(Object.fromEntries(env.storage), { initialClock: REPORT_CLOCK });
+  showShells(reload, [REPORT_SHELL, NEXT_SHELL]);
+  assert.equal(reload.get("ks-retry-shell-36").textContent, "Coba Lagi");
+  reload.get("ks-retry-shell-36").onclick();
+  assert.equal(reload.get("ks-retry-shell-36"), undefined);
+  assert.match(reload.get("ks-target-title").textContent, /#36/);
+  assert.match(reload.get("ks-route-summary").innerHTML, /<b>2<\/b>/);
+  assert.equal(reload.commands.length, 0);
+});
+
+test("HUD: skip otomatis berlaku untuk ID lain dan tidak memulai rantai yang dimatikan", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-51").onclick();
+  env.get("ks-auto-chain-check").checked = false;
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: true, target });
+  env.send("ks_autopilot_status", { active: false, reason: "unreachable", target, autoChain: false });
+  env.advance(3000);
+  assert.equal(env.commands.length, 1);
+  assert.ok(env.get("ks-retry-shell-51"));
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  assert.equal(env.commands.at(-1).target.i, 36);
+});
+
+test("HUD: skip target aktif meminta penghentian dan lanjut satu kali", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: true, target });
+  env.get("ks-skip-shell").onclick();
+  assert.equal(env.commands.at(-1).action, "skip");
+  env.send("ks_autopilot_status", { active: false, reason: "manual_skip", target, autoChain: true });
+  env.advance(3500);
+  assert.equal(env.commands.length, 3);
+  assert.equal(env.commands.at(-1).target.i, 51);
+});
+
+test("HUD: gagal buka diteruskan di rantai aktif tanpa menyimpan skip harian", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: false, reason: "open_failed", target, autoChain: true });
+  env.advance(2000);
+  assert.equal(env.commands.at(-1).target.i, 51);
+  assert.ok(!Array.from(env.storage.keys()).some(key => key.startsWith("ks_skipped_")));
+});
+
+test("HUD: layout WIB baru tidak mewarisi skip untuk ID #36 yang berganti lokasi", () => {
+  const env = makeEnv({}, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-skip-shell").onclick();
+  showShells(env, [{ i: 36, x: 20.9, z: -204, d: 12 }], "2026-12-03");
+  env.get("ks-filter-all").onclick();
+  assert.equal(env.get("ks-retry-shell-36"), undefined);
+  assert.equal(env.get("ks-stat-skipped").hidden, true);
+  env.get("ks-item-36").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  assert.equal(env.commands.at(-1).target.hari, "2026-12-03");
+  assert.equal(env.commands.at(-1).target.x, 20.9);
+});
+
+test("HUD: fallback 72 kerang dan status buka dihitung dari ID unik yang terlihat", () => {
+  const history = [...Array.from({ length: 70 }, (_, i) => i + 1), 1, 99, "0", null];
+  const env = makeEnv({ [`ks_opened_kerang_${REPORT_DAY}`]: JSON.stringify(history) }, { initialClock: REPORT_CLOCK });
+  assert.match(env.get("ks-stat-total-opened").textContent, /70 \/ 72/);
+  showShells(env, [REPORT_SHELL, NEXT_SHELL, NEXT_SHELL, { i: 71, x: -49.5, z: -127.2, d: 7, dibuka: true }]);
+  assert.match(env.get("ks-stat-total-opened").textContent, /3 \/ 3/);
+  assert.match(env.get("ks-route-summary").innerHTML, /<b>0<\/b>/);
+});
+
+test("HUD: config OTA mengubah daftar fallback dan scene mengambil alih jumlah", async () => {
+  let resolve;
+  const config = new Promise(done => { resolve = done; });
+  const env = makeEnv({}, { getConfig: () => config });
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 72/);
+  resolve({ schemaVersion: 1, shellCount: 64 });
+  await new Promise(setImmediate);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 64/);
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+});
+
+test("HUD: respons OTA yang datang terlambat tidak menimpa scene game", async () => {
+  const env = makeEnv({}, { getConfig: async () => ({ schemaVersion: 1, shellCount: 64 }) });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  await new Promise(setImmediate);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
 });

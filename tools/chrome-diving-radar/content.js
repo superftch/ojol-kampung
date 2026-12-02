@@ -11,6 +11,7 @@
       try {
         const s = document.createElement("script");
         s.src = chrome.runtime.getURL(file);
+        if (file === "inject.js") s.dataset.extensionVersion = chrome.runtime.getManifest?.()?.version || "";
         s.onload = function () {
           this.remove();
         };
@@ -26,7 +27,7 @@
     x0: -320, x1: 320, z0: -640, z1: -6, masuk: { x: 0, z: -26 }
   };
   const KERANG_CONFIG = {
-    jumlah: 48, jarak_min: 18, dalam_min: 4, jangkau_m: 3.2, buka_detik: 3
+    jumlah: 72, jarak_min: 18, dalam_min: 4
   };
   const MUTIARA_RULES = {
     dalam_min_biasa: 18,
@@ -79,11 +80,21 @@
     return d.toISOString().slice(0, 10);
   }
 
-  function generateKerangFallback(hari) {
+  function describeShell(k) {
+    if (k.d >= MUTIARA_RULES.dalam_min_langka) {
+      return { ...k, kategori: "langka", labelKategori: "Palung (≥40m) - Mutiara Langka 300 Koin!", badgeColor: "#b794f4" };
+    }
+    if (k.d >= MUTIARA_RULES.dalam_min_biasa) {
+      return { ...k, kategori: "biasa", labelKategori: "Dalam (≥18m) - Mutiara Biasa 100 Koin", badgeColor: "#ecc94b" };
+    }
+    return { ...k, kategori: "kosong", labelKategori: "Cetek (<18m) - Pasti Kosong", badgeColor: "#718096" };
+  }
+
+  function generateKerangFallback(hari, jumlah = KERANG_CONFIG.jumlah) {
     let rng = makeRng(`diving:kerang:${hari}`);
     let list = [];
     let attempts = 0;
-    while (list.length < KERANG_CONFIG.jumlah && attempts++ < 6000) {
+    while (list.length < jumlah && attempts++ < 6000) {
       let x = LAUT.x0 + 22 + rng() * (LAUT.x1 - LAUT.x0 - 44);
       let z = LAUT.z0 + 22 + rng() * (LAUT.z1 - LAUT.z0 - 60);
       let d = getDepth(x, z);
@@ -98,31 +109,14 @@
       let putar = Math.round(628 * rng()) / 100;
       let besar = Math.round((0.85 + 0.5 * rng()) * 100) / 100;
 
-      let kategori = "kosong";
-      let labelKategori = "Cetek (<18m) - Pasti Kosong";
-      let badgeColor = "#718096";
-
-      if (dRounded >= MUTIARA_RULES.dalam_min_langka) {
-        kategori = "langka";
-        labelKategori = "Palung (≥40m) - Mutiara Langka 300 Koin!";
-        badgeColor = "#b794f4";
-      } else if (dRounded >= MUTIARA_RULES.dalam_min_biasa) {
-        kategori = "biasa";
-        labelKategori = "Dalam (≥18m) - Mutiara Biasa 100 Koin";
-        badgeColor = "#ecc94b";
-      }
-
-      list.push({
+      list.push(describeShell({
         i: idx,
         x: Math.round(10 * x) / 10,
         z: Math.round(10 * z) / 10,
         d: dRounded,
         putar: putar,
-        besar: besar,
-        kategori: kategori,
-        labelKategori: labelKategori,
-        badgeColor: badgeColor
-      });
+        besar: besar
+      }));
     }
     return list;
   }
@@ -130,9 +124,14 @@
   // State
   let today = getTodayWIB();
   let allKerang = generateKerangFallback(today);
+  let shellCount = KERANG_CONFIG.jumlah;
+  let skipRules = [{ hari: "2026-12-02", i: 36, x: 207.2, z: -451.1, d: 46.6 }];
+  let hasSceneLayout = false;
   let openedSet = new Set();
-  const skippedSet = new Set(); // kerang tak terjangkau di sesi ini (tidak disimpan)
+  const dailySkipped = new Set();
+  const chainFailures = new Set();
   let selectedKerang = null;
+  let activeShell = null;
   let isAutopilotRunning = false;
 
   // Rantai otomatis: jeda alami antar kerang. Selama jeda ini HUD tetap berstatus aktif
@@ -191,8 +190,9 @@
     }
     const next = getNextChainShell();
     console.log("[DivingChain] pilih berikutnya:", next ? "#" + next.i : "tidak ada",
-      "| dibuka:", openedSet.size, "| dilewati:", Array.from(skippedSet).join(",") || "-", "| mode:", currentFilterMode);
+      "| mode:", currentFilterMode);
     if (!next) {
+      clearChainFailures();
       if (fishHuntEnabled && fishHuntMode === "all" &&
           liveTangkapan.hariIni < liveTangkapan.perHari &&
           liveTangkapan.tasCount < liveTangkapan.tasMaks) {
@@ -201,7 +201,7 @@
         return;
       }
       updateAutopilotUI({ active: false });
-      setNote("🎉 Semua kerang pada mode ini selesai!", "#22c55e", 60000);
+      setNote("Tidak ada kerang lagi di rute ini", "#22c55e", 60000);
       return;
     }
     selectKerangTarget(next);
@@ -230,10 +230,13 @@
     source: "init"
   };
 
-  try {
-    let saved = localStorage.getItem(`ks_opened_kerang_${today}`);
-    if (saved) openedSet = new Set(JSON.parse(saved));
-  } catch (e) {}
+  function loadOpened() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`ks_opened_kerang_${today}`));
+      if (Array.isArray(saved)) return new Set(saved.filter(i => Number.isInteger(i) && i >= 0));
+    } catch (_) {}
+    return new Set();
+  }
 
   function saveOpened() {
     try {
@@ -241,28 +244,128 @@
     } catch (e) {}
   }
 
-  // Sinkronisasi koordinat kerang 3D fisik asli dari scene game!
-  window.addEventListener("ks_real_kerang_loaded", (e) => {
-    if (Array.isArray(e.detail) && e.detail.length > 0) {
-      console.log("[DivingCompass] Replaced shell list with real 3D game meshes (", e.detail.length, ")");
-      allKerang = e.detail;
+  function shellKey(k) {
+    return `ks_skipped_kerang_${today}_${k.i}:${k.x}:${k.z}:${k.d}`;
+  }
 
-      // Update status sudah dibuka langsung dari objek game
-      allKerang.forEach(k => {
-        if (k.dibuka) openedSet.add(k.i);
-      });
-      saveOpened();
+  function findCurrentShell(target) {
+    if (!target || (target.hari && target.hari !== today)) return null;
+    return allKerang.find(k => k.i === target.i && k.x === target.x && k.z === target.z && k.d === target.d) || null;
+  }
 
-      // Perbarui target aktif jika sedang memilih
-      if (selectedKerang) {
-        const updated = allKerang.find(k => k.i === selectedKerang.i);
-        if (updated) selectedKerang = updated;
-      }
+  function isOpened(k) {
+    return k.dibuka || openedSet.has(k.i);
+  }
 
-      preloadOptimalRoute();
-      renderList();
+  function isSkipped(k) {
+    return dailySkipped.has(shellKey(k)) || isRuleSkipped(k);
+  }
+
+  function isRuleSkipped(k) {
+    return skipRules.some(rule => rule.hari === today && rule.i === k.i &&
+      rule.x === k.x && rule.z === k.z && rule.d === k.d);
+  }
+
+  function isAvailable(k) {
+    return !isOpened(k) && !isSkipped(k) && !chainFailures.has(shellKey(k));
+  }
+
+  function loadDailySkipped() {
+    for (const k of allKerang) {
+      const key = shellKey(k);
+      try {
+        if (localStorage.getItem(key) === "1") dailySkipped.add(key);
+      } catch (_) {}
     }
+  }
+
+  function setDailySkip(k, skipped) {
+    const key = shellKey(k);
+    if (skipped) dailySkipped.add(key);
+    else dailySkipped.delete(key);
+    try {
+      if (skipped) localStorage.setItem(key, "1");
+      else localStorage.removeItem(key);
+    } catch (_) {}
+  }
+
+  openedSet = loadOpened();
+  loadDailySkipped();
+
+  function refreshShellRoute() {
+    const current = findCurrentShell(selectedKerang);
+    setSelectedKerang(current && isAvailable(current) ? current : null);
+    preloadOptimalRoute();
+    renderList();
+  }
+
+  function replaceShellLayout(hari, shells) {
+    if (hari !== today) {
+      cancelChain();
+      if (isAutopilotRunning) sendAutopilotCommand("stop");
+      setSelectedKerang(null);
+      dailySkipped.clear();
+      chainFailures.clear();
+      today = hari;
+      openedSet = loadOpened();
+    }
+    allKerang = shells;
+    let openedChanged = false;
+    for (const k of allKerang) {
+      if (k.dibuka && !openedSet.has(k.i)) {
+        openedSet.add(k.i);
+        openedChanged = true;
+      }
+    }
+    if (openedChanged) saveOpened();
+    loadDailySkipped();
+    refreshShellRoute();
+  }
+
+  window.addEventListener("storage", (e) => {
+    if (!e.key?.startsWith(`ks_skipped_kerang_${today}_`)) return;
+    if (e.newValue === "1") dailySkipped.add(e.key);
+    else dailySkipped.delete(e.key);
+    if (isAutopilotRunning && activeShell && isSkipped(activeShell)) sendAutopilotCommand("skip");
+    refreshShellRoute();
   });
+
+  window.addEventListener("ks_real_kerang_loaded", (e) => {
+    if (!window.location.pathname.startsWith("/diving")) return;
+    const { hari, kerang } = e.detail || {};
+    if (!Array.isArray(kerang) || !kerang.length) return;
+    const shells = new Map();
+    for (const k of kerang) {
+      if (k && Number.isInteger(k.i) && k.i >= 0 && [k.x, k.z, k.d].every(Number.isFinite)
+          && !shells.has(k.i)) {
+        shells.set(k.i, describeShell({ i: k.i, x: k.x, z: k.z, d: k.d, dibuka: k.dibuka === true }));
+      }
+    }
+    if (!shells.size) return;
+    hasSceneLayout = true;
+    replaceShellLayout(/^\d{4}-\d{2}-\d{2}$/.test(hari) ? hari : getTodayWIB(), [...shells.values()]);
+  });
+
+  async function loadDivingConfig() {
+    try {
+      const config = await chrome.runtime.sendMessage({ type: "ks_diving_get_config" });
+      if (config?.schemaVersion !== 1 || !Number.isInteger(config.shellCount) ||
+          config.shellCount < 1 || config.shellCount > 256 ||
+          !window.location.pathname.startsWith("/diving")) return;
+      const countChanged = config.shellCount !== shellCount;
+      shellCount = config.shellCount;
+      if (Array.isArray(config.skipShells)) {
+        skipRules = config.skipShells;
+        if (isAutopilotRunning && activeShell && isRuleSkipped(activeShell)) sendAutopilotCommand("skip");
+      }
+      if (!hasSceneLayout && countChanged) {
+        const hari = getTodayWIB();
+        replaceShellLayout(hari, generateKerangFallback(hari, shellCount));
+      } else if (Array.isArray(config.skipShells)) {
+        refreshShellRoute();
+      }
+    } catch (_) {}
+  }
 
   window.addEventListener("ks_diving_tick", (e) => {
     if (e.detail && typeof e.detail.x === "number") {
@@ -309,17 +412,14 @@
   });
 
   window.addEventListener("ks_shell_opened_auto", (e) => {
-    const k = e.detail.kerang;
+    const k = findCurrentShell(e.detail.kerang);
+    if (!k) return;
     const shouldChain = !!e.detail.autoChain;
     const ok = e.detail.ok !== false;
-
-    if (k && typeof k.i === "number" && ok) {
-      openedSet.add(k.i);
-      saveOpened();
-      renderList();
-    }
-    console.log("[DivingChain] kerang #" + (k && k.i) + (ok ? " terbuka" : " TIDAK terbuka") +
-      " | dibuka: " + openedSet.size + " | dilewati: " + skippedSet.size + " | rantai: " + shouldChain);
+    if (!ok) return;
+    openedSet.add(k.i);
+    saveOpened();
+    refreshShellRoute();
 
     if (shouldChain) {
       scheduleChain(chainGapMs(), `Kerang #${k.i} terbuka`);
@@ -331,39 +431,53 @@
   window.addEventListener("ks_autopilot_status", (e) => {
     const st = e.detail;
     isAutopilotRunning = !!st.active;
+    activeShell = st.active ? findCurrentShell(st.target) : null;
     if (!st.active) autopilotAvoidMode = "none";
     updateAutopilotUI({ active: isAutopilotRunning || chainPending });
 
     if (st.active) {
-      // Auto-pilot mulai: pesan lama dan hitung mundur rantai tidak berlaku lagi.
       statusNote = null;
+      if (activeShell && isAvailable(activeShell)) {
+        setSelectedKerang(activeShell);
+        renderList();
+      }
       return;
     }
-    if (st.reason === "arrived") return; // tiba: rantai diurus ks_shell_opened_auto
+    if (st.reason === "arrived") {
+      renderList();
+      return; // Rantai dilanjutkan setelah konfirmasi buka.
+    }
 
     const why = {
       no_progress: "tidak bisa didekati",
-      open_failed: "gagal dibuka (server menolak)",
+      open_failed: "gagal dibuka",
       unreachable: "tombol buka tidak muncul",
+      manual_skip: "dilewati",
+      layout_changed: "peta kerang berubah",
       locked: "kontrol dikunci game",
       user_input: "dihentikan tombol keyboard",
       manual_stop: "dihentikan manual"
     }[st.reason] || String(st.reason);
     console.warn("[DivingChain] berhenti:", st.reason, "kerang", st.target && st.target.i);
 
-    // Kerang yang tidak bisa didekati atau dibuka: lewati dan lanjut ke kerang berikutnya,
-    // jangan biarkan rantai auto-pilot putus. Hanya berlaku di sesi ini.
-    const skippable = st.reason === "no_progress" || st.reason === "open_failed" || st.reason === "unreachable";
-    if (skippable && st.target && typeof st.target.i === "number") {
-      skippedSet.add(st.target.i);
-      const autoChain = document.getElementById("ks-auto-chain-check")?.checked ?? true;
+    const dailySkip = ["no_progress", "unreachable", "manual_skip"].includes(st.reason);
+    const failedOpen = st.reason === "open_failed";
+    const k = findCurrentShell(st.target);
+    if ((dailySkip || failedOpen) && k && !isOpened(k)) {
+      if (dailySkip && !isRuleSkipped(k)) setDailySkip(k, true);
+      const autoChain = st.autoChain ?? (document.getElementById("ks-auto-chain-check")?.checked ?? true);
+      if (failedOpen && autoChain) chainFailures.add(shellKey(k));
+      setSelectedKerang(null);
+      refreshShellRoute();
       if (autoChain) {
-        scheduleChain(1500, `⏭️ Kerang #${st.target.i} ${why}`);
+        scheduleChain(1500, `Kerang #${k.i} ${why}`);
       } else {
-        setNote(`⏹ Berhenti: kerang #${st.target.i} ${why}`, "#fbbf24", 15000);
+        setNote(`Kerang #${k.i} ${why}`, "#fbbf24", 15000);
       }
     } else {
       cancelChain();
+      clearChainFailures();
+      renderList();
       setNote(`⏹ Berhenti: ${why}`, "#fbbf24", 15000);
     }
   });
@@ -386,10 +500,17 @@
   });
 
   const HUMANIZE_STORAGE_KEY = "ks_diving_humanize";
+  const RANDOM_TARGETS_STORAGE_KEY = "ks_diving_random_targets";
   let humanizeEnabled = true;
+  let randomTargetsEnabled = true;
   try {
-    if (localStorage.getItem(HUMANIZE_STORAGE_KEY) === "0") {
-      humanizeEnabled = false;
+    humanizeEnabled = localStorage.getItem(HUMANIZE_STORAGE_KEY) !== "0";
+    const saved = localStorage.getItem(RANDOM_TARGETS_STORAGE_KEY);
+    if (saved === "0" || saved === "1") {
+      randomTargetsEnabled = saved === "1";
+    } else {
+      randomTargetsEnabled = humanizeEnabled;
+      localStorage.setItem(RANDOM_TARGETS_STORAGE_KEY, randomTargetsEnabled ? "1" : "0");
     }
   } catch (e) {}
 
@@ -582,7 +703,7 @@
     window.dispatchEvent(new CustomEvent("ks_autopilot_command", {
       detail: {
         action,
-        target,
+        target: target ? { ...target, hari: today } : undefined,
         autoOpen,
         autoChain,
         humanize: humanizeEnabled,
@@ -602,7 +723,7 @@
   let preloadedRoute = { mode: currentFilterMode, order: [], rankById: new Map(), totalDist: 0 };
 
   function preloadOptimalRoute() {
-    const remaining = allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i));
+    const remaining = allKerang.filter(isAvailable);
     if (!divingRoute) {
       preloadedRoute = { mode: currentFilterMode, order: [], rankById: new Map(), totalDist: 0 };
       return preloadedRoute;
@@ -626,27 +747,22 @@
     if (preloadedRoute.mode !== currentFilterMode || (preloadedRoute.order.length === 0 && divingRoute)) {
       preloadOptimalRoute();
     }
-    for (const planned of preloadedRoute.order) {
-      if (!openedSet.has(planned.i) && !skippedSet.has(planned.i)) {
-        const live = allKerang.find(k => k.i === planned.i);
-        if (live) return live;
-      }
-    }
+    const planned = preloadedRoute.order.find(isAvailable);
+    if (planned) return planned;
 
     const px = livePlayer.x, pz = livePlayer.z, pd = livePlayer.kedalaman;
-    let candidates = [];
+    const remaining = allKerang.filter(isAvailable);
+    let candidates = remaining;
 
     if (currentFilterMode === "langka") {
-      candidates = allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i) && k.kategori === "langka");
+      candidates = remaining.filter(k => k.kategori === "langka");
     } else if (currentFilterMode === "prioritas_300") {
-      const langka = allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i) && k.kategori === "langka");
+      const langka = remaining.filter(k => k.kategori === "langka");
       candidates = langka.length > 0
         ? langka
-        : allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i) && k.kategori === "biasa");
+        : remaining.filter(k => k.kategori === "biasa");
     } else if (currentFilterMode === "potensial") {
-      candidates = allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i) && (k.kategori === "biasa" || k.kategori === "langka"));
-    } else {
-      candidates = allKerang.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i));
+      candidates = remaining.filter(k => k.kategori === "biasa" || k.kategori === "langka");
     }
 
     if (candidates.length === 0) return null;
@@ -655,14 +771,13 @@
     return candidates[0];
   }
 
-  // Pilihan kerang untuk rantai otomatis: tidak selalu yang terdekat, dan 1-2 kerang
-  // dangkal (pasti kosong) per sesi pada urutan acak. Mode "all" tetap memakai semua kerang.
-  // Tombol "terdekat" di antarmuka tetap memakai getNextNearestShell yang deterministik.
-  const human = globalThis.__KS_DIVING_HUMAN ? globalThis.__KS_DIVING_HUMAN.createHuman() : null;
+  const divingHuman = globalThis.__KS_DIVING_HUMAN;
+  const human = divingHuman?.createHuman();
+  const targetPicker = divingHuman?.createTargetPicker();
 
   function getNextChainShell() {
-    if (!humanizeEnabled || !human) return getNextNearestShell();
-    const open = (k) => !openedSet.has(k.i) && !skippedSet.has(k.i);
+    if (!randomTargetsEnabled || !targetPicker) return getNextNearestShell();
+    const open = isAvailable;
     let primary, shallow = [];
     if (currentFilterMode === "langka") {
       primary = allKerang.filter(k => open(k) && k.kategori === "langka");
@@ -677,7 +792,7 @@
     } else {
       primary = allKerang.filter(open);
     }
-    return human.pickNext({
+    return targetPicker.pickNext({
       primary, shallow,
       player: { x: livePlayer.x, z: livePlayer.z, d: livePlayer.kedalaman }
     });
@@ -937,12 +1052,13 @@
       if (isAutopilotRunning) {
         sendAutopilotCommand("stop");
       } else if (wasChain) {
+        clearChainFailures();
         setNote("⏹ Rantai dihentikan", "#fbbf24", 8000);
         updateAutopilotUI({ active: false });
       }
     } else {
-      // Target lama yang sudah dibuka tidak dipakai lagi: ambil kerang berikutnya.
-      if (selectedKerang && openedSet.has(selectedKerang.i)) selectedKerang = null;
+      clearChainFailures();
+      if (selectedKerang && !isAvailable(selectedKerang)) setSelectedKerang(null);
       statusNote = null;
       if (!selectedKerang) {
         const next = getNextNearestShell();
@@ -954,6 +1070,12 @@
         sendAutopilotCommand("start", selectedKerang, autoOpen, autoChain);
       }
     }
+  }
+
+  function clearChainFailures() {
+    if (!chainFailures.size) return;
+    chainFailures.clear();
+    refreshShellRoute();
   }
 
   // Tampilan tombol dihitung dari status nyata (isAutopilotRunning, chainPending), bukan
@@ -987,6 +1109,8 @@
 
   function updateAutopilotUI() {
     syncAutopilotUI();
+    const markOpened = document.getElementById("ks-mark-opened");
+    if (markOpened) markOpened.disabled = isAutopilotRunning;
   }
 
   // 5. Update Loop Panah Penunjuk Arah (60 FPS) dengan Rumus Game Asli
@@ -1231,6 +1355,7 @@
             <button type="button" id="ks-mark-opened" style="width: 100%; cursor: pointer;">
               Tandai Sudah Dibuka Manual
             </button>
+            <button type="button" id="ks-skip-shell" style="width: 100%; margin-top: 6px;">Lewati</button>
           </div>
 
           <!-- Status Kerang Potensi Tersedia -->
@@ -1242,6 +1367,7 @@
               </div>
               <span id="ks-stat-total-opened" style="font-size:11px; color:var(--hud-muted);">0 kerang</span>
             </div>
+            <div id="ks-stat-skipped" role="status" style="font-size:11px; color:#fbbf24; margin-bottom:6px;" hidden></div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
               <div style="background:var(--hud-raised); border-radius: 6px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center;">
                 <span style="color:var(--hud-accent); font-weight: bold; font-size:11px;">💎 300</span>
@@ -1295,7 +1421,11 @@
           <div class="ks-hud__section" style="margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
               <input type="checkbox" id="ks-humanize-check" ${humanizeEnabled ? "checked" : ""} style="cursor: pointer;">
-              <span>🧍 <b>Mode Manusia</b> (goyang arah, jeda, acak)</span>
+              <span>🧍 <b>Mode Manusia</b> (goyang arah dan jeda)</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
+              <input type="checkbox" id="ks-random-targets-check" ${randomTargetsEnabled ? "checked" : ""}>
+              <span><b>Acak Target</b> (urutan kerang saat lanjut otomatis)</span>
             </label>
             <label style="display: flex; align-items: center; gap: 6px; font-size:12px; color:var(--hud-muted); cursor: pointer;">
               <input type="checkbox" id="ks-route-3d-check" ${route3DEnabled ? "checked" : ""} style="cursor: pointer;">
@@ -1447,11 +1577,10 @@
     const resetBtn = document.getElementById("ks-reset-opened-btn");
     if (resetBtn) {
       resetBtn.onclick = () => {
-        if (confirm("Reset semua tanda kerang yang sudah dibuka untuk sesi baru?")) {
+        if (confirm("Hapus riwayat buka yang disimpan radar?")) {
           openedSet.clear();
           saveOpened();
-          preloadOptimalRoute();
-          renderList();
+          refreshShellRoute();
         }
       };
     }
@@ -1461,6 +1590,16 @@
       humanizeCheck.checked = humanizeEnabled;
       humanizeCheck.onchange = () => {
         setHumanizeEnabled(!!humanizeCheck.checked);
+      };
+    }
+    const randomTargetsCheck = document.getElementById("ks-random-targets-check");
+    if (randomTargetsCheck) {
+      randomTargetsCheck.checked = randomTargetsEnabled;
+      randomTargetsCheck.onchange = () => {
+        randomTargetsEnabled = randomTargetsCheck.checked;
+        try {
+          localStorage.setItem(RANDOM_TARGETS_STORAGE_KEY, randomTargetsEnabled ? "1" : "0");
+        } catch (_) {}
       };
     }
 
@@ -1515,13 +1654,23 @@
     };
 
     document.getElementById("ks-mark-opened").onclick = () => {
-      if (selectedKerang) {
-        openedSet.add(selectedKerang.i);
-        saveOpened();
-        selectedKerang = null;
-        document.getElementById("ks-target-tracker").style.display = "none";
-        renderList();
+      if (!selectedKerang || isAutopilotRunning) return;
+      openedSet.add(selectedKerang.i);
+      saveOpened();
+      refreshShellRoute();
+    };
+
+    document.getElementById("ks-skip-shell").onclick = () => {
+      const k = findCurrentShell(isAutopilotRunning ? activeShell : selectedKerang);
+      if (!k || !isAvailable(k)) return;
+      if (isAutopilotRunning) {
+        sendAutopilotCommand("skip");
+      } else {
+        setDailySkip(k, true);
+        refreshShellRoute();
+        setNote(`Kerang #${k.i} dilewati`, "#fbbf24", 15000);
       }
+      document.getElementById("ks-pick-nearest")?.focus?.();
     };
 
     updateFilterButtons();
@@ -1529,59 +1678,43 @@
   }
 
   function selectKerangTarget(k) {
+    if (isAutopilotRunning || !isAvailable(k)) return;
+    setSelectedKerang(k);
+    renderList();
+  }
+
+  function setSelectedKerang(k) {
     selectedKerang = k;
     broadcastRouteLineConfig();
-    for (const [val, id] of SWIM_SPEED_BTN_IDS) {
-      const btn = document.getElementById(id);
-      if (btn) btn.onclick = () => setSwimSpeedMult(val);
-    }
-    updateSwimSpeedButtons();
-    broadcastSwimSpeedConfig();
-    const teleportCheck = document.getElementById("ks-teleport-check");
-    if (teleportCheck) {
-      teleportCheck.checked = teleportEnabled;
-      teleportCheck.onchange = () => {
-        setTeleportEnabled(!!teleportCheck.checked);
-      };
-    }
-    broadcastTeleportConfig();
     const tracker = document.getElementById("ks-target-tracker");
     if (tracker) {
-      tracker.style.display = "block";
+      tracker.style.display = k ? "block" : "none";
+      if (!k) return;
       document.getElementById("ks-target-title").textContent = `Target: Kerang #${k.i} (${k.kategori === "langka" ? "💎 Langka 300 Koin" : k.kategori === "biasa" ? "🟡 Biasa 100 Koin" : "Cetek"})`;
       document.getElementById("ks-target-coords").innerHTML = `
         Koordinat: X: <b>${k.x}</b>, Z: <b>${k.z}</b> | Kedalaman: <b>${k.d}m</b>
       `;
     }
-    renderList();
   }
 
   function getPotensiStats() {
-    const langkaTotal = allKerang.filter(k => k.kategori === "langka").length;
-    const langkaOpened = allKerang.filter(k => k.kategori === "langka" && openedSet.has(k.i)).length;
-    const langkaAvailable = Math.max(0, langkaTotal - langkaOpened);
-
-    const biasaTotal = allKerang.filter(k => k.kategori === "biasa").length;
-    const biasaOpened = allKerang.filter(k => k.kategori === "biasa" && openedSet.has(k.i)).length;
-    const biasaAvailable = Math.max(0, biasaTotal - biasaOpened);
-
-    const totalPotensi = langkaTotal + biasaTotal;
-    const openedPotensi = langkaOpened + biasaOpened;
-    const availablePotensi = Math.max(0, totalPotensi - openedPotensi);
-    const totalAvailable = Math.max(0, allKerang.length - openedSet.size);
-
-    return {
-      langkaTotal,
-      langkaOpened,
-      langkaAvailable,
-      biasaTotal,
-      biasaOpened,
-      biasaAvailable,
-      totalPotensi,
-      openedPotensi,
-      availablePotensi,
-      totalAvailable
-    };
+    let langkaTotal = 0, biasaTotal = 0, langkaAvailable = 0, biasaAvailable = 0;
+    let totalOpened = 0, totalSkipped = 0, totalAvailable = 0;
+    for (const k of allKerang) {
+      const available = isAvailable(k);
+      if (k.kategori === "langka") {
+        langkaTotal++;
+        if (available) langkaAvailable++;
+      } else if (k.kategori === "biasa") {
+        biasaTotal++;
+        if (available) biasaAvailable++;
+      }
+      if (isOpened(k)) totalOpened++;
+      else if (isSkipped(k)) totalSkipped++;
+      if (available) totalAvailable++;
+    }
+    return { langkaTotal, biasaTotal, langkaAvailable, biasaAvailable, totalOpened, totalSkipped, totalAvailable,
+      totalPotensi: langkaTotal + biasaTotal, availablePotensi: langkaAvailable + biasaAvailable };
   }
 
   function updatePotensiStatsUI() {
@@ -1597,7 +1730,13 @@
     if (elBiasa) elBiasa.textContent = `${stats.biasaAvailable} / ${stats.biasaTotal} sisa`;
 
     const elOpened = document.getElementById("ks-stat-total-opened");
-    if (elOpened) elOpened.textContent = `Sudah dibuka: ${openedSet.size} / ${allKerang.length} kerang`;
+    if (elOpened) elOpened.textContent = `Sudah dibuka: ${stats.totalOpened} / ${allKerang.length} kerang`;
+
+    const elSkipped = document.getElementById("ks-stat-skipped");
+    if (elSkipped) {
+      elSkipped.hidden = stats.totalSkipped === 0;
+      elSkipped.textContent = stats.totalSkipped ? `Dilewati: ${stats.totalSkipped} kerang` : "";
+    }
 
     const btnRare = document.getElementById("ks-filter-rare");
     if (btnRare) btnRare.innerHTML = `💎 Hanya 300 (<b>${stats.langkaAvailable}</b>)`;
@@ -1613,7 +1752,7 @@
 
     const routeSummary = document.getElementById("ks-route-summary");
     if (routeSummary) {
-      const activeCount = preloadedRoute.order.filter(k => !openedSet.has(k.i) && !skippedSet.has(k.i)).length;
+      const activeCount = preloadedRoute.order.length;
       const modeLabel = {
         langka: "Hanya 300",
         prioritas_300: "Prioritas 300",
@@ -1630,6 +1769,8 @@
 
     const listContainer = document.getElementById("ks-kerang-list");
     if (!listContainer) return;
+    const activeElement = document.activeElement;
+    const focusedId = activeElement && listContainer.contains(activeElement) ? activeElement.id : null;
     listContainer.innerHTML = "";
 
     const px = livePlayer.x;
@@ -1645,9 +1786,9 @@
     });
 
     filtered.sort((a, b) => {
-      let openedA = openedSet.has(a.i) ? 1 : 0;
-      let openedB = openedSet.has(b.i) ? 1 : 0;
-      if (openedA !== openedB) return openedA - openedB;
+      const stateA = isOpened(a) ? 2 : (isAvailable(a) ? 0 : 1);
+      const stateB = isOpened(b) ? 2 : (isAvailable(b) ? 0 : 1);
+      if (stateA !== stateB) return stateA - stateB;
       const rankA = preloadedRoute.rankById.get(a.i);
       const rankB = preloadedRoute.rankById.get(b.i);
       if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
@@ -1659,36 +1800,65 @@
     });
 
     filtered.forEach(k => {
-      const isOpened = openedSet.has(k.i);
+      const opened = isOpened(k);
+      const skipped = !opened && isSkipped(k);
+      const available = isAvailable(k);
       const isSelected = selectedKerang && selectedKerang.i === k.i;
       const dist = Math.hypot(k.x - px, k.z - pz, k.d - pd).toFixed(1);
-      const rank = !isOpened ? preloadedRoute.rankById.get(k.i) : null;
+      const rank = available ? preloadedRoute.rankById.get(k.i) : null;
       const rankBadge = rank ? `<span style="background: rgba(56,189,248,0.2); color: #38bdf8; padding: 1px 4px; border-radius: 3px; font-size: 10px; margin-right: 4px;">#${rank}</span>` : "";
 
-      const item = document.createElement("div");
+      const item = document.createElement(available ? "button" : "div");
       item.id = `ks-item-${k.i}`;
       item.style.cssText = `
         padding: 8px;
-        background: ${isSelected ? "rgba(0, 229, 255, 0.22)" : isOpened ? "rgba(255,255,255,0.02)" : "rgba(255,255,255,0.06)"};
-        border-left: 4px solid ${isOpened ? "#475569" : k.badgeColor};
+        text-align: left;
+        background: ${isSelected ? "rgba(0, 229, 255, 0.22)" : opened ? "rgba(255,255,255,0.02)" : "rgba(255,255,255,0.06)"};
+        border-left: 4px solid ${opened ? "#475569" : skipped ? "#fbbf24" : k.badgeColor};
         border-radius: 4px;
-        cursor: pointer;
-        opacity: ${isOpened ? "0.45" : "1"};
-        text-decoration: ${isOpened ? "line-through" : "none"};
+        cursor: ${available ? "pointer" : "default"};
+        opacity: ${opened ? "0.45" : "1"};
+        text-decoration: ${opened ? "line-through" : "none"};
       `;
 
       item.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-          <span style="font-weight: bold; color: ${isOpened ? "#94a3b8" : k.badgeColor};">${rankBadge}Kerang #${k.i}</span>
+        <span style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+          <span style="font-weight: bold; color: ${opened ? "#94a3b8" : k.badgeColor};">${rankBadge}Kerang #${k.i}</span>
           <span class="ks-dist-val" style="font-size: 11px; color: #38bdf8; font-weight: bold;">📍 ${dist}m</span>
-        </div>
-        <div style="font-size: 11px; color: #cbd5e1;">${k.labelKategori}</div>
-        <div style="font-size: 10px; color: #94a3b8;">X: ${k.x}, Z: ${k.z} (Kedalaman ${k.d}m)</div>
+        </span>
+        <span style="display:block; font-size: 11px; color: #cbd5e1;">${k.labelKategori}</span>
+        <span style="display:block; font-size: 10px; color: #94a3b8;">X: ${k.x}, Z: ${k.z} (Kedalaman ${k.d}m)</span>
       `;
 
-      item.onclick = () => selectKerangTarget(k);
+      if (available) {
+        item.type = "button";
+        item.disabled = isAutopilotRunning;
+        item.onclick = () => selectKerangTarget(k);
+      }
+      if (skipped) {
+        const status = document.createElement("div");
+        status.style.color = "#fbbf24";
+        const ruleSkipped = isRuleSkipped(k);
+        status.textContent = ruleSkipped ? "Dilewati · lokasi bermasalah" : "Dilewati";
+        item.appendChild(status);
+        if (!ruleSkipped) {
+          const retry = document.createElement("button");
+          retry.id = `ks-retry-shell-${k.i}`;
+          retry.type = "button";
+          retry.textContent = "Coba Lagi";
+          retry.ariaLabel = `Coba lagi kerang #${k.i}`;
+          retry.onclick = () => {
+            setDailySkip(k, false);
+            if (!isAutopilotRunning) setSelectedKerang(k);
+            refreshShellRoute();
+            document.getElementById(item.id)?.focus?.();
+          };
+          item.appendChild(retry);
+        }
+      }
       listContainer.appendChild(item);
     });
+    if (focusedId) document.getElementById(focusedId)?.focus();
   }
 
   function updateListDistances() {
@@ -1720,6 +1890,7 @@
     divingInitialized = true;
     initRadarUI();
     startCompassLoop();
+    loadDivingConfig();
   }
 
   // Pantau perpindahan rute SPA (Next.js client-side navigation)
@@ -1731,12 +1902,19 @@
       if (cur.startsWith("/diving")) {
         initAll();
       } else {
+        cancelChain();
+        if (isAutopilotRunning) sendAutopilotCommand("stop");
+        clearChainFailures();
         const hud = document.getElementById("ks-diving-radar-hud");
         const cmp = document.getElementById("ks-compass-hud");
         if (hud) hud.remove();
         if (cmp) cmp.remove();
         divingInitialized = false;
       }
+    }
+    if (cur.startsWith("/diving") && !hasSceneLayout && getTodayWIB() !== today) {
+      const hari = getTodayWIB();
+      replaceShellLayout(hari, generateKerangFallback(hari, shellCount));
     }
   }, 500);
 

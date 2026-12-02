@@ -3,6 +3,7 @@
 
 (function () {
   console.log("[DivingRadar] Injector v1.8.0 initializing in page context...");
+  const extensionVersion = document.currentScript?.dataset.extensionVersion || "unknown";
 
   // Log diagnostik Naik bareng (ring buffer, disalin dari HUD mancing lewat event ks_kru_log_dump)
   const KRU_LOG = window.__KS_KRU_LOG || (window.__KS_KRU_LOG = []);
@@ -376,7 +377,9 @@
     source: "none"
   };
 
-  let realKerangBroadcasted = false;
+  let lastShellScene = null;
+  let lastShellList = null;
+  let lastShellDay = null;
   let lastOpenedSignature = "";
 
   function broadcastRealKerang(sc) {
@@ -387,39 +390,24 @@
         const k = item.k || {};
         const d = typeof k.d === "number" ? k.d : Math.abs(item.y || 0);
 
-        let kategori = "kosong";
-        let labelKategori = "Cetek (<18m) - Pasti Kosong";
-        let badgeColor = "#718096";
-
-        if (d >= 40) {
-          kategori = "langka";
-          labelKategori = "Palung (≥40m) - Mutiara Langka 300 Koin!";
-          badgeColor = "#b794f4";
-        } else if (d >= 18) {
-          kategori = "biasa";
-          labelKategori = "Dalam (≥18m) - Mutiara Biasa 100 Koin";
-          badgeColor = "#ecc94b";
-        }
-
         return {
           i: k.i,
           x: Math.round((k.x ?? 0) * 10) / 10,
           z: Math.round((k.z ?? 0) * 10) / 10,
           d: Math.round(d * 10) / 10,
           y: item.y,
-          dibuka: !!item.dibuka,
-          kategori,
-          labelKategori,
-          badgeColor
+          dibuka: !!item.dibuka
         };
       });
 
       lastOpenedSignature = sc.kerang.map(k => k.dibuka ? "1" : "0").join("");
+      lastShellScene = sc;
+      lastShellList = sc.kerang;
+      lastShellDay = sc.opts?.hari;
       window.__KS_REAL_KERANG = realList;
       window.dispatchEvent(new CustomEvent("ks_real_kerang_loaded", {
-        detail: realList
+        detail: { hari: lastShellDay, kerang: realList }
       }));
-      realKerangBroadcasted = true;
       console.log("[DivingRadar] Broadcasted", realList.length, "real 3D shells (opened sig:", lastOpenedSignature.replace(/0/g, "").length, ")");
     } catch (e) {
       console.warn("[DivingRadar] Failed to extract real shells:", e);
@@ -429,7 +417,8 @@
   function checkAndBroadcastKerang(sc) {
     if (!sc || !Array.isArray(sc.kerang) || sc.kerang.length === 0) return;
     const sig = sc.kerang.map(k => k.dibuka ? "1" : "0").join("");
-    if (!realKerangBroadcasted || sig !== lastOpenedSignature) {
+    if (sc !== lastShellScene || sc.kerang !== lastShellList || sc.opts?.hari !== lastShellDay ||
+        sig !== lastOpenedSignature) {
       broadcastRealKerang(sc);
     }
   }
@@ -990,16 +979,17 @@
     teleportEnabled = !!(e.detail && e.detail.enabled);
   });
 
-  function isPointInsideRock(sc, x, y, z) {
+  function isOpeningRangeInsideRock(sc, x, y, z, range) {
     const rocks = sc && sc.dunia && sc.dunia.batuBesar;
-    if (!Array.isArray(rocks)) return null;
+    if (!Array.isArray(rocks)) return false;
     for (let i = 0; i < rocks.length; i++) {
       const r = rocks[i];
       if (!r || typeof r.x !== "number") continue;
       const d = Math.hypot(x - r.x, y - r.y, z - r.z);
-      if (d < r.r - 2.6) return r;
+      // Game memakai radius batu + 0,45 m untuk posisi penyelam.
+      if (d + range <= r.r + 0.45) return true;
     }
-    return null;
+    return false;
   }
 
   function teleportTo(sc, tx, ty, tz) {
@@ -1273,11 +1263,13 @@
         d: Math.max(0.5, -activeFish.y - 0.35)
       };
       if (!nv) {
-        sc.yaw = Math.atan2(activeFish.x - sc.p.x, activeFish.z - sc.p.z);
-        sc.hadap = sc.yaw;
-        sc.setGerak(0, 1);
         const ddFish = fishNavTarget.d - Math.max(0, -sc.p.y - 0.35);
-        sc.setTegak(ddFish > 0.8 ? -1 : (ddFish < -0.8 ? 1 : 0));
+        applySwimMotion(sc, nv, {
+          yaw: Math.atan2(activeFish.x - sc.p.x, activeFish.z - sc.p.z),
+          gerak: { x: 0, y: 1 },
+          tegak: ddFish > 0.8 ? -1 : (ddFish < -0.8 ? 1 : 0),
+          mode: "none"
+        }, now);
         return true;
       }
       const out = nv.step({
@@ -1294,10 +1286,7 @@
         fishHunt.target = null;
         return true;
       }
-      sc.yaw = out.yaw;
-      sc.hadap = out.yaw;
-      sc.setGerak(out.gerak.x, out.gerak.y);
-      sc.setTegak(out.tegak);
+      applySwimMotion(sc, nv, out, now);
       return true;
     }
 
@@ -1345,7 +1334,7 @@
     try {
       const p = sc.p;
       const OPEN = window.__KS_DIVING_OPEN;
-      const item = target && Array.isArray(sc.kerang) ? sc.kerang[target.i] : null;
+      const item = target ? findShellItem(sc, target) : null;
       const rocks = sc.dunia && sc.dunia.batuBesar;
       let nearRocks = [];
       if (Array.isArray(rocks)) {
@@ -1384,7 +1373,7 @@
   }
 
   function dumpText() {
-    const head = `KS Diving log | ${new Date().toISOString()} | ext 2.6.0 | ${location.href}\n`;
+    const head = `KS Diving log | ${new Date().toISOString()} | ext ${extensionVersion} | ${location.href}\n`;
     return head + DLOG.buf.map(e => JSON.stringify(e)).join("\n");
   }
 
@@ -1404,6 +1393,7 @@
   // terkurung batu, pemulihan nyangkut, dan watchdog kemajuan. Dimuat terpisah,
   // jadi dibuat saat pertama dipakai.
   let navigator = null;
+  let approachWatchdog = null;
   let lastAvoidMode = "none";
 
   function getNavigator() {
@@ -1430,7 +1420,17 @@
 
   function resetNav() {
     if (navigator) navigator.reset();
+    approachWatchdog = null;
     motion = null;
+  }
+
+  function findShellItem(sc, target) {
+    if (!Array.isArray(sc.kerang) || (target.hari && sc.opts?.hari && target.hari !== sc.opts.hari)) return null;
+    const indexed = sc.kerang[target.i];
+    const item = indexed?.k?.i === target.i ? indexed : sc.kerang.find(k => k?.k?.i === target.i);
+    if (!item || Math.round(item.k.x * 10) !== Math.round(target.x * 10) ||
+        Math.round(item.k.z * 10) !== Math.round(target.z * 10)) return null;
+    return item;
   }
 
   // Jarak permukaan batu terdekat dari pemain (meter); Infinity bila tidak ada batu.
@@ -1445,6 +1445,31 @@
       if (g < best) best = g;
     }
     return best;
+  }
+
+  function applySwimMotion(sc, nv, command, now, { humanize = false, nearTarget = false } = {}) {
+    if (!motion) motion = getHuman()?.createMotion();
+    const calm = (command.mode === "none" || command.mode === "direct") &&
+      (!nv || (nv.state.stuckLevel === 0 && now >= nv.state.recoverUntil)) &&
+      nearestRockGap(sc, sc.p.x, sc.p.y, sc.p.z) > 8;
+    const turn = motion?.step({
+      now, desiredYaw: command.yaw, currentYaw: sc.yaw,
+      calm, canPause: calm, nearTarget, humanize
+    });
+    if (turn?.startPause) {
+      nv?.hold(now);
+      approachWatchdog?.pause();
+      sc.setGerak(0, 0);
+      sc.setTegak(0);
+      return;
+    }
+
+    // Saat belok lebar, kurangi dorongan ke depan agar tidak menjauh dari rute.
+    sc.yaw = turn?.yaw ?? command.yaw;
+    const forward = Math.max(0, Math.cos(command.yaw - sc.yaw));
+    if (forward < 0.5) nv?.hold(now);
+    sc.setGerak(command.gerak.x, command.gerak.y * forward);
+    sc.setTegak(command.tegak);
   }
 
   function reportAvoid(mode) {
@@ -1548,14 +1573,14 @@
       if (detour) {
         dlog("shark_detour", { from: autopilot.target && autopilot.target.i, to: detour.i, mode: res.mode });
         console.log("[DivingAutopilot] Ada hiu! Alihkan ke kerang aman terdekat #", detour.i);
-        autopilot.target = detour;
+        autopilot.target = { ...detour, hari: sc.opts?.hari ?? autopilot.target?.hari };
         autopilot.phase = "swim";
         autopilot.opener = null;
         resetNav();
         sh.reset();
         reportShark("clear");
         window.dispatchEvent(new CustomEvent("ks_autopilot_status", {
-          detail: { active: true, target: detour }
+          detail: { active: true, target: autopilot.target }
         }));
         return false;
       }
@@ -1588,10 +1613,7 @@
           gy = out.gerak.y;
         }
       }
-      if (typeof yaw === "number") {
-        sc.yaw = yaw;
-        sc.hadap = yaw;
-      }
+      if (typeof yaw === "number") sc.yaw = yaw;
       sc.setGerak(gx, gy);
       sc.setTegak(cmd ? cmd.tegak : 1);
     } else {
@@ -1641,6 +1663,8 @@
       }));
     } else if (cmd.action === "stop") {
       stopAutopilot("manual_stop");
+    } else if (cmd.action === "skip" && !autopilot.target?.fishOnly) {
+      stopAutopilot("manual_skip");
     }
   });
 
@@ -1651,10 +1675,10 @@
     autopilot.target = null;
     autopilot.phase = "swim";
     autopilot.opener = null;
-    // Penjaga hiu tetap menyala selama jeda rantai, kecuali dihentikan pengguna atau dikunci game.
-    const userStop = reason === "manual_stop" || reason === "user_input" || reason === "locked";
-    autopilot.guardUntil = userStop ? 0 : performance.now() + 15000;
-    if (userStop && shark) shark.reset();
+    const guardDuringChain = autopilot.autoChain &&
+      !["manual_stop", "user_input", "locked", "layout_changed"].includes(reason);
+    autopilot.guardUntil = guardDuringChain ? performance.now() + 15000 : 0;
+    if (!guardDuringChain && shark) shark.reset();
 
     const sc = window.__KS_SCENE_INSTANCE;
     const snap = sc && sc.p ? snapshot(sc, lastTarget) : null;
@@ -1675,7 +1699,7 @@
       console.warn("[DivingAutopilot] Stopped:", reason, extra || "", snap ? JSON.stringify(snap) : "");
     }
     window.dispatchEvent(new CustomEvent("ks_autopilot_status", {
-      detail: { active: false, reason, target: lastTarget }
+      detail: { active: false, reason, target: lastTarget, autoChain: autopilot.autoChain }
     }));
   }
 
@@ -1733,7 +1757,7 @@
     } catch (e) {}
   }
 
-  function openTick(sc, target, item, gd, now) {
+  function openTick(sc, target, item, gd, now, gameSelectedTarget) {
     const OPEN = window.__KS_DIVING_OPEN;
     const nv = getNavigator();
     if (nv) nv.hold(now);
@@ -1748,7 +1772,9 @@
       dist: gd,
       busy,
       opened: !!(item && item.dibuka),
-      buttonReady: !!(btn && !btn.disabled && !busy)
+      targetInRange: gameSelectedTarget && gd < OPEN.CFG.jangkau,
+      buttonReady: !!(btn && !btn.disabled && !busy &&
+        (gameSelectedTarget || typeof sc.kerangDekat !== "function"))
     });
 
     if (act.type === "wait") return;
@@ -1811,7 +1837,11 @@
       const now = performance.now();
       const OPEN = window.__KS_DIVING_OPEN;
       const target0 = autopilot.target;
-      const item = Array.isArray(sc.kerang) ? sc.kerang[target0.i] : null;
+      const item = target0.fishOnly ? null : findShellItem(sc, target0);
+      if (!target0.fishOnly && Array.isArray(sc.kerang) && sc.kerang.length && !item) {
+        stopAutopilot("layout_changed");
+        return;
+      }
       // Target navigator disetel agar jarak 3D-nya sama dengan jarak game (kerang.y + 0.3).
       // Tanpa ini "tiba" kita bisa meleset sampai 0.65 m dari jangkauan tombol buka (3.2 m).
       const target = OPEN && item ? OPEN.toNavTarget(target0, item) : target0;
@@ -1852,6 +1882,7 @@
       // bukan nyangkut. Tahan pengukuran; berhenti hanya bila terkunci lama.
       if (sc.kunci || sc.tertangkap) {
         if (nvEarly) nvEarly.hold(now);
+        approachWatchdog?.pause();
         if (!autopilot.lockedSince) {
           autopilot.lockedSince = now;
           dlog("locked", { kunci: !!sc.kunci, tertangkap: !!sc.tertangkap });
@@ -1870,34 +1901,46 @@
       // saat itu bukan nyangkut, jadi pengukuran ditahan dan dilanjut saat tab kembali.
       if (document.hidden) {
         if (nvEarly) nvEarly.hold(now);
+        approachWatchdog?.pause();
         return;
       }
 
       // Hiu: prioritas di atas semua (navigasi, buka kerang). Naik dan menjauh sampai aman.
-      if (sharkTick(sc, now)) return;
+      if (sharkTick(sc, now) || autopilot.target !== target0) {
+        approachWatchdog?.pause();
+        return;
+      }
 
       // Mode Paksa Buru: abaikan kerang, langsung buru ikan sesuai aturan mode yang dipilih
       if (fishHunt.enabled && fishHunt.force) {
+        approachWatchdog?.pause();
         if (fishHuntTick(sc, now, null, Infinity)) return;
         stopAutopilot("arrived");
         return;
       }
 
+      const gameSelectedTarget = !!item && sc.kerangDekat?.() === target0.i;
       if (autopilot.phase === "open" && autopilot.opener) {
-        openTick(sc, target0, item, gd, now);
+        approachWatchdog?.pause();
+        openTick(sc, target0, item, gd, now, gameSelectedTarget);
         return;
       }
 
       // Berburu ikan sekalian (mode "near_route" atau "all") saat berenang
-      if (fishHuntTick(sc, now, target0, gd)) return;
+      if (fishHuntTick(sc, now, target0, gd)) {
+        approachWatchdog?.pause();
+        return;
+      }
       if (target0 && target0.fishOnly) {
         stopAutopilot("arrived");
         return;
       }
 
-      // Tiba: jarak game <= 2.7 m (jangkauan tombol buka 3.2 m, margin 0.5 m).
+      // Game bisa memilih target yang hanya terjangkau dari tepi batu.
       const arriveDist = OPEN ? OPEN.CFG.arriveDist : 2.8;
-      if (gd <= arriveDist) {
+      const openRange = OPEN ? OPEN.CFG.jangkau : 3.2;
+      if (gd <= arriveDist || (gameSelectedTarget && gd < openRange)) {
+        approachWatchdog?.pause();
         if (autopilot.autoOpen && OPEN) {
           beginOpen(sc, target0, now);
         } else {
@@ -1906,32 +1949,19 @@
         return;
       }
 
-      if (autopilot.phase === "swim" && target0 && !target0.fishOnly && item) {
-        const blocker = isPointInsideRock(sc, target0.x, item.y + 0.3, target0.z);
-        if (blocker) {
-          dlog("inside_rock", { target: target0.i });
-          stopAutopilot("no_progress", "inside_rock");
-          return;
-        }
-      }
-
-      if (teleportEnabled && target0 && !target0.fishOnly) {
-        const destY = item ? item.y + 0.8 : -Math.max(1, target0.d || 1);
-        teleportTo(sc, target0.x, destY, target0.z);
-        const nvT = getNavigator();
-        if (nvT) nvT.hold(now);
+      if (item && isOpeningRangeInsideRock(sc, target0.x, item.y + 0.3, target0.z, openRange)) {
+        stopAutopilot("no_progress", "inside_rock");
         return;
       }
 
       const nv = getNavigator();
-      const hm = humanizeEnabled ? getHuman() : null;
-      if (hm && !motion) motion = hm.createMotion();
 
       // Jeda "manusia" di jalan: diam sebentar sambil menoleh. Navigator diberi tahu supaya
       // diam ini tidak dihitung nyangkut atau tanpa kemajuan.
       if (nv && humanizeEnabled && motion && motion.paused(performance.now())) {
         const nowH = performance.now();
         nv.hold(nowH);
+        approachWatchdog?.pause();
         const lookYaw = motion.hold(nowH);
         sc.yaw = lookYaw;
         sc.hadap = lookYaw;
@@ -1940,12 +1970,25 @@
         reportAvoid("none");
         return;
       }
+
+      if (OPEN && item && !approachWatchdog) approachWatchdog = OPEN.createApproachWatchdog();
+      if (approachWatchdog?.step(now, gd)) {
+        stopAutopilot("no_progress", "near_target_timeout");
+        return;
+      }
+      if (teleportEnabled) {
+        const destY = item ? item.y + 0.8 : -Math.max(1, target0.d || 1);
+        teleportTo(sc, target0.x, destY, target0.z);
+        if (nv) nv.hold(now);
+        return;
+      }
       if (!nv) {
-        // Modul penghindar belum dimuat: berenang lurus seperti semula.
-        sc.yaw = Math.atan2(dx, dz);
-        sc.hadap = sc.yaw;
-        sc.setGerak(0, 1);
-        sc.setTegak(dd > 1.0 ? -1 : (dd < -1.0 ? 1 : 0));
+        applySwimMotion(sc, nv, {
+          yaw: Math.atan2(dx, dz),
+          gerak: { x: 0, y: 1 },
+          tegak: dd > 1.0 ? -1 : (dd < -1.0 ? 1 : 0),
+          mode: "none"
+        }, now);
         return;
       }
 
@@ -1973,36 +2016,7 @@
 
       reportAvoid(out.mode);
 
-      // Arah ala manusia hanya saat jalur tenang: bukan menghindar/pulih, tidak ada batu
-      // dalam 8 m, dan tidak sedang dalam pemulihan nyangkut. Selain itu arah navigator
-      // dipakai apa adanya (perilaku keselamatan tidak diubah).
-      let yaw = out.yaw;
-      if (humanizeEnabled && motion) {
-        const nowM = performance.now();
-        const calm = (out.mode === "none" || out.mode === "direct") &&
-          nv.state.stuckLevel === 0 && nowM >= nv.state.recoverUntil &&
-          nearestRockGap(sc, px, py, pz) > 8;
-        const mv = motion.step({
-          now: nowM,
-          desiredYaw: out.yaw,
-          calm,
-          canPause: calm,
-          nearTarget: dist3D < 6
-        });
-        if (mv.startPause) {
-          nv.hold(nowM);
-          sc.setGerak(0, 0);
-          sc.setTegak(0);
-          return;
-        }
-        yaw = mv.yaw;
-      }
-      sc.yaw = yaw;
-      sc.hadap = yaw;
-
-      // Berenang maju + atur kedalaman
-      sc.setGerak(out.gerak.x, out.gerak.y);
-      sc.setTegak(out.tegak);
+      applySwimMotion(sc, nv, out, now, { humanize: humanizeEnabled, nearTarget: dist3D < 6 });
 
       // Highlight mesh kerang target agar selalu kelihatan dan berkilau di Three.js!
       if (item) {

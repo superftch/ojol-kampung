@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f) => fs.readFileSync(path.join(dir, f), "utf-8");
 
-function makeWorld({ depth = 30, shellDist = 80 } = {}) {
+function makeWorld({ depth = 30, shellDist = 80, fixedPlayer = false } = {}) {
   let clock = 1000;
   let seq = 0;
   const timers = [];
@@ -67,6 +67,7 @@ function makeWorld({ depth = 30, shellDist = 80 } = {}) {
 
   // Fisika sangat sederhana: naik 2.4 m/s, maju searah yaw 3.4 * 0.7 m/s.
   function physics(dt) {
+    if (fixedPlayer) return;
     sc.p.y = Math.min(-0.35, Math.max(-79, sc.p.y + sc.input.tegak * 2.4 * dt));
     const sp = 3.4 * 0.7 * Math.max(0, sc.input.y);
     sc.p.x += Math.sin(sc.yaw) * sp * dt;
@@ -208,4 +209,68 @@ test("inject.js: kabur dari hiu", async (t) => {
     w.advance(8000);
     assert.deepEqual(w.logs.filter((l) => /Error|E:/.test(l)), []);
   });
+});
+
+test("inject.js: #36 macet di tepi batu dan waktu tab tersembunyi tidak dihitung", () => {
+  const w = makeWorld({ depth: 46, fixedPlayer: true });
+  const k = { i: 36, x: 207.2, z: -451.1, d: 46.6 };
+  w.sc.opts = { hari: "2026-12-02" };
+  w.sc.kerang = [{ k, y: -46.67, dibuka: false }];
+  Object.assign(w.sc.p, { x: 201, y: -46.37, z: k.z });
+  w.sc.dunia.batuBesar = [{ x: 207.46, y: -45.05, z: -451.42, r: 3.64 }];
+  w.start({ target: { ...k, hari: w.sc.opts.hari }, humanize: false, autoChain: true });
+
+  w.advance(6000);
+  assert.equal(w.statuses.at(-1).active, true);
+  w.win.document.hidden = true;
+  w.advance(12000);
+  w.win.document.hidden = false;
+  w.advance(11950);
+  assert.equal(w.statuses.at(-1).active, true);
+  w.advance(200);
+  const stopped = w.statuses.at(-1);
+  assert.equal(stopped.reason, "no_progress");
+  assert.equal(stopped.target.i, 36);
+  assert.equal(stopped.autoChain, true);
+  assert.equal(w.sc.input.y, 0);
+});
+
+test("inject.js: kerang di tepi batu yang dipilih game pada 3,1 m bisa dicapai", () => {
+  const w = makeWorld({ shellDist: 3.1, fixedPlayer: true });
+  w.sc.kerangDekat = () => 0;
+  w.sc.dunia.batuBesar = [{ x: 0, y: -30, z: 3.1, r: 2.6 }];
+  w.start({ autoOpen: false });
+  w.advance(100);
+  assert.equal(w.statuses.at(-1).reason, "arrived");
+});
+
+test("inject.js: scene dengan hari baru disiarkan walau jumlah dan status buka sama", () => {
+  const w = makeWorld();
+  const layouts = [];
+  w.win.addEventListener("ks_real_kerang_loaded", (e) => layouts.push(e.detail));
+  w.sc.opts = { hari: "2026-12-02" };
+  w.advance(50);
+  w.sc.opts.hari = "2026-12-03";
+  w.advance(50);
+  assert.deepEqual(layouts.map(layout => layout.hari), ["2026-12-02", "2026-12-03"]);
+});
+
+test("inject.js: putar balik di jalur tenang tetap halus saat Mode Manusia mati", () => {
+  const w = makeWorld();
+  w.sc.yaw = Math.PI;
+  w.start({ humanize: false });
+  function angleGap(a, b) {
+    return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  }
+  w.advance(50);
+  assert.ok(angleGap(w.sc.yaw, Math.PI) <= 0.15 + 1e-9);
+  assert.equal(w.sc.input.y, 0);
+  for (let tick = 0; tick < 24; tick++) {
+    const previous = w.sc.yaw;
+    w.advance(50);
+    assert.ok(angleGap(w.sc.yaw, previous) <= 0.15 + 1e-9);
+  }
+  assert.ok(Math.abs(w.sc.yaw) < 0.05);
+  assert.ok(w.sc.input.y > 0.95);
+  assert.ok(w.sc.p.z > 0);
 });

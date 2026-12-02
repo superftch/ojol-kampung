@@ -28,7 +28,7 @@ function shell(i, x, z, d, kategori) {
 const player = { x: 0, z: 0, d: 20 };
 
 test("pickNext: hanya memilih dari 3 kerang utama terdekat", () => {
-  const h = H.createHuman({ rng: seeded(1), cfg: { shallowMin: 0, shallowMax: 0 } });
+  const h = H.createTargetPicker({ rng: seeded(1), cfg: { shallowMin: 0, shallowMax: 0 } });
   const primary = [];
   for (let i = 0; i < 20; i++) primary.push(shell(i, i * 10, 0, 20, "biasa"));
   const seen = new Set();
@@ -37,7 +37,7 @@ test("pickNext: hanya memilih dari 3 kerang utama terdekat", () => {
 });
 
 test("pickNext: terdekat paling sering tapi tidak selalu", () => {
-  const h = H.createHuman({ rng: seeded(2), cfg: { shallowMin: 0, shallowMax: 0 } });
+  const h = H.createTargetPicker({ rng: seeded(2), cfg: { shallowMin: 0, shallowMax: 0 } });
   const primary = [shell(0, 5, 0, 20, "biasa"), shell(1, 30, 0, 20, "biasa"), shell(2, 60, 0, 20, "biasa")];
   const c = [0, 0, 0];
   for (let n = 0; n < 1000; n++) c[h.pickNext({ primary, shallow: [], player, now: n }).i]++;
@@ -46,7 +46,7 @@ test("pickNext: terdekat paling sering tapi tidak selalu", () => {
 });
 
 test("pickNext: kandidat utama kosong mengembalikan null, bukan kerang dangkal", () => {
-  const h = H.createHuman({ rng: seeded(3) });
+  const h = H.createTargetPicker({ rng: seeded(3) });
   const shallow = [shell(9, 3, 0, 5, "kosong")];
   assert.equal(h.pickNext({ primary: [], shallow, player, now: 1 }), null);
 });
@@ -54,7 +54,7 @@ test("pickNext: kandidat utama kosong mengembalikan null, bukan kerang dangkal",
 test("pickNext: 1-2 kerang dangkal per sesi, urutan acak, tidak lebih", () => {
   const counts = new Set();
   for (let seed = 1; seed <= 60; seed++) {
-    const h = H.createHuman({ rng: seeded(seed) });
+    const h = H.createTargetPicker({ rng: seeded(seed) });
     const primary = [];
     for (let i = 0; i < 30; i++) primary.push(shell(i, 10 + i * 8, 0, 25, "biasa"));
     const shallow = [shell(100, 4, 0, 5, "kosong"), shell(101, 9, 0, 6, "kosong"), shell(102, 14, 0, 7, "kosong")];
@@ -78,7 +78,7 @@ test("pickNext: 1-2 kerang dangkal per sesi, urutan acak, tidak lebih", () => {
 });
 
 test("pickNext: sesi baru setelah diam lama mengocok ulang jatah dangkal", () => {
-  const h = H.createHuman({ rng: seeded(5) });
+  const h = H.createTargetPicker({ rng: seeded(5) });
   const primary = [shell(0, 5, 0, 25, "biasa"), shell(1, 9, 0, 25, "biasa")];
   const shallow = [shell(9, 3, 0, 5, "kosong")];
   h.pickNext({ primary, shallow, player, now: 0 });
@@ -155,6 +155,31 @@ test("motion: tab latar belakang tidak langsung memicu jeda", () => {
   m.step({ now: 1000, desiredYaw: 0, calm: true, canPause: true, nearTarget: false });
   const r = m.step({ now: 600000, desiredYaw: 0, calm: true, canPause: true, nearTarget: false });
   assert.equal(r.startPause, false);
+});
+
+test("motion: Mode Manusia mati tetap belok bertahap lewat sisi terpendek tanpa goyangan", () => {
+  const motion = H.createHuman({ rng: seeded(12), cfg: { pauseEvery: [10, 10] } }).createMotion();
+  const desiredYaw = -Math.PI + 0.2;
+  let currentYaw = Math.PI - 0.2;
+  for (let now = 0; now <= 2000; now += 50) {
+    const result = motion.step({ now, currentYaw, desiredYaw, calm: true, canPause: true, humanize: false });
+    const turn = H.wrapAngle(result.yaw - currentYaw);
+    assert.ok(turn >= -1e-9 && turn <= H.CFG.turnRate * 0.05 + 1e-9);
+    assert.equal(result.startPause, false);
+    currentYaw = result.yaw;
+  }
+  assert.equal(currentYaw, desiredYaw);
+});
+
+test("motion: beralih Mode Manusia saat jeda memakai arah aktual saat melanjutkan", () => {
+  const motion = H.createHuman({ rng: seeded(13), cfg: { pauseEvery: [50, 50], pauseLen: [2000, 2000] } }).createMotion();
+  const state = { currentYaw: 0, desiredYaw: 0, calm: true, canPause: true };
+  motion.step({ ...state, now: 1000 });
+  assert.equal(motion.step({ ...state, now: 1050 }).startPause, true);
+  assert.equal(motion.paused(1100), true);
+  const resume = motion.step({ ...state, now: 1100, currentYaw: 1, humanize: false });
+  assert.equal(motion.paused(1100), false);
+  assert.ok(Math.abs(resume.yaw - 0.85) < 1e-9);
 });
 
 // Integrasi dengan navigator: jeda manusia tidak boleh dianggap nyangkut atau tanpa kemajuan.
