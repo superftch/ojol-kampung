@@ -783,17 +783,10 @@
     }
   }
 
-  function compareSemver(a, b) {
-    const pa = String(a || "").replace(/^[vV]/, "").split(".").map(s => parseInt(s, 10) || 0);
-    const pb = String(b || "").replace(/^[vV]/, "").split(".").map(s => parseInt(s, 10) || 0);
-    const len = Math.max(pa.length, pb.length);
-    for (let i = 0; i < len; i++) {
-      const da = pa[i] || 0;
-      const db = pb[i] || 0;
-      if (da !== db) return da < db ? -1 : 1;
-    }
-    return 0;
-  }
+  // Versi protokol lobby (REST/WebSocket), terpisah dari versi extension: rilis patch/minor/major extension
+  // tidak memblokir lobby. Naikkan hanya bila format pesan lobby berubah tidak kompatibel (samakan dengan
+  // LOBBY_PROTOCOL_VERSION di app/web/mancing_lobby.py).
+  const LOBBY_PROTOCOL_VERSION = 1;
 
   function saveLobbySession() {
     try {
@@ -980,7 +973,7 @@
   function lobbyWsUrl(code) {
     const base = getLobbyBaseUrl().replace(/^http(s?):\/\//i, (_m, sec) => (sec ? "wss://" : "ws://"));
     const token = lobbyState.role === "host" ? lobbyState.hostToken : lobbyState.memberToken;
-    return `${base}/api/mancing-lobby/ws/${encodeURIComponent(code)}?v=${encodeURIComponent(getExtensionVersion())}&token=${encodeURIComponent(token || "")}`;
+    return `${base}/api/mancing-lobby/ws/${encodeURIComponent(code)}?v=${encodeURIComponent(getExtensionVersion())}&p=${LOBBY_PROTOCOL_VERSION}&token=${encodeURIComponent(token || "")}`;
   }
 
   function lobbyWsCanSend() {
@@ -1139,7 +1132,8 @@
         ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
         : null,
       passengers: penumpang,
-      clientVersion: getExtensionVersion()
+      clientVersion: getExtensionVersion(),
+      clientProtocol: LOBBY_PROTOCOL_VERSION
     };
   }
 
@@ -1152,7 +1146,8 @@
       pos: typeof liveShipData.x === "number" && typeof liveShipData.z === "number"
         ? { x: Math.round(liveShipData.x), z: Math.round(liveShipData.z) }
         : null,
-      clientVersion: getExtensionVersion()
+      clientVersion: getExtensionVersion(),
+      clientProtocol: LOBBY_PROTOCOL_VERSION
     };
   }
 
@@ -1379,14 +1374,15 @@
     renderLobbyPanel();
     await ensureMyCrewName();
     const myVer = getExtensionVersion();
-    const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}`, "GET");
+    const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}&p=${LOBBY_PROTOCOL_VERSION}`, "GET");
     if (res.ok && Array.isArray(res.data?.lobbies)) {
       lobbyState.serverStatus = "connected";
-      const minVer = res.data.minVersion;
-      if ((minVer && compareSemver(myVer, minVer) < 0) || res.data.versionOk === false) {
-        lobbyState.versionMismatch = minVer || true;
+      // Kompatibilitas ditentukan protokol lobby, bukan versi extension
+      const minProto = Number(res.data.minProtocol) || 0;
+      if (res.data.versionOk === false || (minProto && LOBBY_PROTOCOL_VERSION < minProto)) {
+        lobbyState.versionMismatch = true;
         lobbyState.scanned = [];
-        lobbyState.error = `Versi extension v${myVer} terlalu lama (wajib >= v${minVer || "?"}). Silakan update & reload extension.`;
+        lobbyState.error = `Extension v${myVer} memakai protokol lobby lama (v${LOBBY_PROTOCOL_VERSION}, server wajib >= v${minProto || "?"}). Silakan update & reload extension.`;
       } else {
         lobbyState.versionMismatch = null;
         lobbyState.scanned = res.data.lobbies;
@@ -1403,17 +1399,11 @@
 
   function renderLobbyPanel() {
     const statusBadge = document.getElementById("ks-lobby-server-status");
+    // Badge = status server; mode koneksi lobby (Realtime/REST) tampil sebagai teks kecil di bawahnya
+    const lobbyOnline = lobbyState.active && (lobbyWs.open || lobbyState.serverStatus !== "disconnected");
     if (statusBadge) {
       statusBadge.title = "";
-      if (lobbyState.active && lobbyWs.open) {
-        statusBadge.textContent = "⚡ Realtime";
-        statusBadge.style.color = "#4ade80";
-        statusBadge.title = "Tersambung WebSocket: perubahan lobby langsung terkirim.";
-      } else if (lobbyState.active && lobbyState.serverStatus !== "disconnected") {
-        statusBadge.textContent = "🟡 REST";
-        statusBadge.style.color = "#fbbf24";
-        statusBadge.title = "Realtime belum tersambung: memakai polling REST tiap 4 dtk (sambung ulang otomatis).";
-      } else if (lobbyState.serverStatus === "connected") {
+      if (lobbyOnline || lobbyState.serverStatus === "connected") {
         statusBadge.textContent = "🟢 Connected";
         statusBadge.style.color = "#4ade80";
       } else if (lobbyState.serverStatus === "disconnected") {
@@ -1425,6 +1415,24 @@
       } else {
         statusBadge.textContent = "⚪ Belum cek";
         statusBadge.style.color = "#9ca3af";
+      }
+    }
+    const connMode = document.getElementById("ks-lobby-conn-mode");
+    if (connMode) {
+      if (lobbyOnline && lobbyWs.open) {
+        connMode.style.display = "";
+        connMode.textContent = "⚡ realtime";
+        connMode.style.color = "#4ade80";
+        connMode.title = "Tersambung WebSocket: perubahan lobby langsung terkirim.";
+      } else if (lobbyOnline) {
+        connMode.style.display = "";
+        connMode.textContent = "🔁 rest";
+        connMode.style.color = "#fbbf24";
+        connMode.title = "Realtime belum tersambung: memakai polling REST tiap 4 dtk (sambung ulang otomatis).";
+      } else {
+        connMode.style.display = "none";
+        connMode.textContent = "";
+        connMode.title = "";
       }
     }
     const hostBtn = document.getElementById("ks-lobby-host-btn");
@@ -1544,7 +1552,10 @@
       joinBtn.disabled = Boolean(lobbyState.versionMismatch && !joined);
       joinBtn.style.opacity = joinBtn.disabled ? "0.5" : "1";
     }
-    if (guestInfo) {
+    // Host sedang membuka lobby: daftar lobby lain tidak relevan (tidak bisa Join), sembunyikan
+    const hostingLobby = lobbyState.active && lobbyState.role === "host";
+    if (guestInfo) guestInfo.style.display = hostingLobby ? "none" : "";
+    if (guestInfo && !hostingLobby) {
       if (lobbyState.error && lobbyState.role !== "host") {
         guestInfo.innerHTML = `<span style="color:#fca5a5;">⚠️ ${escapeHtml(lobbyState.error)}</span>`;
       } else if (lobbyState.active && lobbyState.role === "guest" && lobbyState.lobby) {
@@ -6166,7 +6177,10 @@
                 <span style="font-weight: 800; color: #5eead4; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;">🌐 Lobby</span>
                 <span style="display: flex; align-items: center; gap: 6px;">
                   <span id="ks-crew-badge" style="font-size: 11px; color: #5eead4; font-weight: 700;"></span>
-                  <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                  <span style="display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15;">
+                    <span id="ks-lobby-server-status" style="font-size: 11px; font-weight: 700; color: #9ca3af;">⚪ Belum cek</span>
+                    <span id="ks-lobby-conn-mode" style="display: none; font-size: 9px; font-weight: 600; color: #9ca3af;"></span>
+                  </span>
                   <button type="button" id="ks-lobby-scan-btn" class="ks-tpl-btn" title="Ping server &amp; refresh semua lobby" style="padding: 2px 6px; font-size: 11px;">🔄</button>
                 </span>
               </div>

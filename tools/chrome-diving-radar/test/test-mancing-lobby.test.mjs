@@ -45,7 +45,9 @@ test("mancing-lobby: manifest, background.js proxy, dan mancing.js UI terpasang"
   assert.ok(mancing.includes("restoreLobbySession"));
   assert.ok(mancing.includes("LOBBY_SESSION_KEY"));
   assert.ok(mancing.includes("getExtensionVersion"));
-  assert.ok(mancing.includes("compareSemver"));
+  assert.ok(mancing.includes("LOBBY_PROTOCOL_VERSION"));
+  assert.ok(mancing.includes("clientProtocol: LOBBY_PROTOCOL_VERSION"));
+  assert.ok(!mancing.includes("compareSemver"));
   assert.ok(mancing.includes("clientVersion"));
   assert.ok(!mancing.includes('id="ks-crew-pilot"'));
   assert.ok(!mancing.includes('id="ks-crew-numpang"'));

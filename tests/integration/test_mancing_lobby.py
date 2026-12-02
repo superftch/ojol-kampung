@@ -196,6 +196,40 @@ def test_lobby_rejects_outdated_extension_version():
     assert res_list_old.json()["versionOk"] is False
 
 
+def test_lobby_compat_uses_protocol_not_extension_version():
+    client = _client()
+    # Rilis extension apa pun (patch/minor/major) dengan protokol yang sama tetap boleh memakai lobby
+    for ver in ("2.18.1", "2.19.0", "3.0.0"):
+        res = client.post(
+            "/api/mancing-lobby/host",
+            json={
+                "hostName": f"Kapten{ver}",
+                "maxSeats": 2,
+                "clientVersion": ver,
+                "clientProtocol": mancing_lobby.LOBBY_PROTOCOL_VERSION,
+            },
+        )
+        assert res.status_code == 200, ver
+    # Protokol menentukan, bukan angka versi extension
+    res_old_proto = client.post(
+        "/api/mancing-lobby/host",
+        json={
+            "hostName": "KaptenProtoLama",
+            "maxSeats": 2,
+            "clientVersion": "9.9.9",
+            "clientProtocol": 0,
+        },
+    )
+    assert res_old_proto.status_code == 426
+    listing = client.get(
+        f"/api/mancing-lobby?v=2.18.5&p={mancing_lobby.LOBBY_PROTOCOL_VERSION}"
+    ).json()
+    assert listing["versionOk"] is True
+    assert listing["minProtocol"] == mancing_lobby.MIN_LOBBY_PROTOCOL
+    with client.websocket_connect("/api/mancing-lobby/ws/ABCDE?v=9.0.0&p=0") as ws:
+        assert ws.receive_json()["status"] == 426
+
+
 def test_join_queue_is_first_come_first_served():
     client = _client()
     code, host_token = _host(client, "KaptenCepat", max_seats=3)  # 2 kursi tamu
