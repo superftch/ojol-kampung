@@ -47,6 +47,8 @@ export interface PlanOptions extends AvoidConfig {
   prevOffset?: number | undefined;
   floorFn?: FloorFn | null | undefined;
   vBand?: number | undefined;
+  /** Tegak pilihan utama (mis. profil jelajah); tanpa nilai: arah ke kedalaman target. */
+  tegakHint?: number | null | undefined;
 }
 
 export interface SteeringPlan {
@@ -88,6 +90,8 @@ export interface NavInput {
   pitch?: number | undefined;
   surfaceY?: number | undefined;
   floorFn?: FloorFn | null | undefined;
+  /** Tegak dari profil kedalaman tercepat (physics.cruiseTegak); null = arah biasa. */
+  tegakHint?: number | null | undefined;
 }
 
 export type NavMode = "none" | "avoid" | "blocked" | "recover" | "direct";
@@ -224,7 +228,7 @@ const api = (function () {
     const bearing = Math.atan2(target.x - pos.x, target.z - pos.z);
     const distXZ = Math.hypot(target.x - pos.x, target.z - pos.z);
     const prevOffset = cfg.prevOffset || 0;
-    const t0 = baseTegak(pos, target, cfg.vBand);
+    const t0 = typeof cfg.tegakHint === "number" ? cfg.tegakHint : baseTegak(pos, target, cfg.vBand);
     const drift = pitchDrift(cfg.pitch);
 
     const reach = Math.max(2, Math.min(cfg.lookahead, distXZ + 0.3));
@@ -376,9 +380,9 @@ const api = (function () {
       // Dekat target pita kedalaman dipersempit: pita 1 m + titik berdiri 2.7 m bisa
       // membuat jarak 3D tetap > 2.8 m dan karakter diam di luar jangkauan buka.
       const vBand = dist3d < nc.nearDist ? 0.3 : 1.0;
-      const t0 = baseTegak(pos, tp, vBand);
+      const t0 = typeof inp.tegakHint === "number" ? inp.tegakHint : baseTegak(pos, tp, vBand);
       const planOpts = {
-        vBand,
+        vBand, tegakHint: inp.tegakHint,
         pitch: inp.pitch, surfaceY: inp.surfaceY, floorFn: inp.floorFn,
         arriveR: nc.arriveR, wpMargin: nc.wpMargin
       };

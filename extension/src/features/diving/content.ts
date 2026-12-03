@@ -266,20 +266,26 @@ export function start(): () => void {
       return byId<HTMLInputElement>("ks-auto-chain-check")?.checked ?? true;
     }
 
+    // Kuota tangkap harian (game: tangkapan.per_hari = 12) dan kapasitas tas (tas_maks = 12).
+    function fishQuotaLeft(): boolean {
+      return liveTangkapan.hariIni < liveTangkapan.perHari && liveTangkapan.tasCount < liveTangkapan.tasMaks;
+    }
+
     function startNextChain(): void {
-      if (fishHuntEnabled && fishForceEnabled) {
+      if (fishHuntEnabled && fishForceEnabled && fishQuotaLeft()) {
         sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
         setNote("⚡🐟 Paksa Buru: mengabaikan kerang...", "#38bdf8", 30000);
         return;
+      }
+      if (fishHuntEnabled && fishForceEnabled) {
+        setNote(`🐟 Kuota ikan penuh (${liveTangkapan.hariIni}/${liveTangkapan.perHari}, tas ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}): lanjut kerang`, "#fbbf24", 15000);
       }
       const next = getNextChainShell();
       console.log("[DivingChain] pilih berikutnya:", next ? "#" + next.i : "tidak ada",
         "| mode:", currentFilterMode);
       if (!next) {
         clearChainFailures();
-        if (fishHuntEnabled && fishHuntMode === "all" &&
-            liveTangkapan.hariIni < liveTangkapan.perHari &&
-            liveTangkapan.tasCount < liveTangkapan.tasMaks) {
+        if (fishHuntEnabled && fishHuntMode === "all" && fishQuotaLeft()) {
           sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
           setNote("🐟 Berburu sisa ikan terdekat...", "#38bdf8", 30000);
           return;

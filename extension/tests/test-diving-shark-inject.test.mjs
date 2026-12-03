@@ -163,7 +163,7 @@ test("inject.js: kabur dari hiu", async (t) => {
     w.advance(200);
     w.setShark({ aktif: true, p: { x: 0, y: -30, z: -150 } });
     w.advance(500);
-    assert.notEqual(w.sc.input.tegak, 1, "tidak naik penuh");
+    // Renang normal boleh naik (profil jelajah); yang diuji: tidak masuk mode kabur.
     assert.ok(!w.sharkEvents.some((e) => e.mode === "flee"));
   });
 
@@ -275,4 +275,22 @@ test("inject.js: belok dekat batu tetap halus tanpa snap 180 derajat", () => {
   }
   w.advance(50);
   assert.ok(angleGap(w.sc.yaw, Math.PI) <= 0.25 + 1e-9);
+});
+
+test("inject.js: Paksa Buru tanpa ikan yang bisa diburu tetap berenang ke kerang", async (t) => {
+  await t.test("target kerang: tidak berhenti 'fish_done' (kuota ikan harian penuh / tidak ada ikan)", () => {
+    const w = makeWorld({ depth: 30, shellDist: 80 });
+    w.start({ fishHunt: { enabled: true, mode: "all", force: true } });
+    w.advance(1500);
+    assert.ok(!w.statuses.some((s) => s.active === false), `berhenti: ${JSON.stringify(w.statuses.at(-1))}`);
+    assert.ok(w.sc.input.y > 0 && w.sc.p.z > 0.5, "maju ke kerang");
+  });
+
+  await t.test("target khusus ikan: berhenti 'fish_done'", () => {
+    const w = makeWorld({ depth: 30, shellDist: 80 });
+    w.start({ target: { i: -1, fishOnly: true }, fishHunt: { enabled: true, mode: "all", force: true } });
+    w.advance(300);
+    assert.equal(w.statuses.at(-1).active, false);
+    assert.equal(w.statuses.at(-1).reason, "fish_done");
+  });
 });

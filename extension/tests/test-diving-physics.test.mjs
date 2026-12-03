@@ -28,14 +28,30 @@ test("diving-physics: daya apung pasif sama dengan gerakPemain", () => {
   near(P.buoyancy(80), -0.12);
 });
 
-test("diving-physics: swimTime = max(horizontal, tegak) karena keduanya bersamaan", () => {
-  // Horizontal saja
-  near(P.swimTime(0, 0, 10, 30, 0, 10), 30 / P.horizSpeed(10));
-  // Turun 30 m sambil maju 10 m: tegak yang menentukan
-  const h = P.depthFactor(25);
-  near(P.swimTime(0, 0, 10, 10, 0, 40), 30 / (2 * h));
+test("diving-physics: swimTime memakai profil tercepat (tegak bersamaan dengan maju)", () => {
+  // Jarak pendek di kedalaman sama: tidak lebih lambat dari meluncur lurus.
+  assert.ok(P.swimTime(0, 0, 10, 30, 0, 10) <= 30 / P.horizSpeed(10) + 1e-9);
+  // Turun 30 m sambil maju 10 m: waktu = waktu turun (antara laju turun di 10 m dan di 40 m).
+  const t = P.swimTime(0, 0, 10, 10, 0, 40);
+  assert.ok(t > 30 / P.sinkSpeed(10) && t < 30 / P.sinkSpeed(40));
   // Naik lebih cepat daripada turun
   assert.ok(P.swimTime(0, 0, 40, 0, 0, 10) < P.swimTime(0, 0, 10, 0, 0, 40));
+});
+
+test("diving-physics: antar kerang dalam yang jauh lebih cepat lewat kedalaman jelajah dangkal", () => {
+  const direct = 150 / P.horizSpeed(45);
+  const p = P.diveProfile(150, 45, 45);
+  assert.ok(p.time < direct * 0.85, `profil ${p.time} vs lurus ${direct}`);
+  assert.equal(p.cruise, P.CRUISE_MIN_DEPTH);
+  // Leg pendek: tidak perlu naik jauh.
+  assert.ok(P.diveProfile(10, 45, 45).cruise > 40);
+});
+
+test("diving-physics: cruiseTegak naik dulu, meluncur, lalu menyerahkan fase turun", () => {
+  assert.equal(P.cruiseTegak(150, 45, 45), 1);
+  assert.equal(P.cruiseTegak(150, 1, 45), 0);
+  assert.equal(P.cruiseTegak(20, 1, 45), null);
+  assert.equal(P.cruiseTegak(5, 45, 45), null);
 });
 
 test("diving-physics: semua batuBesar berada di hamparan pasir yang tercatat", () => {

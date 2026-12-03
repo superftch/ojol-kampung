@@ -6,6 +6,7 @@ import divingAvoid from "../diving/avoid.ts";
 import divingHuman from "../diving/human.ts";
 import divingHunt from "../diving/hunt.ts";
 import divingOpen from "../diving/open.ts";
+import { cruiseTegak } from "../diving/physics.ts";
 import divingRoute from "../diving/route.ts";
 import divingShark from "../diving/shark.ts";
 import { exposeDivingDump, getInstance, initDivingData, setRealKerang, setShellReachable, type DivingData } from "./globals.ts";
@@ -1093,11 +1094,17 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       if (sharkTick(sc, p, now) || autopilot.target !== target0) return;
 
       // Mode Paksa Buru: abaikan kerang, langsung buru ikan sesuai aturan mode yang dipilih
+      // Paksa Buru: ikan dulu, kerang diabaikan. Bila tidak ada ikan yang bisa diburu (kuota harian
+      // game 12 tercapai, tas penuh, atau semua ikan dilewati), target kerang tetap dikejar; hanya
+      // target khusus ikan yang berhenti.
       const cfgNow = huntCfg();
-      if (cfgNow.enabled && cfgNow.force) {
+      const forceHunt = cfgNow.enabled && cfgNow.force;
+      if (forceHunt) {
         if (fishHuntTick(sc, p, now, null, Infinity)) return;
-        stopAutopilot("fish_done");
-        return;
+        if (target0.fishOnly) {
+          stopAutopilot("fish_done");
+          return;
+        }
       }
 
       const gameSelectedTarget = Boolean(item) && callMethod(sc, "kerangDekat") === target0.i;
@@ -1107,7 +1114,7 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       }
 
       // Berburu ikan sekalian (mode "near_route" atau "all") saat berenang
-      if (fishHuntTick(sc, p, now, target0, gd)) return;
+      if (!forceHunt && fishHuntTick(sc, p, now, target0, gd)) return;
       if (target0.fishOnly) {
         stopAutopilot("fish_done");
         return;
@@ -1151,7 +1158,12 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
 
       // Navigator: hindari batu, waypoint A* bila rute terhalang batu, pulihkan bila nyangkut.
       const planned = plannedWaypoint(sc, p, target, now);
-      const out: NavResult = nv.step({ now, pos: { x: p.x, y: p.y, z: p.z }, target: planned, ...navInputEnv(sc) });
+      // Profil kedalaman tercepat ("Berat" game = laju dari kedalaman pemain): naik ke kedalaman
+      // jelajah, meluncur, lalu turun menjelang kerang. Hanya saat menuju kerang langsung; waypoint
+      // A* (memutari/di atas batu) tetap menentukan kedalaman sendiri.
+      const direct = planned.x === target.x && planned.z === target.z;
+      const tegakHint = direct ? cruiseTegak(distXZ, pd, target.d) : null;
+      const out: NavResult = nv.step({ now, pos: { x: p.x, y: p.y, z: p.z }, target: planned, tegakHint, ...navInputEnv(sc) });
 
       if (out.stop) {
         // stopAutopilot mencatat alasan beserta snapshot ke konsol dan buffer log.
