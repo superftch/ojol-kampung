@@ -5,7 +5,6 @@ import {
   formatWibResetCountdown, isDailyStatusPayload, shouldCacheDailyStatus,
   type DailyStatusPayload, type StatusLine
 } from "./status.ts";
-import { GRAFIK_AFK_KEY, GRAFIK_MODE_KEY, isGrafikMode, readStoredGrafikConfig, type GrafikMode } from "../../features/grafik/engine.ts";
 
 export const GAME_URL = "https://www.kampungsebelah.com";
 
@@ -20,17 +19,8 @@ export const POPUP_SWITCHES: readonly SwitchSpec[] = [
   { id: "btn-toggle-kebutuhan-hud", key: "ks_kebutuhan_hud_visible" },
   { id: "btn-toggle-ojol-hud", key: "ks_ojol_hud_visible" },
   // Asisten Airsoft: HUD tampil secara default di /airsoft.
-  { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true },
-  // Grafik: batasi adegan santai ke 20 fps setelah 1 menit tanpa input (berlaku di mode Optimal/Ringan).
-  { id: "btn-toggle-grafik-afk", key: GRAFIK_AFK_KEY, on: "Aktif", off: "Mati" }
+  { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true }
 ];
-
-/** Keterangan singkat di bawah pilihan mode grafik popup. */
-export const GRAFIK_MODE_HINTS: Readonly<Record<GrafikMode, string>> = {
-  asli: "Extension tidak mengubah render game.",
-  optimal: "Tampilan tetap. Adegan santai 30 fps saat diam, resolusi turun sendiri hanya saat game tersendat.",
-  ringan: "Seperti Optimal + resolusi 1×, bayangan mati, antialias mati, dan mode ringan bawaan mancing/diving/berburu/airsoft. Muat ulang halaman agar antialias & detail ikut ringan."
-};
 
 /** Tombol yang membuka halaman game di tab baru. */
 export const POPUP_LINKS: Readonly<Record<string, string>> = {
@@ -165,21 +155,6 @@ function bindFutsal(): void {
   }
 }
 
-function bindGrafik(): void {
-  const select = byId<HTMLSelectElement>("grafik-mode");
-  const hint = byId("grafik-hint");
-  if (!select || !chrome.storage?.local) return;
-  const render = (mode: GrafikMode): void => {
-    select.value = mode;
-    if (hint) hint.textContent = GRAFIK_MODE_HINTS[mode];
-  };
-  chrome.storage.local.get([GRAFIK_MODE_KEY], (res) => render(readStoredGrafikConfig(res).mode));
-  select.addEventListener("change", () => {
-    const mode = isGrafikMode(select.value) ? select.value : "asli";
-    chrome.storage.local.set({ [GRAFIK_MODE_KEY]: mode }, () => render(mode));
-  });
-}
-
 function bindTabs(): void {
   const switchTab = (tabId: PopupTab): void => {
     try { localStorage.setItem("ks_popup_active_tab", tabId); } catch { /* storage diblokir */ }
@@ -293,7 +268,6 @@ export function startPopup(): void {
   if (versionEl && chrome.runtime?.getManifest) versionEl.textContent = `v${chrome.runtime.getManifest().version}`;
   bindLinks();
   bindFutsal();
-  bindGrafik();
   bindTabs();
   bindDailyStatus();
 }

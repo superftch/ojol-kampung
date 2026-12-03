@@ -167,8 +167,6 @@
 
     .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
     .field { display: grid; gap: 3px; color: var(--muted); font-size: 11.5px; }
-    .fields--single { grid-template-columns: 1fr; }
-    .grafik-hint { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
     select {
       width: 100%;
       min-height: 30px;
@@ -393,24 +391,6 @@
         </button>
         <button type="button" class="switch-row" id="btn-toggle-airsoft-hud" role="switch" aria-checked="true">
           <span>🥽 Asisten Airsoft</span><span class="state">Tampil</span><span class="switch" aria-hidden="true"></span>
-        </button>
-      </div>
-
-      <div class="group group--pad">
-        <div class="fields fields--single">
-          <label class="field">🎨 Grafik game
-            <select id="grafik-mode">
-              <option value="asli">Asli (tanpa ubahan)</option>
-              <option value="optimal">⚡ Optimal (tampilan tetap)</option>
-              <option value="ringan">🪶 Ringan (detail dikurangi)</option>
-            </select>
-          </label>
-        </div>
-        <p class="grafik-hint" id="grafik-hint"></p>
-      </div>
-      <div class="group">
-        <button type="button" class="switch-row" id="btn-toggle-grafik-afk" role="switch" aria-checked="false">
-          <span>💤 Hemat saat AFK (20 fps)</span><span class="state">Mati</span><span class="switch" aria-hidden="true"></span>
         </button>
       </div>
     </section>
