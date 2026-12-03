@@ -8,7 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from app.web.dashboard_queries import build_dashboard_payload
-from app.web.deps import WebContext, get_ctx, get_current_user, require_user
+from app.web.deps import (
+    WebContext,
+    client_ip,
+    get_ctx,
+    get_current_user,
+    require_admin,
+    require_user,
+)
 from app.web.diving_tracker import DivingTrackerStore
 from app.web.extension_dist import (
     EXTENSION_DIST_DIR,
@@ -16,6 +23,12 @@ from app.web.extension_dist import (
     build_extension_zip,
     is_built,
     read_dist_version,
+)
+from app.web.futsal_telemetry import (
+    MAX_UPLOAD_BYTES,
+    FutsalTelemetryStore,
+    TelemetryRejected,
+    UploadRateLimiter,
 )
 
 router = APIRouter()
@@ -66,6 +79,70 @@ async def record_diving_shell_open(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "stats": stats}
+
+
+futsal_upload_limiter = UploadRateLimiter()
+
+
+async def _read_body_limited(request: Request, limit: int) -> bytes:
+    """Baca body dengan batas ukuran tanpa menampung body raksasa di memori."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(413, "Log terlalu besar")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(413, "Log terlalu besar")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/api/extension/futsal/telemetry")
+async def upload_futsal_telemetry(
+    request: Request,
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+) -> dict[str, object]:
+    """Log lengkap satu laga futsal dari extension (gzip JSON, schemaVersion 2)."""
+    if not futsal_upload_limiter.allow(client_ip(request)):
+        raise HTTPException(429, "Terlalu banyak upload log. Coba lagi nanti.")
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type not in {"application/gzip", "application/json"}:
+        raise HTTPException(415, "Content-Type harus application/gzip atau application/json")
+    body = await _read_body_limited(request, MAX_UPLOAD_BYTES)
+    store = FutsalTelemetryStore(ctx.settings.runtime_dir)
+    try:
+        meta = await asyncio.to_thread(store.save, body, gzipped=content_type == "application/gzip")
+    except TelemetryRejected as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    return {"ok": True, "id": meta["id"]}
+
+
+@router.get("/api/extension/futsal/telemetry")
+async def list_futsal_telemetry(
+    _admin: Annotated[dict, Depends(require_admin)],
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+) -> dict[str, object]:
+    store = FutsalTelemetryStore(ctx.settings.runtime_dir)
+    return {"logs": await asyncio.to_thread(store.list)}
+
+
+@router.get("/api/extension/futsal/telemetry/{log_id}")
+async def download_futsal_telemetry(
+    log_id: str,
+    _admin: Annotated[dict, Depends(require_admin)],
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+) -> Response:
+    store = FutsalTelemetryStore(ctx.settings.runtime_dir)
+    content = await asyncio.to_thread(store.read, log_id)
+    if content is None:
+        raise HTTPException(404, "Log tidak ditemukan")
+    return Response(
+        content=content,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="futsal-{log_id}.json.gz"'},
+    )
 
 
 _NOT_BUILT = "Extension belum di-build. Jalankan `npm run build` di extension/."

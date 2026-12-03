@@ -45,6 +45,25 @@ export interface LobbyResponse {
   error?: string;
 }
 
+/** Hasil unggah log laga futsal ke backend. */
+export interface FutsalUploadResult {
+  ok: boolean;
+  id?: string;
+  error?: string;
+}
+
+/** Log laga futsal (schemaVersion 2). Isi detail hanya diteruskan; server memvalidasi ulang & membatasi ukuran. */
+export interface FutsalMatchLog {
+  schemaVersion: 2;
+  mode: string;
+  meta: Record<string, unknown>;
+  summary: Record<string, unknown>;
+  events: unknown[];
+  frames: unknown[];
+  frameFields: string[];
+  [key: string]: unknown;
+}
+
 export interface ProtectionStatus {
   antiSleep: boolean;
   antiReload: boolean;
@@ -55,6 +74,7 @@ export type RuntimeRequest =
   | { type: "ks_diving_track_open"; payload: ShellOpenPayload }
   | { type: "ks_diving_get_stats"; hari?: string }
   | { type: "ks_berburu_get_config" }
+  | { type: "ks_futsal_upload_log"; payload: FutsalMatchLog }
   | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
   | { type: "ks_mancing_protection"; active: boolean };
 
@@ -65,6 +85,7 @@ export interface RuntimeResponseMap {
   ks_diving_track_open: unknown;
   ks_diving_get_stats: unknown;
   ks_berburu_get_config: BerburuConfig | null;
+  ks_futsal_upload_log: FutsalUploadResult;
   ks_mancing_lobby_req: LobbyResponse;
   ks_mancing_protection: ProtectionStatus | null;
 }
@@ -76,6 +97,7 @@ export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
   "ks_diving_track_open",
   "ks_diving_get_stats",
   "ks_berburu_get_config",
+  "ks_futsal_upload_log",
   "ks_mancing_lobby_req",
   "ks_mancing_protection"
 ]);
@@ -101,6 +123,10 @@ export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
         : { type: "ks_diving_get_stats" };
     case "ks_berburu_get_config":
       return { type: "ks_berburu_get_config" };
+    case "ks_futsal_upload_log": {
+      const payload = parseFutsalMatchLog(message.payload);
+      return payload ? { type: "ks_futsal_upload_log", payload } : null;
+    }
     case "ks_mancing_lobby_req":
       return {
         type: "ks_mancing_lobby_req",
@@ -125,6 +151,20 @@ export function parseShellOpenPayload(value: unknown): ShellOpenPayload | null {
   const kategori = value.kategori === "langka" || value.kategori === "biasa" ? value.kategori : "kosong";
   const username = typeof value.username === "string" ? value.username.trim().slice(0, 64) : "";
   return { username: username || "Anonim", hari: value.hari, shellIndex, kategori, isi, langka: value.langka === true && isi === "mutiara" };
+}
+
+const FUTSAL_MODES = new Set(["solo", "team", "radar"]);
+
+/** Bentuk dasar log laga futsal (batas jumlah sama dengan server). */
+export function parseFutsalMatchLog(value: unknown): FutsalMatchLog | null {
+  if (!isRecord(value) || Array.isArray(value) || value.schemaVersion !== 2) return null;
+  if (typeof value.mode !== "string" || !FUTSAL_MODES.has(value.mode)) return null;
+  if (!isRecord(value.meta) || !isRecord(value.summary)) return null;
+  const { events, frames, frameFields } = value;
+  if (!Array.isArray(events) || events.length > 20000) return null;
+  if (!Array.isArray(frames) || frames.length > 9000) return null;
+  if (!Array.isArray(frameFields) || frameFields.length > 64 || !frameFields.every((f) => typeof f === "string")) return null;
+  return value as FutsalMatchLog;
 }
 
 export function isValidDivingConfig(config: unknown): config is DivingConfig {

@@ -25,6 +25,12 @@ Tipe TypeScript bukan validasi: data yang melewati batas konteks bertipe `unknow
   memakai `credentials: "omit"`, `redirect: "error"`, dan timeout.
 - **Payload dari halaman**: `ks_diving_track_open` dinormalisasi (`parseShellOpenPayload`) sebelum
   dikirim ke backend; backend juga memvalidasi.
+- **Log laga futsal**: setelah laga selesai, content script mengirim `ks_futsal_upload_log` (event
+  keputusan + posisi pemain/bola 10 Hz, tanpa nama atau kredensial). Bentuknya dicek
+  `parseFutsalMatchLog`; service worker mengirim gzip ke `ojol.jnck.pl/api/extension/futsal/telemetry`
+  (`credentials: "omit"`, maks 4 MB). Server membatasi ukuran body & hasil dekompresi, memvalidasi
+  ulang, membatasi laju per IP, tidak menyimpan IP, dan menghapus log setelah 30 hari. Pemain bisa
+  mematikannya lewat toggle di HUD futsal; daftar & unduhan log hanya untuk admin.
 - **Tanpa kode dinamis**: tidak ada `eval`, `Function`, `import()`, `importScripts`, injeksi
   `<script>`, atau `executeScript` (ditegakkan tes AST). Pembaruan konfigurasi hanya JSON OTA.
 - **Escape HTML**: satu implementasi `shared/html.ts`, meng-escape `& < > " '`.

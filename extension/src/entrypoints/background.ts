@@ -4,6 +4,7 @@ import { LOBBY_WS_PORT } from "../core/messaging/contract.ts";
 import { createMessageListener } from "../core/messaging/router.ts";
 import { berburuConfigHandler } from "../features/berburu/background.ts";
 import { divingConfigHandler, divingStatsHandler, divingTrackOpenHandler } from "../features/diving/background.ts";
+import { futsalUploadHandler } from "../features/futsal/background.ts";
 import {
   handleLobbyPort,
   lobbyRequestHandler,
@@ -16,6 +17,7 @@ chrome.runtime.onMessage.addListener(createMessageListener({
   ks_diving_track_open: divingTrackOpenHandler,
   ks_diving_get_stats: divingStatsHandler,
   ks_berburu_get_config: berburuConfigHandler,
+  ks_futsal_upload_log: futsalUploadHandler,
   ks_mancing_lobby_req: lobbyRequestHandler,
   ks_mancing_protection: mancingProtectionHandler
 }));

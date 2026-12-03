@@ -14,6 +14,9 @@ import {
 } from "./control.ts";
 import { createFutsalHud, type FutsalHud } from "./hud.ts";
 import {
+  buildMatchLogPayload, createMatchRecording, recordEvent, recordFrame, shouldUploadMatch, type MatchRecording
+} from "./recorder.ts";
+import {
   DEFAULT_SETTINGS, findMe, isFutsalMode, mergeSyncedSettings, parseFutsalMode, parseFutsalState, type FutsalEventState, type FutsalMode,
   type FutsalSettings
 } from "./snapshot.ts";
@@ -24,6 +27,8 @@ import {
 
 const MODE_KEY = "ks_futsal_mode";
 const SETTINGS_KEY = "ks_futsal_settings";
+/** Unggah otomatis log laga ke backend (boolean; default aktif). Kunci terpisah agar popup tidak menimpanya. */
+const UPLOAD_KEY = "ks_futsal_upload_log";
 const MAX_DEBUG_LOGS = 1200;
 const INIT_FLAG = "__KS_FUTSAL_CONTENT_INIT";
 
@@ -140,18 +145,52 @@ export function start(): () => void {
     let lastLogRole: string | null = null;
     let lastLogAt = 0;
     let matchStats = createMatchStats(Date.now());
+    let recording: MatchRecording = createMatchRecording(Date.now());
+    let uploadEnabled = true;
     const kickState = createKickState();
     const smoothState = createSmoothState();
     const ballProtectionTracker = createBallProtectionTracker();
 
     const liveState = () => (lastState?.active ? lastState : null);
     const telemetry = () => buildTelemetryPayload(mode, matchStats, debugLogs, liveState());
+    const matchLog = () => {
+      const state = liveState();
+      return buildMatchLogPayload(mode, matchStats, recording, state, {
+        extensionVersion: chrome.runtime.getManifest?.().version ?? "unknown",
+        tingkat: futsalSettings.tingkat,
+        perTim: futsalSettings.perTim,
+        myId: state ? state.myId : null
+      }, Date.now());
+    };
+
+    /** Laga baru: statistik & rekaman mulai dari nol. */
+    function resetMatch(): void {
+      matchStats = createMatchStats(Date.now());
+      recording = createMatchRecording(Date.now());
+      hud?.renderDebug(null);
+      hud?.setUploadStatus("");
+    }
+
+    function uploadMatchLog(): void {
+      if (!uploadEnabled || !shouldUploadMatch(recording) || !chrome.runtime?.sendMessage) return;
+      recording.uploaded = true;
+      hud?.setUploadStatus("☁️ Mengirim log laga…");
+      chrome.runtime.sendMessage({ type: "ks_futsal_upload_log", payload: matchLog() }).then((res: unknown) => {
+        if (life.disposed) return;
+        const ok = isObject(res) && res.ok === true;
+        const detail = isObject(res) && typeof res.error === "string" ? res.error : "tidak ada respons";
+        hud?.setUploadStatus(ok ? "☁️ Log laga terkirim" : `⚠️ Gagal kirim log: ${detail}`);
+      }, () => {
+        if (!life.disposed) hud?.setUploadStatus("⚠️ Gagal kirim log");
+      });
+    }
 
     exposeGlobal(life, "__KS_FUTSAL_LOGS", debugLogs);
     exposeGlobal(life, "__KS_FUTSAL_DEBUG", {
       getSummary: () => formatDebugSummary(matchStats),
       getLogs: () => debugLogs.slice(),
-      getTelemetry: () => telemetry()
+      getTelemetry: () => telemetry(),
+      getMatchLog: () => matchLog()
     });
 
     function sendCmd(detail: FutsalCommand): void {
@@ -165,8 +204,10 @@ export function start(): () => void {
     }
 
     function pushDebugLog(event: string, data: Record<string, unknown> = {}): void {
-      debugLogs.push({ t: Date.now(), event, ...data });
+      const entry = { t: Date.now(), event, ...data };
+      debugLogs.push(entry);
       if (debugLogs.length > MAX_DEBUG_LOGS) debugLogs.shift();
+      recordEvent(recording, entry);
       syncDebugToMainWorld();
     }
 
@@ -202,7 +243,7 @@ export function start(): () => void {
     }
 
     function downloadTelemetryJson(button: HTMLButtonElement, label: string): void {
-      const payload = JSON.stringify(telemetry(), null, 2);
+      const payload = JSON.stringify(matchLog());
       const blob = new Blob([payload], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -228,16 +269,26 @@ export function start(): () => void {
           if (mode === "radar" && autoEnabled) setAutoEnabled(false);
         },
         onToggle: toggleAuto,
-        onDownload: downloadTelemetryJson
+        onDownload: downloadTelemetryJson,
+        onUploadToggle(enabled) {
+          uploadEnabled = enabled;
+          if (chrome.storage?.local) void chrome.storage.local.set({ [UPLOAD_KEY]: enabled });
+        }
       }, life);
       hud.setAutoEnabled(autoEnabled);
+      hud.setUploadEnabled(uploadEnabled);
       return hud;
     }
 
     // --- Setelan dari popup (chrome.storage & pesan) ---
     if (chrome.storage?.local) {
-      chrome.storage.local.get([SETTINGS_KEY], (res) => {
-        if (!life.disposed && res?.[SETTINGS_KEY]) applySyncedSettings(res[SETTINGS_KEY]);
+      chrome.storage.local.get([SETTINGS_KEY, UPLOAD_KEY], (res) => {
+        if (life.disposed) return;
+        if (res?.[SETTINGS_KEY]) applySyncedSettings(res[SETTINGS_KEY]);
+        if (typeof res?.[UPLOAD_KEY] === "boolean") {
+          uploadEnabled = res[UPLOAD_KEY];
+          hud?.setUploadEnabled(uploadEnabled);
+        }
       });
       if (chrome.storage.onChanged) {
         const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string): void => {
@@ -292,10 +343,8 @@ export function start(): () => void {
       const me = findMe(state);
 
       // Reset statistik jika match baru dimulai ulang
-      if (state.fase === "siap" && matchStats.shownAfterMatch) {
-        matchStats = createMatchStats(Date.now());
-        view.renderDebug(null);
-      }
+      if (state.fase === "siap" && matchStats.shownAfterMatch) resetMatch();
+      recordFrame(recording, state, Date.now());
 
       if (me && state.bola) {
         const stunned = recordMatchTick(matchStats, state, me, { nowMs: Date.now(), perfNow: performance.now() });
@@ -307,11 +356,12 @@ export function start(): () => void {
         if (!matchStats.shownAfterMatch) {
           matchStats.shownAfterMatch = true;
           console.log("[FutsalDebug]", formatDebugSummary(matchStats));
+          uploadMatchLog();
         }
         view.renderDebug(debugSummaryLines(formatDebugSummary(matchStats)));
       } else if (state.fase === "main" && matchStats.shownAfterMatch) {
-        matchStats = createMatchStats(Date.now());
-        view.renderDebug(null);
+        resetMatch();
+        recordFrame(recording, state, Date.now());
       }
 
       view.drawRadar(state);

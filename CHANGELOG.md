@@ -6,7 +6,16 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
-## [Unreleased] — Extension v3.0.0
+## [Unreleased] — Extension v3.5.0
+
+### Added
+- **Futsal — log laga ke server**: setiap laga direkam penuh (semua event keputusan + posisi
+  pemain & bola 10 Hz) dan diunggah otomatis (gzip) ke `POST /api/extension/futsal/telemetry`
+  saat laga selesai. Toggle "Kirim log laga ke server" di HUD; tombol unduh memakai payload yang
+  sama. Server menyimpan per laga di `runtime_dir/futsal_telemetry/` selama 30 hari (kuota 1 GB),
+  admin dapat melihat daftar dan mengunduh lewat `GET /api/extension/futsal/telemetry[/{id}]`.
+
+## Extension v3.0.0
 
 ### Changed
 - **Extension — arsitektur TypeScript + esbuild**: seluruh sumber `extension/src` TypeScript strict

@@ -60,7 +60,7 @@ memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan 
 | tpu | `content.ts` + `hud.ts` | `game-bridge/tpu.ts` | - | `engine.ts` (data benda, A*, navigator waypoint) |
 | minigame | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | - | - | `engine.ts` |
 | presence | `content.ts` (`createPresence` dengan dependensi disuntikkan) | - | - | - |
-| futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | - | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts` |
+| futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | `background.ts` (unggah log laga gzip) | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts`, `recorder.ts` (event + frame 10 Hz satu laga) |
 | berburu | `content.ts` + `hud.ts` | `page.ts` | `background.ts` (OTA angka taktik & ekonomi) | `engine.ts` (keputusan auto-buru, tuning OTA, gerbang perintah, jeda WASD), `ballistics.ts`, `nav.ts` |
 | airsoft | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | `page.ts` | - | `engine.ts` |
 | game-bridge | - | `page.ts` (boot) + modul per game: `prototype-hooks.ts`, `fetch-observer.ts`, `kru-log.ts`, `diving-autopilot.ts`, `diving-wallhack.ts`, `ojol-autopilot.ts`, `tpu.ts`; `globals.ts` satu-satunya pemilik `window.__KS_*` bridge | - | `guards.ts`, `fiber.ts`, `pancing-fetch.ts`, `diving-scene.ts`, `mancing-engine.ts`, `mancing-boats.ts` |
