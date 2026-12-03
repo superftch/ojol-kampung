@@ -168,7 +168,7 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
               </div>
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0;">
                 <button type="button" id="ks-ternak-mode-normal" data-ternak-mode="normal" class="ks-tpl-btn" title="Mode Normal: kumpul sesuai target umpan-ikan lalu Celup di ≥25m &amp; jual ikan." style="padding: 5px 8px; font-size: 12px;">Normal</button>
-                <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; ikan non-umpan dijual (&gt; modal) atau disimpan agar tidak rugi, dan dibuang bila kuota/tas penuh." style="padding: 5px 8px; font-size: 12px;">Agresif</button>
+                <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn" title="Mode Agresif: terus ternak Cacing di dangkal sampai target tercapai; ikan non-umpan mengikuti pengaturan Metode Jual." style="padding: 5px 8px; font-size: 12px;">Agresif</button>
               </div>
             </div>
             <div id="ks-tpl-desc" style="font-size: 12px; color: #9ca3af; margin-top: 5px; line-height: 1.35;">

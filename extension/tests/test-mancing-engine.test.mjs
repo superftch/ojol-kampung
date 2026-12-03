@@ -2588,7 +2588,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     );
   });
 
-  await t.test("Ternak Agresif mode keeps bait fish and discards/releases everything else", () => {
+  await t.test("Ternak Agresif mode keeps bait fish and follows Metode Jual for everything else", () => {
     const mancingSrc = readMancingFeatureSrc();
 
     const sandbox = {
@@ -2623,7 +2623,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "JADIKAN_UMPAN"
     );
 
-    // 2. Non-bait fish > baitCost with jual available -> JUAL (recovers Cacing cost so Ternak Agresif doesn't lose coins)
+    // 2. Non-bait fish follows Metode Jual ("all") -> JUAL
     assert.equal(
       sandbox.decideSmartLootAction({
         isTrash: false,
@@ -2651,7 +2651,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "SIMPAN"
     );
 
-    // 2c. Non-bait fish <= baitCost with Tas full -> LEPAS (don't waste sell quota on <= baitCost)
+    // 2c. Agresif has no "> modal umpan" rule: Metode Jual "all" sells even a fish at bait cost
     assert.equal(
       sandbox.decideSmartLootAction({
         isTrash: false,
@@ -2661,6 +2661,34 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
         sisaTas: 0,
         config: agresifCfg,
         availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: false, makan: false, lepas: true }
+      }),
+      "JUAL"
+    );
+
+    // 2c'. Metode Jual "above-min": cheap fish (> modal, < min) is kept in Tas, not sold
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.6,
+        baitCost: 0.2,
+        sisaJual: 20,
+        sisaTas: 10,
+        config: { ...agresifCfg, sellMethod: "above-min", sellMinPrice: 1.0 },
+        availableButtons: { buang: false, umpanIkan: false, jual: true, simpan: true, makan: false, lepas: true }
+      }),
+      "SIMPAN"
+    );
+
+    // 2c''. Jual quota & Tas full: same fallback as Metode Jual in other modes (lepas)
+    assert.equal(
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.6,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 0,
+        config: { ...agresifCfg, sellMethod: "above-min", sellMinPrice: 1.0 },
+        availableButtons: { buang: true, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: true }
       }),
       "LEPAS"
     );
@@ -2679,7 +2707,28 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
       "LEPAS"
     );
 
-    // 3. Card with explicit buang button & no jual/simpan -> BUANG
+    // 2e. Regression: Metode Jual "above-min" 3 koin must never sell a 0.8 koin fish via plain JUAL
+    const min3 = { ...agresifCfg, sellMethod: "above-min", sellMinPrice: 3, autoJualTasPenuh: false };
+    const btns = { buang: false, umpanIkan: false, jual: true, simpan: true, makan: true, lepas: true };
+    const base08 = { isTrash: false, sellPrice: 0.8, baitCost: 0.2, sisaJual: 20 };
+    // autoSimpan off -> not sold
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 10, config: { ...min3, autoSimpan: false }, availableButtons: btns }), "MAKAN");
+    // Tas full -> not sold
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 0, config: min3, availableButtons: { ...btns, simpan: false } }), "MAKAN");
+    // Smart Tas rejects cheap fish on last slot -> not sold
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 1, minTasFishPrice: 1.0, config: { ...min3, smartTas: true }, availableButtons: btns }), "MAKAN");
+    // Same in non-agresif strategies
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 0, config: { ...min3, strategiUmpan: "just-go" }, availableButtons: { ...btns, simpan: false, makan: false } }), "LEPAS");
+    // Tas full + Smart Tas on: Jual Tas Penuh must not sell a below-min fish
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 0, config: { ...min3, smartTas: true, autoJualTasPenuh: true }, availableButtons: { ...btns, simpan: false } }), "MAKAN");
+    // Tas full + Smart Tas off: Jual Tas Penuh is still honored
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sisaTas: 0, config: { ...min3, smartTas: false, autoJualTasPenuh: true }, availableButtons: { ...btns, simpan: false } }), "JUAL_TAS_PENUH");
+    // >= min fish with sell quota full -> into Tas via Smart Tas
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sellPrice: 3.5, sisaJual: 0, sisaTas: 5, minTasFishPrice: 1.0, config: { ...min3, smartTas: true }, availableButtons: { ...btns, jual: false } }), "SIMPAN");
+    // >= min still sells
+    assert.equal(sandbox.decideSmartLootAction({ ...base08, sellPrice: 3.2, sisaTas: 10, config: min3, availableButtons: btns }), "JUAL");
+
+    // 3. Non-trash fish with only a buang button: no agresif-only discard rule, same as other modes
     assert.equal(
       sandbox.decideSmartLootAction({
         isTrash: false,
@@ -2690,7 +2739,15 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
         config: agresifCfg,
         availableButtons: { buang: true, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: false }
       }),
-      "BUANG"
+      sandbox.decideSmartLootAction({
+        isTrash: false,
+        sellPrice: 0.2,
+        baitCost: 0.2,
+        sisaJual: 0,
+        sisaTas: 0,
+        config: { ...agresifCfg, ternakMode: "normal" },
+        availableButtons: { buang: true, umpanIkan: false, jual: false, simpan: false, makan: false, lepas: false }
+      })
     );
 
     // 4. Trash catch -> BUANG

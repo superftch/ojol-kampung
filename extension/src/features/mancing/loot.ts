@@ -107,7 +107,7 @@ export type LootAction =
   | "SIMPAN" | "JUAL" | "MAKAN" | "LEPAS" | "BUANG" | "JUAL_SAMPAH" | "JADIKAN_UMPAN" | "JUAL_TAS_PENUH" | "NONE";
 
 export function decideSmartLootAction({
-  isTrash, sellPrice, baitCost, sisaJual, sisaTas, minTasFishPrice = null, config, availableButtons
+  isTrash, sellPrice, sisaJual, sisaTas, minTasFishPrice = null, config, availableButtons
 }: LootInput): LootAction {
   const canKeepBySmartTas = !(
     config.smartTas &&
@@ -115,9 +115,10 @@ export function decideSmartLootAction({
     minTasFishPrice !== null &&
     roundCoin(sellPrice) <= roundCoin(minTasFishPrice)
   );
-  const resolveSaveOrSkip = (isAgresif: boolean): LootAction => {
+  // allowSell=false saat ikan di bawah harga minimum Metode Jual: Smart Tas tidak boleh menjualnya.
+  const resolveSaveOrSkip = (allowSell: boolean): LootAction => {
     if (canKeepBySmartTas) return "SIMPAN";
-    if (!isAgresif && sisaJual > 0 && availableButtons.jual) return "JUAL";
+    if (allowSell && sisaJual > 0 && availableButtons.jual) return "JUAL";
     if (availableButtons.makan) return "MAKAN";
     if (availableButtons.lepas) return "LEPAS";
     if (availableButtons.buang) return "BUANG";
@@ -134,29 +135,26 @@ export function decideSmartLootAction({
     return "JADIKAN_UMPAN";
   }
 
-  // Mode Ternak Agresif: selain ikan umpan, jual jika > modal umpan (atau simpan di tas) agar tidak rugi;
-  // jika kuota jual & tas sudah penuh (atau Smart Tas menolak ikan murah), makan/buang agar progres terus jalan.
-  if (config.strategiUmpan === "ternak-ikan" && config.ternakMode === "agresif") {
-    if (roundCoin(sellPrice) > roundCoin(baitCost) && sisaJual > 0 && availableButtons.jual) return "JUAL";
-    if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) return resolveSaveOrSkip(true);
-    if (availableButtons.makan) return "MAKAN";
-    if (availableButtons.buang) return "BUANG";
-    if (availableButtons.lepas) return "LEPAS";
-    return "NONE";
-  }
-
+  // Semua strategi (termasuk Ternak Agresif) memakai aturan Metode Jual yang sama; tidak ada aturan jual khusus mode.
   const minPrice =
     typeof config.sellMinPrice === "number" && Number.isFinite(config.sellMinPrice) && config.sellMinPrice >= 0
       ? config.sellMinPrice
       : 1.0;
 
+  // Prioritas Metode Jual "above-min": ikan >= minimum dijual selama kuota jual ada (cabang JUAL di bawah);
+  // jika kuota jual penuh, ikan masuk Tas lewat Smart Tas. Ikan di bawah minimum tidak pernah lewat JUAL
+  // biasa: disimpan (Smart Tas memilih yang termahal), dan saat Tas penuh Smart Tas yang mengatur, bukan
+  // Jual Tas Penuh. Jual Tas Penuh hanya dipakai bila Smart Tas mati.
   if (config.sellMethod === "above-min" && roundCoin(sellPrice) < roundCoin(minPrice)) {
     if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) return resolveSaveOrSkip(false);
-    if (config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) return "JUAL_TAS_PENUH";
+    if (!config.smartTas && config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) return "JUAL_TAS_PENUH";
+    if (availableButtons.makan) return "MAKAN";
+    if (availableButtons.lepas) return "LEPAS";
+    return "NONE";
   }
 
   if (sisaJual > 0 && availableButtons.jual) return "JUAL";
-  if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) return resolveSaveOrSkip(false);
+  if (config.autoSimpan && sisaTas > 0 && availableButtons.simpan) return resolveSaveOrSkip(true);
   if (config.autoJualTasPenuh && sisaJual > 0 && availableButtons.jual) return "JUAL_TAS_PENUH";
   if (availableButtons.makan) return "MAKAN";
   if (availableButtons.lepas) return "LEPAS";
