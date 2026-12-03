@@ -66,7 +66,12 @@ export function installTpuCommands(life: Lifecycle): void {
     const inst = getInstance("tpu");
     if (!isObj(inst) || typeof inst.setStick !== "function") return;
     const { turn, forward } = parseTpuStick(e.detail);
-    try { callMethod(inst, "setStick", turn, forward); } catch { /* scene TPU sedang dibongkar */ }
+    try {
+      callMethod(inst, "setStick", turn, forward);
+      // Stik game relatif terhadap yaw kamera, dan kamera ikut berputar ke arah jalan (step(): ikutAt).
+      // Tahan auto-follow selama autopilot menyetir agar arah stik = arah rute (seperti saat kamera ditarik).
+      if ((turn !== 0 || forward !== 0) && isNum(inst.ikutAt)) inst.ikutAt = performance.now() + 400;
+    } catch { /* scene TPU sedang dibongkar */ }
   });
 
   life.listen<CustomEvent<unknown>>(window, "ks_tpu_teleport", (e) => {

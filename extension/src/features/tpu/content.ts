@@ -6,7 +6,7 @@
 // lewat ks_tpu_set_stick / ks_tpu_teleport.
 import { startFeature } from "../../shared/lifecycle.ts";
 import {
-  BENDA_TPU, calculateStick, checkJamAngker, createWaypointNavigator, distanceToBox, evaluateStuck, findBenda, nearestBenda,
+  arrivedAt, BENDA_TPU, calculateStick, checkJamAngker, createWaypointNavigator, evaluateStuck, findBenda, nearestBenda,
   nextTargetId, parseTpuPosition
 } from "./engine.ts";
 import { createTpuHud, type TpuHud, type TpuMode } from "./hud.ts";
@@ -72,6 +72,8 @@ export function start(): () => void {
       logs: []
     };
     const waypoints = createWaypointNavigator();
+    const backoff = { until: 0, sx: 0, sy: 0 };
+    let stuckReplanned = false;
     let hud: TpuHud | null = null;
 
     const inTpu = (): boolean => document.querySelector(TPU_SELECTOR) !== null;
@@ -193,7 +195,16 @@ export function start(): () => void {
       if (document.querySelector('[data-testid="tpu-menggeledah"]')) {
         stopNavigation();
         tpuState.phase = "SEARCHING";
+        tpuState.lastActionTime = now;
         return;
+      }
+
+      // Tiba tapi tombol Geledah tak kunjung muncul (mis. terdorong saat berhenti): jalan lagi.
+      if (tpuState.autoGeledah && tpuState.phase === "SEARCHING" && now - tpuState.lastActionTime > 2500) {
+        tpuState.phase = "NAVIGATING";
+        tpuState.stuckCheckTime = now;
+        tpuState.lastPos = { x: tpuState.playerX, y: tpuState.playerY };
+        addLog("↻ Tombol geledah belum muncul, mendekat lagi...");
       }
 
       if (!tpuState.autoGeledah) {
@@ -236,12 +247,13 @@ export function start(): () => void {
         return;
       }
 
-      const dist = distanceToBox(px, py, target.kotak);
       const btnGeledah = document.querySelector<HTMLButtonElement>('[data-testid="tpu-geledah-btn"]');
-      const geledahReady = Boolean(btnGeledah && !btnGeledah.disabled);
+      const tiba = arrivedAt(px, py, target);
+      // Tombol Geledah game selalu untuk benda terdekat; hanya klik bila itu memang target kita.
+      const geledahReady = Boolean(btnGeledah && !btnGeledah.disabled) && tiba;
 
-      // Jika sudah di samping benda atau tombol Geledah sudah muncul
-      if (dist <= 1.15 || geledahReady) {
+      // Sudah di samping target (dan target = benda terdekat menurut aturan game)
+      if (tiba) {
         stopNavigation();
         tpuState.phase = "SEARCHING";
         if (btnGeledah && geledahReady) {
@@ -262,22 +274,31 @@ export function start(): () => void {
         return;
       }
 
-      // Mode Jalan (Navigasi Alami A* Pathfinder)
+      // Mode Jalan (Navigasi Alami A* Pathfinder). Tidak pernah teleport: semua gerak lewat stik.
+      if (now < backoff.until) {
+        sendStick(backoff.sx, backoff.sy);
+        return;
+      }
       const nextWp = waypoints.next(px, py, target);
       const stick = calculateStick(nextWp.x, nextWp.y, px, py, tpuState.playerYaw);
       sendStick(stick.sx, stick.sy);
 
-      // Proteksi Anti-Stuck: jika diam > 1.5s hitung ulang rute A*, > 3.5s auto-nudge
+      // Proteksi Anti-Stuck: diam > 1.5s -> rute A* baru (sekali), > 3.5s -> mundur 0,5 dtk lalu rute baru
       const movedDist = Math.hypot(px - tpuState.lastPos.x, py - tpuState.lastPos.y);
       const stuck = evaluateStuck(movedDist, now - tpuState.stuckCheckTime, waypoints.hasPath);
       if (stuck === "nudge") {
-        addLog(`⚠️ Terhalang rintangan, auto-nudge ke samping ${target.nama}...`);
+        addLog(`⚠️ Tersangkut menuju ${target.nama}, mundur & cari rute lain...`);
         waypoints.reset();
-        teleportTo(target.standX, target.standY);
+        backoff.until = now + 500;
+        backoff.sx = -stick.sx;
+        backoff.sy = -stick.sy;
+        stuckReplanned = false;
         tpuState.stuckCheckTime = now;
-      } else if (stuck === "replan") {
+      } else if (stuck === "replan" && !stuckReplanned) {
+        stuckReplanned = true;
         waypoints.reset();
       } else if (stuck === "moved") {
+        stuckReplanned = false;
         tpuState.lastPos = { x: px, y: py };
         tpuState.stuckCheckTime = now;
       }

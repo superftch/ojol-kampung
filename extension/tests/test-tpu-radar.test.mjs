@@ -137,6 +137,120 @@ describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
       curY = target.standY;
     }
   });
+
+  it("peta mengikuti modul 437156 live: pos jaga utuh, cungkup menyusut 0.9 m", () => {
+    const world = tpu.buildTpuWorld();
+    // Pos jaga {38,146.2,42.6,150.2} masuk kisi tanpa susut (bundle live 2026-12-03).
+    assert.strictEqual(tpu.isTpuPassable(world, 38.2, 146.4, 0), false);
+    assert.strictEqual(tpu.isTpuPassable(world, 42.4, 150.0, 0), false);
+    // Cungkup {10.2,115.9,13.8,120.1} menyusut 0.9 m: tepinya bisa dilewati, intinya tidak.
+    assert.strictEqual(tpu.isTpuPassable(world, 10.4, 116.1, 0), true);
+    assert.strictEqual(tpu.isTpuPassable(world, 12, 118, 0), false);
+  });
+
+  it("titik berdiri tiap benda membuat game memilih benda itu (terdekat dalam jarak_geledah 1.1 m)", () => {
+    for (const b of tpu.BENDA_TPU) {
+      const terdekat = tpu.BENDA_TPU
+        .map((o) => ({ id: o.id, d: tpu.distanceToBox(b.standX, b.standY, o.kotak) }))
+        .filter((o) => o.d <= 1.1)
+        .sort((x, y) => x.d - y.d)[0];
+      assert.strictEqual(terdekat?.id, b.id, `stand ${b.id} memilih ${terdekat?.id}`);
+    }
+  });
+
+  /**
+   * Port step() scene 3vnvj5vtantkf.js (bundle live 2026-12-03): belok halus, 1.85 m/s, geser per sumbu
+   * dengan E(margin 0.3); kamera ikut arah jalan 1.6 rad/s kecuali ikutAt ditahan (bridge menahannya).
+   * Kembalikan jumlah frame "menabrak" (gerak penuh ditolak E) dan apakah tiba di ke-12 benda.
+   */
+  function simulasiJalan({ kameraIkut }) {
+    const world = tpu.buildTpuWorld();
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const me = { x: world.gerbang.x, y: world.h - 3.2, h: Math.PI, v: 0 };
+    let yaw = Math.PI;
+    const dt = 1 / 60;
+    const nav = tpu.createWaypointNavigator();
+    const hasil = [];
+    for (const id of tpu.getOptimalSearchRoute(tpu.BENDA_TPU.map((b) => b.id))) {
+      const target = tpu.BENDA_TPU.find((b) => b.id === id);
+      nav.reset();
+      let stick = { sx: 0, sy: 0 };
+      let arrived = false;
+      let tabrak = 0;
+      // Posisi & yaw yang dilihat content script tertinggal satu tick bridge (50 ms).
+      let lihat = { x: me.x, y: me.y, yaw };
+      for (let frame = 0; frame < 60 * 180 && !arrived; frame++) {
+        if (frame % 3 === 0) lihat = { x: me.x, y: me.y, yaw };
+        if (frame % 6 === 0) {
+          if (tpu.arrivedAt(lihat.x, lihat.y, target)) { arrived = true; break; }
+          const wp = nav.next(lihat.x, lihat.y, target);
+          const s = tpu.calculateStick(wp.x, wp.y, lihat.x, lihat.y, lihat.yaw);
+          stick = { sx: s.sx, sy: s.sy };
+        }
+        const r = Math.min(1, Math.hypot(stick.sx, stick.sy));
+        let l = 0;
+        if (r > 0.08) {
+          me.h += wrap(yaw - Math.atan2(stick.sx, stick.sy) - me.h) * Math.min(1, 10 * dt);
+          l = 1.85 * r;
+        }
+        me.v += (l - me.v) * Math.min(1, 6 * dt);
+        if (me.v > 0.02) {
+          const ax = Math.sin(me.h) * me.v * dt;
+          const ay = Math.cos(me.h) * me.v * dt;
+          if (tpu.isTpuPassable(world, me.x + ax, me.y + ay)) { me.x += ax; me.y += ay; }
+          else {
+            tabrak++;
+            if (tpu.isTpuPassable(world, me.x + ax, me.y)) me.x += ax;
+            else if (tpu.isTpuPassable(world, me.x, me.y + ay)) me.y += ay;
+            else me.v *= 0.5;
+          }
+        }
+        if (kameraIkut && me.v > 0.3) {
+          const a = wrap(me.h - yaw);
+          if (Math.abs(a) < 2.4) yaw += a * Math.min(1, 1.6 * dt);
+        }
+      }
+      // Aturan game: benda terdekat dengan jarak <= jarak_geledah 1.1 m.
+      const pilihan = tpu.BENDA_TPU
+        .map((o) => ({ id: o.id, d: tpu.distanceToBox(me.x, me.y, o.kotak) }))
+        .filter((o) => o.d <= 1.1)
+        .sort((x, y) => x.d - y.d)[0];
+      hasil.push({ id, arrived, tabrak, pilihan: pilihan?.id, x: me.x, y: me.y });
+    }
+    return hasil;
+  }
+
+  for (const kameraIkut of [false, true]) {
+    it(`simulasi fisika step() game (kamera ikut: ${kameraIkut}): ke-12 benda tanpa menabrak tembok/nisan`, () => {
+      for (const h of simulasiJalan({ kameraIkut })) {
+        assert.ok(h.arrived, `tidak sampai ke ${h.id}; berhenti di (${h.x.toFixed(2)}, ${h.y.toFixed(2)})`);
+        assert.strictEqual(h.pilihan, h.id, `tiba dekat ${h.id} tapi game memilih ${h.pilihan}`);
+        // Toleransi kecil: gesekan sesaat di ujung lengkungan, bukan menempel ke tembok.
+        assert.ok(h.tabrak <= 6, `menabrak rintangan ${h.tabrak} frame menuju ${h.id}`);
+      }
+    });
+  }
+
+  it("navigator tidak pernah memberi waypoint yang terhalang tembok/nisan dari posisi pemain", () => {
+    const world = tpu.buildTpuWorld();
+    const nav = tpu.createWaypointNavigator();
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    let dicek = 0;
+    for (let i = 0; i < 400; i++) {
+      const px = 1 + rnd() * 61;
+      const py = 1 + rnd() * 152;
+      if (!tpu.isTpuPassable(world, px, py)) continue;
+      const target = tpu.BENDA_TPU[i % tpu.BENDA_TPU.length];
+      nav.reset();
+      const wp = nav.next(px, py, target);
+      if (Math.hypot(wp.x - px, wp.y - py) < 0.05) continue;
+      dicek++;
+      assert.ok(tpu.hasTpuClearLine(world, px, py, wp.x, wp.y, 0.3),
+        `waypoint (${wp.x.toFixed(2)}, ${wp.y.toFixed(2)}) terhalang dari (${px.toFixed(2)}, ${py.toFixed(2)})`);
+    }
+    assert.ok(dicek > 100);
+  });
 });
 
 describe("TPU helper murni", () => {

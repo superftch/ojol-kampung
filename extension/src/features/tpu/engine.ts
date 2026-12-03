@@ -106,6 +106,11 @@ export function parseTpuPosition(detail: unknown): { x: number; y: number; yaw: 
 }
 
 // --- Deterministic TPU World & A* Pathfinder (exact port of game module 437156) ---
+// Diverifikasi terhadap bundle live 2026-12-03 (chunk 2vgzsn_f0d-qc.js, modul 437156 + config 348361;
+// gerak pemain di scene 3vnvj5vtantkf.js: step() memakai E(dunia, x, y) margin default 0.3, 1.85 m/s).
+
+/** Config TPU resmi (modul 348361): rect & gerbang dalam petak, meter_per_petak. */
+const TPU_CONFIG = { rect: { x: -8, y: -47, w: 9, h: 22 }, gerbangX: -4, meterPerPetak: 7 } as const;
 
 interface Circle { x: number; y: number; r: number }
 interface RoadSegment { pts: Point[]; lebar: number }
@@ -120,6 +125,12 @@ export interface TpuWorld {
 
 const TPU_NAV_CELL = 0.25;
 const TPU_NAV_MARGIN = 0.32;
+/** Sel yang lolos margin keras tapi tidak lolos margin ini dianggap "mepet" rintangan. */
+const TPU_NAV_COMFORT_MARGIN = 0.65;
+/** Pengali biaya langkah di sel mepet: A* lebih memilih jalan setapak & lorong lebar. */
+const TPU_NAV_TIGHT_COST = 2.5;
+/** Margin badan pemain resmi di step() scene: E(dunia, x, y) tanpa argumen margin = 0.3. */
+const TPU_BODY_MARGIN = 0.3;
 let cachedTpuWorld: TpuWorld | null = null;
 
 function tpuRoadDist(jalan: readonly RoadSegment[], bundaran: Circle, x: number, y: number): number {
@@ -141,10 +152,10 @@ function tpuRoadDist(jalan: readonly RoadSegment[], bundaran: Circle, x: number,
 
 export function buildTpuWorld(): TpuWorld {
   if (cachedTpuWorld) return cachedTpuWorld;
-  const meterPerPetak = 7;
-  const w = 9 * meterPerPetak; // 63
-  const h = 22 * meterPerPetak; // 154
-  const gx = (-4 - -8 + 0.5) * meterPerPetak; // 31.5
+  const { rect, gerbangX, meterPerPetak } = TPU_CONFIG;
+  const w = rect.w * meterPerPetak; // 63
+  const h = rect.h * meterPerPetak; // 154
+  const gx = (gerbangX - rect.x + 0.5) * meterPerPetak; // 31.5
 
   let seed = 0x128cced;
   const rand = (): number => {
@@ -198,6 +209,10 @@ export function buildTpuWorld(): TpuWorld {
       const ty = ay + (rand() - 0.5) * 4;
       if (blockedArea(tx, ty, 2.5) || tpuRoadDist(jalan, bundaran, tx, ty) < 1.6) continue;
       if (!pohon.some((p) => Math.hypot(p.x - tx, p.y - ty) < 7)) {
+        // Game: {s: .8 + .45 * p(), rot: 6.28 * p()} -> dua angka acak ikut terpakai. Tanpa ini
+        // urutan RNG bergeser dan seluruh posisi makam sesudahnya meleset dari peta game.
+        rand(); // s
+        rand(); // rot
         pohon.push({ x: tx, y: ty, jenis: "kamboja", r: 0.35 });
       }
     }
@@ -242,7 +257,9 @@ export function buildTpuWorld(): TpuWorld {
   for (const m of makam) {
     addBox({ x0: m.x - 0.5 * m.s, x1: m.x + 0.5 * m.s, y0: m.y - 1.02 * m.s, y1: m.y + 1.02 * m.s });
   }
-  for (const b of [pos, ...cungkup]) {
+  // Game: `for (let a of (_(k), x))` -> pos jaga utuh, hanya cungkup yang menyusut 0.9 m.
+  addBox(pos);
+  for (const b of cungkup) {
     addBox({ x0: b.x0 + 0.9, x1: b.x1 - 0.9, y0: b.y0 + 0.9, y1: b.y1 - 0.9 });
   }
   // House walls & sekat partition
@@ -290,6 +307,7 @@ export function isTpuPassable(world: TpuWorld | null, x: number, y: number, marg
   return true;
 }
 
+/** grid: 0 = bebas, 1 = terhalang, 2 = bebas tapi mepet rintangan. */
 interface NavGrid { cols: number; rows: number; cellSize: number; grid: Uint8Array }
 const navGrids = new WeakMap<TpuWorld, NavGrid>();
 
@@ -303,7 +321,9 @@ function ensureTpuNavGrid(world: TpuWorld): NavGrid {
     const wy = (r + 0.5) * TPU_NAV_CELL;
     for (let c = 0; c < cols; c++) {
       const wx = (c + 0.5) * TPU_NAV_CELL;
-      grid[r * cols + c] = isTpuPassable(world, wx, wy, TPU_NAV_MARGIN) ? 0 : 1;
+      grid[r * cols + c] = !isTpuPassable(world, wx, wy, TPU_NAV_MARGIN)
+        ? 1
+        : isTpuPassable(world, wx, wy, TPU_NAV_COMFORT_MARGIN) ? 0 : 2;
     }
   }
   const nav = { cols, rows, cellSize: TPU_NAV_CELL, grid };
@@ -311,9 +331,9 @@ function ensureTpuNavGrid(world: TpuWorld): NavGrid {
   return nav;
 }
 
-export function hasTpuLineOfSight(world: TpuWorld | null, ax: number, ay: number, bx: number, by: number, margin = TPU_NAV_MARGIN): boolean {
-  const dist = Math.hypot(bx - ax, by - ay);
-  const steps = Math.max(2, Math.ceil(dist / 0.2));
+/** Garis lurus tengah (tanpa koridor samping) bebas rintangan: jalur badan pemain saat berjalan lurus. */
+export function hasTpuClearLine(world: TpuWorld | null, ax: number, ay: number, bx: number, by: number, margin = TPU_BODY_MARGIN): boolean {
+  const steps = Math.max(2, Math.ceil(Math.hypot(bx - ax, by - ay) / 0.1));
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     if (!isTpuPassable(world, ax + (bx - ax) * t, ay + (by - ay) * t, margin)) return false;
@@ -321,8 +341,31 @@ export function hasTpuLineOfSight(world: TpuWorld | null, ax: number, ay: number
   return true;
 }
 
+/** Jarak samping (m) koridor cek garis pandang, mengikuti smoothing click-to-walk game (±0.2). */
+const TPU_LOS_HALF_WIDTH = 0.2;
+
+/**
+ * Garis pandang "gemuk": sampel tiap 0,2 m di garis tengah dan dua sisi (±0.2 m), seperti smoothing
+ * jalur kaki di game. Mencegah potongan rute menyerempet sudut nisan/tembok sampai pemain tersangkut.
+ */
+export function hasTpuLineOfSight(world: TpuWorld | null, ax: number, ay: number, bx: number, by: number, margin = TPU_NAV_MARGIN): boolean {
+  const dist = Math.hypot(bx - ax, by - ay);
+  const steps = Math.max(2, Math.ceil(dist / 0.2));
+  const ox = dist ? (-(by - ay) / dist) * TPU_LOS_HALF_WIDTH : 0;
+  const oy = dist ? ((bx - ax) / dist) * TPU_LOS_HALF_WIDTH : 0;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = ax + (bx - ax) * t;
+    const y = ay + (by - ay) * t;
+    if (!isTpuPassable(world, x, y, margin)) return false;
+    const side = Math.min(margin, TPU_BODY_MARGIN);
+    if (!isTpuPassable(world, x + ox, y + oy, side) || !isTpuPassable(world, x - ox, y - oy, side)) return false;
+  }
+  return true;
+}
+
 /** Sel di luar grid dianggap terhalang. */
-const isFree = (nav: NavGrid, idx: number): boolean => nav.grid[idx] === 0;
+const isFree = (nav: NavGrid, idx: number): boolean => nav.grid[idx] === 0 || nav.grid[idx] === 2;
 
 function findNearestPassableTpuCell(nav: NavGrid, cx: number, cz: number, maxRadius = 8): { c: number; r: number } | null {
   const { cols, rows } = nav;
@@ -420,7 +463,12 @@ export function findTpuPath(startX: number, startY: number, goalX: number, goalY
   gScore[startIdx] = 0;
 
   const heap = createMinHeap();
-  const hEst = (c: number, r: number): number => Math.hypot(c - gCell.c, r - gCell.r);
+  // Heuristik octile (sama dengan A* click-to-walk game): tepat untuk grid 8 arah.
+  const hEst = (c: number, r: number): number => {
+    const dx = Math.abs(c - gCell.c);
+    const dy = Math.abs(r - gCell.r);
+    return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
+  };
   heap.push(hEst(sCell.c, sCell.r), startIdx);
 
   let found = false;
@@ -443,7 +491,7 @@ export function findTpuPath(startX: number, startY: number, goalX: number, goalY
       if (closed[nIdx] || !isFree(nav, nIdx)) continue;
       // Prevent diagonal corner cutting
       if (dc !== 0 && dr !== 0 && (!isFree(nav, cr * cols + nc) || !isFree(nav, nr * cols + cc))) continue;
-      const tentG = (gScore[cur] ?? Infinity) + cost;
+      const tentG = (gScore[cur] ?? Infinity) + (nav.grid[nIdx] === 2 ? cost * TPU_NAV_TIGHT_COST : cost);
       if (tentG < (gScore[nIdx] ?? Infinity)) {
         gScore[nIdx] = tentG;
         parent[nIdx] = cur;
@@ -485,15 +533,47 @@ export function findTpuPath(startX: number, startY: number, goalX: number, goalY
 
 interface ActivePath { points: Point[]; idx: number; goalX: number; goalY: number; reachable: boolean }
 
+/** Jarak titik ke ruas a-b. */
+function distToSegment(px: number, py: number, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
+}
+
+/** Pemain dianggap keluar rute bila > 2,5 m dari ruas aktif (didorong benda, teleport, dsb.). */
+const TPU_OFF_ROUTE_M = 2.5;
+
+/** Ambang tiba: sedikit di bawah jarak_geledah 1.1 agar tombol Geledah pasti muncul. */
+export const TPU_ARRIVE_M = 1.0;
+
 /**
- * Waypoint navigator TPU berbasis A* (hindari nisan, pohon, tembok, & sekat rumah). Rute dihitung ulang
- * bila target berpindah, rute habis, atau pemain > 10 m dari waypoint aktif.
+ * Sudah tiba di target? Game memilih benda TERDEKAT dalam jarak_geledah (modul 13w2ouetkqx1i), jadi
+ * selain dekat, target harus juga benda terdekat; kalau tidak, teruskan ke titik berdirinya.
  */
-export function createWaypointNavigator(findPath: typeof findTpuPath = findTpuPath) {
+export function arrivedAt(px: number, py: number, target: BendaTpu): boolean {
+  const own = distanceToBox(px, py, target.kotak);
+  if (own > TPU_ARRIVE_M) return false;
+  return BENDA_TPU.every((b) => b.id === target.id || distanceToBox(px, py, b.kotak) > own);
+}
+
+/** Waypoint dianggap tercapai dalam radius ini. */
+const TPU_WAYPOINT_REACHED_M = 0.4;
+/** Jeda minimal (jumlah panggilan next(), ~100 ms) antar hitung ulang rute karena terhalang. */
+const TPU_REPLAN_MIN_CALLS = 5;
+
+/**
+ * Waypoint navigator TPU berbasis A* (hindari nisan, pohon, tembok, & sekat rumah). Waypoint aktif selalu
+ * terlihat lurus dari posisi pemain; rute dihitung ulang bila target berpindah, waypoint terhalang, atau
+ * pemain > 2,5 m keluar dari ruas rute aktif.
+ */
+export function createWaypointNavigator(findPath: typeof findTpuPath = findTpuPath, world: () => TpuWorld = buildTpuWorld) {
   let active: ActivePath | null = null;
+  let sinceReplan = TPU_REPLAN_MIN_CALLS;
   return {
     reset(): void {
       active = null;
+      sinceReplan = TPU_REPLAN_MIN_CALLS;
     },
     get hasPath(): boolean {
       return active !== null;
@@ -501,24 +581,29 @@ export function createWaypointNavigator(findPath: typeof findTpuPath = findTpuPa
     next(px: number, py: number, target: Pick<BendaTpu, "standX" | "standY">): Point {
       const goalX = target.standX;
       const goalY = target.standY;
+      sinceReplan++;
       const currentWp = active ? active.points[active.idx] : undefined;
-      if (
-        !active ||
-        Math.hypot(goalX - active.goalX, goalY - active.goalY) > 0.5 ||
-        !currentWp ||
-        Math.hypot(currentWp.x - px, currentWp.y - py) > 10
-      ) {
+      const goalMoved = !active || Math.hypot(goalX - active.goalX, goalY - active.goalY) > 0.5;
+      // Waypoint aktif harus selalu terlihat dari posisi pemain (tanpa tembok/nisan di antaranya).
+      // Kalau terhalang (terdorong, terpeleset di sudut, teleport), hitung ulang rute dari sini.
+      const blocked = !currentWp || !hasTpuClearLine(world(), px, py, currentWp.x, currentWp.y);
+      const offRoute = currentWp !== undefined && active !== null &&
+        distToSegment(px, py, active.points[Math.max(0, active.idx - 1)] ?? currentWp, currentWp) > TPU_OFF_ROUTE_M;
+      if (goalMoved || ((blocked || offRoute) && sinceReplan >= TPU_REPLAN_MIN_CALLS)) {
         const res = findPath(px, py, goalX, goalY);
         active = { points: res.points, idx: res.points.length > 1 ? 1 : 0, goalX, goalY, reachable: res.reachable };
+        sinceReplan = 0;
       }
       const path = active;
+      if (!path) return { x: goalX, y: goalY };
+      // Maju ke waypoint berikutnya hanya bila sudah sampai, atau bila waypoint berikutnya sudah
+      // terlihat lurus (koridor gemuk) dari posisi sekarang. Tidak pernah memotong sudut tembok.
       while (path.idx < path.points.length - 1) {
         const wp = path.points[path.idx];
         const nextWp = path.points[path.idx + 1];
         if (!wp || !nextWp) break;
-        const distWp = Math.hypot(wp.x - px, wp.y - py);
-        const passed = (nextWp.x - wp.x) * (px - wp.x) + (nextWp.y - wp.y) * (py - wp.y) > 0 && distWp < 2.2;
-        if (distWp < 0.7 || passed) path.idx++;
+        if (Math.hypot(wp.x - px, wp.y - py) < TPU_WAYPOINT_REACHED_M ||
+          hasTpuLineOfSight(world(), px, py, nextWp.x, nextWp.y)) path.idx++;
         else break;
       }
       return path.points[Math.min(path.idx, path.points.length - 1)] ?? { x: goalX, y: goalY };
@@ -532,8 +617,9 @@ export function nextTargetId(sudah: ReadonlySet<string>): string | null {
 }
 
 /**
- * Proteksi anti-stuck mode jalan: diam (< 0.15 m) > 3,5 dtk -> nudge (teleport ke titik berdiri),
- * > 1,5 dtk dengan rute aktif -> hitung ulang rute A*.
+ * Proteksi anti-stuck mode jalan: diam (< 0.15 m) > 3,5 dtk -> nudge (mundur sebentar lalu rute
+ * baru; mode jalan tidak pernah teleport menembus tembok), > 1,5 dtk dengan rute aktif -> hitung ulang
+ * rute A*.
  */
 export function evaluateStuck(movedDist: number, stuckMs: number, hasPath: boolean): "moved" | "nudge" | "replan" | "wait" {
   if (movedDist >= 0.15) return "moved";

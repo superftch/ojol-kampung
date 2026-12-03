@@ -6,6 +6,26 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
+## [Unreleased] — Extension v3.6.3
+
+### Fixed
+- **TPU — peta & pathfinder sesuai bundle live (2026-12-03)**: port peta modul `437156` dicocokkan
+  ulang dengan bundle live. Pohon kamboja kini ikut memakai dua angka acak (`s`, `rot`) seperti game,
+  sehingga posisi seluruh makam tidak lagi bergeser; pos jaga masuk kisi tanpa susut (hanya cungkup
+  yang menyusut 0,9 m); ukuran peta & gerbang diambil dari config `348361`.
+- A* TPU memakai heuristik octile, biaya tambahan di sel mepet rintangan, dan cek garis pandang
+  "gemuk" (±0,2 m) seperti jalur jalan kaki game, jadi rute lewat jalan setapak, bukan lorong sempit
+  antar nisan. Navigator hanya menghitung ulang bila pemain > 2,5 m keluar dari ruas rute (sebelumnya
+  A* diulang tiap tick pada ruas > 10 m).
+- Auto-geledah baru dianggap tiba bila target adalah benda terdekat dalam `jarak_geledah` (sebelumnya
+  1,15 m, di atas batas 1,1 m, dan bisa menggeledah benda tetangga); bila tombol Geledah tidak muncul
+  dalam 2,5 detik, kembali mendekat alih-alih diam di fase SEARCHING.
+- Mode JALAN tidak lagi menabrak tembok/nisan: waypoint hanya dilewati bila waypoint berikutnya
+  terlihat lurus (koridor ±0,2 m) dari posisi pemain (sebelumnya lompat dalam radius 2,2 m sehingga
+  memotong sudut tembok/pintu rumah); rute dihitung ulang bila waypoint aktif terhalang. Bridge
+  menahan auto-follow kamera (`ikutAt`) selama stik autopilot aktif agar arah stik tidak melenceng.
+  Anti-stuck mode jalan mundur 0,5 detik lalu cari rute baru, tidak lagi teleport menembus tembok.
+
 ## [Unreleased] — Extension v3.6.1
 
 ### Changed
