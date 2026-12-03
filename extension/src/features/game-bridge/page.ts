@@ -11,7 +11,7 @@ import { applyHookPose, applyScenePose, isDivingFiberInstance, scenePos } from "
 import { installDivingRuntime, type DivingRuntime } from "./diving-autopilot.ts";
 import { installFetchObserver } from "./fetch-observer.ts";
 import { collectFiberRefs, FIBER_CANDIDATE_SELECTORS, fiberOf, isVillageFiberInstance } from "./fiber.ts";
-import { clearInstances, getInstance, getMancingData, setInstance, setMancingData, setTpuData } from "./globals.ts";
+import { clearInstances, getInstance, getMancingData, INSTANCE_KINDS, type InstanceKind, setInstance, setMancingData, setTpuData } from "./globals.ts";
 import { callMethod, isNum, isObj, type Obj } from "./guards.ts";
 import { createNumpangWatcher, installKruLog } from "./kru-log.ts";
 import {
@@ -48,6 +48,16 @@ export function createRouteChangeWatch() {
     last = currentPath;
     return true;
   };
+}
+
+/**
+ * Apakah fiber scan (cadangan hook prototipe) masih perlu jalan. Di /diving hanya scene diving yang
+ * bisa ada; menunggu instance mancing/TPU/desa di sana membuat scan berjalan tiap detik selamanya
+ * (lonjakan kerja di thread utama game). Di rute lain tetap menunggu sampai semua tertangkap.
+ */
+export function fiberScanWanted(path: string, has: (kind: InstanceKind) => boolean): boolean {
+  if (isDivingPath(path)) return !has("scene");
+  return !INSTANCE_KINDS.every(has);
 }
 
 export function createFiberScanSchedule() {
@@ -105,13 +115,13 @@ export function start(): () => void {
       keadaan(self, res) {
         setInstance("scene", self);
         applyHookPose(diving.data, self, res, "keadaan");
-        if (self.kerang) diving.checkKerang(self);
       },
       posisi(self, res) {
         setInstance("scene", self);
         applyHookPose(diving.data, self, res, "posisi");
         if (isObj(res) && (isNum(res.h) || self.perahu)) onMancingPose(self, res);
-        if (self.kerang) diving.checkKerang(self);
+        // Perubahan kerang dicek liveTick (20 Hz); jangan bangun signature kerang tiap panggilan
+        // posisi()/keadaan() game yang bisa beberapa kali per frame.
       },
       shells(self) {
         if (self.kerang) diving.checkKerang(self);
@@ -127,7 +137,8 @@ export function start(): () => void {
     }));
 
     // 2. React fiber scanner (cadangan)
-    const allHooked = () => Boolean(getInstance("scene") && getInstance("mancing") && getInstance("tpu") && getInstance("village"));
+    const hasInstance = (kind: InstanceKind): boolean => Boolean(getInstance(kind));
+    const allHooked = () => INSTANCE_KINDS.every(hasInstance);
 
     function scanReactFiber(): void {
       if (allHooked()) return;
@@ -201,7 +212,7 @@ export function start(): () => void {
         try { emitTpuData(tpuDataFromInstance(tInst)); } catch { /* scene TPU berubah bentuk */ }
       }
 
-      if (!allHooked() && fiberScanDue(performance.now(), path, document.hidden)) scanReactFiber();
+      if (fiberScanWanted(path, hasInstance) && fiberScanDue(performance.now(), path, document.hidden)) scanReactFiber();
 
       // Hanya HUD diving yang mendengarkan; jangan kloning detail lintas dunia 20x/detik di mode lain.
       if (isObj(sc)) window.dispatchEvent(new CustomEvent("ks_diving_tick", { detail: diving.data }));

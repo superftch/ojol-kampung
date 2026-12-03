@@ -382,6 +382,15 @@ test("game-bridge: pelacak rute SPA dan rute diving", async () => {
   assert.equal(page.isDivingPath("/mancing"), false);
 });
 
+test("game-bridge: fiber scan berhenti di /diving begitu scene tertangkap", async () => {
+  const page = await import("../src/features/game-bridge/page.ts");
+  const only = (...kinds) => (k) => kinds.includes(k);
+  assert.equal(page.fiberScanWanted("/diving", only()), true);
+  assert.equal(page.fiberScanWanted("/diving", only("scene")), false, "mancing/TPU/desa tidak ada di /diving");
+  assert.equal(page.fiberScanWanted("/mancing", only("scene")), true);
+  assert.equal(page.fiberScanWanted("/mancing", only("scene", "mancing", "tpu", "village")), false);
+});
+
 test("diving-scene: berlian chams (oktahedron) dan ukurannya", () => {
   const out = new Float32Array(scene.DIAMOND_VERTICES * 3 * 2);
   const c = { x: 10, y: -5, z: -20 };

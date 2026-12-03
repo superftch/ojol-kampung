@@ -31,6 +31,7 @@ import {
   chainCandidates,
   compareListOrder,
   compassReading,
+  smoothAngleDeg,
   isDailySkipReason,
   isDivingTab,
   isSwimSpeed,
@@ -891,13 +892,18 @@ export function start(): () => void {
       const compassBox = byId("ks-compass-hud");
 
       let lastListUpdate = 0;
+      let shownDeg: number | null = null;
+      let lastFrameAt = 0;
 
-      function tick(): void {
+      function tick(frameAt?: number): void {
         if (!compassBox || byId("ks-compass-hud") !== compassBox || !onDivingPage()) {
           compassRafId = 0;
           return;
         }
         compassRafId = requestAnimationFrame(tick);
+        const frameNow = typeof frameAt === "number" ? frameAt : Date.now();
+        const frameDt = lastFrameAt > 0 ? frameNow - lastFrameAt : 0;
+        lastFrameAt = frameNow;
         syncAutopilotUI();
 
         const mode = autopilotMode();
@@ -925,6 +931,7 @@ export function start(): () => void {
           }
           setHtml(distEl, compassIdleDistHtml(stats));
           setHtml(depthEl, compassIdleDepthHtml(stats));
+          shownDeg = null;
           if (arrowSvg) {
             setStyle(arrowSvg, "transform", "rotate(0deg)");
             setStyle(arrowSvg, "fill", "#94a3b8");
@@ -937,8 +944,10 @@ export function start(): () => void {
         const target = selectedKerang;
         const { deg, dist3D, dd } = compassReading(livePlayer, target);
 
+        // Data posisi 20 Hz, panah 60 fps: haluskan agar tidak melompat tiap tick.
+        shownDeg = smoothAngleDeg(shownDeg, deg, frameDt);
         if (arrowSvg) {
-          setStyle(arrowSvg, "transform", `rotate(${deg}deg)`);
+          setStyle(arrowSvg, "transform", `rotate(${shownDeg.toFixed(1)}deg)`);
           if (dist3D <= 3.2) {
             setStyle(arrowSvg, "fill", "#22c55e");
             setStyle(arrowSvg, "filter", "drop-shadow(0 0 10px #22c55e)");

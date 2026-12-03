@@ -503,6 +503,28 @@ export function compassReading(player: { x: number; z: number; kedalaman: number
   return { deg: (-diff * 180) / Math.PI, dist3D, dd };
 }
 
+/** Normalisasi sudut (derajat) ke rentang (-180, 180]. */
+function wrapDeg(deg: number): number {
+  let d = deg % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+/**
+ * Sudut panah kompas yang dihaluskan per frame. Posisi/yaw pemain datang dari tick 20 Hz sedangkan
+ * panah digambar tiap frame, jadi tanpa penghalusan panah melompat tiap 50 ms (terlihat patah-patah).
+ * Mengejar `target` lewat jalur terpendek dengan konstanta waktu `tauMs`; jeda frame panjang
+ * (tab kembali aktif) atau `prev` belum ada langsung lompat ke target.
+ */
+export function smoothAngleDeg(prev: number | null, target: number, dtMs: number, tauMs = 70): number {
+  if (!Number.isFinite(target)) return prev ?? 0;
+  if (prev === null || !Number.isFinite(prev) || !(dtMs > 0) || dtMs > 250 || !(tauMs > 0)) return wrapDeg(target);
+  const diff = wrapDeg(target - prev);
+  if (Math.abs(diff) < 0.05) return wrapDeg(target);
+  return wrapDeg(prev + diff * (1 - Math.exp(-dtMs / tauMs)));
+}
+
 /** Sampel kecepatan renang: rata-rata bergerak dari tick yang berjarak 250–2000 ms. */
 export function nextSwimSpeed(
   prev: { x: number; z: number; d: number; t: number } | null,
