@@ -625,7 +625,7 @@ test("HUD: teks dari dunia halaman di-escape sebelum innerHTML", () => {
 
 test("modul murni berburu tanpa chrome.* maupun DOM (AST)", () => {
   const DOM = /^(document|window|localStorage|sessionStorage|XMLHttpRequest|DOMParser|requestAnimationFrame|alert|HTMLElement|Image|chrome)$/;
-  for (const file of ["features/berburu/engine.ts", "features/berburu/ballistics.ts", "features/berburu/nav.ts", "features/berburu/hud.ts"]) {
+  for (const file of ["features/berburu/engine.ts", "features/berburu/ballistics.ts", "features/berburu/nav.ts", "features/berburu/terrain.ts", "features/berburu/hud.ts"]) {
     for (const ref of globalReferences(file)) assert.doesNotMatch(ref.name, DOM, `${file}:${ref.line}: ${ref.path}`);
   }
 });

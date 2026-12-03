@@ -3,20 +3,26 @@
 //
 // Objek game (instance hutan, satwa, kamera, mesh) dan detail event ks_berburu_cmd tidak tepercaya:
 // bentuknya diperiksa di runtime sebelum dibaca atau diubah. Balistik di ballistics.ts, navigasi
-// (grid rintangan, A*) di nav.ts; modul ini menyambungkannya ke instance game dan ke content script.
+// (grid rintangan berbiaya, label wilayah, jalur berbobot) di nav.ts, medan (sungai/kubangan) di
+// terrain.ts; modul ini menyambungkannya ke instance game dan ke content script.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import { SENAPAN, getZeroOffset, solveBallisticAim, stepBullet, type Vec3 } from "./ballistics.ts";
 import {
   NAV_CELL_SIZE,
   buildObstacleGrid,
   buildWorldPathPositions,
+  distanceToRegion,
   findForestPath,
   pickClearWalkYaw,
+  regionAt,
+  resampleArea,
   samplePathPoints,
+  type CostFn,
   type NavGrid,
   type PassableFn,
   type PointXZ
 } from "./nav.ts";
+import { parseHutanTerrain, walkCostPerMeter } from "./terrain.ts";
 
 // --- Bentuk objek game (bagian yang dipakai) ---
 
@@ -119,7 +125,9 @@ interface BerburuInstance {
   yaw?: unknown;
   pitch?: unknown;
   L?: { angin?: { x?: unknown; z?: unknown; arah?: unknown; laju?: unknown } | null; tinggi?: (x: number, z: number) => unknown } | null;
-  H?: { id?: unknown; nama?: unknown; luas_m?: unknown; masuk?: unknown } | null;
+  H?: { id?: unknown; nama?: unknown; luas_m?: unknown; masuk?: unknown; benih?: unknown; sungai?: unknown; kubangan?: unknown } | null;
+  /** Petak 40 m yang sedang dimuat game (kunci `${cx},${cz}`); batang pohon hanya dikenal `bebas` di sini. */
+  petak?: unknown;
   potongBatang?: (from: unknown, to: unknown) => unknown;
   bebas?: (x: number, z: number) => unknown;
   input?: { sx: number; sy: number } | null;
@@ -279,6 +287,10 @@ export interface BerburuPageAnimal {
   energiSampai: number;
   aimErr: number;
   los: boolean;
+  /** Satu wilayah jalan dengan warga (tidak terpisah sungai/rintangan). */
+  reachable: boolean;
+  /** Jarak (m) terdekat yang bisa dicapai warga ke satwa ini (0 bila terjangkau). */
+  reachDist: number;
   headPos: Vec3;
   chestPos: Vec3;
 }
@@ -436,7 +448,8 @@ function runInjector(life: Lifecycle): void {
     if (!inst) {
       return { ready: false };
     }
-    ensureObstacleGrid(inst);
+    const nav = ensureObstacleGrid(inst);
+    const reach = reachInfo(nav, inst.me.x, inst.me.z);
     let state: unknown = null;
     try {
       state = inst.keadaan();
@@ -545,6 +558,7 @@ function runInjector(life: Lifecycle): void {
         energiSampai: Math.round(aimHead.energy * 100) / 100,
         aimErr: Math.round(aimErr * 10000) / 10000,
         los,
+        ...reach(s.x, s.z),
         headPos,
         chestPos
       });
@@ -573,11 +587,16 @@ function runInjector(life: Lifecycle): void {
   // --- Jalan otomatis ---
 
   interface WalkTarget { x: number; z: number; stopRadius: number; crouch: boolean; run: boolean }
-  interface WalkPath { points: PointXZ[]; idx: number; goalX: number; goalZ: number; reachable: boolean; computedAt: number }
+  interface WalkPath { points: PointXZ[]; idx: number; goalX: number; goalZ: number; reachable: boolean; computedAt: number; navVersion: number }
 
   let autoWalkTarget: WalkTarget | null = null;
   let stopWalkTimer: (() => void) | null = null;
-  let cachedNavGrid: (NavGrid & { hutanId: unknown }) | null = null;
+  /** Ukuran petak game (konstanta f di bundle) untuk sampling ulang petak yang baru dimuat. */
+  const GAME_PETAK_M = 40;
+  let cachedNavGrid: (NavGrid & { hutanId: unknown; petakSampled: Set<string> }) | null = null;
+  /** Naik tiap kali grid berubah (petak baru dimuat) → jalur aktif & cache jarak wilayah basi. */
+  let navVersion = 0;
+  let reachCache: { navVersion: number; region: number; dist: Float32Array } | null = null;
   let activeWalkPath: WalkPath | null = null;
 
   // Deteksi macet: bila posisi tidak bergeser STUCK_MOVE_M selama STUCK_MS saat jalan, jalur dihitung
@@ -591,16 +610,70 @@ function runInjector(life: Lifecycle): void {
 
   const hasWalkPath = (): boolean => Boolean(activeWalkPath && activeWalkPath.points.length >= 2);
 
+  function costFnOf(inst: BerburuInstance): CostFn | null {
+    const H = parseHutanTerrain(inst.H);
+    return H ? (x, z) => walkCostPerMeter(H, x, z) : null;
+  }
+
+  function loadedPetakKeys(inst: BerburuInstance): string[] {
+    const petak = inst.petak;
+    if (!(petak instanceof Map)) return [];
+    const keys: string[] = [];
+    for (const k of petak.keys()) {
+      if (typeof k === "string" && /^-?\d+,-?\d+$/.test(k)) keys.push(k);
+    }
+    return keys;
+  }
+
+  /**
+   * Grid jalan per hutan. Medan (tepi hutan, air dalam) dari `bebas` sudah lengkap sejak awal, tetapi
+   * batang pohon hanya dikenal untuk petak yang sedang dimuat game (radius ±104 m), jadi petak yang
+   * baru dimuat disampel ulang sekali.
+   */
   function ensureObstacleGrid(inst: BerburuInstance): NavGrid | null {
     const luas = inst.H?.luas_m;
     const passFn = passFnOf(inst);
     if (!luas || !passFn) return null;
     const dims = isObject(luas) ? luas : {};
     const hutanId = inst.H?.id || `${String(dims.w)}x${String(dims.h)}`;
-    if (cachedNavGrid && cachedNavGrid.hutanId === hutanId) return cachedNavGrid;
-    const built = buildObstacleGrid(dims.w, dims.h, NAV_CELL_SIZE, passFn);
-    cachedNavGrid = { hutanId, ...built };
-    return cachedNavGrid;
+    const costFn = costFnOf(inst);
+    if (!cachedNavGrid || cachedNavGrid.hutanId !== hutanId) {
+      const built = buildObstacleGrid(dims.w, dims.h, NAV_CELL_SIZE, passFn, costFn);
+      cachedNavGrid = { hutanId, petakSampled: new Set(loadedPetakKeys(inst)), ...built };
+      navVersion++;
+      return cachedNavGrid;
+    }
+    const nav = cachedNavGrid;
+    let changed = false;
+    for (const key of loadedPetakKeys(inst)) {
+      if (nav.petakSampled.has(key)) continue;
+      nav.petakSampled.add(key);
+      const [cx, cz] = key.split(",").map(Number) as [number, number];
+      const x0 = cx * GAME_PETAK_M;
+      const z0 = cz * GAME_PETAK_M;
+      resampleArea(nav, x0, z0, x0 + GAME_PETAK_M, z0 + GAME_PETAK_M, passFn, costFn);
+      changed = true;
+    }
+    if (changed) navVersion++;
+    return nav;
+  }
+
+  /** Penilai keterjangkauan satwa dari posisi warga (wilayah grid yang sama + jarak terdekat). */
+  function reachInfo(nav: NavGrid | null, meX: number, meZ: number): (x: number, z: number) => { reachable: boolean; reachDist: number } {
+    if (!nav) return () => ({ reachable: true, reachDist: 0 });
+    const myRegion = regionAt(nav, meX, meZ);
+    if (myRegion <= 0) return () => ({ reachable: true, reachDist: 0 });
+    if (!reachCache || reachCache.navVersion !== navVersion || reachCache.region !== myRegion) {
+      reachCache = { navVersion, region: myRegion, dist: distanceToRegion(nav, myRegion) };
+    }
+    const dist = reachCache.dist;
+    return (x, z) => {
+      if (regionAt(nav, x, z) === myRegion) return { reachable: true, reachDist: 0 };
+      const gx = Math.max(0, Math.min(nav.cols - 1, Math.floor(x / nav.cellSize)));
+      const gz = Math.max(0, Math.min(nav.rows - 1, Math.floor(z / nav.cellSize)));
+      const d = dist[gz * nav.cols + gx];
+      return { reachable: false, reachDist: d !== undefined && Number.isFinite(d) ? Math.round(d * 10) / 10 : 999 };
+    };
   }
 
   function stopWalk(): void {
@@ -631,7 +704,8 @@ function runInjector(life: Lifecycle): void {
       goalX: targetX,
       goalZ: targetZ,
       reachable: res.reachable,
-      computedAt: Date.now()
+      computedAt: Date.now(),
+      navVersion
     };
   }
 
@@ -650,6 +724,21 @@ function runInjector(life: Lifecycle): void {
     }
 
     const now = Date.now();
+    // Grid berubah (petak baru dimuat → batang pohon baru dikenal): hitung ulang jalur, paling sering 1x/1,5 dtk.
+    if (activeWalkPath && activeWalkPath.navVersion !== navVersion && now - activeWalkPath.computedAt > 1500) {
+      refreshWalkPath(cur, autoWalkTarget.x, autoWalkTarget.z);
+    }
+    // Tujuan di wilayah lain (seberang sungai): jalur berakhir di tepi terdekat. Sampai di sana, diam
+    // (tunggu tembakan/target lain) — jangan maju ke air dalam yang tidak bisa diseberangi.
+    const pathEnd = activeWalkPath && !activeWalkPath.reachable ? activeWalkPath.points[activeWalkPath.points.length - 1] : null;
+    if (activeWalkPath && !activeWalkPath.reachable && (!pathEnd || Math.hypot(pathEnd.x - cur.me.x, pathEnd.z - cur.me.z) < 1.5 || activeWalkPath.points.length < 2)) {
+      stuckAnchor = null;
+      if (cur.input) {
+        cur.input.sx = 0;
+        cur.input.sy = 0;
+      }
+      return;
+    }
     if (!stuckAnchor || Math.hypot(cur.me.x - stuckAnchor.x, cur.me.z - stuckAnchor.z) > STUCK_MOVE_M) {
       stuckAnchor = { x: cur.me.x, z: cur.me.z, at: now };
     } else if (now >= unstickUntil && now - stuckAnchor.at > STUCK_MS) {

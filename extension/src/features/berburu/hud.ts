@@ -8,6 +8,7 @@ import {
   computeRelativeDirection,
   filterAnimals,
   getSoundLevel,
+  isUnreachable,
   satwaEconomy,
   summarizeAnimalStatuses,
   type BerburuAnimal,
@@ -229,6 +230,9 @@ function animalRowHtml(a: BerburuAnimal): string {
         ? (typeof a.aimErr === "number" && a.aimErr <= 0.008 ? "🎯 Kunci" : "🎯 Siap")
         : "⚠️ Jauh")
     : "🌲";
+  const reachTag = isUnreachable(a)
+    ? ` · <span style="color:#38bdf8;" title="Terpisah sungai: tidak bisa didatangi">🌊 Seberang${a.hidup && typeof a.reachDist === "number" ? ` ${Math.round(a.reachDist)}m` : ""}</span>`
+    : "";
 
   return `
             <div style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:7px;padding:5px 7px;gap:6px;">
@@ -237,7 +241,7 @@ function animalRowHtml(a: BerburuAnimal): string {
                   ${eco.icon} ${escapeHtml(String(a.nama))} <span style="color:#4ade80;">(${eco.jualKoin}k)</span>
                 </div>
                 <div style="font-size:10px;color:#94a3b8;">
-                  <b>${a.dist}m</b> · ${dir} · ${statusBadge} · ${losIcon}
+                  <b>${a.dist}m</b> · ${dir} · ${statusBadge} · ${losIcon}${reachTag}
                 </div>
               </div>
               <div style="display:flex;gap:4px;flex-shrink:0;">

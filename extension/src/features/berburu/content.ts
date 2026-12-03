@@ -618,7 +618,7 @@ function runRuntime(life: Lifecycle): void {
 
     // 1. Anti-Seruduk sidestep
     if (uiState.antiSeruduk) {
-      const boar = animals.find((a) => a.keadaan === "seruduk" && (a.dist ?? NaN) < berburuTuning().dangerRetreatDist);
+      const boar = animals.find((a) => a.keadaan === "seruduk" && a.reachable !== false && (a.dist ?? NaN) < berburuTuning().dangerRetreatDist);
       if (boar && now - uiState.lastDodgeAt > 1600) {
         uiState.lastDodgeAt = now;
         sendCmd({ action: "dodge", dir: Math.random() < 0.5 ? 1 : -1, durationMs: 900, targetX: boar.x, targetZ: boar.z });

@@ -1,10 +1,14 @@
-// KampungSebelah - Berburu: navigasi hutan (grid rintangan, A* + penghalusan jalur, sampling jalur
-// untuk garis jalan 3D). Modul murni: tanpa DOM, tanpa chrome, tanpa efek samping saat import.
-// Predikat "bisa dilewati" disuntikkan (di runtime: inst.bebas milik game).
+// KampungSebelah - Berburu: navigasi hutan. Grid rintangan + biaya medan per sel, label wilayah
+// terhubung (sisi sungai), pencarian jalur berbobot (waktu × suara, lihat terrain.ts) dengan
+// penghalusan yang tidak menambah biaya, dan sampling jalur untuk garis jalan 3D.
+// Modul murni: tanpa DOM, tanpa chrome, tanpa efek samping saat import.
+// Predikat "bisa dilewati" disuntikkan (di runtime: inst.bebas milik game); biaya opsional.
 
 export const NAV_CELL_SIZE = 2;
 
 export type PassableFn = (x: number, z: number) => unknown;
+/** Biaya relatif per meter di titik (≥ 1; 1 = tanah kering terbuka). */
+export type CostFn = (x: number, z: number) => number;
 
 export interface NavGrid {
   width: number;
@@ -14,24 +18,105 @@ export interface NavGrid {
   rows: number;
   /** 1 = bisa dilewati, 0 = rintangan; indeks gz * cols + gx. */
   grid: Uint8Array;
+  /** Biaya per meter per sel (≥ 1). */
+  cost: Float32Array;
+  /** Label wilayah terhubung (8 arah, tanpa memotong sudut); 0 = rintangan. */
+  region: Int32Array;
 }
 
 export interface PointXZ { x: number; z: number }
 
-export function buildObstacleGrid(width: unknown, height: unknown, cellSize = NAV_CELL_SIZE, isPassableFn: PassableFn = () => true): NavGrid {
+const MIN_COST = 1;
+const clampCost = (c: number): number => (Number.isFinite(c) && c >= MIN_COST ? c : MIN_COST);
+
+function sampleCell(nav: NavGrid, gx: number, gz: number, isPassableFn: PassableFn, costFn: CostFn | null): void {
+  const wx = (gx + 0.5) * nav.cellSize;
+  const wz = (gz + 0.5) * nav.cellSize;
+  const idx = gz * nav.cols + gx;
+  nav.grid[idx] = isPassableFn(wx, wz) ? 1 : 0;
+  nav.cost[idx] = costFn ? clampCost(costFn(wx, wz)) : MIN_COST;
+}
+
+export function buildObstacleGrid(
+  width: unknown,
+  height: unknown,
+  cellSize = NAV_CELL_SIZE,
+  isPassableFn: PassableFn = () => true,
+  costFn: CostFn | null = null
+): NavGrid {
   const safeW = Math.max(cellSize, Number(width) || 360);
   const safeH = Math.max(cellSize, Number(height) || 360);
   const cols = Math.max(1, Math.ceil(safeW / cellSize));
   const rows = Math.max(1, Math.ceil(safeH / cellSize));
-  const grid = new Uint8Array(cols * rows);
+  const nav: NavGrid = {
+    width: safeW, height: safeH, cellSize, cols, rows,
+    grid: new Uint8Array(cols * rows),
+    cost: new Float32Array(cols * rows),
+    region: new Int32Array(cols * rows)
+  };
   for (let gz = 0; gz < rows; gz++) {
-    const wz = (gz + 0.5) * cellSize;
-    for (let gx = 0; gx < cols; gx++) {
-      const wx = (gx + 0.5) * cellSize;
-      grid[gz * cols + gx] = isPassableFn(wx, wz) ? 1 : 0;
+    for (let gx = 0; gx < cols; gx++) sampleCell(nav, gx, gz, isPassableFn, costFn);
+  }
+  labelRegions(nav);
+  return nav;
+}
+
+/**
+ * Sampel ulang sel di dalam persegi dunia [x0,x1)×[z0,z1) (mis. petak yang baru dimuat game, saat
+ * batang pohonnya baru dikenal `bebas`), lalu label wilayah dihitung ulang.
+ */
+export function resampleArea(nav: NavGrid, x0: number, z0: number, x1: number, z1: number, isPassableFn: PassableFn, costFn: CostFn | null = null): void {
+  const gx0 = Math.max(0, Math.floor(x0 / nav.cellSize));
+  const gz0 = Math.max(0, Math.floor(z0 / nav.cellSize));
+  const gx1 = Math.min(nav.cols - 1, Math.ceil(x1 / nav.cellSize) - 1);
+  const gz1 = Math.min(nav.rows - 1, Math.ceil(z1 / nav.cellSize) - 1);
+  for (let gz = gz0; gz <= gz1; gz++) {
+    for (let gx = gx0; gx <= gx1; gx++) sampleCell(nav, gx, gz, isPassableFn, costFn);
+  }
+  labelRegions(nav);
+}
+
+const DIRS: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+  [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]
+];
+
+/** Bisa melangkah dari sel (cx,cz) ke tetangga (dx,dz): tetangga bebas dan tidak memotong sudut. */
+function canStep(nav: NavGrid, cx: number, cz: number, dx: number, dz: number): boolean {
+  const { cols, rows, grid } = nav;
+  const nx = cx + dx;
+  const nz = cz + dz;
+  if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) return false;
+  if (grid[nz * cols + nx] === 0) return false;
+  if (dx !== 0 && dz !== 0 && (grid[cz * cols + nx] === 0 || grid[nz * cols + cx] === 0)) return false;
+  return true;
+}
+
+/** Flood fill: sel yang saling terjangkau berbagi label (> 0). */
+export function labelRegions(nav: NavGrid): void {
+  const { cols, rows, grid, region } = nav;
+  region.fill(0);
+  const stack = new Int32Array(cols * rows);
+  let label = 0;
+  for (let start = 0; start < grid.length; start++) {
+    if (grid[start] === 0 || region[start] !== 0) continue;
+    label++;
+    let top = 0;
+    stack[top++] = start;
+    region[start] = label;
+    while (top > 0) {
+      const cur = stack[--top]!;
+      const cx = cur % cols;
+      const cz = (cur / cols) | 0;
+      for (const [dx, dz] of DIRS) {
+        if (!canStep(nav, cx, cz, dx, dz)) continue;
+        const n = (cz + dz) * cols + cx + dx;
+        if (region[n] !== 0) continue;
+        region[n] = label;
+        stack[top++] = n;
+      }
     }
   }
-  return { width: safeW, height: safeH, cellSize, cols, rows, grid };
 }
 
 export function findNearestPassableCell(nav: NavGrid, cx: number, cz: number, maxRadius = 6): { gx: number; gz: number } {
@@ -54,31 +139,124 @@ export function findNearestPassableCell(nav: NavGrid, cx: number, cz: number, ma
   return { gx: clampX, gz: clampZ };
 }
 
-export function hasGridLineOfSight(nav: NavGrid, ax: number, az: number, bx: number, bz: number, isPassableFn: PassableFn | null): boolean {
-  const dist = Math.hypot(bx - ax, bz - az);
-  const step = Math.max(0.5, nav.cellSize * 0.45);
-  const steps = Math.max(1, Math.ceil(dist / step));
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const x = ax + (bx - ax) * t;
-    const z = az + (bz - az) * t;
-    const gx = Math.max(0, Math.min(nav.cols - 1, Math.floor(x / nav.cellSize)));
-    const gz = Math.max(0, Math.min(nav.rows - 1, Math.floor(z / nav.cellSize)));
-    if (nav.grid[gz * nav.cols + gx] === 0) return false;
-    if (isPassableFn && !isPassableFn(x, z)) return false;
-  }
-  return true;
+const cellOfWorld = (nav: NavGrid, x: number, z: number): { gx: number; gz: number } =>
+  findNearestPassableCell(nav, Math.floor(x / nav.cellSize), Math.floor(z / nav.cellSize));
+
+/** Label wilayah di titik dunia (sel bebas terdekat ≤ 6 sel); 0 = tidak ada. */
+export function regionAt(nav: NavGrid, x: number, z: number): number {
+  const c = cellOfWorld(nav, x, z);
+  return nav.region[c.gz * nav.cols + c.gx] ?? 0;
 }
 
+/** Sel di wilayah `label` yang paling dekat (euclid) ke titik dunia; null bila wilayah kosong. */
+export function nearestCellInRegion(nav: NavGrid, label: number, x: number, z: number): { gx: number; gz: number; dist: number } | null {
+  if (label <= 0) return null;
+  const { cols, rows, cellSize, region } = nav;
+  let best: { gx: number; gz: number; dist: number } | null = null;
+  for (let gz = 0; gz < rows; gz++) {
+    const dzw = (gz + 0.5) * cellSize - z;
+    if (best && Math.abs(dzw) >= best.dist) continue;
+    for (let gx = 0; gx < cols; gx++) {
+      if (region[gz * cols + gx] !== label) continue;
+      const d = Math.hypot((gx + 0.5) * cellSize - x, dzw);
+      if (!best || d < best.dist) best = { gx, gz, dist: d };
+    }
+  }
+  return best;
+}
+
+/**
+ * Jarak (m) dari tiap sel ke sel terdekat di wilayah `label` (transformasi jarak chamfer 2 lintasan).
+ * Dipakai untuk "seberapa dekat bisa mendekati satwa di seberang sungai".
+ */
+export function distanceToRegion(nav: NavGrid, label: number): Float32Array {
+  const { cols, rows, cellSize, region } = nav;
+  const d = new Float32Array(cols * rows);
+  for (let i = 0; i < d.length; i++) d[i] = region[i] === label && label > 0 ? 0 : Infinity;
+  const relax = (i: number, j: number, w: number): void => {
+    const v = d[j]! + w;
+    if (v < d[i]!) d[i] = v;
+  };
+  for (let gz = 0; gz < rows; gz++) {
+    for (let gx = 0; gx < cols; gx++) {
+      const i = gz * cols + gx;
+      if (gx > 0) relax(i, i - 1, 1);
+      if (gz > 0) {
+        relax(i, i - cols, 1);
+        if (gx > 0) relax(i, i - cols - 1, Math.SQRT2);
+        if (gx < cols - 1) relax(i, i - cols + 1, Math.SQRT2);
+      }
+    }
+  }
+  for (let gz = rows - 1; gz >= 0; gz--) {
+    for (let gx = cols - 1; gx >= 0; gx--) {
+      const i = gz * cols + gx;
+      if (gx < cols - 1) relax(i, i + 1, 1);
+      if (gz < rows - 1) {
+        relax(i, i + cols, 1);
+        if (gx < cols - 1) relax(i, i + cols + 1, Math.SQRT2);
+        if (gx > 0) relax(i, i + cols - 1, Math.SQRT2);
+      }
+    }
+  }
+  for (let i = 0; i < d.length; i++) d[i] = d[i]! * cellSize;
+  return d;
+}
+
+const LOS_PASS_STEP_M = 0.35;
+
+function cellIdxAt(nav: NavGrid, x: number, z: number): number {
+  const gx = Math.max(0, Math.min(nav.cols - 1, Math.floor(x / nav.cellSize)));
+  const gz = Math.max(0, Math.min(nav.rows - 1, Math.floor(z / nav.cellSize)));
+  return gz * nav.cols + gx;
+}
+
+/**
+ * Biaya garis lurus A→B (integral biaya sel × panjang), atau Infinity bila menembus rintangan grid
+ * atau predikat `isPassableFn` (dicek tiap 0,35 m agar batang pohon kecil tidak terlewat).
+ */
+export function segmentCost(nav: NavGrid, ax: number, az: number, bx: number, bz: number, isPassableFn: PassableFn | null): number {
+  const dist = Math.hypot(bx - ax, bz - az);
+  if (dist < 1e-6) return 0;
+  const steps = Math.max(1, Math.ceil(dist / LOS_PASS_STEP_M));
+  const seg = dist / steps;
+  let total = 0;
+  for (let i = 0; i < steps; i++) {
+    const t = (i + 0.5) / steps;
+    const x = ax + (bx - ax) * t;
+    const z = az + (bz - az) * t;
+    const idx = cellIdxAt(nav, x, z);
+    if (nav.grid[idx] === 0) return Infinity;
+    if (isPassableFn && i > 0 && !isPassableFn(x, z)) return Infinity;
+    total += nav.cost[idx]! * seg;
+  }
+  return total;
+}
+
+export function hasGridLineOfSight(nav: NavGrid, ax: number, az: number, bx: number, bz: number, isPassableFn: PassableFn | null): boolean {
+  return Number.isFinite(segmentCost(nav, ax, az, bx, bz, isPassableFn));
+}
+
+/**
+ * Penghalusan string-pulling: titik anchor langsung ke titik terjauh yang terlihat, HANYA bila garis
+ * lurusnya tidak lebih mahal dari jalur mentah yang digantikannya. Jadi jalan pintas tidak boleh
+ * memotong air dangkal / hutan lebat yang sengaja dihindari pencarian berbobot.
+ */
 export function smoothPathPoints(nav: NavGrid, rawPoints: PointXZ[], isPassableFn: PassableFn | null): PointXZ[] {
   if (rawPoints.length <= 2) return rawPoints;
   const at = (i: number): PointXZ => rawPoints[i]!;
+  const cum = new Float64Array(rawPoints.length);
+  for (let i = 1; i < rawPoints.length; i++) {
+    const c = segmentCost(nav, at(i - 1).x, at(i - 1).z, at(i).x, at(i).z, null);
+    cum[i] = cum[i - 1]! + (Number.isFinite(c) ? c : Math.hypot(at(i).x - at(i - 1).x, at(i).z - at(i - 1).z) * 4);
+  }
   const out = [at(0)];
   let anchor = 0;
   while (anchor < rawPoints.length - 1) {
     let farthest = anchor + 1;
     for (let probe = rawPoints.length - 1; probe > anchor + 1; probe--) {
-      if (hasGridLineOfSight(nav, at(anchor).x, at(anchor).z, at(probe).x, at(probe).z, isPassableFn)) {
+      const c = segmentCost(nav, at(anchor).x, at(anchor).z, at(probe).x, at(probe).z, isPassableFn);
+      if (c <= cum[probe]! - cum[anchor]! + 0.05 * nav.cellSize) {
         farthest = probe;
         break;
       }
@@ -89,26 +267,44 @@ export function smoothPathPoints(nav: NavGrid, rawPoints: PointXZ[], isPassableF
   return out;
 }
 
-export interface ForestPath { points: PointXZ[]; reachable: boolean }
+export interface ForestPath {
+  points: PointXZ[];
+  /** false = tujuan di wilayah lain (mis. seberang sungai); `points` berakhir di titik terdekat yang terjangkau. */
+  reachable: boolean;
+  /** Jarak (m) dari ujung jalur ke tujuan asli (0 bila terjangkau). */
+  shortfall: number;
+}
 
-const DIRS: ReadonlyArray<readonly [number, number, number]> = [
-  [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
-  [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]
-];
-
-/** A* 8 arah (tanpa memotong sudut rintangan) lalu dihaluskan dengan cek garis pandang. */
+/**
+ * Pencarian jalur berbobot 8 arah (tanpa memotong sudut rintangan). Biaya langkah = panjang × rata-rata
+ * biaya dua sel (waktu × suara dari aturan game), heuristik octile × biaya minimum (tetap admissible).
+ * Tujuan di wilayah lain → menuju sel terjangkau paling dekat ke tujuan, bukan garis lurus menembus sungai.
+ */
 export function findForestPath(nav: NavGrid | null, startX: number, startZ: number, goalX: number, goalZ: number, isPassableFn: PassableFn | null = null): ForestPath {
   if (!nav || !nav.grid) {
-    return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: true };
+    return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: true, shortfall: 0 };
   }
-  const { cols, rows, cellSize, grid } = nav;
-  const startCell = findNearestPassableCell(nav, Math.floor(startX / cellSize), Math.floor(startZ / cellSize));
-  const goalCell = findNearestPassableCell(nav, Math.floor(goalX / cellSize), Math.floor(goalZ / cellSize));
+  const { cols, rows, cellSize, cost, region } = nav;
+  const startCell = cellOfWorld(nav, startX, startZ);
   const startIdx = startCell.gz * cols + startCell.gx;
+  const startRegion = region[startIdx] ?? 0;
+  let goalCell = cellOfWorld(nav, goalX, goalZ);
+  let reachable = true;
+  let endX = goalX;
+  let endZ = goalZ;
+  if (startRegion > 0 && region[goalCell.gz * cols + goalCell.gx] !== startRegion) {
+    const near = nearestCellInRegion(nav, startRegion, goalX, goalZ);
+    if (!near) return { points: [{ x: startX, z: startZ }], reachable: false, shortfall: Math.hypot(goalX - startX, goalZ - startZ) };
+    goalCell = near;
+    reachable = false;
+    endX = (near.gx + 0.5) * cellSize;
+    endZ = (near.gz + 0.5) * cellSize;
+  }
   const goalIdx = goalCell.gz * cols + goalCell.gx;
+  const shortfall = reachable ? 0 : Math.hypot(goalX - endX, goalZ - endZ);
 
   if (startIdx === goalIdx) {
-    return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: true };
+    return { points: [{ x: startX, z: startZ }, { x: endX, z: endZ }], reachable, shortfall };
   }
 
   const total = cols * rows;
@@ -166,7 +362,7 @@ export function findForestPath(nav: NavGrid | null, startX: number, startZ: numb
   const octile = (ax: number, az: number, bx: number, bz: number): number => {
     const dx = Math.abs(ax - bx);
     const dz = Math.abs(az - bz);
-    return Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz);
+    return (Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz)) * MIN_COST;
   };
 
   gScore[startIdx] = 0;
@@ -185,17 +381,15 @@ export function findForestPath(nav: NavGrid | null, startX: number, startZ: numb
     const cx = cur % cols;
     const cz = (cur / cols) | 0;
     const curG = gScore[cur]!;
+    const curCost = cost[cur]!;
 
-    for (const [dx, dz, cost] of DIRS) {
+    for (const [dx, dz, len] of DIRS) {
+      if (!canStep(nav, cx, cz, dx, dz)) continue;
       const nx = cx + dx;
       const nz = cz + dz;
-      if (nx < 0 || nx >= cols || nz < 0 || nz >= rows) continue;
       const nIdx = nz * cols + nx;
-      if (closed[nIdx] || grid[nIdx] === 0) continue;
-      if (dx !== 0 && dz !== 0) {
-        if (grid[cz * cols + nx] === 0 || grid[nz * cols + cx] === 0) continue;
-      }
-      const ng = curG + cost;
+      if (closed[nIdx]) continue;
+      const ng = curG + len * 0.5 * (curCost + cost[nIdx]!);
       if (ng < gScore[nIdx]!) {
         gScore[nIdx] = ng;
         parent[nIdx] = cur;
@@ -205,7 +399,8 @@ export function findForestPath(nav: NavGrid | null, startX: number, startZ: numb
   }
 
   if (!found) {
-    return { points: [{ x: startX, z: startZ }, { x: goalX, z: goalZ }], reachable: false };
+    // Tidak semestinya terjadi (start & goal satu wilayah); jangan pernah memberi garis lurus menembus rintangan.
+    return { points: [{ x: startX, z: startZ }], reachable: false, shortfall: Math.hypot(goalX - startX, goalZ - startZ) };
   }
 
   const raw: PointXZ[] = [];
@@ -219,7 +414,7 @@ export function findForestPath(nav: NavGrid | null, startX: number, startZ: numb
   }
   raw.reverse();
   raw[0] = { x: startX, z: startZ };
-  raw[raw.length - 1] = { x: goalX, z: goalZ };
+  raw[raw.length - 1] = { x: endX, z: endZ };
 
   const smooth = smoothPathPoints(nav, raw, isPassableFn);
   const [a, b, c] = smooth;
@@ -229,7 +424,7 @@ export function findForestPath(nav: NavGrid | null, startX: number, startZ: numb
       smooth.splice(1, 1);
     }
   }
-  return { points: smooth, reachable: true };
+  return { points: smooth, reachable, shortfall };
 }
 
 /** Arah jalan terdekat ke targetYaw yang langkah 1,1 m-nya bebas rintangan (tanpa predikat: targetYaw). */

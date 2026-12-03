@@ -488,6 +488,13 @@ export interface BerburuAnimal {
   energiSampai?: number;
   aimErr?: number;
   los?: boolean;
+  /**
+   * false = terpisah dari warga oleh rintangan yang tidak bisa dilewati (inti sungai, dalam ≥ 0,75 m).
+   * Satwa pun tidak bisa menyeberang (bebasSatwa: dalam ≤ 0,3 m). undefined = tidak diketahui.
+   */
+  reachable?: boolean;
+  /** Jarak (m) terdekat yang bisa dicapai warga ke satwa ini (0 bila terjangkau). */
+  reachDist?: number;
 }
 
 /** Prompt "ambil buruan" dari state game. */
@@ -554,6 +561,8 @@ export function parseAnimal(raw: unknown): BerburuAnimal | null {
   pickNumber(a, "energiSampai", raw.energiSampai);
   pickNumber(a, "aimErr", raw.aimErr);
   if (typeof raw.los === "boolean") a.los = raw.los;
+  if (typeof raw.reachable === "boolean") a.reachable = raw.reachable;
+  pickNumber(a, "reachDist", raw.reachDist);
   return a;
 }
 
@@ -750,12 +759,27 @@ function computeFlankPoint(me: XZ | null | undefined, target: XZ | null | undefi
   };
 }
 
+/** Terpisah sungai/rintangan dari warga (diketahui pasti). */
+export function isUnreachable(a: BerburuAnimal | null | undefined): boolean {
+  return a?.reachable === false;
+}
+
+/**
+ * Satwa hidup yang layak dikejar: terjangkau, atau di seberang tetapi tepi terdekat masih dalam jarak
+ * tembak (tembak dari tepi), atau sudah bisa ditembak sekarang.
+ */
+export function canEngage(a: BerburuAnimal): boolean {
+  if (!isUnreachable(a)) return true;
+  if (isShootableNow(a)) return true;
+  return (a.reachDist ?? Infinity) <= getMaxShootDist(a);
+}
+
 export function selectBestTarget(
   animals: ReadonlyArray<BerburuAnimal | null | undefined> = [],
   filterMode: string = "high-roi",
   lockedId: number | null = null
 ): BerburuAnimal | null {
-  const filtered = filterAnimals(animals, filterMode).filter((a) => a.hidup);
+  const filtered = filterAnimals(animals, filterMode).filter((a) => a.hidup && canEngage(a));
   if (filtered.length === 0) return null;
 
   const sorted = [...filtered].sort((a, b) => {
@@ -916,7 +940,8 @@ export function decideAutoHuntAction(
   const anyTargetCanHearSprint = living.some((a) => (a.dist ?? 999) <= hearRange);
 
   // 1. Babi menyeruduk dekat: tembak kepalanya bila masih sempat dibidik, kalau tidak menghindar.
-  const charging = animals.find((a) => a.hidup && a.keadaan === "seruduk" && distOf(a) < t.chargeReactDist);
+  // Satwa di seberang sungai tidak bisa menyeruduk sampai ke warga (tidak bisa menyeberang).
+  const charging = animals.find((a) => a.hidup && !isUnreachable(a) && a.keadaan === "seruduk" && distOf(a) < t.chargeReactDist);
   if (charging) {
     if (hasAmmo && isShootableNow(charging) && distOf(charging) >= t.chargeShootMinDist) {
       return { type: "aim_shoot", target: charging, reason: `🎯 Tembak kepala ${charging.nama} yang menyeruduk (${charging.dist}m)` };
@@ -949,6 +974,7 @@ export function decideAutoHuntAction(
   const dangerNear = animals.find(
     (a) =>
       a.hidup &&
+      !isUnreachable(a) &&
       (a.seruduk || a.jenis === "celeng" || a.jenis === "babi-hutan") &&
       distOf(a) < t.dangerRetreatDist &&
       (a.keadaan === "waspada" || a.keadaan === "seruduk")
@@ -966,7 +992,8 @@ export function decideAutoHuntAction(
   }
 
   // 5. Menuju bangkai terdekat. Lari hanya bila tidak ada target hidup yang bisa mendengar.
-  const corpses = animals.filter((a) => !a.hidup).sort((a, b) => distOf(a) - distOf(b));
+  // Bangkai di seberang sungai tidak bisa didatangi (ambil butuh berdiri di dekatnya).
+  const corpses = animals.filter((a) => !a.hidup && !isUnreachable(a)).sort((a, b) => distOf(a) - distOf(b));
   const c = corpses[0];
   if (c) {
     const run = !anyTargetCanHearSprint;
