@@ -28,7 +28,7 @@ const LEGACY_JS = new Set([]);
 
 // Dependensi lintas fitur yang disengaja. game-bridge adalah satu-satunya pintu ke engine game
 // untuk diving, jadi ia memakai modul navigasi diving.
-const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), grafik: new Set(["game-bridge"]) };
+const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]) };
 
 // API chrome.* yang boleh dipakai tiap konteks (prefiks rantai anggota).
 const CHROME_API = {
@@ -141,8 +141,7 @@ const PURE_MODULES = {
   kerja: ["engine"],
   tpu: ["engine"],
   ojol: ["engine", "shops"],
-  berburu: ["engine", "ballistics", "nav", "hud"],
-  grafik: ["engine"]
+  berburu: ["engine", "ballistics", "nav", "hud"]
 };
 const PURE_FILES = Object.entries(PURE_MODULES).flatMap(([feature, names]) => names.map((n) => `features/${feature}/${n}.ts`));
 
