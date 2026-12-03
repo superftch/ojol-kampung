@@ -179,15 +179,17 @@ Berdasarkan bedah source code game engine resmi (`src/lib/diving-rules.ts`, `src
 #### 2. 🕒 Tabel Jadwal & Probabilitas Kemunculan Mutiara (`muncul_jam`)
 Server sengaja tidak menaruh semua mutiara di awal hari (jam 00:00) agar tidak diborong oleh satu pemain. Mutiara baru "diisi" ke dalam kerang pada menit acak di rentang jadwal berikut:
 
-| Kategori Mutiara | Nilai Jual | Kuota / Hari | Jendela Waktu Server (`muncul_jam`) | Probabilitas & Golden Window |
+| Kategori Mutiara | Nilai Jual | Kuota / Hari | Jendela Waktu Server (`muncul_jam`) | Peluang Sudah Muncul |
 | :--- | :---: | :---: | :--- | :--- |
-| **Mutiara Langka Sesi 1** | **300 koin** | 1 butir | `07:00 – 14:00 WIB` (Siang) | **Golden Window**: `11:00 – 13:00 WIB` (Probabilitas spawn tinggi sebelum disapu warga lain). |
-| **Mutiara Langka Sesi 2** | **300 koin** | 1 butir | `15:00 – 22:00 WIB` (Malam) | **Golden Window**: `19:30 – 21:00 WIB` (Probabilitas spawn tinggi di paruh akhir jendela). |
-| **Mutiara Biasa #1** | 100 koin | 1 butir | `06:00 – 10:00 WIB` (Pagi) | Golden Window: `08:00 – 09:30 WIB` |
-| **Mutiara Biasa #2** | 100 koin | 1 butir | `09:00 – 13:00 WIB` (Siang) | Golden Window: `11:00 – 12:30 WIB` |
-| **Mutiara Biasa #3** | 100 koin | 1 butir | `12:00 – 16:00 WIB` (Sore) | Golden Window: `14:00 – 15:30 WIB` |
-| **Mutiara Biasa #4** | 100 koin | 1 butir | `15:00 – 19:00 WIB` (Sore-Malam) | Golden Window: `17:00 – 18:30 WIB` |
-| **Mutiara Biasa #5** | 100 koin | 1 butir | `18:00 – 22:00 WIB` (Malam) | Golden Window: `20:00 – 21:30 WIB` |
+| **Mutiara Langka Sesi 1** | **300 koin** | 1 butir | `07:00 – 14:00 WIB` (Siang) | 50% pada `10:30`, pasti sudah muncul pada `14:00` |
+| **Mutiara Langka Sesi 2** | **300 koin** | 1 butir | `15:00 – 22:00 WIB` (Malam) | 50% pada `18:30`, pasti sudah muncul pada `22:00` |
+| **Mutiara Biasa #1** | 100 koin | 1 butir | `06:00 – 10:00 WIB` (Pagi) | 50% pada `08:00`, pasti sudah muncul pada `10:00` |
+| **Mutiara Biasa #2** | 100 koin | 1 butir | `09:00 – 13:00 WIB` (Siang) | 50% pada `11:00`, pasti sudah muncul pada `13:00` |
+| **Mutiara Biasa #3** | 100 koin | 1 butir | `12:00 – 16:00 WIB` (Sore) | 50% pada `14:00`, pasti sudah muncul pada `16:00` |
+| **Mutiara Biasa #4** | 100 koin | 1 butir | `15:00 – 19:00 WIB` (Sore-Malam) | 50% pada `17:00`, pasti sudah muncul pada `19:00` |
+| **Mutiara Biasa #5** | 100 koin | 1 butir | `18:00 – 22:00 WIB` (Malam) | 50% pada `20:00`, pasti sudah muncul pada `22:00` |
+
+Rules game hanya menyebut jam acak di dalam rentang `muncul_jam`, tanpa jam favorit. Karena itu tidak ada "golden window": peluang muncul sama di setiap bagian jendela, dan peluang mutiara sudah ada naik lurus dari 0% di awal jendela sampai 100% di akhir. Radar memakai model ini untuk angka "Peluang: ~X%" di HUD (`computePearlProbabilities` di `src/features/diving/route.ts`). Angka itu lalu dikurangi mutiara yang sudah ditemukan (counter server dan tracker), lalu dibagi jumlah kerang kandidat yang belum dibuka. Makin malam, makin besar juga kemungkinan mutiara sudah diambil penyelam lain.
 
 > [!NOTE]
 > Jam dan menit pastinya diundi secara rahasia di sisi **SERVER**. Client browser tidak pernah dikirimi timestamp pasti untuk mencegah bot/script melakukan *sniping* pada detik tertentu.
