@@ -8,6 +8,7 @@ dirender sebagai HTML. IP pengirim tidak disimpan.
 
 from __future__ import annotations
 
+import builtins
 import gzip
 import json
 import re
@@ -204,10 +205,10 @@ class FutsalTelemetryStore:
         for path in self._paths(log_id):
             path.unlink(missing_ok=True)
 
-    def list(self, limit: int = LIST_LIMIT) -> list[dict[str, Any]]:
+    def list(self, limit: int = LIST_LIMIT) -> builtins.list[dict[str, Any]]:
         if not self.dir.is_dir():
             return []
-        out: list[dict[str, Any]] = []
+        out: builtins.list[dict[str, Any]] = []
         for meta_path in sorted(self.dir.glob("*.meta.json"), reverse=True)[:limit]:
             try:
                 out.append(json.loads(meta_path.read_text(encoding="utf-8")))

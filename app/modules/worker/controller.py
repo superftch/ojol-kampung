@@ -473,7 +473,11 @@ class Controller:
         source = (
             "fasum"
             if supplier.category == "fasum"
-            else ("spbu" if supplier.category == "spbu" else ("akademis" if supplier.preferred else "toko"))
+            else (
+                "spbu"
+                if supplier.category == "spbu"
+                else ("akademis" if supplier.preferred else "toko")
+            )
         )
         if supplier.category == "fasum":
             reason = "Fasilitas dengan manfaat terpakai per koin terbaik"

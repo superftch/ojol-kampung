@@ -45,11 +45,15 @@ def test_store_saves_gzip_and_lists_metadata(tmp_path):
         2,
         1,
     )
-    assert json.loads(gzip.decompress(store.read(meta["id"]))) == _payload()
+    raw_gz = store.read(meta["id"])
+    assert raw_gz is not None
+    assert json.loads(gzip.decompress(raw_gz)) == _payload()
     assert [m["id"] for m in store.list()] == [meta["id"]]
     # JSON mentah juga diterima dan disimpan sebagai gzip.
     plain = store.save(json.dumps(_payload(mode="team")).encode(), gzipped=False, now=now)
-    assert json.loads(gzip.decompress(store.read(plain["id"])))["mode"] == "team"
+    raw_plain = store.read(plain["id"])
+    assert raw_plain is not None
+    assert json.loads(gzip.decompress(raw_plain))["mode"] == "team"
 
 
 @pytest.mark.parametrize(

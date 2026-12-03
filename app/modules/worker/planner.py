@@ -258,6 +258,7 @@ def select_shop(
                     ),
                 )
             )
+
     def ojol_cost_key(choice: tuple[ShopPreview, PurchasePlan]):
         _, plan = choice
         gain_points = max(1, plan.projected_percent - current)
