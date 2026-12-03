@@ -1218,16 +1218,13 @@ function boot(life: Lifecycle): void {
         return;
       }
       if (decision === "LEPAS") {
-        const isAgresif = mancingConfig.strategiUmpan === "ternak-ikan" && mancingConfig.ternakMode === "agresif";
         executeLootClick(
           btnLepas,
           "lepas",
-          isAgresif ? "🗑️ Ternak Agresif" : "💎 Selektif Max Cuan",
-          isAgresif
-            ? `Buang ${fishName} (bukan ikan umpan)`
-            : `Lepas ${fishName} (${sellPrice.toFixed(2)} koin) agar slot diisi ikan mahal`,
-          isAgresif ? "#94a3b8" : "#c084fc",
-          isAgresif ? "Buang" : ""
+          "💎 Selektif Max Cuan",
+          `Lepas ${fishName} (${sellPrice.toFixed(2)} koin) agar slot diisi ikan mahal`,
+          "#c084fc",
+          ""
         );
         return;
       }
@@ -2960,8 +2957,8 @@ function boot(life: Lifecycle): void {
           const tVal = Math.max(0, Math.round(Number(mancingConfig.ternakTarget) || 0));
           tplDesc.textContent = mancingConfig.ternakMode === "agresif"
             ? (tVal > 0
-              ? `↳ Cacing dangkal (2–10m) ➔ kumpul ${tVal} umpan-ikan lalu stop; non-umpan jual (> modal)/simpan agar tak rugi.`
-              : "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; non-umpan jual (> modal)/simpan agar tak rugi.")
+              ? `↳ Cacing dangkal (2–10m) ➔ kumpul ${tVal} umpan-ikan lalu stop; non-umpan ikut Metode Jual.`
+              : "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; non-umpan ikut Metode Jual.")
             : `↳ Cacing dangkal (2–10m) ➔ kumpul ${getTernakBatchTarget()} umpan-ikan ➔ ≥25m (2.3×).`;
         } else if (mancingConfig.strategiUmpan === "numpang") {
           const st = readNumpangState();

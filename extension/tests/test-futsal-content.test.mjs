@@ -14,6 +14,10 @@ import {
   beginKick, createKickState, createSmoothState, smoothDecisionMove, stepActiveKick, tackleCooldownSec
 } from "../src/features/futsal/control.ts";
 import { radarPoint } from "../src/features/futsal/hud.ts";
+import {
+  buildMatchLogPayload, createMatchRecording, FRAME_FIELDS, MAX_EVENTS, MIN_FRAMES_TO_UPLOAD, recordEvent, recordFrame,
+  shouldUploadMatch
+} from "../src/features/futsal/recorder.ts";
 
 const rawState = (over = {}) => ({
   active: true,
@@ -251,6 +255,44 @@ test("futsal stats: kalibrasi online level kiper, peluang rebut, dan jeda lepas"
   assert.equal(cal.releaseLatencySec, 0.16, "jeda lepas = waktu lepas nyata − rencana tahan");
   assert.ok(cal.tackleSuccessProb < 0.35, "tak pernah direbut walau risiko tinggi → peluang rebut diturunkan");
   assert.equal(formatDebugSummary(s).shooting.calibration.gkLevel, "mudah");
+});
+
+test("futsal recorder: frame 10 Hz saat main, event fase, batas, dan payload log laga", () => {
+  const rec = createMatchRecording(1000);
+  const siap = parseFutsalState(rawState({ fase: "siap" }));
+  recordFrame(rec, siap, 1000);
+  assert.equal(rec.frames.length, 0, "tidak ada frame di luar fase main");
+  const main = parseFutsalState(rawState({ bola: { x: 1.234, z: -2, vx: 3, vz: 0, pemilik: 2, lindungT: 0 } }));
+  recordFrame(rec, main, 1100);
+  recordFrame(rec, main, 1150);
+  recordFrame(rec, main, 1200);
+  assert.equal(rec.frames.length, 2, "maksimal satu frame tiap 100 ms");
+  const [frame] = rec.frames;
+  assert.equal(frame.length, FRAME_FIELDS.length);
+  assert.deepEqual(frame.slice(0, 9), [100, 120, 0, 0, 1.23, -2, 3, 0, 2]);
+  assert.deepEqual(frame[9][0], [1, 0, 0, -2, 0, 0, 0, 0.9, 0, 0]);
+  assert.deepEqual(rec.events.map((e) => [e.event, e.fase]), [["fase", "siap"], ["fase", "main"]]);
+
+  for (let i = 0; i < MAX_EVENTS; i++) recordEvent(rec, { t: i, event: "x" });
+  assert.equal(rec.events.length, MAX_EVENTS);
+  assert.equal(rec.droppedEvents, 2);
+
+  const stats = createMatchStats(1000);
+  const payload = buildMatchLogPayload("solo", stats, rec, main, { extensionVersion: "9.9.9", tingkat: "sulit", perTim: 4, myId: 1 }, 5000);
+  assert.equal(payload.schemaVersion, 2);
+  assert.equal(payload.recentLogs, undefined, "event lengkap menggantikan recentLogs");
+  assert.equal(payload.events.length, MAX_EVENTS);
+  assert.equal(payload.frames.length, 2);
+  assert.deepEqual(payload.frameFields, [...FRAME_FIELDS]);
+  assert.equal(payload.meta.droppedEvents, 2);
+  assert.equal(payload.meta.extensionVersion, "9.9.9");
+  assert.equal(payload.summary.skor, "0-0");
+
+  assert.equal(shouldUploadMatch(rec), false, "laga terlalu pendek");
+  for (let i = 0; i < MIN_FRAMES_TO_UPLOAD; i++) recordFrame(rec, main, 2000 + i * 100);
+  assert.equal(shouldUploadMatch(rec), true);
+  rec.uploaded = true;
+  assert.equal(shouldUploadMatch(rec), false, "satu laga satu kali unggah");
 });
 
 test("futsal control: penghalusan arah dan fase tahan/lepas tendangan", () => {

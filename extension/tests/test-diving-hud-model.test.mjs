@@ -225,3 +225,16 @@ test("markup HUD: data dunia halaman di-escape", () => {
   assert.equal((radar.match(/id="ks-auto-open-check"/g) || []).length, 1);
   assert.match(hud.COMPASS_HUD_HTML, /id="ks-hud-autopilot-btn"/);
 });
+
+test("kompas: sudut panah dihaluskan antar tick 20 Hz lewat jalur terpendek", () => {
+  assert.equal(model.smoothAngleDeg(null, 90, 16), 90, "belum ada sudut: langsung ke target");
+  assert.equal(model.smoothAngleDeg(0, 90, 1000), 90, "jeda frame panjang: lompat");
+  const step = model.smoothAngleDeg(0, 90, 16);
+  assert.ok(step > 0 && step < 90, "satu frame bergerak sebagian");
+  let a = 0;
+  for (let i = 0; i < 30; i++) a = model.smoothAngleDeg(a, 90, 16);
+  assert.ok(Math.abs(a - 90) < 0.5, "setengah detik: sudah sampai");
+  const wrapped = model.smoothAngleDeg(170, -170, 16);
+  assert.ok(wrapped > 170 || wrapped < -170, "170 -> -170 lewat 180, bukan memutar 340");
+  assert.equal(model.smoothAngleDeg(10, Number.NaN, 16), 10);
+});

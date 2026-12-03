@@ -2,6 +2,7 @@
 // (persis seperti build), pemakaian API dari AST; tidak ada pencocokan teks mentah atas sumber.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { gunzipSync } from "node:zlib";
 import * as walk from "acorn-walk";
 import { runModule } from "./helpers/bundle.mjs";
 import {
@@ -27,7 +28,7 @@ const LEGACY_JS = new Set([]);
 
 // Dependensi lintas fitur yang disengaja. game-bridge adalah satu-satunya pintu ke engine game
 // untuk diving, jadi ia memakai modul navigasi diving.
-const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]) };
+const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), grafik: new Set(["game-bridge"]) };
 
 // API chrome.* yang boleh dipakai tiap konteks (prefiks rantai anggota).
 const CHROME_API = {
@@ -43,7 +44,10 @@ const REVIEWED_EVENT_FLOWS = new Map([
   // Data kerang scene diteruskan ke tracker; background memvalidasi lewat parseShellOpenPayload.
   ["features/diving/content.ts ks_real_kerang_loaded chrome.runtime.sendMessage", "divalidasi di contract.ts"],
   // Hanya menyimpan status tampil HUD milik extension, bukan data dari event.
-  ["features/futsal/content.ts ks_futsal_state chrome.storage.local.set", "status HUD lokal"]
+  ["features/futsal/content.ts ks_futsal_state chrome.storage.local.set", "status HUD lokal"],
+  // Log laga futsal (rekaman state halaman) dikirim ke backend; bentuknya divalidasi parseFutsalMatchLog
+  // dan server membatasi ukuran serta memvalidasi ulang.
+  ["features/futsal/content.ts ks_futsal_state chrome.runtime.sendMessage", "divalidasi di contract.ts & server"]
 ]);
 
 test("graf import: entrypoint memuat modulnya, tanpa siklus dan tanpa modul yatim", () => {
@@ -137,7 +141,8 @@ const PURE_MODULES = {
   kerja: ["engine"],
   tpu: ["engine"],
   ojol: ["engine", "shops"],
-  berburu: ["engine", "ballistics", "nav", "hud"]
+  berburu: ["engine", "ballistics", "nav", "hud"],
+  grafik: ["engine"]
 };
 const PURE_FILES = Object.entries(PURE_MODULES).flatMap(([feature, names]) => names.map((n) => `features/${feature}/${n}.ts`));
 
@@ -372,6 +377,39 @@ test("router pesan mengabaikan tipe tak dikenal dan menolak sender di luar halam
     { username: "Anonim", hari: "2026-12-03", shellIndex: 3, kategori: "kosong", isi: "mutiara", langka: false });
   assert.equal(await send({ type: "ks_diving_track_open", payload: { hari: "2026-12-03", shellIndex: 3 } }, gameTab), undefined,
     "laporan hanya dari /diving");
+});
+
+test("log laga futsal: payload divalidasi, dikirim gzip ke backend, sender di luar game ditolak", async () => {
+  const fetchCalls = [];
+  const listeners = loadWorker({
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: "20261203T010203Z-0123456789ab" }) };
+    },
+    AbortSignal, Blob, Response, CompressionStream
+  });
+  const send = (message, sender) => new Promise((resolve) => {
+    if (listeners.message(message, sender, resolve) === undefined) resolve(undefined);
+  });
+  const gameTab = { id: "ext", frameId: 0, url: "https://www.kampungsebelah.com/futsal", tab: { id: 7 } };
+  const log = {
+    schemaVersion: 2, mode: "solo", meta: { extensionVersion: "x" }, summary: { skor: "1-0" },
+    events: [{ t: 1, event: "chase" }], frames: [[0, 240]], frameFields: ["dtMs", "sisa"], shotsDetail: []
+  };
+
+  assert.equal(await send({ type: "ks_futsal_upload_log", payload: { ...log, schemaVersion: 1 } }, gameTab), undefined);
+  assert.equal(await send({ type: "ks_futsal_upload_log", payload: { ...log, mode: "x" } }, gameTab), undefined);
+  assert.equal(await send({ type: "ks_futsal_upload_log", payload: { ...log, frameFields: [1] } }, gameTab), undefined);
+  assert.equal(await send({ type: "ks_futsal_upload_log", payload: log }, { ...gameTab, url: "https://evil.example/" }), undefined);
+  assert.equal(fetchCalls.length, 0);
+
+  const res = await send({ type: "ks_futsal_upload_log", payload: log }, gameTab);
+  assert.deepEqual({ ...res }, { ok: true, id: "20261203T010203Z-0123456789ab" });
+  const [call] = fetchCalls;
+  assert.equal(call.url, "https://ojol.jnck.pl/api/extension/futsal/telemetry");
+  assert.equal(call.init.headers["content-type"], "application/gzip");
+  assert.equal(call.init.credentials, "omit");
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(call.init.body)).toString()), log);
 });
 
 test("Port WebSocket lobby menolak koneksi dari luar halaman game", () => {

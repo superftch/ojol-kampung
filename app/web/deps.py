@@ -1,10 +1,12 @@
 """Shared FastAPI dependencies and request context for the web layer."""
 
+import ipaddress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from app.core.models import Settings
 
@@ -103,3 +105,19 @@ def get_all_fleet_directories(ctx: WebContext) -> tuple[list[Path], dict[str, st
             acc_names[str(scoped.runtime_dir)] = acc.get("name", "Akun")
             acc_names[acc["id"]] = acc.get("name", "Akun")
     return dirs, acc_names
+
+
+def client_ip(conn: HTTPConnection) -> str:
+    """IP klien. Header X-Forwarded-For hanya dipercaya bila koneksi datang dari proxy lokal/privat."""
+    host = conn.client.host if conn.client else "unknown"
+    try:
+        trusted_proxy = (
+            ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
+        )
+    except ValueError:
+        trusted_proxy = False
+    if trusted_proxy:
+        forwarded = conn.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return host

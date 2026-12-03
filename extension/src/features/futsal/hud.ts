@@ -12,6 +12,8 @@ export interface FutsalHudHandlers {
   onToggle(): void;
   /** Tombol unduh telemetri; `label` = teks bawaan tombol. */
   onDownload(button: HTMLButtonElement, label: string): void;
+  /** Toggle unggah otomatis log laga ke server. */
+  onUploadToggle(enabled: boolean): void;
 }
 
 export interface FutsalHud {
@@ -24,6 +26,9 @@ export interface FutsalHud {
   renderState(state: FutsalLiveState): void;
   /** Kotak debug pasca-pertandingan; null menyembunyikannya. */
   renderDebug(lines: readonly string[] | null): void;
+  setUploadEnabled(enabled: boolean): void;
+  /** Status unggah log laga terakhir (teks pendek). */
+  setUploadStatus(text: string): void;
   drawRadar(state: FutsalLiveState): void;
 }
 
@@ -185,6 +190,20 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   btnCopyLiveLog.onclick = () => handlers.onDownload(btnCopyLiveLog, liveLogLabel);
   body.appendChild(btnCopyLiveLog);
 
+  const uploadRow = document.createElement("label");
+  uploadRow.style.cssText = "display:flex;align-items:center;gap:6px;font-size:11px;color:var(--hud-muted);cursor:pointer;";
+  const uploadCheck = document.createElement("input");
+  uploadCheck.type = "checkbox";
+  uploadCheck.checked = true;
+  uploadCheck.onchange = () => handlers.onUploadToggle(uploadCheck.checked);
+  const uploadText = document.createElement("span");
+  uploadText.textContent = "Kirim log laga ke server";
+  uploadRow.append(uploadCheck, uploadText);
+  body.appendChild(uploadRow);
+  const uploadStatusEl = document.createElement("div");
+  uploadStatusEl.style.cssText = "display:none;font-size:10px;color:var(--hud-muted);";
+  body.appendChild(uploadStatusEl);
+
   const debugBoxEl = document.createElement("div");
   debugBoxEl.style.cssText = "display:none;padding:7px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(250,204,21,0.35);font-size:11px;line-height:1.45;color:#fef08a;";
   const debugTextEl = document.createElement("pre");
@@ -236,6 +255,13 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
       }
       debugTextEl.textContent = lines.join("\n");
       debugBoxEl.style.display = "block";
+    },
+    setUploadEnabled(enabled) {
+      uploadCheck.checked = enabled;
+    },
+    setUploadStatus(text) {
+      uploadStatusEl.textContent = text;
+      uploadStatusEl.style.display = text ? "block" : "none";
     },
     drawRadar(state) {
       drawRadar(radarCanvas, state);

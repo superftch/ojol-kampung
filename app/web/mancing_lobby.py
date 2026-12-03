@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ipaddress
 import json
 import secrets
 import time
@@ -37,6 +36,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import HTTPConnection
+
+from app.web.deps import client_ip as _client_ip
 
 router = APIRouter(prefix="/api/mancing-lobby", tags=["mancing-lobby"])
 
@@ -142,22 +143,6 @@ def _same_token(expected: str | None, given: str | None) -> bool:
 
 def _forbidden(detail: str) -> HTTPException:
     return HTTPException(status_code=403, detail=detail)
-
-
-def _client_ip(conn: HTTPConnection) -> str:
-    """IP klien. Header X-Forwarded-For hanya dipercaya bila koneksi datang dari proxy lokal/privat."""
-    host = conn.client.host if conn.client else "unknown"
-    try:
-        trusted_proxy = (
-            ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
-        )
-    except ValueError:
-        trusted_proxy = False
-    if trusted_proxy:
-        forwarded = conn.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if forwarded:
-            return forwarded
-    return host
 
 
 def _rate_ok(ip: str, bucket: str, now: float) -> bool:
