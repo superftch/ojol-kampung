@@ -460,3 +460,30 @@ test("diving-wallhack: chams 3D menggambar berlian untuk ikan tanpa model game d
   for (const fn of disposers) fn();
   assert.equal(root.children.length, 0, "mesh dilepas saat lifecycle selesai");
 });
+
+test("diving-wallhack: proyektor ESP menghitung arah kamera sekali dan memakai ulang satu vektor", async () => {
+  const { createProjector } = await import("../src/features/game-bridge/diving-wallhack.ts");
+  let constructed = 0;
+  let dirCalls = 0;
+  class V3 {
+    constructor(x = 0, y = 0, z = 0) { constructed++; this.x = x; this.y = y; this.z = z; }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+    // Kamera ortografis sederhana menghadap -z: x,y dibagi 10, z dalam [0,1].
+    project() { this.x /= 10; this.y /= 10; this.z = 0.5; return this; }
+  }
+  const camPos = new V3(0, 0, 0);
+  const cam = { getWorldDirection(out) { dirCalls++; out.set(0, 0, -1); return out; } };
+  constructed = 0;
+
+  const project = createProjector(cam, camPos, 200, 100);
+  assert.ok(project);
+  assert.deepEqual(project({ x: 0, y: 0, z: -5 }), { x: 100, y: 50 });
+  assert.deepEqual(project({ x: 10, y: -10, z: -5 }), { x: 200, y: 100 });
+  assert.equal(project({ x: 0, y: 0, z: 5 }), null, "di belakang kamera");
+  for (let i = 0; i < 50; i++) project({ x: i, y: 0, z: -3 });
+
+  assert.equal(dirCalls, 1);
+  assert.equal(constructed, 2, "satu vektor kerja + satu vektor arah, berapa pun entitasnya");
+
+  assert.equal(createProjector(cam, { x: 0, y: 0, z: 0 }, 200, 100), null, "posisi kamera tanpa konstruktor Vector3");
+});

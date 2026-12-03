@@ -29,7 +29,6 @@ export const COMPASS_HUD_HTML = `
         <svg id="ks-arrow-svg" aria-hidden="true" viewBox="0 0 24 24" width="34" height="34" style="
           fill: #00e5ff;
           transform: rotate(0deg);
-          transition: transform 0.04s linear;
         ">
           <!-- Panah Navigasi Segitiga Presisi -->
           <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
