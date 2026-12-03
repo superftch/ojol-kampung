@@ -129,7 +129,7 @@ test("service worker tidak memakai DOM (AST)", () => {
 
 // Modul murni per fitur: tanpa chrome.*, DOM, maupun efek samping import.
 const PURE_MODULES = {
-  diving: ["avoid", "human", "hunt", "open", "route", "shark", "seabed", "hud", "hud-model"],
+  diving: ["avoid", "human", "hunt", "open", "physics", "route", "shark", "seabed", "hud", "hud-model"],
   mancing: ["crew", "sea", "loot", "report", "settings", "lobby-protocol", "gear", "spots", "boat-tools", "protection",
     "lobby-rules", "lobby-transport", "kulkas", "kulkas-panel", "hud", "lobby-panel", "crew-panel", "autopilot", "plan",
     "api", "stats", "catch-rules", "profile"],

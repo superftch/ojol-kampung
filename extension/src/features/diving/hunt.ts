@@ -10,6 +10,8 @@
 //        jangkauan 2.2 m, lama tangkap 1.2 dtk, tombol [data-testid="diving-tangkap-tangan"].
 //   - Ikan kabur jika penyelam mendekat > 1.6 m/dtk dalam jarak 5 m (air) / 2.6 m (batu/pasir).
 
+import { horizSpeed } from "./physics.ts";
+
 /** Titik dunia game; kedalaman dari `d`, `kedalaman`, atau `-y`. Field hilang dianggap 0. */
 export interface HuntPoint {
   x?: number;
@@ -485,8 +487,7 @@ const api = (function () {
       const segDist = dist3D(cur, f);
       const avgD = ((typeof cur.d === "number" ? cur.d : Math.abs(cur.y || 1)) +
         (typeof f.d === "number" ? f.d : Math.abs(f.y || 1))) * 0.5;
-      const depthFactor = 1 - (1 - 0.55) * Math.min(1, avgD / 60);
-      const speed = 3.4 * depthFactor * swimSpeedMult;
+      const speed = horizSpeed(avgD) * swimSpeedMult;
       const segSec = (segDist / Math.max(0.5, speed)) + 5.8; // 5.1s jeda + ~0.7s bidik/tangkap
       totalSec += segSec;
       totalVal += price;
