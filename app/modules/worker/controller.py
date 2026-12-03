@@ -418,11 +418,7 @@ class Controller:
         else:
             if bool(window) or is_ojol_maint or not auto_flags(self.settings.runtime_dir)["ojol"]:
                 return False
-        last_purchases = (
-            self.journal.last_purchases_by_shop(resource)
-            if sum(shop.preferred for shop in shops) > 1
-            else {}
-        )
+        last_purchases = {}
         streak_product, streak_count = (
             self.journal.recent_product_streak(resource)
             if resource == "makan" and hasattr(self.journal, "recent_product_streak")
@@ -436,8 +432,7 @@ class Controller:
                 self.settings,
                 self.spent,
                 last_purchases,
-                allow_fallback=getattr(self.ui, "last_navigation", {}).get("akademis_unavailable")
-                is True,
+                allow_fallback=True,
                 streak_product=streak_product,
                 streak_count=streak_count,
             )
@@ -475,20 +470,17 @@ class Controller:
             "plot_id": supplier.plot_id,
         }
         self.report("toko_dibuka", shop=shop, navigation=navigation)
-        source = "akademis" if supplier.preferred else "cadangan"
-        reason = (
-            "Akademis.ai dipilih sesuai giliran dan kelayakan pembelian"
-            if supplier.preferred
-            else "Tidak ada toko Akademis.ai yang memenuhi syarat"
+        source = (
+            "fasum"
+            if supplier.category == "fasum"
+            else ("spbu" if supplier.category == "spbu" else ("akademis" if supplier.preferred else "toko"))
         )
-        if is_need:
-            if supplier.category == "fasum":
-                source = "fasum"
-                reason = "Fasilitas dengan manfaat terpakai per koin terbaik"
-            elif supplier.preferred:
-                reason = "Giliran toko Akademis.ai; item dipilih berdasarkan manfaat dan harga"
-            else:
-                reason = "Tidak ada produk relevan yang tersedia dari Akademis.ai"
+        if supplier.category == "fasum":
+            reason = "Fasilitas dengan manfaat terpakai per koin terbaik"
+        elif supplier.category == "spbu":
+            reason = "SPBU terdekat untuk isi ulang kendaraan"
+        else:
+            reason = "Toko dipilih berdasarkan harga termurah (acak bila setara)"
         self.report(
             "rencana_beli",
             shop=shop,

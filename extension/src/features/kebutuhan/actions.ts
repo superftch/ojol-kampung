@@ -30,13 +30,17 @@ import {
   sortByDistanceFromHome,
   type CharacterNeed,
   type HomeInfo,
-  type NeedShop,
   type OjolNeed,
   type ParsedCharacter,
   type ShopNeed,
   type UsahaEntry,
   type Village
 } from "./engine.ts";
+import {
+  findMenuItemPriceMilli,
+  probeAndBuyCheapestShop,
+  type DirectoryShopCandidate
+} from "../../shared/shop-selection.ts";
 
 export interface ApiResult {
   ok: boolean;
@@ -100,27 +104,47 @@ async function refillSpbuViaApi(deps: KebutuhanDeps, activeVehicle: string): Pro
   return { success: false, error: errorMessage(isiRes.data) ?? `Gagal isi bensin (${isiRes.status})` };
 }
 
-export async function fulfillOjolNeed(deps: KebutuhanDeps, resource: OjolNeed, activeVehicle = "motor"): Promise<ActionResult> {
+export async function fulfillOjolNeed(
+  deps: KebutuhanDeps,
+  resource: OjolNeed,
+  activeVehicle = "motor",
+  rng: () => number = Math.random
+): Promise<ActionResult> {
   if (resource === "bensin") return await refillSpbuViaApi(deps, activeVehicle);
-
-  for (const shop of OJOL_SHOPS[resource] ?? []) {
-    const res = await deps.post(`/api/shops/${shop.id}/buy`, { item: shop.item, requestId: deps.requestId() });
-    if (res.ok) return { success: true, detail: `${shop.name} (${shop.item})` };
-    if (res.status !== 400 && res.status !== 404) {
-      return { success: false, error: errorMessage(res.data) ?? `HTTP ${res.status}` };
-    }
-  }
 
   const { home, usaha } = await getHomeAndDirectory(deps);
   const categoryItem = resource === "kendaraan" ? "bengkel-motor" : "konter-pulsa";
   const buyItem = resource === "kendaraan" ? "servis-motor" : "pulsa";
-  for (const shop of sortByDistanceFromHome(usaha.filter((u) => u.item === categoryItem), home)) {
-    const shopId = shop.businessId || shop.plotId;
-    if (!shopId) continue;
-    const res = await deps.post(`/api/shops/${encodeURIComponent(shopId)}/buy`, { item: buyItem, requestId: deps.requestId() });
-    if (res.ok) return { success: true, detail: `${shop.name || shopId} (${buyItem})` };
+
+  const candidates: DirectoryShopCandidate[] = [];
+  const seenIds = new Set<string>();
+  for (const u of usaha) {
+    if (u.item !== categoryItem) continue;
+    const id = u.businessId || u.plotId;
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    candidates.push({ id, plotId: u.plotId, name: u.name || u.plotId || id });
   }
-  return { success: false, error: `Tidak ada toko ${resource} yang tersedia` };
+  for (const s of OJOL_SHOPS[resource] ?? []) {
+    if (!s.id || seenIds.has(s.id)) continue;
+    seenIds.add(s.id);
+    candidates.push({ id: s.id, name: s.name });
+  }
+
+  const result = await probeAndBuyCheapestShop(
+    candidates,
+    home.desa,
+    deps,
+    (shopData) => {
+      const priceMilli = findMenuItemPriceMilli(shopData.menu || shopData.items, buyItem);
+      return priceMilli === null
+        ? null
+        : { itemId: buyItem, itemName: buyItem, costPerPoint: priceMilli, priceMilli };
+    },
+    rng
+  );
+  if (result.ok) return { success: true, detail: `${result.shop} (${result.itemId})` };
+  return { success: false, error: result.error ?? `Tidak ada toko ${resource} yang tersedia` };
 }
 
 async function completeFacilityKegiatan(deps: KebutuhanDeps, facilityId: string): Promise<ApiResult | null> {
@@ -165,29 +189,45 @@ async function buyFromNeedShops(
   currentValue: number,
   village: string,
   dir: Directory,
-  maxPriceMilli: number
+  maxPriceMilli: number,
+  rng: () => number = Math.random
 ): Promise<ActionResult | null> {
   const fixedShops = isVillage(village) ? NEED_SHOPS_BY_VILLAGE[village]?.[needKey] ?? [] : [];
   const allowed = new Set(NEED_SHOP_CATEGORIES[needKey]);
-  const dirShops: NeedShop[] = [];
-  for (const u of sortByDistanceFromHome(dir.usaha.filter((u) => allowed.has(u.item)), dir.home)) {
+  const candidates: DirectoryShopCandidate[] = [];
+  const seenIds = new Set<string>();
+
+  for (const u of dir.usaha) {
+    if (!allowed.has(u.item)) continue;
     const id = u.businessId || u.plotId;
-    if (id) dirShops.push({ id, name: u.name || u.plotId || id, category: u.item });
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    candidates.push({ id, plotId: u.plotId, name: u.name || u.plotId || id });
+  }
+  for (const s of fixedShops) {
+    if (!s.id || seenIds.has(s.id)) continue;
+    seenIds.add(s.id);
+    candidates.push({ id: s.id, name: s.name });
   }
 
-  const seen = new Set<string>();
-  for (const shop of [...fixedShops, ...dirShops]) {
-    if (!shop.id || seen.has(shop.id)) continue;
-    seen.add(shop.id);
-    const shopUrl = `/api/shops/${encodeURIComponent(shop.id)}`;
-    const shopRes = await deps.get(shopUrl);
-    if (!shopRes.ok || !isRecord(shopRes.data) || shopRes.data.open === false || shopRes.data.mine) continue;
-    const menu = shopRes.data.menu || shopRes.data.items || [];
-    const best = pickBestShopItem(menu, needKey, currentValue, { maxPriceMilli });
-    if (!best) continue;
-    const buyRes = await deps.post(`${shopUrl}/buy`, { item: best.id, requestId: deps.requestId() });
-    if (buyRes.ok) return { success: true, detail: `${shop.name} (${best.name})` };
-  }
+  const result = await probeAndBuyCheapestShop(
+    candidates,
+    dir.home.desa,
+    deps,
+    (shopData) => {
+      const menu = shopData.menu || shopData.items || [];
+      const best = pickBestShopItem(menu, needKey, currentValue, { maxPriceMilli, rng });
+      if (!best) return null;
+      return {
+        itemId: best.id,
+        itemName: best.name,
+        costPerPoint: best.costPerPoint,
+        priceMilli: best.priceMilli
+      };
+    },
+    rng
+  );
+  if (result.ok) return { success: true, detail: `${result.shop} (${result.itemName})` };
   return null;
 }
 

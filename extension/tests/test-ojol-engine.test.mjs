@@ -411,52 +411,69 @@ test("Auto-Ojol Engine (Khusus Mode Kendarai) - Unit & Integration Tests", async
     assert.equal(multiDecision.resource, "data", "Should prioritize kuota topup because without kuota orders cannot be received");
   });
 
-  await t.test("Auto-Kebutuhan Shop Database - Verified priority Akademis and dynamic selection", async () => {
+  await t.test("Auto-Kebutuhan Shop Database - Random non-Akademis selection, cheapest first, ties randomized, tiny Akademis chance", async () => {
     assert.equal(DEFAULT_SHOPS.fuel, undefined, "Fuel uses the official SPBU pump");
-    assert.ok(DEFAULT_SHOPS.condition.length >= 1, "Must contain condition/bengkel priority shop");
-    assert.ok(DEFAULT_SHOPS.data.length >= 1, "Must contain kuota/konter priority shop");
+    assert.equal(DEFAULT_SHOPS.condition, undefined, "No hardcoded Akademis.ai priority list");
+    assert.equal(DEFAULT_SHOPS.data, undefined, "No hardcoded Akademis.ai priority list");
 
-    // Akademis.ai prioritized first, non-akademis removed from static list to allow dynamic selection
-    assert.ok(DEFAULT_SHOPS.condition[0].name.toLowerCase().includes("akademis.ai"), "Akademis.ai Motor must be priority 1");
-    assert.ok(DEFAULT_SHOPS.data[0].name.toLowerCase().includes("akademis.ai"), "Akademis.ai Konter must be priority 1");
-    assert.equal(DEFAULT_SHOPS.condition.length, 1, "Non-akademis list removed so shops are chosen dynamically");
-    assert.equal(DEFAULT_SHOPS.data.length, 1, "Non-akademis list removed so shops are chosen dynamically");
-
-    // Dynamic fallback when priority shop fails
     const { buyShopItem } = ojol;
     const origFetch = globalThis.fetch;
     const boughtCalls = [];
+    let closedNonAkademis = false;
     globalThis.fetch = async (url, opts = {}) => {
-      if (url === "/api/shops/4f1f6929-8ea1-4209-ab30-523b314efe11/buy") {
-        return { ok: false, status: 404, json: async () => ({ error: "Toko tutup" }) };
-      }
       if (url === "/api/tujuan") {
         return {
           ok: true,
           status: 200,
           json: async () => ({
             usaha: [
-              { plotId: "A07-U06", businessId: "bengkel-dekat", name: "Bengkel Terdekat", item: "bengkel-motor", x: 10, y: 10 }
+              { plotId: "K40-U03", businessId: "ak-motor", name: "Akademis.ai Motor", item: "bengkel-motor", x: 1, y: 1 },
+              { plotId: "A07-U06", businessId: "bengkel-mahal", name: "Bengkel Mahal", item: "bengkel-motor", x: 5, y: 5 },
+              { plotId: "B08-U07", businessId: "bengkel-murah-1", name: "Bengkel Murah 1", item: "bengkel-motor", x: 80, y: 80 },
+              { plotId: "C09-U08", businessId: "bengkel-murah-2", name: "Bengkel Murah 2", item: "bengkel-motor", x: 120, y: 120 }
             ]
           })
         };
       }
       if (url === "/api/game/me") {
-        return { ok: true, status: 200, json: async () => ({ home: { x: 0, y: 0 } }) };
+        return { ok: true, status: 200, json: async () => ({ home: { x: 0, y: 0, desa: "desa-utara" } }) };
       }
-      if (url === "/api/shops/bengkel-dekat/buy") {
-        boughtCalls.push({ url, body: JSON.parse(opts.body || "{}") });
+      if (url.startsWith("/api/world/plots/")) {
+        return { ok: true, status: 200, json: async () => ({ business: { desa: "desa-utara" } }) };
+      }
+      if (url === "/api/shops/ak-motor") {
+        return { ok: true, status: 200, json: async () => ({ open: true, mine: false, menu: [{ item: "servis-motor", priceMilli: 500 }] }) };
+      }
+      if (url === "/api/shops/bengkel-mahal") {
+        return { ok: true, status: 200, json: async () => ({ open: !closedNonAkademis, mine: false, menu: [{ item: "servis-motor", priceMilli: 1800 }] }) };
+      }
+      if (url === "/api/shops/bengkel-murah-1" || url === "/api/shops/bengkel-murah-2") {
+        return { ok: true, status: 200, json: async () => ({ open: !closedNonAkademis, mine: false, menu: [{ item: "servis-motor", priceMilli: 900 }] }) };
+      }
+      if (url.endsWith("/buy")) {
+        boughtCalls.push(url);
         return { ok: true, status: 200, json: async () => ({ ok: true }) };
       }
       return origFetch(url, opts);
     };
 
     try {
-      const res = await buyShopItem("condition");
-      assert.ok(res.success, "Dynamic fallback should succeed");
-      assert.equal(res.shop, "Bengkel Terdekat");
-      assert.equal(res.item, "servis-motor");
-      assert.equal(boughtCalls.length, 1);
+      // 1. Dengan rng=0.5 (>= 0.03), Akademis.ai (meski lebih murah 500m) tidak ikut kumpulan utama; pilih salah satu bengkel murah 900m
+      const resA = await buyShopItem("condition", DEFAULT_SHOPS, "motor", () => 0.5);
+      assert.ok(resA.success);
+      assert.ok(resA.shop === "Bengkel Murah 1" || resA.shop === "Bengkel Murah 2");
+      assert.equal(resA.item, "servis-motor");
+
+      // 2. Dengan rng=0.01 (< 0.03), Akademis.ai ikut bersaing di kumpulan utama
+      const resAkademis = await buyShopItem("condition", DEFAULT_SHOPS, "motor", () => 0.01);
+      assert.ok(resAkademis.success);
+      assert.equal(resAkademis.shop, "Akademis.ai Motor");
+
+      // 3. Jika seluruh non-Akademis tutup, Akademis.ai tetap menjadi cadangan terakhir meski rng >= 0.03
+      closedNonAkademis = true;
+      const resFallback = await buyShopItem("condition", DEFAULT_SHOPS, "motor", () => 0.9);
+      assert.ok(resFallback.success);
+      assert.equal(resFallback.shop, "Akademis.ai Motor");
     } finally {
       globalThis.fetch = origFetch;
     }

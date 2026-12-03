@@ -2,23 +2,23 @@
 // Tanpa DOM/chrome; `fetch` global dibaca saat dipanggil (tes menggantinya). Semua JSON respons
 // divalidasi lewat parser di bawah sebelum dipakai.
 import { isObject, type KebutuhanResource } from "./engine.ts";
+import {
+  findMenuItemPriceMilli,
+  probeAndBuyCheapestShop,
+  type DirectoryShopCandidate,
+  type ShopHttpClient
+} from "../../shared/shop-selection.ts";
 
 export interface ShopEntry {
   readonly id: string;
   readonly name: string;
   readonly item: string;
+  readonly plotId?: string | null;
 }
 
 export type ShopList = Readonly<Partial<Record<KebutuhanResource, readonly ShopEntry[]>>>;
 
-export const DEFAULT_SHOPS: ShopList = {
-  condition: [
-    { id: "4f1f6929-8ea1-4209-ab30-523b314efe11", name: "Akademis.ai Motor", item: "servis-motor" }
-  ],
-  data: [
-    { id: "a162273d-6832-4223-a2b9-409d6c291291", name: "Akademis.ai Konter", item: "pulsa" }
-  ]
-};
+export const DEFAULT_SHOPS: ShopList = {};
 
 export type BuyResult =
   | { readonly success: true; readonly shop: string; readonly item: string }
@@ -86,12 +86,24 @@ function postJson(url: string, body: Record<string, unknown>): Promise<Response>
   });
 }
 
-async function fetchHome(): Promise<{ x: number; y: number }> {
+async function fetchHomeInfo(): Promise<{ x: number; y: number; desa: string | null }> {
   try {
     const meRes = await fetch("/api/game/me", { credentials: "same-origin" });
-    if (meRes.ok) return parseHome(await meRes.json());
+    if (meRes.ok) {
+      const data = await meRes.json();
+      const home = isObject(data) && isObject(data.home) ? data.home : null;
+      return {
+        ...parseHome(data),
+        desa: str(home?.desa)
+      };
+    }
   } catch { /* referensi 0,0 */ }
-  return { x: 0, y: 0 };
+  return { x: 0, y: 0, desa: null };
+}
+
+async function fetchHome(): Promise<{ x: number; y: number }> {
+  const info = await fetchHomeInfo();
+  return { x: info.x, y: info.y };
 }
 
 const byDistanceFrom = (ref: { x: number; y: number }) => (a: UsahaEntry, b: UsahaEntry): number =>
@@ -142,46 +154,69 @@ export async function refillSpbuViaApi(activeVehicle = "motor"): Promise<BuyResu
   }
 }
 
-const isAkademis = (name: string): boolean => name.toLowerCase().includes("akademis.ai");
-
-export async function buyShopItem(resource: KebutuhanResource, shopList: ShopList = DEFAULT_SHOPS, activeVehicle = "motor"): Promise<BuyResult> {
+export async function buyShopItem(
+  resource: KebutuhanResource,
+  shopList: ShopList = DEFAULT_SHOPS,
+  activeVehicle = "motor",
+  rng: () => number = Math.random
+): Promise<BuyResult> {
   if (resource === "fuel") return await refillSpbuViaApi(activeVehicle);
 
-  // Prioritaskan Akademis.ai terlebih dahulu, sisanya toko terdekat/cadangan
-  const candidates = [...(shopList[resource] ?? [])].sort((a, b) => Number(isAkademis(b.name)) - Number(isAkademis(a.name)));
-  for (const shop of candidates) {
-    try {
-      const res = await postJson(`/api/shops/${encodeURIComponent(shop.id)}/buy`, { item: shop.item, requestId: requestId() });
-      if (res.ok) return { success: true, shop: shop.name, item: shop.item };
-      const data = await readJson(res);
-      if (res.status === 400 || res.status === 404) continue;
-      return { success: false, error: errorMessage(data) ?? res.statusText };
-    } catch {
-      // Abaikan error jaringan antar toko, coba kandidat selanjutnya
+  const categoryItem = resource === "condition" ? "bengkel-motor" : "konter-pulsa";
+  const buyItem = resource === "condition" ? "servis-motor" : "pulsa";
+
+  const [homeInfo, destRes] = await Promise.all([
+    fetchHomeInfo(),
+    fetch("/api/tujuan", { credentials: "same-origin" }).catch(() => null)
+  ]);
+
+  const combined: DirectoryShopCandidate[] = [];
+  const seenIds = new Set<string>();
+  const itemById = new Map<string, string>();
+  if (destRes?.ok) {
+    const usaha = parseUsaha(await readJson(destRes));
+    for (const u of usaha) {
+      if (u.item !== categoryItem) continue;
+      const shopId = u.businessId || u.plotId;
+      if (!shopId || seenIds.has(shopId)) continue;
+      seenIds.add(shopId);
+      combined.push({ id: shopId, name: u.name || shopId, plotId: u.plotId });
+      itemById.set(shopId, buyItem);
     }
   }
+  for (const s of shopList[resource] ?? []) {
+    if (!s.id || seenIds.has(s.id)) continue;
+    seenIds.add(s.id);
+    combined.push({ id: s.id, name: s.name, plotId: s.plotId });
+    itemById.set(s.id, s.item);
+  }
 
-  // Toko prioritas tidak tersedia / gagal: cari toko alternatif terdekat secara dinamis via /api/tujuan
-  try {
-    const destRes = await fetch("/api/tujuan", { credentials: "same-origin" });
-    if (destRes.ok) {
-      const usaha = parseUsaha(await destRes.json());
-      const categoryItem = resource === "condition" ? "bengkel-motor" : "konter-pulsa";
-      const buyItem = resource === "condition" ? "servis-motor" : "pulsa";
-      const matching = usaha.filter((u) => u.item === categoryItem);
-      matching.sort(byDistanceFrom(await fetchHome()));
-      for (const shop of matching) {
-        const shopId = shop.businessId || shop.plotId;
-        if (!shopId) continue;
-        try {
-          const res = await postJson(`/api/shops/${encodeURIComponent(shopId)}/buy`, { item: buyItem, requestId: requestId() });
-          if (res.ok) return { success: true, shop: shop.name || shopId, item: buyItem };
-          const data = await readJson(res);
-          if (res.status === 400 || res.status === 404) continue;
-          return { success: false, error: errorMessage(data) ?? res.statusText };
-        } catch { /* coba toko berikutnya */ }
-      }
-    }
-  } catch { /* tidak ada alternatif */ }
-  return { success: false, error: "Tidak ada toko yang tersedia" };
+  const client: ShopHttpClient = {
+    async get(url) {
+      const res = await fetch(url, { credentials: "same-origin" });
+      return { ok: res.ok, status: res.status, data: await readJson(res) };
+    },
+    async post(url, body) {
+      const res = await postJson(url, body);
+      return { ok: res.ok, status: res.status, data: await readJson(res) };
+    },
+    requestId
+  };
+
+  const result = await probeAndBuyCheapestShop(
+    combined,
+    homeInfo.desa ?? undefined,
+    client,
+    (shopData, candidate) => {
+      const targetItem = itemById.get(candidate.id) ?? buyItem;
+      const menu = shopData.menu ?? shopData.items;
+      const priceMilli = findMenuItemPriceMilli(menu, targetItem);
+      return priceMilli === null
+        ? null
+        : { itemId: targetItem, itemName: targetItem, costPerPoint: priceMilli, priceMilli };
+    },
+    rng
+  );
+  if (result.ok) return { success: true, shop: result.shop, item: result.itemId };
+  return { success: false, error: result.error ?? "Tidak ada toko yang tersedia" };
 }

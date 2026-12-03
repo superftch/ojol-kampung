@@ -334,6 +334,26 @@ def test_planner_ojol_maintenance_waits_and_skips_vehicle_maintain(state, settin
     assert step.wait_seconds == settings.idle_poll_seconds
 
 
+def test_select_shop_prefers_cheapest_regardless_of_akademis_and_randomizes_ties(
+    state, settings, shop_preview, monkeypatch
+):
+    akademis = shop_preview([product("Isi pulsa", "0.7", "data", 40)]).model_copy(
+        update={"id": "aka-1", "name": "Akademis.ai Konter", "distance_squared": 0}
+    )
+    murah_a = shop_preview([product("Isi pulsa", "0.5", "data", 40)]).model_copy(
+        update={"id": "toko-a", "name": "Konter A", "distance_squared": 900}
+    )
+    murah_b = shop_preview([product("Isi pulsa", "0.5", "data", 40)]).model_copy(
+        update={"id": "toko-b", "name": "Konter B", "distance_squared": 1600}
+    )
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[0])
+    sel_a, _ = select_shop(state, "data", [akademis, murah_a, murah_b], settings, Decimal(0))
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[-1])
+    sel_b, _ = select_shop(state, "data", [akademis, murah_a, murah_b], settings, Decimal(0))
+    assert sel_a is not None and sel_b is not None
+    assert {sel_a[0].id, sel_b[0].id} == {"toko-a", "toko-b"}
+
+
 def test_parse_snapshot_detects_ojol_maintenance_from_text():
     from app.modules.worker.planner import parse_snapshot
 
@@ -345,3 +365,41 @@ def test_parse_snapshot_detects_ojol_maintenance_from_text():
     }
     snapshot = parse_snapshot(raw)
     assert snapshot.ojol_maintenance is True
+
+
+def test_select_shop_prefers_cheapest_and_randomizes_equal_price_ties(
+    state, settings, shop_preview, monkeypatch
+):
+    from app.core.models import ShopPreview
+
+    cheap_a = ShopPreview(
+        id="shop-a",
+        plot_id="A01-U01",
+        name="Konter A",
+        category="konter-pulsa",
+        distance_squared=900,
+        products=[product("Isi pulsa", "0.5", "data", 40)],
+    )
+    cheap_b = ShopPreview(
+        id="shop-b",
+        plot_id="B02-U02",
+        name="Konter B",
+        category="konter-pulsa",
+        distance_squared=1,
+        products=[product("Isi pulsa", "0.5", "data", 40)],
+    )
+    expensive_akademis = ShopPreview(
+        id="shop-ak",
+        plot_id="C03-U03",
+        name="Akademis.ai Konter",
+        category="konter-pulsa",
+        distance_squared=0,
+        products=[product("Isi pulsa", "0.9", "data", 40)],
+    )
+    shops = [expensive_akademis, cheap_a, cheap_b]
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[0])
+    pick_first, _ = select_shop(state, "data", shops, settings, Decimal(0))
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[-1])
+    pick_last, _ = select_shop(state, "data", shops, settings, Decimal(0))
+    assert pick_first is not None and pick_last is not None
+    assert {pick_first[0].id, pick_last[0].id} == {"shop-a", "shop-b"}

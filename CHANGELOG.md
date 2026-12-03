@@ -6,6 +6,14 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
+## [Unreleased] — Extension v3.4.2
+
+### Changed
+- **Worker Python & Extension (`v3.4.2`) — Pemilihan Toko Acak & Hemat (Hapus Prioritas `akademis.ai`)**:
+  - Menghapus prioritas dan daftar toko tetap `akademis.ai` pada pengisian ulang Ojol (`condition`, `data`) dan Auto-Kebutuhan (`makan`, `kesehatan`, `rekreasi`, `penampilan`, `rumah`) di Worker Python (`app/`) maupun Chrome Extension (`extension/`).
+  - Kandidat toko berbayar kini diambil acak dari seluruh toko buka di desa akun melalui `GET /api/tujuan` (tanpa batas jarak 60 petak), membaca menu/harga toko terlebih dahulu, memilih rasio harga/manfaat termurah, dan mengacak jika harga setara.
+  - Toko bernama `akademis.ai` hanya diberi peluang sangat kecil (`~3%`) untuk masuk sampel utama atau menjadi cadangan terakhir bila tidak ada toko non-Akademis.ai yang tersedia. Prioritas fasilitas publik gratis (SPPG, BPJS/Puskesmas, Taman/Alun-alun, Gym minigame, Kamar mandi) dan SPBU terdekat tetap dipertahankan.
+
 ## [Unreleased] — Extension v3.0.0
 
 ### Changed

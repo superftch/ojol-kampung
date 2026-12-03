@@ -2,6 +2,7 @@
 // Katalog fasilitas/toko, parser respons server, evaluator antrean kebutuhan, dan solver kegiatan
 // untuk kebutuhan karakter (makan, kesehatan, ...) dan ojol (bensin, mesin, kuota).
 // Semua input dari server/localStorage dianggap tidak tepercaya dan divalidasi di sini.
+import { pickRandomCheapest } from "../../shared/shop-selection.ts";
 
 export type CharacterNeed = "makan" | "kesehatan" | "fisik" | "rekreasi" | "kebersihan" | "wc" | "penampilan" | "rumah";
 export type OjolNeed = "bensin" | "kendaraan" | "kuota";
@@ -61,10 +62,7 @@ export interface FixedOjolShop {
   readonly item: string;
 }
 
-export const OJOL_SHOPS: Readonly<Partial<Record<OjolNeed, readonly FixedOjolShop[]>>> = {
-  kendaraan: [{ id: "4f1f6929-8ea1-4209-ab30-523b314efe11", name: "Akademis.ai Motor", item: "servis-motor" }],
-  kuota: [{ id: "a162273d-6832-4223-a2b9-409d6c291291", name: "Akademis.ai Konter", item: "pulsa" }]
-};
+export const OJOL_SHOPS: Readonly<Partial<Record<OjolNeed, readonly FixedOjolShop[]>>> = {};
 
 type VillageIds = Readonly<Record<Village, readonly string[]>>;
 
@@ -135,27 +133,7 @@ export interface NeedShop {
 
 export type ShopNeed = "makan" | "kesehatan" | "rekreasi" | "penampilan" | "rumah";
 
-export const NEED_SHOPS_BY_VILLAGE: Readonly<Partial<Record<Village, Partial<Record<ShopNeed, readonly NeedShop[]>>>>> = {
-  "desa-utara": {
-    makan: [
-      { id: "e42f8d13-2911-4d21-b499-e608f43dedaf", name: "Akademis.ai Warung Jajan", category: "kios" },
-      { id: "88b0c25a-1297-4c41-88b1-4c7df5e887e0", name: "Akademis.ai Pecel Lele & Ayam", category: "lamongan" }
-    ],
-    kesehatan: [{ id: "cc73f5cd-2f05-4e9f-867e-19445c2065b3", name: "Akademis.ai Farma", category: "toko-obat" }],
-    rekreasi: [
-      { id: "e42f8d13-2911-4d21-b499-e608f43dedaf", name: "Akademis.ai Warung Jajan", category: "kios" },
-      { id: "88b0c25a-1297-4c41-88b1-4c7df5e887e0", name: "Akademis.ai Pecel Lele & Ayam", category: "lamongan" }
-    ],
-    penampilan: [
-      { id: "f55d08f3-b0dd-46b9-83bd-b8fb46be542f", name: "Akademis.ai Barbershop", category: "barbershop" },
-      { id: "18fc7ea7-bf68-4eb5-a9e0-f3c434323e4d", name: "Akademis.ai - Barbershop", category: "barbershop" }
-    ],
-    rumah: [{ id: "7c4c0d5f-dab6-435b-a958-3a85354647c4", name: "Akademis.ai Bangunan", category: "toko-bangunan" }]
-  },
-  "kampung-sebelah": {
-    penampilan: [{ id: "beca69c4-7bd2-4624-8a97-150654d28914", name: "Akademis.ai - Pangkas Rambut", category: "barbershop" }]
-  }
-};
+export const NEED_SHOPS_BY_VILLAGE: Readonly<Partial<Record<Village, Partial<Record<ShopNeed, readonly NeedShop[]>>>>> = {};
 
 const FOOD_SHOP_CATEGORIES: readonly string[] = [
   "coffee-shop",
@@ -559,7 +537,7 @@ export function pickBestShopItem(
   menu: unknown,
   needKey: NeedKey,
   currentValue = 0,
-  options: { maxPriceMilli?: number } = {}
+  options: { maxPriceMilli?: number; rng?: () => number } = {}
 ): ShopPick | null {
   if (!Array.isArray(menu) || menu.length === 0) return null;
   const maxPriceMilli = typeof options.maxPriceMilli === "number" ? options.maxPriceMilli : Infinity;
@@ -596,11 +574,11 @@ export function pickBestShopItem(
     });
   }
 
-  valid.sort((a, b) => {
-    if (Math.abs(a.costPerPoint - b.costPerPoint) > 0.001) return a.costPerPoint - b.costPerPoint;
-    return a.priceMilli - b.priceMilli;
-  });
-  return valid[0] ?? null;
+  return pickRandomCheapest(
+    valid,
+    (o) => ({ costPerPoint: o.costPerPoint, priceMilli: o.priceMilli }),
+    options.rng
+  );
 }
 
 // ==========================================

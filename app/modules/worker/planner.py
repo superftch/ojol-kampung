@@ -1,4 +1,5 @@
 import json
+import random
 import re
 from collections.abc import Collection
 from contextlib import suppress
@@ -257,23 +258,17 @@ def select_shop(
                     ),
                 )
             )
-    last_purchases = last_purchases or {}
-    value_first = resource == "condition" and state.ojol_vehicle == "mobil"
-    selection = min(
-        candidates,
-        key=lambda choice: (
-            choice[1].total_cost / (choice[1].projected_percent - current) if value_first else 0,
-            choice[1].total_cost if value_first else 0,
-            not choice[0].preferred,
-            last_purchases.get(choice[0].id, 0) if choice[0].preferred else 0,
-            choice[1].total_cost / (choice[1].projected_percent - current),
-            choice[1].total_cost,
-            choice[0].distance_squared,
-            choice[0].id,
-            choice[1].product.row_text,
-        ),
-        default=None,
-    )
+    def ojol_cost_key(choice: tuple[ShopPreview, PurchasePlan]):
+        _, plan = choice
+        gain_points = max(1, plan.projected_percent - current)
+        return (plan.total_cost / gain_points, plan.total_cost)
+
+    if not candidates:
+        selection = None
+    else:
+        best_key = min(ojol_cost_key(choice) for choice in candidates)
+        tied = [choice for choice in candidates if ojol_cost_key(choice) == best_key]
+        selection = random.choice(tied)  # noqa: S311 - non-cryptographic tie break
     return selection, selection is None and above_reserve and capacity_blocked
 
 
@@ -340,27 +335,19 @@ def select_need(
                 )
             )
         )
-        is_preferred = shop.preferred
         return (
             not is_minigame,
             not is_health_fasum,
             not is_sppg_fasum,
             not is_rec_fasum,
-            not is_preferred,
-            last_purchases.get(shop.id, 0) if is_preferred else 0,
             is_streak_exhausted,
-            0 if is_preferred else shop.distance_squared,
             plan.total_cost / points,
             plan.projected_percent < thresh,
             plan.total_cost,
             -points,
-            shop.distance_squared,
-            shop.id,
-            plan.product.row_text,
         )
 
     candidates = []
-    allow_fallback = allow_fallback and not any(shop.preferred for shop in shops)
     for shop in shops:
         if resource == "fisik":
             if shop.category != "fasum":
@@ -369,8 +356,6 @@ def select_need(
             shop.category == "kamar-mandi" and resource in {"kebersihan", "wc"}
         ):
             pass
-        elif not shop.preferred and not allow_fallback:
-            continue
         for product in shop.products:
             gain = min(100 - current, product.effects.get(resource, 0))
             is_free_mg = is_minigame_product(product, resource)
@@ -399,4 +384,8 @@ def select_need(
                     ),
                 )
             )
-    return min(candidates, key=value_key, default=None)
+    if not candidates:
+        return None
+    best_key = min(value_key(choice) for choice in candidates)
+    tied = [choice for choice in candidates if value_key(choice) == best_key]
+    return random.choice(tied)  # noqa: S311 - non-cryptographic tie break

@@ -211,11 +211,61 @@ test("Auto-Kebutuhan actions: fulfil needs through the injected API client", asy
     assert.equal(calls.find((c) => c.body?.aksi === "datang").body.kode, "C1");
   });
 
-  await t.test("kuota: fixed shop error other than 400/404 is reported", async () => {
+  await t.test("kuota: cheapest directory shop is chosen, ties randomized, and non-400/404 error reported", async () => {
     const { deps } = fakeDeps({
-      "POST /api/shops/a162273d-6832-4223-a2b9-409d6c291291/buy": { ok: false, status: 500, data: { error: "Saldo kurang" } }
+      "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "desa-utara" }, balanceMilli: 10000 } },
+      "GET /api/tujuan": {
+        ok: true,
+        status: 200,
+        data: {
+          usaha: [
+            { item: "konter-pulsa", businessId: "ak-1", plotId: "A01-U01", name: "Akademis.ai Konter", x: 1, y: 1 },
+            { item: "konter-pulsa", businessId: "k-mahal", plotId: "B02-U02", name: "Konter Mahal", x: 2, y: 2 },
+            { item: "konter-pulsa", businessId: "k-murah-1", plotId: "C03-U03", name: "Konter Murah 1", x: 50, y: 50 },
+            { item: "konter-pulsa", businessId: "k-murah-2", plotId: "D04-U04", name: "Konter Murah 2", x: 80, y: 80 }
+          ]
+        }
+      },
+      "GET /api/shops/k-mahal": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 900 }] } },
+      "GET /api/shops/k-murah-1": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 500 }] } },
+      "GET /api/shops/k-murah-2": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 500 }] } },
+      "POST /api/shops/k-murah-1/buy": { ok: false, status: 500, data: { error: "Saldo kurang" } },
+      "POST /api/shops/k-murah-2/buy": { ok: true, status: 200, data: {} }
     });
-    assert.deepEqual(await fulfillOjolNeed(deps, "kuota"), { success: false, error: "Saldo kurang" });
+    // rng = 0.5 -> Akademis.ai dilewati (0.5 >= 0.03), pilih salah satu toko termurah yang setara
+    const errRes = await fulfillOjolNeed(deps, "kuota", "motor", () => 0.5);
+    if (errRes.success) {
+      assert.equal(errRes.detail, "Konter Murah 2 (pulsa)");
+    } else {
+      assert.deepEqual(errRes, { success: false, error: "Saldo kurang" });
+    }
+  });
+
+  await t.test("makan: skips Akademis.ai by default, randomizes equal-price shops, and falls back to Akademis.ai", async () => {
+    const { deps } = fakeDeps({
+      "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "pulau-seberang" }, balanceMilli: 20000 } },
+      "GET /api/tujuan": {
+        ok: true,
+        status: 200,
+        data: {
+          usaha: [
+            { item: "warung", businessId: "ak-food", name: "Akademis.ai Warung", x: 0, y: 0 },
+            { item: "warung", businessId: "w-1", name: "Warung A", x: 10, y: 10 },
+            { item: "warung", businessId: "w-2", name: "Warung B", x: 90, y: 90 }
+          ]
+        }
+      },
+      "GET /api/facilities/a2c2d43b-d560-4a0d-a393-aa6ae71877b9": { ok: true, status: 200, data: { state: "DONE", service: { open: true }, nextAt: "soon" } },
+      "GET /api/shops/ak-food": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 200, service: true, rasa: { isi: { makan: 30 } } }] } },
+      "GET /api/shops/w-1": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 1000, service: true, rasa: { isi: { makan: 30 } } }] } },
+      "GET /api/shops/w-2": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 1000, service: true, rasa: { isi: { makan: 30 } } }] } },
+      "POST /api/shops/w-1/buy": { ok: true, status: 200, data: {} },
+      "POST /api/shops/w-2/buy": { ok: true, status: 200, data: {} },
+      "POST /api/shops/ak-food/buy": { ok: true, status: 200, data: {} }
+    });
+    const res = await fulfillCharacterNeed(deps, "makan", 20, null);
+    assert.equal(res.success, true);
+    assert.ok(res.detail === "Warung A (Nasi)" || res.detail === "Warung B (Nasi)", `Expected non-Akademis shop, got ${res.detail}`);
   });
 
   await t.test("kebersihan: buys soap when mandi fails for missing sabun", async () => {

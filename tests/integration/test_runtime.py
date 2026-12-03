@@ -1251,7 +1251,9 @@ async def test_need_purchase_and_reconcile_with_tolerance_and_free_action(settin
         journal.close()
 
 
-def test_select_need_strictly_prioritizes_akademis_ai_and_picks_most_worth_it(settings, state):
+def test_select_need_picks_most_worth_it_regardless_of_brand_or_distance_and_randomizes_ties(
+    settings, state, monkeypatch
+):
     from app.core.models import ShopPreview
     from app.modules.worker.planner import select_need
 
@@ -1262,7 +1264,7 @@ def test_select_need_strictly_prioritizes_akademis_ai_and_picks_most_worth_it(se
         }
     )
 
-    fallback_shop = ShopPreview(
+    cheap_non_akademis = ShopPreview(
         id="warung-asing",
         plot_id="J23-U01",
         name="Warung Asing Non-Akademis",
@@ -1303,10 +1305,10 @@ def test_select_need_strictly_prioritizes_akademis_ai_and_picks_most_worth_it(se
         ],
     )
 
-    akademis_shop_2 = ShopPreview(
-        id="akademis-pecel",
+    other_equal_shop = ShopPreview(
+        id="warung-pecel",
         plot_id="O39-U01",
-        name="Akademis.ai Pecel Lele & Ayam",
+        name="Warung Pecel Lele & Ayam",
         category="lamongan",
         distance_squared=15,
         products=[
@@ -1314,44 +1316,49 @@ def test_select_need_strictly_prioritizes_akademis_ai_and_picks_most_worth_it(se
                 name="Paket Pecel Lele Komplit",
                 price=Decimal("1.0"),
                 effects={"makan": 50, "rekreasi": 30},
-                row_text=json.dumps({"shop": "akademis-pecel", "item": "pecel"}),
+                row_text=json.dumps({"shop": "warung-pecel", "item": "pecel"}),
                 enabled=True,
             ),
         ],
     )
 
-    # 1. Akademis.ai MUST be Priority 1 over fallback even if fallback is cheaper
+    # 1. Cheapest cost-per-point wins regardless of Akademis.ai branding (0.2/20=0.01 < 1.0/80=0.0125)
     selection = select_need(
         test_state,
         "makan",
-        [fallback_shop, akademis_shop_1],
+        [cheap_non_akademis, akademis_shop_1],
         settings,
         spent=Decimal(0),
         last_purchases={},
-        allow_fallback=True,
     )
     assert selection is not None
     shop, plan = selection
-    assert shop.preferred is True
-    assert shop.id == "akademis-resto"
-    # And among products in Akademis.ai, the most worth it (Paket Kenyang Bahagia) is selected
-    assert plan.product.name == "Paket Kenyang Bahagia"
+    assert shop.id == "warung-asing"
+    assert plan.product.name == "Nasi Polos"
 
-    # 2. Fair rotation among Akademis.ai shops: if akademis-resto was visited recently, akademis-pecel is picked
-    selection_rotated = select_need(
+    # 2. Equal cost-per-point & price across shops are chosen randomly
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[0])
+    pick_first = select_need(
         test_state,
         "makan",
-        [akademis_shop_1, akademis_shop_2],
+        [akademis_shop_1, other_equal_shop],
         settings,
         spent=Decimal(0),
-        last_purchases={"akademis-resto": 100},
+        last_purchases={},
     )
-    assert selection_rotated is not None
-    shop_rot, plan_rot = selection_rotated
-    assert shop_rot.id == "akademis-pecel"
-    assert plan_rot.product.name == "Paket Pecel Lele Komplit"
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[-1])
+    pick_last = select_need(
+        test_state,
+        "makan",
+        [akademis_shop_1, other_equal_shop],
+        settings,
+        spent=Decimal(0),
+        last_purchases={},
+    )
+    assert pick_first is not None and pick_last is not None
+    assert {pick_first[0].id, pick_last[0].id} == {"akademis-resto", "warung-pecel"}
 
-    # 3. Dynamic nearest shop when Akademis.ai is not reachable / not available:
+    # 3. Farther cheaper shop beats nearer expensive shop (no distance preference)
     fallback_near = ShopPreview(
         id="warung-dekat",
         plot_id="J23-U02",
@@ -1391,12 +1398,11 @@ def test_select_need_strictly_prioritizes_akademis_ai_and_picks_most_worth_it(se
         settings,
         spent=Decimal(0),
         last_purchases={},
-        allow_fallback=True,
     )
     assert selection_fallback is not None
     shop_fb, plan_fb = selection_fallback
-    assert shop_fb.id == "warung-dekat"
-    assert plan_fb.product.name == "Nasi Biasa"
+    assert shop_fb.id == "warung-jauh"
+    assert plan_fb.product.name == "Nasi Super Hemat"
 
 
 async def test_observation_transport_failure_auto_reconnects_and_recovers(

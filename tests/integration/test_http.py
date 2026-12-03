@@ -1110,39 +1110,41 @@ def add_food_supplier(world, name, price, *, fallback=False):
     return shop_id
 
 
-async def test_need_rotates_available_akademis_shops_before_comparing_item_value(
-    api, world, settings
+async def test_need_picks_cheapest_shop_and_randomizes_equal_price_ties(
+    api, world, settings, monkeypatch
 ):
     setup_food_catalog(world)
-    other = add_food_supplier(world, "Akademis.ai Cabang", 1200)
+    world["need_locations"]["makan"] = []
+    first = add_food_supplier(world, "Warung Satu", 1200)
+    second = add_food_supplier(world, "Warung Dua", 500)
     before = await api.snapshot()
     shops = [ShopPreview.model_validate(row) for row in (await api.preview("makan"))["shops"]]
-    selected = select_need(before, "makan", shops, settings, Decimal(0), {SHOP: 20, other: 10})
+    selected = select_need(before, "makan", shops, settings, Decimal(0), {})
     assert selected is not None
     choice, _ = selected
-    assert choice.id == other
-    limited = settings.model_copy(update={"max_spend": Decimal(1)})
-    selected = select_need(before, "makan", shops, limited, Decimal(0), {SHOP: 20, other: 10})
-    assert selected is not None
-    choice, _ = selected
-    assert choice.id == SHOP
+    assert choice.id == second
 
-    world["shops"][other]["menu"][0]["priceMilli"] = 700
+    world["shops"][first]["menu"][0]["priceMilli"] = 500
     shops = [ShopPreview.model_validate(row) for row in (await api.preview("makan"))["shops"]]
-    selected = select_need(before, "makan", shops, settings, Decimal(0), {SHOP: 20, other: 10})
-    assert selected is not None
-    choice, _ = selected
-    assert choice.id == other
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[0])
+    picked_first = select_need(before, "makan", shops, settings, Decimal(0), {})
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[-1])
+    picked_last = select_need(before, "makan", shops, settings, Decimal(0), {})
+    assert picked_first is not None and picked_last is not None
+    assert {picked_first[0].id, picked_last[0].id} == {first, second}
 
 
 @pytest.mark.parametrize("status", ["in_stock", "closed", "own_shop", "empty_menu", "unknown"])
-async def test_need_fallback_requires_akademis_unavailable(api, world, status):
+async def test_need_fallback_to_akademis_only_when_non_akademis_unavailable(
+    api, world, status, monkeypatch
+):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
     setup_food_catalog(world)
     for row in world["shop"]["menu"]:
         row["habis"] = "bahan"
-    other = add_food_supplier(world, "Akademis.ai Cabang", 1200)
-    fallback = add_food_supplier(world, "Warung cadangan", 100, fallback=True)
-    catalog = world["shops"][other]
+    akademis = add_food_supplier(world, "Akademis.ai Cabang", 100)
+    warung = add_food_supplier(world, "Warung Biasa", 1200, fallback=True)
+    catalog = world["shops"][warung]
     if status == "closed":
         catalog["open"] = False
     elif status == "own_shop":
@@ -1150,67 +1152,64 @@ async def test_need_fallback_requires_akademis_unavailable(api, world, status):
     elif status == "empty_menu":
         catalog["menu"] = []
     elif status == "unknown":
-        catalog["menu"][0]["habis"] = {"missing": "bahan"}
+        catalog["open"] = False
+        world["shops"][akademis]["menu"][0]["habis"] = {"missing": "bahan"}
     if status == "unknown":
         with pytest.raises(HttpCoreError, match="stok"):
             await api.preview("makan")
     else:
         preview = await api.preview("makan")
-        assert preview["navigation"]["akademis_unavailable"] is (status != "in_stock")
         assert [shop["id"] for shop in preview["shops"]] == (
-            [other] if status == "in_stock" else [fallback]
+            [warung] if status == "in_stock" else [akademis]
         )
-    if status in {"in_stock", "unknown"}:
-        assert not any("/api/world/plots/" in request.url.path for request in api.calls)
 
 
-async def test_need_fallback_when_akademis_unreachable_by_network(api, world):
-    setup_food_catalog(world)
-    other = add_food_supplier(world, "Akademis.ai Cabang", 1200)
-    fallback = add_food_supplier(world, "Warung cadangan", 100, fallback=True)
-    # Both registered Akademis shop and directory Akademis shop are unreachable (e.g. 404/503)
-    world["failed_paths"].add(f"/api/shops/{SHOP}")
-    world["failed_paths"].add(f"/api/shops/{other}")
-    preview = await api.preview("makan")
-    assert preview["navigation"]["akademis_unavailable"] is True
-    assert [shop["id"] for shop in preview["shops"]] == [fallback]
-
-
-async def test_need_fallback_rechecks_akademis_stock_before_purchase(api, world, settings):
+async def test_need_fallback_when_non_akademis_unreachable_by_network(api, world, monkeypatch):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
     setup_food_catalog(world)
     for row in world["shop"]["menu"]:
         row["habis"] = "bahan"
-    other = add_food_supplier(world, "Akademis.ai Cabang", 1200)
-    stock = world["shops"][other]["menu"][0]
-    stock["habis"] = "bahan"
-    fallback = add_food_supplier(world, "Warung cadangan", 100, fallback=True)
+    akademis = add_food_supplier(world, "Akademis.ai Cabang", 1200)
+    warung = add_food_supplier(world, "Warung Biasa", 100, fallback=True)
+    world["failed_paths"].add(f"/api/shops/{warung}")
+    preview = await api.preview("makan")
+    assert [shop["id"] for shop in preview["shops"]] == [akademis]
+
+
+async def test_need_directory_rechecks_plot_and_stock_before_purchase(
+    api, world, settings, monkeypatch
+):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
+    setup_food_catalog(world)
+    for row in world["shop"]["menu"]:
+        row["habis"] = "bahan"
+    warung = add_food_supplier(world, "Warung Biasa", 100, fallback=True)
     before = await api.snapshot()
     preview = await api.preview("makan")
-    assert preview["navigation"]["akademis_unavailable"] is True
     shops = [ShopPreview.model_validate(row) for row in preview["shops"]]
-    assert select_need(before, "makan", shops, settings, Decimal(0), {}) is None
-    selected = select_need(before, "makan", shops, settings, Decimal(0), {}, allow_fallback=True)
+    selected = select_need(before, "makan", shops, settings, Decimal(0), {})
     assert selected is not None
     supplier, plan = selected
-    assert supplier.id == fallback
+    assert supplier.id == warung
     product = plan.product.model_dump(mode="json")
-    stock.pop("habis")
+    world["plot_details"]["K22-U09"]["business"]["desa"] = "desa-lain"
     with pytest.raises(HttpCoreError) as error:
         await api.purchase(product, "35", 55, "20", str(uuid4()))
     assert error.value.category == "rejected"
     assert all(request.method == "GET" for request in api.calls)
-    stock["habis"] = "bahan"
+    world["plot_details"]["K22-U09"]["business"]["desa"] = "fixture-desa"
     await api.purchase(product, "35", 55, "20", str(uuid4()))
     assert [request.url.path for request in api.calls if request.method == "POST"] == [
-        f"/api/shops/{fallback}/buy"
+        f"/api/shops/{warung}/buy"
     ]
 
 
-async def test_need_directory_prioritizes_new_akademis_and_limits_fallback(api, world):
+async def test_need_directory_includes_far_non_akademis_and_rarely_akademis(
+    api, world, monkeypatch
+):
     setup_food_catalog(world)
-    for row in world["shop"]["menu"]:
-        row["habis"] = True
-    preferred = add_food_supplier(world, "Akademis.ai Cabang Baru", 1100)
+    world["need_locations"]["makan"] = []
+    akademis = add_food_supplier(world, "Akademis.ai Cabang Baru", 1100)
     location = world["need_locations"]["makan"].pop()
     world["directory"].append(
         {
@@ -1224,19 +1223,23 @@ async def test_need_directory_prioritizes_new_akademis_and_limits_fallback(api, 
     world["plot_details"][location.plot_id] = {
         "id": location.plot_id,
         "business": {
-            "id": preferred,
+            "id": akademis,
             "name": location.name,
             "catalogId": location.category,
             "desa": "fixture-desa",
         },
     }
-    fallback = add_food_supplier(world, "Usaha dekat", 100, fallback=True)
-    assert [shop["id"] for shop in (await api.preview("makan"))["shops"]] == [preferred]
-    world["shops"][preferred]["open"] = False
-    assert [shop["id"] for shop in (await api.preview("makan"))["shops"]] == [fallback]
-    world["directory"][-1]["x"] = 61
-    assert (await api.preview("makan"))["shops"] == []
-    assert all(request.method == "GET" for request in api.calls)
+    far_non_akademis = add_food_supplier(world, "Usaha Jauh", 100, fallback=True)
+    world["directory"][-1]["x"] = 200
+
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
+    assert [shop["id"] for shop in (await api.preview("makan"))["shops"]] == [far_non_akademis]
+
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.01)
+    assert {shop["id"] for shop in (await api.preview("makan"))["shops"]} == {
+        far_non_akademis,
+        akademis,
+    }
 
 
 async def test_need_purchase_keeps_uncertain_post_single_attempt(api, world, settings):
@@ -1306,9 +1309,12 @@ async def test_physical_facility_requires_matching_active_service_on_second_read
     assert json.loads(posts[0].content) == {"requestId": request_id}
 
 
-async def test_preview_reads_only_configured_catalog_and_never_discovers_shops(api, world):
+async def test_preview_discovers_directory_shops_and_skips_akademis_by_default(
+    api, world, monkeypatch
+):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
     await api.snapshot()
-    add_shop(
+    akademis_id = add_shop(
         world, 8, "Akademis.ai outside configuration", "konter-pulsa", "pulsa", "Isi pulsa", 100
     )
     world["locations"]["data"].pop()
@@ -1321,7 +1327,7 @@ async def test_preview_reads_only_configured_catalog_and_never_discovers_shops(a
     assert [r.url.path for r in api.calls if r.url.path.startswith("/api/shops/")] == [
         f"/api/shops/{SHOP}"
     ]
-    assert not any(r.url.path.startswith(("/api/tujuan", "/api/world/plots")) for r in api.calls)
+    assert not any(r.url.path == f"/api/shops/{akademis_id}" for r in api.calls)
     assert (api.directory / "http-effects.json").stat().st_mode & 0o777 == 0o600
 
 
@@ -1409,22 +1415,21 @@ async def test_state_change_during_catalog_read_rejects_without_locking_journal(
         ("data", "konter-pulsa", "pulsa", "Isi pulsa"),
     ],
 )
-async def test_brand_wins_over_cheaper_fallback_and_ranks_branches(
-    api, world, settings, resource, category, item, label
+async def test_cheapest_shop_wins_over_akademis_and_other_branches(
+    api, world, settings, resource, category, item, label, monkeypatch
 ):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.01)
     world["ojol"]["bars"]["kendaraan"] = 50
     state = await api.snapshot()
-    add_shop(world, 8, "AkademisXai", category, item, label, 100)
+    selected_id = add_shop(world, 8, "Toko Non-Akademis Murah", category, item, label, 100)
     add_shop(world, 9, "Cabang aKaDeMiS.AI Barat", category, item, label, 1200)
-    selected_id = add_shop(
-        world, 20, "Cabang AKADEMIS.AI Timur", category, item, label, 900, plang=""
-    )
+    add_shop(world, 20, "Cabang AKADEMIS.AI Timur", category, item, label, 900, plang="")
     result = await api.preview(resource)
     shops = [ShopPreview.model_validate(shop) for shop in result["shops"]]
     selected, deferred = select_shop(state, resource, shops, settings, Decimal(0))
     assert selected is not None
     (shop, plan) = selected
-    assert shop.id == selected_id and shop.preferred and plan.total_cost == Decimal("0.9")
+    assert shop.id == selected_id and not shop.preferred and plan.total_cost == Decimal("0.1")
     assert not deferred
     assert all(request.method == "GET" for request in api.calls)
 
@@ -1505,8 +1510,8 @@ async def test_ojol_directory_falls_back_to_local_shop_and_rechecks_plot_before_
 
 async def test_incomplete_scan_clears_previous_preview_and_never_buys(api, world):
     product = (await api.preview("data"))["shops"][0]["products"][0]
-    preferred = add_shop(world, 8, "Akademis.ai", "konter-pulsa", "pulsa", "Isi pulsa", 500)
-    world["failed_paths"].add(f"/api/shops/{preferred}")
+    other = add_shop(world, 8, "Konter Tambahan", "konter-pulsa", "pulsa", "Isi pulsa", 500)
+    world["failed_paths"].add(f"/api/shops/{other}")
     with pytest.raises(HttpCoreError, match="HTTP404"):
         await api.preview("data")
     with pytest.raises(HttpCoreError, match="preview sesi"):
@@ -1649,9 +1654,14 @@ async def test_http_ui_blocks_live_snapshot_in_testing(settings):
 async def test_http_controller_keeps_pending_request_id_and_books_once(
     api, world, settings, preferred, monkeypatch
 ):
+    monkeypatch.setattr(
+        "app.integrations.kampung.shop_workflows.random.random",
+        lambda: 0.01 if preferred else 0.5,
+    )
     shop_id = SHOP
     if preferred:
         shop_id = add_shop(world, 8, "Akademis.ai", "konter-pulsa", "pulsa", "Isi pulsa", 500)
+        world["shop"]["menu"][0]["habis"] = True
     journal = Journal(settings.runtime_dir)
     run = journal.start(settings)
     ui = HttpUI(settings.model_copy(update={"core": "http"}), api=api)
@@ -1692,21 +1702,24 @@ async def test_http_controller_keeps_pending_request_id_and_books_once(
         assert Decimal(journal.profit(run)["laba_bersih"]) == Decimal("0.220")
         purchase = next(row for row in journal.history()["actions"] if row["kind"] == "purchase")
         selection = json.loads(purchase["payload"])
-        assert selection["source"] == ("akademis" if preferred else "cadangan")
+        assert selection["source"] == ("akademis" if preferred else "toko")
         assert selection["shop_id"] == shop_id
         assert any(
             r.method == "POST" and r.url.path == f"/api/shops/{shop_id}/buy" for r in api.calls
         )
-        assert "Akademis.ai" in selection["reason"]
+        assert "harga termurah" in selection["reason"]
         assert all(row["status"] == "verified" for row in journal.history()["actions"])
         assert len([r for r in api.calls if r.method == "POST"]) == 2
     finally:
         journal.close()
 
 
-async def test_controller_rotates_only_eligible_akademis_shops(api, world, settings, monkeypatch):
-    first = add_shop(world, 8, "Akademis.ai", "konter-pulsa", "pulsa", "Isi pulsa", 700)
-    second = add_shop(world, 9, "Akademis.ai Cabang", "konter-pulsa", "pulsa", "Isi pulsa", 800)
+async def test_controller_prefers_cheapest_and_randomizes_equal_non_akademis_shops(
+    api, world, settings, monkeypatch
+):
+    monkeypatch.setattr("app.integrations.kampung.shop_workflows.random.random", lambda: 0.5)
+    akademis = add_shop(world, 8, "Akademis.ai", "konter-pulsa", "pulsa", "Isi pulsa", 100)
+    cheap_other = add_shop(world, 9, "Konter Murah", "konter-pulsa", "pulsa", "Isi pulsa", 500)
     ui = HttpUI(settings, api=api)
 
     purchase = api.purchase
@@ -1718,9 +1731,6 @@ async def test_controller_rotates_only_eligible_akademis_shops(api, world, setti
         return receipt
 
     monkeypatch.setattr(api, "purchase", buy)
-    first_item = world["shops"][first]["menu"][0]
-    second_item = world["shops"][second]["menu"][0]
-    second_item["habis"] = True
 
     async def purchase_in_new_session():
         world["ojol"]["bars"]["kuota"] = 50
@@ -1728,17 +1738,19 @@ async def test_controller_rotates_only_eligible_akademis_shops(api, world, setti
             controller = Controller(ui, settings, journal, journal.start(settings))
             await controller.purchase(await ui.snapshot(), "data")
 
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[0])
     await purchase_in_new_session()
+    monkeypatch.setattr("app.modules.worker.planner.random.choice", lambda seq: seq[-1])
     await purchase_in_new_session()
-    first_item["habis"] = True
+    chosen = [r.url.path for r in api.calls if r.method == "POST"]
+    assert set(chosen) == {f"/api/shops/{SHOP}/buy", f"/api/shops/{cheap_other}/buy"}
+
+    # Akademis.ai becomes fallback only when all non-Akademis shops are out of stock
+    for item in world["shop"]["menu"]:
+        item["habis"] = True
+    world["shops"][cheap_other]["menu"][0]["habis"] = True
     await purchase_in_new_session()
-    first_item["habis"] = False
-    second_item["habis"] = False
-    await purchase_in_new_session()
-    await purchase_in_new_session()
-    assert [r.url.path for r in api.calls if r.method == "POST"] == [
-        f"/api/shops/{shop_id}/buy" for shop_id in (first, first, SHOP, second, first)
-    ]
+    assert [r.url.path for r in api.calls if r.method == "POST"][-1] == f"/api/shops/{akademis}/buy"
 
 
 async def test_http_mode_with_session_never_starts_chromium(settings):
