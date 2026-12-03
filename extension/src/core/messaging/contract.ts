@@ -20,6 +20,14 @@ export interface BerburuConfig {
   jual?: Record<string, number>;
 }
 
+export type BankGlyph = [number, number][][];
+
+/** Bank angka OTA untuk Auto-Kerja (template polyline per digit "0"-"9"). */
+export interface BankAngkaConfig {
+  schemaVersion: 1;
+  templates: Record<string, BankGlyph[]>;
+}
+
 export interface SkipShell {
   hari: string;
   i: number;
@@ -74,6 +82,7 @@ export type RuntimeRequest =
   | { type: "ks_diving_track_open"; payload: ShellOpenPayload }
   | { type: "ks_diving_get_stats"; hari?: string }
   | { type: "ks_berburu_get_config" }
+  | { type: "ks_kerja_get_bank_angka" }
   | { type: "ks_futsal_upload_log"; payload: FutsalMatchLog }
   | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
   | { type: "ks_mancing_protection"; active: boolean };
@@ -85,6 +94,7 @@ export interface RuntimeResponseMap {
   ks_diving_track_open: unknown;
   ks_diving_get_stats: unknown;
   ks_berburu_get_config: BerburuConfig | null;
+  ks_kerja_get_bank_angka: BankAngkaConfig | null;
   ks_futsal_upload_log: FutsalUploadResult;
   ks_mancing_lobby_req: LobbyResponse;
   ks_mancing_protection: ProtectionStatus | null;
@@ -97,6 +107,7 @@ export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
   "ks_diving_track_open",
   "ks_diving_get_stats",
   "ks_berburu_get_config",
+  "ks_kerja_get_bank_angka",
   "ks_futsal_upload_log",
   "ks_mancing_lobby_req",
   "ks_mancing_protection"
@@ -123,6 +134,8 @@ export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
         : { type: "ks_diving_get_stats" };
     case "ks_berburu_get_config":
       return { type: "ks_berburu_get_config" };
+    case "ks_kerja_get_bank_angka":
+      return { type: "ks_kerja_get_bank_angka" };
     case "ks_futsal_upload_log": {
       const payload = parseFutsalMatchLog(message.payload);
       return payload ? { type: "ks_futsal_upload_log", payload } : null;
@@ -186,6 +199,26 @@ function isNumberTable(value: unknown): value is Record<string, number> {
 export function isValidBerburuConfig(config: unknown): config is BerburuConfig {
   if (!isRecord(config) || config.schemaVersion !== 1) return false;
   return [config.tuning, config.economy, config.jual].every((t) => t === undefined || isNumberTable(t));
+}
+
+function isBankPoint(value: unknown): value is [number, number] {
+  return Array.isArray(value) && value.length >= 2 && typeof value[0] === "number" && Number.isFinite(value[0])
+    && typeof value[1] === "number" && Number.isFinite(value[1]);
+}
+
+function isBankGlyph(value: unknown): value is BankGlyph {
+  return Array.isArray(value) && value.length > 0 && value.length <= 16
+    && value.every((stroke) => Array.isArray(stroke) && stroke.length > 0 && stroke.length <= 256 && stroke.every(isBankPoint));
+}
+
+export function isValidBankAngkaConfig(config: unknown): config is BankAngkaConfig {
+  if (!isRecord(config) || config.schemaVersion !== 1) return false;
+  const { templates } = config;
+  if (!isRecord(templates) || Array.isArray(templates)) return false;
+  const entries = Object.entries(templates);
+  return entries.length <= 10 && entries.every(([digit, variants]) =>
+    /^[0-9]$/.test(digit) && Array.isArray(variants) && variants.length <= 256 && variants.every(isBankGlyph)
+  );
 }
 
 function isSkipShell(value: unknown): value is SkipShell {

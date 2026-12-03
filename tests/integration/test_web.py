@@ -183,6 +183,14 @@ def test_web_routes_and_dashboard_api(settings, monkeypatch, tmp_path):
 
         diving_config = client.get("/api/extension/config/diving")
         assert diving_config.status_code == 200
+
+        ext_bank = client.get("/api/extension/config/bank-angka")
+        assert ext_bank.status_code == 200
+        ext_bank_json = ext_bank.json()
+        assert ext_bank_json["schemaVersion"] == 1
+        assert isinstance(ext_bank_json["templates"], dict)
+        assert "7" in ext_bank_json["templates"]
+        assert isinstance(ext_bank_json["templates"]["7"][0], list)
         assert diving_config.json() == {
             "schemaVersion": 1,
             "shellCount": 72,

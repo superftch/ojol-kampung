@@ -491,3 +491,147 @@ test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas se
   assert.equal(hud.removed, true, "HUD dicabut");
   stop();
 });
+
+test("Auto-Kerja Bank Angka: solver polyline & OTA handler dari server", async (t) => {
+  await t.test("extractCekManusiaKunci & solvePolylineCaptcha memecahkan SVG 2 digit memakai template", () => {
+    assert.equal(
+      kerja.extractCekManusiaKunci({ error: { code: "CEK_MANUSIA", cek: { kunci: "tugas-kerja:2026-12-03:14" } } }),
+      "tugas-kerja:2026-12-03:14"
+    );
+    assert.equal(kerja.extractCekManusiaKunci({ error: { code: "CEK_MANUSIA", cek: { siteKey: "0xabc" } } }), null);
+
+    const templates = {
+      "7": [[[[0, 0], [1, 0.01], [0.22, 1]]]],
+      "1": [[[[0.35, 0.3], [0.6, 0], [0.56, 1]]]]
+    };
+    const svg = `<svg width="120" height="56"><polyline points="10,10 35,10 15,45" /><polyline points="70,20 78,10 77,45" /></svg>`;
+    assert.equal(kerja.solvePolylineCaptcha(svg, templates), "71");
+    assert.equal(kerja.solvePolylineCaptcha(svg, null), null);
+  });
+
+  await t.test("kerjaBankAngkaHandler mengambil bank angka dari server dan menyimpan cache lokal", async () => {
+    const store = {};
+    let fetchCalls = 0;
+    const templates = { "7": [[[[0, 0], [1, 0.01], [0.22, 1]]]] };
+    const sandbox = {
+      console: { warn() {} },
+      chrome: {
+        runtime: { id: "ext-1" },
+        storage: {
+          local: {
+            get: async (k) => ({ [k]: store[k] }),
+            set: async (v) => { Object.assign(store, v); }
+          }
+        }
+      },
+      fetch: async (url, opts) => {
+        fetchCalls++;
+        assert.equal(url, "https://ojol.jnck.pl/api/extension/config/bank-angka");
+        assert.equal(opts.credentials, "omit");
+        return { ok: true, json: async () => ({ schemaVersion: 1, templates }) };
+      }
+    };
+    const { kerjaBankAngkaHandler } = runModule("features/kerja/background.ts", sandbox);
+    const sender = { id: "ext-1", frameId: 0, url: "https://kampungsebelah.com/kampung" };
+    assert.equal(kerjaBankAngkaHandler.accepts({ type: "ks_kerja_get_bank_angka" }, sender), true);
+    assert.equal(kerjaBankAngkaHandler.accepts({ type: "ks_kerja_get_bank_angka" }, { id: "ext-1", frameId: 0, url: "https://evil.test/" }), false);
+
+    const first = await kerjaBankAngkaHandler.handle({ type: "ks_kerja_get_bank_angka" }, sender);
+    assert.equal(JSON.stringify(first), JSON.stringify({ schemaVersion: 1, templates }));
+    assert.equal(fetchCalls, 1);
+
+    // Dalam TTL 5 menit: pakai cache lokal tanpa fetch ulang.
+    const second = await kerjaBankAngkaHandler.handle({ type: "ks_kerja_get_bank_angka" }, sender);
+    assert.equal(JSON.stringify(second), JSON.stringify({ schemaVersion: 1, templates }));
+    assert.equal(fetchCalls, 1);
+  });
+
+  await t.test("runtime 428 CEK_MANUSIA: ambil bank angka dari server, pecahkan SVG, dan ulangi POST dengan cekManusia", async () => {
+    let seq = 0;
+    const live = new Map();
+    const win = fakeTarget();
+    const doc = fakeTarget();
+    const appended = [];
+    doc.readyState = "complete";
+    doc.getElementById = () => null;
+    doc.createElement = () => fakeElement();
+    doc.querySelector = () => null;
+    doc.body = { appendChild: (el) => appended.push(el), contains: (el) => appended.includes(el) };
+    win.location = { pathname: "/kampung" };
+    win.innerWidth = 1200;
+    win.innerHeight = 800;
+
+    const store = new Map([["ks_auto_kerja_settings_v1", JSON.stringify({ walkInUi: false })]]);
+    const kantor = {
+      nama: "Bank", buka: true, jam: { from: "00:00", to: "23:59" },
+      kerja: { poin: 0, target: 30 }, paket: {}, sesi: null
+    };
+    const templates = {
+      "7": [[[[0, 0], [1, 0.01], [0.22, 1]]]],
+      "1": [[[[0.35, 0.3], [0.6, 0], [0.56, 1]]]]
+    };
+    const svg = `<svg width="120" height="56"><polyline points="10,10 35,10 15,45" /><polyline points="70,20 78,10 77,45" /></svg>`;
+    const requests = [];
+    let sentMessages = 0;
+
+    const sandbox = {
+      console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
+      window: win,
+      document: doc,
+      Element: class {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+      chrome: {
+        runtime: {
+          sendMessage: async (msg) => {
+            if (msg?.type === "ks_kerja_get_bank_angka") {
+              sentMessages++;
+              return { schemaVersion: 1, templates };
+            }
+            return null;
+          }
+        },
+        storage: {
+          local: { get: (_k, cb) => cb({}), set: () => {} },
+          onChanged: { addListener: () => {}, removeListener: () => {} }
+        }
+      },
+      setInterval: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
+      clearInterval: (h) => live.delete(h),
+      setTimeout: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
+      clearTimeout: (h) => live.delete(h),
+      fetch: async (url, opts) => {
+        const body = opts?.body ? JSON.parse(opts.body) : null;
+        requests.push({ url, body });
+        if (url === "/api/kantor" && body?.action === "detak") {
+          return { ok: true, status: 200, json: async () => ({ kantor }) };
+        }
+        if (url === "/api/kantor" && body?.action === "urusan-mulai") {
+          if (body?.cekManusia?.kode === "71") {
+            return { ok: true, status: 200, json: async () => ({ ok: true, urusan: null }) };
+          }
+          return {
+            ok: false,
+            status: 428,
+            json: async () => ({ error: { code: "CEK_MANUSIA", cek: { kunci: "k-test-71" } } })
+          };
+        }
+        if (String(url).startsWith("/api/cek-manusia?k=k-test-71")) {
+          return { ok: true, status: 200, text: async () => svg };
+        }
+        return { ok: false, status: 404, json: async () => null };
+      }
+    };
+
+    const ns = runModule("features/kerja/content.ts", sandbox);
+    const stop = ns.start();
+    appended[0].querySelector("#ks-kerja-btn-start").onclick();
+    await flush();
+
+    assert.equal(sentMessages, 1, "bank angka diminta dari service worker");
+    assert.ok(requests.some((r) => String(r.url).startsWith("/api/cek-manusia?k=k-test-71")), "SVG cek-manusia diambil");
+    const retry = requests.find((r) => r.url === "/api/kantor" && r.body?.action === "urusan-mulai" && r.body?.cekManusia);
+    assert.deepEqual(retry?.body?.cekManusia, { kode: "71" }, "POST diulang dengan kode bank angka 71");
+    stop();
+  });
+});

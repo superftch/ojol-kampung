@@ -7,10 +7,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
+from app.modules.captcha import get_bank_templates
 from app.web.dashboard_queries import build_dashboard_payload
 from app.web.deps import (
     WebContext,
     client_ip,
+    get_all_fleet_directories,
     get_ctx,
     get_current_user,
     require_admin,
@@ -51,6 +53,27 @@ async def berburu_extension_config() -> dict[str, object]:
     (`DEFAULT_BERBURU_TUNING`, `BERBURU_ECONOMY`, `SATWA_ECONOMY`); nilai di luar batas di-clamp.
     """
     return {"schemaVersion": 1, "tuning": {}, "economy": {}, "jual": {}}
+
+
+@router.get("/api/extension/config/bank-angka")
+async def bank_angka_extension_config(
+    ctx: Annotated[WebContext, Depends(get_ctx)],
+) -> dict[str, object]:
+    """Bank angka OTA untuk extension Auto-Kerja (hanya array stroke glyph per digit)."""
+    fleet_dirs, _ = get_all_fleet_directories(ctx)
+    raw_templates = await asyncio.to_thread(get_bank_templates, fleet_dirs)
+    templates: dict[str, list[object]] = {}
+    for digit, variants in raw_templates.items():
+        if not isinstance(digit, str) or len(digit) != 1 or not digit.isdigit():
+            continue
+        cleaned: list[object] = []
+        for variant in variants:
+            glyph = variant.get("glyph", []) if isinstance(variant, dict) else variant
+            if isinstance(glyph, list) and glyph:
+                cleaned.append(glyph)
+        if cleaned:
+            templates[digit] = cleaned
+    return {"schemaVersion": 1, "templates": templates}
 
 
 @router.get("/api/extension/diving/stats")

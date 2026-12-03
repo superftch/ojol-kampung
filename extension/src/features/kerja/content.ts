@@ -13,6 +13,7 @@ import {
   computeUrusanWaitMs,
   countLampuMati,
   decideKantorUiAction,
+  extractCekManusiaKunci,
   formatDurationShort,
   formatKoin,
   isHumanVerificationError,
@@ -26,7 +27,9 @@ import {
   planNextKerjaMalamAction,
   readUrusanResult,
   sesiNeedsAbsen,
+  solvePolylineCaptcha,
   solveUrusanAnswers,
+  type BankTemplates,
   type KantorUiSnapshot,
   type UnknownRecord
 } from "./engine.ts";
@@ -76,7 +79,47 @@ function messageOf(data: UnknownRecord | null): string {
   return m ? String(m) : "";
 }
 
-async function apiJson(url: string, payload: Record<string, unknown> | null = null): Promise<ApiJsonResult> {
+async function fetchBankAngkaTemplates(): Promise<BankTemplates | null> {
+  if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
+  try {
+    const res: unknown = await chrome.runtime.sendMessage({ type: "ks_kerja_get_bank_angka" });
+    if (!isRecord(res) || !isRecord(res.templates)) return null;
+    return res.templates as BankTemplates;
+  } catch {
+    return null;
+  }
+}
+
+async function solveCekManusiaKode(kunci: string): Promise<string | null> {
+  const templates = await fetchBankAngkaTemplates();
+  if (!templates) return null;
+  const votes = new Map<string, number>();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(`/api/cek-manusia?k=${encodeURIComponent(kunci)}&m=${attempt}`, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store"
+      });
+      if (!res.ok) continue;
+      const svg = (await res.text()).trim();
+      if (!svg.startsWith("<") || !svg.includes("<polyline")) continue;
+      const kode = solvePolylineCaptcha(svg, templates);
+      if (kode) votes.set(kode, (votes.get(kode) ?? 0) + 1);
+    } catch { /* abaikan kegagalan satu sampel */ }
+  }
+  let bestKode: string | null = null;
+  let bestCount = 0;
+  for (const [kode, count] of votes) {
+    if (count > bestCount) {
+      bestCount = count;
+      bestKode = kode;
+    }
+  }
+  return bestKode;
+}
+
+async function postJsonOnce(url: string, payload: Record<string, unknown> | null = null): Promise<ApiJsonResult> {
   const opts: RequestInit = {
     method: payload === null ? "GET" : "POST",
     credentials: "same-origin",
@@ -91,6 +134,21 @@ async function apiJson(url: string, payload: Record<string, unknown> | null = nu
     if (isRecord(parsed)) data = parsed;
   } catch { /* respons bukan JSON */ }
   return { ok: res.ok, status: res.status, data, message: messageOf(data) || (res.ok ? "" : `HTTP ${res.status}`) };
+}
+
+async function apiJson(url: string, payload: Record<string, unknown> | null = null): Promise<ApiJsonResult> {
+  let res = await postJsonOnce(url, payload);
+  if (!res.ok && res.status === 428 && payload !== null && url === "/api/kantor") {
+    let kunci = extractCekManusiaKunci(res.data);
+    for (let round = 0; round < 2 && kunci; round++) {
+      const kode = await solveCekManusiaKode(kunci);
+      if (!kode) break;
+      res = await postJsonOnce(url, { ...payload, cekManusia: { kode } });
+      if (res.ok || res.status !== 428) return res;
+      kunci = extractCekManusiaKunci(res.data);
+    }
+  }
+  return res;
 }
 
 const text = (el: Element | null | undefined): string => (el?.textContent || "").trim();
@@ -320,10 +378,7 @@ export function start(): () => void {
       }
     }
 
-    // Verifikasi manusia sepenuhnya di tangan pemain: extension hanya menjeda loop. Pemain mengisi
-    // dan mengirim verifikasi di game sendiri, lalu menekan "Lanjut Kerja" untuk melanjutkan.
-    let isAutoHandlingVerify = false;
-
+    // Verifikasi manusia (Turnstile atau bank angka gagal): extension menjeda loop dan menunggu pemain.
     function pauseForHumanVerification(contextLabel: string): void {
       pausedForVerify = true;
       stopRequested = true;
@@ -331,46 +386,6 @@ export function start(): () => void {
       currentStatusText = `⏸️ ${contextLabel}: selesaikan & kirim verifikasi manusia di game, lalu klik Lanjut Kerja.`;
       addLog(`⏸️ Perlu verifikasi manusia (428) saat ${contextLabel}. Auto-Kerja dijeda — selesaikan dan kirim sendiri di game.`);
       updateHUDView();
-
-      if (isAutoHandlingVerify) return;
-      isAutoHandlingVerify = true;
-
-      (async () => {
-        try {
-          // 1. Poll every 250ms (up to 10s) until the button shows up
-          let btn: HTMLButtonElement | null = null;
-          const deadline = Date.now() + 10000;
-          while (Date.now() < deadline) {
-            btn = document.querySelector<HTMLButtonElement>('[data-testid="cek-manusia-kirim"]');
-            if (btn && !btn.disabled) break;
-            await new Promise((r) => setTimeout(r, 250));
-          }
-
-          if (!btn || btn.disabled) {
-            currentStatusText = `⏸️ Tombol tidak muncul. Selesaikan manual lalu klik Mulai.`;
-            updateHUDView();
-            return;
-          }
-
-          // 2. Small delay, then click the button
-          await new Promise((r) => setTimeout(r, jitterMs(500, 1000)));
-          btn.click();
-          addLog("✅ Tombol verifikasi diklik, melanjutkan Auto-Kerja...");
-
-          // 3. Make sure the old runKerjaLoop() has finished exiting (isRunning === false)
-          const exitDeadline = Date.now() + 5000;
-          while (isRunning && Date.now() < exitDeadline) {
-            await new Promise((r) => setTimeout(r, 150));
-          }
-          await new Promise((r) => setTimeout(r, jitterMs(1200, 2000)));
-
-          // 4. Resume
-          pausedForVerify = false;
-          runKerjaLoop();
-        } finally {
-          isAutoHandlingVerify = false;
-        }
-      })();
     }
 
     async function handleSesiAbsen(keHint: unknown): Promise<boolean> {

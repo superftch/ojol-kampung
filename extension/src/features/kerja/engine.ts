@@ -763,3 +763,227 @@ export function clampDraggedHudPos(left: number, top: number, view: HudViewport)
     top: Math.max(8, Math.min(view.height - 40, top))
   };
 }
+
+// =========================================================================
+// Pemecah SVG Polyline Captcha (428 CEK_MANUSIA) memakai Bank Angka server
+// =========================================================================
+
+export type Point2D = [number, number];
+export type GlyphStroke = Point2D[];
+export type GlyphShape = GlyphStroke[];
+export type BankTemplates = Record<string, GlyphShape[]>;
+
+const SHAPE_MATCH_THRESHOLD = 0.16;
+
+/** Ambil kunci verifikasi CEK_MANUSIA dari payload error 428, atau null bila bukan / Turnstile-only. */
+export function extractCekManusiaKunci(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const err = isRecord(body.error) ? body.error : null;
+  if (!err || err.code !== "CEK_MANUSIA") return null;
+  const cek = isRecord(err.cek) ? err.cek : null;
+  const kunci = typeof cek?.kunci === "string" ? cek.kunci.trim() : "";
+  return kunci ? kunci : null;
+}
+
+function resampleStroke(points: Point2D[], count = 24): Point2D[] {
+  if (points.length < 2) {
+    const pt: Point2D = points[0] ?? [0, 0];
+    return Array.from({ length: count }, () => [pt[0], pt[1]] as Point2D);
+  }
+  const lengths: number[] = [0];
+  for (let i = 0; i < points.length - 1; i++) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const prev = lengths[lengths.length - 1] ?? 0;
+    if (p1 && p2) lengths.push(prev + Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+  }
+  const total = lengths[lengths.length - 1] || 1;
+  const out: Point2D[] = [];
+  for (let step = 0; step < count; step++) {
+    const target = (total * step) / (count - 1);
+    let idx = points.length - 2;
+    for (let i = 0; i < lengths.length - 1; i++) {
+      const l0 = lengths[i] ?? 0;
+      const l1 = lengths[i + 1] ?? 0;
+      if (l0 <= target && target <= l1) {
+        idx = i;
+        break;
+      }
+    }
+    const lIdx = lengths[idx] ?? 0;
+    const lNext = lengths[idx + 1] ?? lIdx;
+    const span = lNext - lIdx || 1;
+    const ratio = Math.min(1, Math.max(0, (target - lIdx) / span));
+    const p1 = points[idx] ?? [0, 0];
+    const p2 = points[idx + 1] ?? p1;
+    out.push([p1[0] + (p2[0] - p1[0]) * ratio, p1[1] + (p2[1] - p1[1]) * ratio]);
+  }
+  return out;
+}
+
+/** Normalisasi glyph ke kotak [0..1] dan resample tiap stroke. */
+export function normalizeGlyph(glyph: GlyphShape): GlyphShape {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const stroke of glyph) {
+    for (const [x, y] of stroke) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (!Number.isFinite(minX)) return [];
+  const width = maxX - minX || 1;
+  const height = maxY - minY || 1;
+  return glyph.map((stroke) =>
+    resampleStroke(stroke.map(([x, y]) => [(x - minX) / width, (y - minY) / height] as Point2D))
+  );
+}
+
+function strokeDistance(a: Point2D[], b: Point2D[]): number {
+  const count = a.length;
+  if (b.length !== count || count === 0) return 1;
+  let best = 1;
+  const b0 = b[0];
+  const bLast = b[count - 1];
+  const isClosed = Boolean(b0 && bLast && Math.hypot(b0[0] - bLast[0], b0[1] - bLast[1]) < 0.15);
+  const reversed = [...b].reverse();
+  const candidates = [b, reversed];
+  if (isClosed) {
+    for (const cand of candidates) {
+      for (let shift = 0; shift < count; shift++) {
+        let sum = 0;
+        for (let i = 0; i < count; i++) {
+          const p1 = a[i];
+          const p2 = cand[(i + shift) % count];
+          if (p1 && p2) sum += Math.hypot(p1[0] - p2[0], p1[1] - p2[1]);
+        }
+        const cost = sum / count;
+        if (cost < best) best = cost;
+      }
+    }
+  } else {
+    for (const cand of candidates) {
+      let sum = 0;
+      for (let i = 0; i < count; i++) {
+        const p1 = a[i];
+        const p2 = cand[i];
+        if (p1 && p2) sum += Math.hypot(p1[0] - p2[0], p1[1] - p2[1]);
+      }
+      const cost = sum / count;
+      if (cost < best) best = cost;
+    }
+  }
+  return best;
+}
+
+/** Hitung jarak bentuk antara dua glyph ternormalisasi (greedy minimum stroke matching). */
+export function shapeDistance(a: GlyphShape, b: GlyphShape): number {
+  if (a.length !== b.length || a.length === 0) return 1;
+  const remaining = [...b];
+  let total = 0;
+  for (const stroke of a) {
+    let bestCost = Infinity;
+    let bestIdx = 0;
+    for (let i = 0; i < remaining.length; i++) {
+      const cand = remaining[i];
+      if (!cand) continue;
+      const cost = Math.min(strokeDistance(stroke, cand), strokeDistance(cand, stroke));
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestIdx = i;
+      }
+    }
+    total += bestCost / 2;
+    remaining.splice(bestIdx, 1);
+  }
+  return total / a.length;
+}
+
+/** Ekstrak daftar glyph (tiap glyph = array stroke) dari SVG polyline captcha. */
+export function extractPolylineGlyphs(svgText: string): GlyphShape[] {
+  const polys: GlyphStroke[] = [];
+  const polyRe = /<polyline\b[^>]*\bpoints="([^"]+)"/gi;
+  let m: RegExpExecArray | null;
+  while ((m = polyRe.exec(svgText)) !== null) {
+    const rawPoints = m[1] ?? "";
+    const pts: Point2D[] = [];
+    const ptRe = /(-?[\d.]+),(-?[\d.]+)/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = ptRe.exec(rawPoints)) !== null) {
+      const x = Number(pm[1]);
+      const y = Number(pm[2]);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([x, y]);
+    }
+    if (pts.length > 0) polys.push(pts);
+  }
+  if (polys.length === 0) return [];
+  const minXOf = (pts: GlyphStroke): number => Math.min(...pts.map(([x]) => x));
+  polys.sort((a, b) => minXOf(a) - minXOf(b));
+  const glyphs: GlyphShape[] = [];
+  let maxXSoFar = -Infinity;
+  for (const pts of polys) {
+    const left = minXOf(pts);
+    const lastGlyph = glyphs[glyphs.length - 1];
+    if (lastGlyph && left - maxXSoFar <= 14) {
+      lastGlyph.push(pts);
+    } else {
+      glyphs.push([pts]);
+    }
+    for (const [x] of pts) {
+      if (x > maxXSoFar) maxXSoFar = x;
+    }
+  }
+  return glyphs;
+}
+
+function isClosedGlyph(normGlyph: GlyphShape): boolean {
+  const firstStroke = normGlyph[0];
+  if (!firstStroke || firstStroke.length === 0) return true;
+  const first = firstStroke[0];
+  const last = firstStroke[firstStroke.length - 1];
+  if (!first || !last) return true;
+  return Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.15;
+}
+
+/** Pecahkan captcha polyline SVG memakai bank angka dari server. Null bila gagal / tidak dikenali. */
+export function solvePolylineCaptcha(svgText: string, templates: BankTemplates | null | undefined): string | null {
+  if (!templates) return null;
+  const glyphs = extractPolylineGlyphs(svgText);
+  if (glyphs.length === 0) return null;
+
+  let result = "";
+  for (const glyph of glyphs) {
+    const norm = normalizeGlyph(glyph);
+    const closed = isClosedGlyph(norm);
+    let bestDigit: string | null = null;
+    let bestCost = SHAPE_MATCH_THRESHOLD;
+
+    for (const [digit, variants] of Object.entries(templates)) {
+      if (digit === "0" && !closed) continue;
+      for (const variant of variants) {
+        const cost = shapeDistance(norm, normalizeGlyph(variant));
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestDigit = digit;
+        }
+      }
+    }
+
+    const onlyStroke = glyph.length === 1 ? glyph[0] : undefined;
+    if (bestDigit === null && onlyStroke) {
+      const xs = onlyStroke.map(([x]) => x);
+      const ys = onlyStroke.map(([, y]) => y);
+      const width = Math.max(...xs) - Math.min(...xs);
+      const height = Math.max(...ys) - Math.min(...ys) || 1;
+      if (width / height < 0.5) bestDigit = "1";
+    }
+
+    if (bestDigit === null) return null;
+    result += bestDigit;
+  }
+  return /^\d{2}$/.test(result) ? result : null;
+}
