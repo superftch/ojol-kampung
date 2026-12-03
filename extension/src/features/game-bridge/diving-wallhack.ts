@@ -61,28 +61,40 @@ function matchesFilter(e: Obj, filter: string): boolean {
   }, filter);
 }
 
-/** Proyeksi titik dunia ke layar lewat kamera Three.js milik game; null bila di belakang kamera. */
-function projectToScreen(cam: Obj, camPos: Obj & Vec3, world: Vec3, width: number, height: number): { x: number; y: number } | null {
+type Projector = (world: Vec3) => { x: number; y: number } | null;
+
+/**
+ * Proyektor titik dunia ke layar lewat kamera Three.js milik game, dibuat sekali per frame: arah
+ * kamera dihitung sekali (getWorldDirection memperbarui matriks dunia kamera) dan satu vektor
+ * dipakai ulang untuk semua entitas, agar ESP tidak membuat ratusan objek per frame (jeda GC).
+ * Hasil null bila titik di belakang kamera.
+ */
+export function createProjector(cam: Obj, camPos: Obj & Vec3, width: number, height: number): Projector | null {
   try {
     const Ctor = camPos.constructor;
     if (typeof Ctor !== "function") return null;
-    const v: unknown = Reflect.construct(Ctor, [world.x, world.y, world.z]);
-    if (!isObj(v) || typeof v.project !== "function") return null;
+    const v: unknown = Reflect.construct(Ctor, []);
+    if (!isObj(v) || typeof v.project !== "function" || typeof v.set !== "function") return null;
 
+    let dir: Vec3 | null = null;
     if (typeof cam.getWorldDirection === "function") {
-      const dir: unknown = Reflect.construct(Ctor, []);
-      callMethod(cam, "getWorldDirection", dir);
-      if (isVec3(dir)) {
-        const dx = world.x - camPos.x;
-        const dy = world.y - camPos.y;
-        const dz = world.z - camPos.z;
-        if (dx * dir.x + dy * dir.y + dz * dir.z <= 0.1) return null;
-      }
+      const d: unknown = Reflect.construct(Ctor, []);
+      callMethod(cam, "getWorldDirection", d);
+      if (isVec3(d)) dir = { x: d.x, y: d.y, z: d.z };
     }
+    const cx = camPos.x, cy = camPos.y, cz = camPos.z;
 
-    callMethod(v, "project", cam);
-    if (!isVec3(v) || !Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z) || v.z > 1) return null;
-    return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+    return (world) => {
+      try {
+        if (dir && (world.x - cx) * dir.x + (world.y - cy) * dir.y + (world.z - cz) * dir.z <= 0.1) return null;
+        callMethod(v, "set", world.x, world.y, world.z);
+        callMethod(v, "project", cam);
+        if (!isVec3(v) || !Number.isFinite(v.x) || !Number.isFinite(v.y) || !Number.isFinite(v.z) || v.z > 1) return null;
+        return { x: (v.x * 0.5 + 0.5) * width, y: (-v.y * 0.5 + 0.5) * height };
+      } catch {
+        return null;
+      }
+    };
   } catch {
     return null;
   }
@@ -134,11 +146,17 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       canvas.style.display = "none";
       return null;
     }
-    canvas.style.display = "block";
-    canvas.style.left = `${rect.left}px`;
-    canvas.style.top = `${rect.top}px`;
-    canvas.style.width = `${rect.width}px`;
-    canvas.style.height = `${rect.height}px`;
+    // Tulis style hanya bila posisi/ukuran berubah: tulisan tiap frame membuat
+    // getBoundingClientRect frame berikutnya memaksa layout ulang.
+    const rectKey = `${rect.left},${rect.top},${rect.width},${rect.height}`;
+    if (canvas.style.display !== "block" || canvas.dataset.ksRect !== rectKey) {
+      canvas.dataset.ksRect = rectKey;
+      canvas.style.display = "block";
+      canvas.style.left = `${rect.left}px`;
+      canvas.style.top = `${rect.top}px`;
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+    }
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
     if (canvas.width !== w || canvas.height !== h) {
@@ -150,14 +168,14 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
 
   function hideCanvas(): void {
     const overlay = document.getElementById(OVERLAY_ID);
-    if (overlay instanceof HTMLCanvasElement) {
+    if (overlay instanceof HTMLCanvasElement && overlay.style.display !== "none") {
       const ctx = overlay.getContext("2d");
       if (ctx) ctx.clearRect(0, 0, overlay.width, overlay.height);
       overlay.style.display = "none";
     }
   }
 
-  function renderShells(sc: Obj, cam: Obj, camPos: Obj & Vec3, p: Vec3, ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  function renderShells(sc: Obj, project: Projector, p: Vec3, ctx: CanvasRenderingContext2D): void {
     const kerang = sceneKerang(sc);
     if (!shellState.esp2d || !kerang) return;
     const activeShellId = deps.activeShellId();
@@ -170,8 +188,8 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       const sy = (typeof raw.y === "number" ? raw.y : -(numOr(k.d, 0) || 1)) + 0.3;
       const sz = numOr(k.z, 0);
 
-      const pCenter = projectToScreen(cam, camPos, { x: sx, y: sy, z: sz }, w, h);
-      const pTop = projectToScreen(cam, camPos, { x: sx, y: sy + 0.5, z: sz }, w, h);
+      const pCenter = project({ x: sx, y: sy, z: sz });
+      const pTop = project({ x: sx, y: sy + 0.5, z: sz });
       const anchor = pCenter || pTop;
       if (!anchor) continue;
 
@@ -227,8 +245,10 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
     callMethod(cam, "updateMatrixWorld");
     const camPos = isVec3(cam.position) ? cam.position : null;
     if (!camPos) return;
+    const project = createProjector(cam, camPos, w, h);
+    if (!project) return;
 
-    if (shellState.esp2d) renderShells(sc, cam, camPos, p, ctx, w, h);
+    if (shellState.esp2d) renderShells(sc, project, p, ctx);
 
     const ekor = sceneFishEntries(sc);
     if (!fishState.esp2d || !ekor) return;
@@ -239,8 +259,8 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       if (!matchesFilter(e, fishState.filter)) continue;
       const pos = e.pos;
       const halfH = Math.max(0.22, (numOr(e.t.panjang, 0) || 0.4) * 0.45);
-      const pCenter = projectToScreen(cam, camPos, { x: pos.x, y: pos.y, z: pos.z }, w, h);
-      const pTop = projectToScreen(cam, camPos, { x: pos.x, y: pos.y + halfH, z: pos.z }, w, h);
+      const pCenter = project({ x: pos.x, y: pos.y, z: pos.z });
+      const pTop = project({ x: pos.x, y: pos.y + halfH, z: pos.z });
       const anchor = pCenter || pTop;
       if (!anchor) continue;
 

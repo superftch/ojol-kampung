@@ -1590,8 +1590,8 @@ export function start(): () => void {
 
     function updateListDistances(): void {
       for (const k of allKerang) {
-        const distEl = byId(`ks-item-${k.i}`)?.querySelector(".ks-dist-val");
-        if (distEl) distEl.textContent = `📍 ${shellDistance(k)}m`;
+        const distEl = byId(`ks-item-${k.i}`)?.querySelector<HTMLElement>(".ks-dist-val") ?? null;
+        setTextIfChanged(distEl, `📍 ${shellDistance(k)}m`);
       }
     }
 
