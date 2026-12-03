@@ -17,7 +17,8 @@ from app.modules.gameplay.ayam import run_ayam
 from app.modules.gameplay.garden import run_garden
 from app.modules.gameplay.gym import run_gym
 from app.modules.gameplay.jaga_usaha import SCAN_PAUSE_SECONDS, JagaWorker
-from app.modules.gameplay.kerja import is_work_active_now, run_kerja
+from app.modules.gameplay.kerja import is_work_active_now, run_kerja, work_hours_context
+from app.modules.gameplay.kerja_wellbeing import stres_rekreasi_threshold
 from app.modules.gameplay.study import cached_skills, run_learning, track_kursus_progress
 from app.modules.ledger.finance import completion_evidence
 from app.modules.ledger.reconciliation import reconcile, wait_until_resolved
@@ -376,6 +377,18 @@ class Controller:
         finally:
             self.wait_until = None
 
+    def need_threshold(self, need, state=None) -> int:
+        """Target kebutuhan; Rekreasi dinaikkan selama jam kerja pada pekerjaan yang menambah stres."""
+        base = self.settings.threshold_for(need)
+        if need != "rekreasi":
+            return base
+        snap = state if state is not None else self.observed_state
+        job = getattr(snap, "job", None)
+        if not isinstance(job, dict) or not job.get("stres"):
+            return base
+        in_hours, today = work_hours_context(job, getattr(snap, "observed_at", None))
+        return stres_rekreasi_threshold(base, job, in_work_hours=in_hours, today=today)
+
     async def purchase(self, before, resource, *, free_only=False):
         self.check_cancel()
         if is_sleeping(before):
@@ -438,6 +451,7 @@ class Controller:
                 streak_product=streak_product,
                 streak_count=streak_count,
                 free_only=free_only,
+                threshold=self.need_threshold(resource, before),
             )
             if selection is None:
                 self.report(
@@ -1069,7 +1083,7 @@ class Controller:
                         need
                         for need, value in self.observed_state.needs.items()
                         if flags[need]
-                        and value < self.settings.threshold_for(need)
+                        and value < self.need_threshold(need)
                         and time.monotonic() >= self.need_retry_at.get(need, 0)
                         and (
                             not flags["ojol"]

@@ -296,9 +296,10 @@ def select_need(
     streak_product: str | None = None,
     streak_count: int = 0,
     free_only: bool = False,
+    threshold: int | None = None,
 ) -> tuple[ShopPreview, PurchasePlan] | None:
     current = state.needs.get(resource)
-    thresh = settings.threshold_for(resource)
+    thresh = threshold if threshold is not None else settings.threshold_for(resource)
     has_free_minigame = resource == "fisik" and any(
         any(is_minigame_product(p, resource) for p in s.products) for s in shops
     )

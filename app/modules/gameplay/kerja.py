@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.storage import write_private
 from app.integrations.kampung.http_api import HttpCoreError, timestamp
+from app.modules.gameplay.kerja_wellbeing import is_cuti_today
 from app.modules.worker.settings import auto_flags
 
 logger = logging.getLogger(__name__)
@@ -171,6 +172,12 @@ def _is_within_work_hours(
     return False
 
 
+def work_hours_context(job: Any, server_now_raw: str | datetime | None = None):
+    """(sedang di jam kerja kontrak?, tanggal WIB hari ini) untuk `me.job`."""
+    jam = job.get("jam") if isinstance(job, dict) and isinstance(job.get("jam"), dict) else None
+    return _is_within_work_hours(jam, server_now_raw), _wib_now(server_now_raw).date()
+
+
 def _wib_minutes(server_now_raw: str | None) -> int:
     dt = _wib_now(server_now_raw)
     return dt.hour * 60 + dt.minute
@@ -253,6 +260,31 @@ def _pause_until_tomorrow(c, jam: dict | None = None, server_now_raw: str | None
         "kerja",
         "Target kantor hari ini maksimal; Auto Kantor dijeda dan lanjut otomatis besok saat kantor buka.",
     )
+
+
+def _pause_for_cuti(c, job: dict, jam: dict | None, saved: dict) -> bool:
+    """Hari cuti: jangan absen/detak/sesi; jeda sampai kantor buka di hari kerja berikutnya."""
+    server_now_raw = getattr(c.observed_state, "observed_at", None)
+    today = _wib_now(server_now_raw).date()
+    if not is_cuti_today(job, today):
+        return False
+    wait_s = _seconds_until_next_open(jam, server_now_raw, force_tomorrow=True) or 3600.0
+    c.kerja_retry_at = time.monotonic() + wait_s + _jitter(5.0, 30.0)
+    if saved.get("state") != "Cuti" or saved.get("cuti_date") != today.isoformat():
+        _save_kerja_status(
+            c.settings.runtime_dir,
+            {
+                **saved,
+                "state": "Cuti",
+                "cuti_date": today.isoformat(),
+                "last_message": "Hari ini cuti (tanpa gaji, tanpa stres kerja).",
+            },
+        )
+        c.record_event(
+            "kerja",
+            "Hari ini cuti; Auto Kantor dijeda dan lanjut otomatis di hari kerja berikutnya.",
+        )
+    return True
 
 
 def _is_kantor_job(job: dict) -> bool:
@@ -455,6 +487,8 @@ def is_work_active_now(
     in_hours = _is_within_work_hours(jam, server_now_raw)
 
     if _is_kerja_done_today(runtime_dir, saved, server_now_raw):
+        return False
+    if isinstance(job, dict) and is_cuti_today(job, _wib_now(server_now_raw).date()):
         return False
 
     saved_state = saved.get("state") if isinstance(saved, dict) else None
@@ -859,6 +893,8 @@ async def run_kerja(c) -> bool:
 
     job = getattr(c.observed_state, "job", None) or {}
     jam = job.get("jam") if isinstance(job.get("jam"), dict) else saved.get("jam")
+    if _pause_for_cuti(c, job, jam, saved):
+        return False
     target_met = custom_target is None or int(saved.get("poin") or 0) >= custom_target
     sesi_jumlah = saved.get("sesi_jumlah")
     sesi_met = True

@@ -442,6 +442,7 @@ class OjolHttpApi:
                 "/api/chat?toa=0",
                 "/api/jobs/lowongan-usaha",
                 "/api/jobs/start",
+                "/api/jobs/cuti",
                 "/api/world/sisa-kavling",
                 "/api/land",
                 "/api/land/purchase",
@@ -480,6 +481,7 @@ class OjolHttpApi:
                     "/api/kerja-malam",
                     "/api/skills",
                     "/api/jobs/start",
+                    "/api/jobs/cuti",
                     "/api/houses/land",
                     "/api/land/purchase",
                     "/api/daily/sell",
@@ -556,6 +558,7 @@ class OjolHttpApi:
                             "/api/land/purchase",
                             "/api/pekarangan/ayam",
                             "/api/skills",
+                            "/api/jobs/cuti",
                         }
                         and 400 <= response.status_code < 500
                     ):
@@ -1099,6 +1102,17 @@ class OjolHttpApi:
         if switch_job:
             payload["switchJob"] = True
         res = await self.request("/api/jobs/start", payload)
+        return res if isinstance(res, dict) else {}
+
+    async def ajukan_cuti(self, untuk: str) -> dict:
+        """Ajukan cuti untuk hari kerja berikutnya via POST /api/jobs/cuti.
+
+        Payload sama dengan tombol "Ajukan cuti" di client: `{"untuk": me.job.cuti.untuk}`.
+        Cuti tanpa gaji dan tidak bisa dibatalkan; pemanggil wajib konfirmasi user.
+        """
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", untuk or ""):
+            raise HttpCoreError("Tanggal cuti tidak valid.", category="blocked")
+        res = await self.request("/api/jobs/cuti", {"untuk": untuk})
         return res if isinstance(res, dict) else {}
 
     async def apply_biz_vacancy(self, vacancy_id: str, *, switch_job: bool = False) -> dict:

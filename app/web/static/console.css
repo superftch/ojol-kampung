@@ -398,7 +398,12 @@ a.nav-btn { display: inline-flex; align-items: center; gap: 6px; text-decoration
 .kantor-heading .control-state[data-tone="paused"] { background: var(--warning-soft); }
 .kantor-control .kantor-hint { margin-top: 4px; overflow-wrap: anywhere; }
 .kantor-hint[data-blocked="true"] { color: var(--warning); }
-.kantor-status, .kantor-details, .kantor-target { grid-column: 1 / -1; }
+.kantor-status, .kantor-details, .kantor-target, .kantor-wellbeing { grid-column: 1 / -1; }
+.kantor-wellbeing { display: grid; gap: 6px; font-size: 13px; }
+.kantor-wellbeing p { margin: 0; overflow-wrap: anywhere; }
+.kantor-wellbeing [data-warning="penalti"] { color: var(--danger, #c0392b); font-weight: 600; }
+.kantor-wellbeing [data-warning="rendah"] { color: var(--warning, #b7791f); font-weight: 600; }
+.kantor-wellbeing .btn { justify-self: start; }
 .kantor-status { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .kantor-details-summary {
     min-height: 36px;

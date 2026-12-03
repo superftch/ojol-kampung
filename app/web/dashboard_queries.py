@@ -13,7 +13,8 @@ from app.core.formatting import format_coins, parse_coins
 from app.core.models import NEEDS, SUBJECTS
 from app.core.storage import status_record, status_timestamp
 from app.modules.captcha import get_all_pending_reviews
-from app.modules.gameplay.kerja import is_work_active_now, kerja_target_poin
+from app.modules.gameplay.kerja import is_work_active_now, kerja_target_poin, work_hours_context
+from app.modules.gameplay.kerja_wellbeing import wellbeing_payload
 from app.modules.gameplay.study import (
     DEFAULT_STUDY_SUBJECT,
     cached_skills,
@@ -740,6 +741,19 @@ def build_dashboard_payload(ctx: WebContext, user: dict[str, Any]) -> dict[str, 
     flags_payload["needs_count"] = enabled_needs_count
     flags_payload["total_needs"] = len(NEEDS)
 
+    snap_job = state.get("job") if isinstance(state, dict) else None
+    snap_needs = state.get("needs") if isinstance(state, dict) else None
+    kerja_in_hours, kerja_today = work_hours_context(
+        snap_job, state.get("observed_at") if isinstance(state, dict) else None
+    )
+    kerja_wellbeing = wellbeing_payload(
+        snap_job,
+        snap_needs.get("rekreasi") if isinstance(snap_needs, dict) else None,
+        base_threshold=cur_service.settings.threshold_for("rekreasi"),
+        in_work_hours=kerja_in_hours,
+        today=kerja_today,
+    )
+
     logs = _build_account_logs(directory, data, summary)
     notices = list_notifications(cur_service.settings, limit=10)
     pending_bank_count = len(get_all_pending_reviews(fleet_dirs))
@@ -787,6 +801,7 @@ def build_dashboard_payload(ctx: WebContext, user: dict[str, Any]) -> dict[str, 
         "summary": summary,
         "snapshot": state,
         "kerja_status": kerja_status or None,
+        "kerja_wellbeing": kerja_wellbeing,
         "jaga_status": jaga_status or None,
         "jaga_today": today_report.isoformat(),
         "jaga_capacity_error": jaga_capacity_error,

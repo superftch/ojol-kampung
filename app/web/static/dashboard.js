@@ -904,6 +904,7 @@ function renderAutomationControls(data) {
     document.getElementById('btnSaveKerjaTarget').disabled = input.disabled;
 
     renderKantorDetails(data, isKantorJob, kerjaBlockedReason);
+    renderKerjaWellbeing(data);
     renderJaga(data);
 }
 
@@ -1324,6 +1325,80 @@ function renderKantorDetails(data, isKantorJob, blockedReason) {
             ${ks?.last_message ? `<p>${escapeHtml(ks.last_message)}</p>` : ''}
             ${updatedLabel ? `<time datetime="${updated.toISOString()}">Diperbarui ${escapeHtml(updatedLabel)}</time>` : ''}
         </div>` : ''}`;
+}
+
+let cutiBusy = false;
+
+function formatCutiDate(iso) {
+    const d = new Date(`${iso}T00:00:00+07:00`);
+    if (Number.isNaN(d.getTime())) return iso || '';
+    return d.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
+}
+
+function renderKerjaWellbeing(data) {
+    const box = document.getElementById('kerjaWellbeing');
+    if (!box) return;
+    const wb = data.kerja_wellbeing;
+    if (!wb) {
+        box.hidden = true;
+        box.replaceChildren();
+        return;
+    }
+    const parts = [];
+    const stres = wb.stres;
+    if (stres) {
+        const perJam = Number(stres.per_jam || 0);
+        const detail = perJam > 0
+            ? `di jam kerja Rekreasi turun ekstra ${perJam.toLocaleString('id-ID')}/jam`
+            : 'pekerjaan ini tidak menambah stres';
+        parts.push(`<p data-stres="${escapeHtml(stres.tingkat)}"><b>${escapeHtml(stres.label || 'Stres')}:</b> ${escapeHtml(detail)}.</p>`);
+    }
+    if (typeof wb.rekreasi === 'number') {
+        const target = wb.rekreasi_boost > 0
+            ? ` · target Auto Rekreasi ${wb.rekreasi_threshold}% (+${wb.rekreasi_boost} saat jam kerja)`
+            : '';
+        const warn = wb.rekreasi_warning === 'penalti'
+            ? ' — di bawah 10: gaji dipotong 10% & Kesehatan turun lebih cepat!'
+            : wb.rekreasi_warning === 'rendah' ? ' — mendekati batas potong gaji (10)' : '';
+        parts.push(`<p data-warning="${escapeHtml(wb.rekreasi_warning || '')}">Rekreasi ${wb.rekreasi}%${escapeHtml(warn)}${escapeHtml(target)}</p>`);
+    }
+    const cuti = wb.cuti;
+    if (wb.cuti_hari_ini) {
+        parts.push('<p><b>🏖️ Hari ini cuti</b> — Auto Kantor libur, tanpa stres kerja. Rekreasi di pantai/danau/bukit/hutan ×2.</p>');
+    }
+    if (cuti) {
+        const terjadwal = (cuti.terjadwal || []).map(formatCutiDate).join(', ');
+        parts.push(`<p><b>Cuti:</b> sisa ${escapeHtml(cuti.sisa)} dari ${escapeHtml(cuti.maks)} hari per ${escapeHtml(cuti.per_hari)} hari${terjadwal ? ` · sudah diajukan: ${escapeHtml(terjadwal)}` : ''}.</p>`);
+        if (cuti.untuk && cuti.sisa > 0 && !(cuti.terjadwal || []).includes(cuti.untuk)) {
+            parts.push(`<button type="button" class="btn btn-secondary" data-untuk="${escapeHtml(cuti.untuk)}" onclick="ajukanCuti(this.dataset.untuk)"${cutiBusy ? ' disabled' : ''}>Ajukan cuti ${escapeHtml(formatCutiDate(cuti.untuk))}</button>`);
+        } else if (cuti.alasan) {
+            parts.push(`<p class="meta">${escapeHtml(cuti.alasan)}</p>`);
+        }
+    }
+    const html = parts.join('');
+    if (box.innerHTML !== html) box.innerHTML = html;
+    box.hidden = !html;
+}
+
+async function ajukanCuti(untuk) {
+    if (cutiBusy || !untuk) return;
+    const label = formatCutiDate(untuk);
+    if (!confirm(`Ajukan cuti ${label}? Hari cuti tanpa gaji dan tidak bisa dibatalkan.`)) return;
+    cutiBusy = true;
+    try {
+        const res = await apiFetch('/api/kerja/cuti', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ untuk }),
+            timeoutMs: 25000,
+        });
+        showToast(res.message || `Cuti ${label} dicatat.`, 'success');
+        await refreshDashboard();
+    } catch (e) {
+        showToast(e.message || 'Gagal mengajukan cuti.', 'error');
+    } finally {
+        cutiBusy = false;
+    }
 }
 
 async function setKerjaTargetPoin() {
