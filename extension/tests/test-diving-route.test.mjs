@@ -185,3 +185,72 @@ test("diving-route: estimateRouteEtaSeconds menghitung estimasi selesai dinamis 
   assert.equal(empty.seconds, 0);
   assert.equal(empty.text, "0d");
 });
+
+test("diving-route: urutan memakai waktu renang game, bukan jarak lurus", () => {
+  // Dari permukaan: A = 30 m mendatar di kedalaman sama (cepat), B = 20 m mendatar tapi turun
+  // 20 m (lebih dekat secara jarak lurus, tetapi turun lebih lambat dari laju horizontal).
+  const start = { x: 0, z: 0, d: 5 };
+  const a = { i: "A", x: 30, z: 0, d: 5 };
+  const b = { i: "B", x: -20, z: 0, d: 25 };
+  assert.ok(R.dist3(start, b) < R.dist3(start, a));
+  assert.ok(R.legTime(start, a) < R.legTime(start, b));
+  const res = R.solveTSP(start, [b, a]);
+  assert.equal(res.totalTime, R.pathTime(start, res.order));
+  const other = res.order.slice().reverse();
+  assert.ok(res.totalTime <= R.pathTime(start, other) + 1e-9);
+});
+
+test("diving-route: totalTime planRoute tidak lebih lama dari urutan tetangga terdekat jarak lurus", async () => {
+  const S = await import(path.resolve(__dirname, "../src/features/diving/seabed.ts"));
+  const shells = S.generateKerangFallback("2026-12-03");
+  const start = { x: 0, z: -26, d: 0.9 };
+  const plan = R.planRoute({ mode: "all", startPos: start, shells });
+  assert.equal(plan.order.length, shells.length);
+  assert.equal(new Set(plan.order.map((k) => k.i)).size, shells.length);
+  const left = shells.slice();
+  const greedy = [];
+  let cur = start;
+  while (left.length) {
+    left.sort((p, q) => R.dist3(cur, p) - R.dist3(cur, q));
+    cur = left.shift();
+    greedy.push(cur);
+  }
+  assert.ok(plan.totalTime < R.pathTime(start, greedy));
+});
+
+test("diving-route: planPath3D lewat di atas dinding batu bila memutar tertutup", () => {
+  // Dinding batu rapat dari x=-60..60 di dasar (y puncak ~ -16.4), dasar laut -20, permukaan -0.15.
+  const rocks = [];
+  for (let x = -60; x <= 60; x += 2.5) rocks.push({ x, y: -18, z: -100, r: 1.6 });
+  const floorFn = () => -20;
+  const start = { x: 0, y: -19, z: -80 };
+  const goal = { x: 0, y: -19, z: -120 };
+  const res = R.planPath3D({ start, goal, rocks, floorFn });
+  assert.equal(res.reachable, true);
+  const top = Math.max(...res.points.map((p) => p.y));
+  assert.ok(top > -18 + 1.6 + 0.45, `jalur harus naik melewati puncak batu (y maks ${top})`);
+  for (let i = 0; i < res.points.length - 1; i++) {
+    const a = res.points[i];
+    const b = res.points[i + 1];
+    for (let t = 0; t <= 40; t++) {
+      const x = a.x + (b.x - a.x) * (t / 40);
+      const y = Math.max(a.y + (b.y - a.y) * (t / 40), -20 + 0.55);
+      const z = a.z + (b.z - a.z) * (t / 40);
+      for (const rk of rocks) {
+        assert.ok(Math.hypot(x - rk.x, y - rk.y, z - rk.z) >= rk.r + 0.45, "Jalur tidak boleh menembus batu");
+      }
+    }
+  }
+});
+
+test("diving-route: indeks batu ikut berubah bila array batuBesar bertambah", () => {
+  const rocks = [];
+  const floorFn = () => -30;
+  const start = { x: 0, y: -15, z: -90 };
+  const goal = { x: 0, y: -15, z: -150 };
+  assert.equal(R.planPath3D({ start, goal, rocks: [{ x: 500, y: -15, z: 500, r: 1 }], floorFn }).points.length, 2);
+  rocks.push({ x: 500, y: -15, z: 500, r: 1 });
+  assert.equal(R.planPath3D({ start, goal, rocks, floorFn }).points.length, 2);
+  rocks.push({ x: 0, y: -15, z: -120, r: 10 }, { x: -12, y: -15, z: -120, r: 8 });
+  assert.ok(R.planPath3D({ start, goal, rocks, floorFn }).points.length >= 3, "batu baru harus ikut dihindari");
+});

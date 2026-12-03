@@ -83,6 +83,7 @@ interface PreloadedRoute {
   order: HudShell[];
   rankById: Map<number, number>;
   totalDist: number;
+  totalTime: number;
 }
 
 interface LivePlayer {
@@ -207,7 +208,7 @@ export function start(): () => void {
     let lastSpeedSample: { x: number; z: number; d: number; t: number } | null = null;
     let lastEtaUiUpdateAt = 0;
 
-    let preloadedRoute: PreloadedRoute = { mode: currentFilterMode, order: [], rankById: new Map(), totalDist: 0 };
+    let preloadedRoute: PreloadedRoute = { mode: currentFilterMode, order: [], rankById: new Map(), totalDist: 0, totalTime: 0 };
     const human = humanApiModule.createHuman();
     const targetPicker = humanApiModule.createTargetPicker();
 
@@ -727,7 +728,8 @@ export function start(): () => void {
         mode: currentFilterMode,
         order: plan.order,
         rankById,
-        totalDist: plan.totalDist
+        totalDist: plan.totalDist,
+        totalTime: plan.totalTime
       };
       broadcastFishHuntConfig();
       return preloadedRoute;
@@ -1500,6 +1502,7 @@ export function start(): () => void {
           : 25;
         const eta = routeApiModule.estimateRouteEtaSeconds({
           totalDist: preloadedRoute.totalDist || 0,
+          totalTime: preloadedRoute.totalTime || 0,
           shellCount: activeCount,
           swimSpeedMult,
           teleport: teleportEnabled,

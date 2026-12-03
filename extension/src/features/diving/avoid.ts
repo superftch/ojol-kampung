@@ -8,7 +8,10 @@
 //   - Dasar laut tidak memblokir: y pemain hanya dijepit ke `tinggi(x, z) + 0.55`.
 //   - Penempatan dekor batu (bangunHiasan) tidak menghindari posisi kerang, jadi sebuah
 //     kerang bisa berada di dalam atau tepat di balik bola batu.
-// Asumsi yang belum diukur live: rasio laju naik/turun terhadap laju horizontal (`vRatio`).
+//   - Laju naik/turun terhadap laju horizontal dan daya apung pasif mengikuti gerakPemain
+//     (lihat ./physics.ts), bukan rasio tetap.
+
+import { FLOOR_CLEAR, PLAYER_R as GAME_PLAYER_R, SURFACE_Y, buoyancy, horizSpeed, verticalRatio } from "./physics.ts";
 
 export interface Vec3 {
   x: number;
@@ -28,7 +31,8 @@ export interface AvoidConfig {
   margin: number;
   lookahead: number;
   step: number;
-  vRatio: number;
+  /** Paksa rasio laju tegak / horizontal; tanpa nilai dipakai fisika game per kedalaman. */
+  vRatio?: number | undefined;
   surfaceY: number;
   floorClear: number;
   holdBonus: number;
@@ -125,15 +129,14 @@ const isRock = (r: unknown): r is Rock => !!r && typeof (r as Rock).x === "numbe
 const rockList = (rocks: unknown): Rock[] => (Array.isArray(rocks) ? rocks.filter(isRock) : []);
 
 const api = (function () {
-  const PLAYER_R = 0.45; // sama dengan konstanta tabrakan game (r + 0.45)
+  const PLAYER_R = GAME_PLAYER_R; // konstanta tabrakan game (r + 0.45)
 
   const DEFAULTS: AvoidConfig = {
     margin: 1.0,        // jarak aman ekstra di luar permukaan tabrakan (meter)
     lookahead: 14,      // panjang jalur yang diperiksa (meter)
     step: 0.7,          // langkah simulasi (meter)
-    vRatio: 0.45,       // asumsi: laju vertikal (tegak=±1) / laju horizontal
-    surfaceY: -0.15,    // batas atas posisi pemain (pen.apung)
-    floorClear: 0.55,   // pemain dijepit ke tinggi dasar + 0.55
+    surfaceY: SURFACE_Y,     // batas atas posisi pemain (pen.apung)
+    floorClear: FLOOR_CLEAR, // pemain dijepit ke tinggi dasar + 0.55
     holdBonus: 0.9,     // bobot hysteresis agar tidak bolak-balik
     arriveR: 2.8,       // jarak 3D ke kerang yang dihitung tiba
     wpMargin: 0.3,      // jarak aman titik berdiri dekat kerang dari permukaan tabrakan
@@ -178,11 +181,22 @@ const api = (function () {
     cfg: PlanOptions, steps: number, drift: number, floorFn: FloorFn | null | undefined) {
     const sx = Math.sin(yaw) * cfg.step;
     const sz = Math.cos(yaw) * cfg.step;
-    const vy = (tegak * cfg.vRatio + drift) * cfg.step;
+    // Laju tegak per meter horizontal (gerakPemain): tegak naik/turun, condong pitch, dan daya
+    // apung pasif bila tidak menekan tegak dan laju tegak hampir nol. Dihitung ulang tiap langkah
+    // karena laju bergantung kedalaman.
+    const fixedRatio = typeof cfg.vRatio === "number" ? cfg.vRatio : null;
+    const vyAt = (depth: number): number => {
+      const ratio = fixedRatio !== null ? tegak * fixedRatio : tegak * verticalRatio(depth, tegak);
+      let v = ratio + drift;
+      if (tegak === 0 && fixedRatio === null && Math.abs(drift * horizSpeed(depth)) < 0.05) {
+        v += buoyancy(depth) / horizSpeed(depth);
+      }
+      return v * cfg.step;
+    };
     let x = pos.x, y = pos.y, z = pos.z;
     let minClear = Infinity;
     for (let k = 1; k <= steps; k++) {
-      x += sx; z += sz; y += vy;
+      x += sx; z += sz; y += vyAt(Math.max(0, -y));
       if (y > cfg.surfaceY) y = cfg.surfaceY;
       if (floorFn) {
         const f = floorFn(x, z) + cfg.floorClear;
