@@ -142,7 +142,7 @@ function readKantorUiDom(): KantorUiRead {
 
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
 export function start(): () => void {
-  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+  if (typeof window === "undefined" || typeof document === "undefined") return () => { };
   console.log("[AutoKerja] Content script v1.0.0 loaded");
 
   let stopRequested = false;
@@ -322,6 +322,8 @@ export function start(): () => void {
 
     // Verifikasi manusia sepenuhnya di tangan pemain: extension hanya menjeda loop. Pemain mengisi
     // dan mengirim verifikasi di game sendiri, lalu menekan "Lanjut Kerja" untuk melanjutkan.
+    let isAutoHandlingVerify = false;
+
     function pauseForHumanVerification(contextLabel: string): void {
       pausedForVerify = true;
       stopRequested = true;
@@ -329,6 +331,46 @@ export function start(): () => void {
       currentStatusText = `⏸️ ${contextLabel}: selesaikan & kirim verifikasi manusia di game, lalu klik Lanjut Kerja.`;
       addLog(`⏸️ Perlu verifikasi manusia (428) saat ${contextLabel}. Auto-Kerja dijeda — selesaikan dan kirim sendiri di game.`);
       updateHUDView();
+
+      if (isAutoHandlingVerify) return;
+      isAutoHandlingVerify = true;
+
+      (async () => {
+        try {
+          // 1. Poll every 250ms (up to 10s) until the button shows up
+          let btn: HTMLButtonElement | null = null;
+          const deadline = Date.now() + 10000;
+          while (Date.now() < deadline) {
+            btn = document.querySelector<HTMLButtonElement>('[data-testid="cek-manusia-kirim"]');
+            if (btn && !btn.disabled) break;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+
+          if (!btn || btn.disabled) {
+            currentStatusText = `⏸️ Tombol tidak muncul. Selesaikan manual lalu klik Mulai.`;
+            updateHUDView();
+            return;
+          }
+
+          // 2. Small delay, then click the button
+          await new Promise((r) => setTimeout(r, jitterMs(500, 1000)));
+          btn.click();
+          addLog("✅ Tombol verifikasi diklik, melanjutkan Auto-Kerja...");
+
+          // 3. Make sure the old runKerjaLoop() has finished exiting (isRunning === false)
+          const exitDeadline = Date.now() + 5000;
+          while (isRunning && Date.now() < exitDeadline) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          await new Promise((r) => setTimeout(r, jitterMs(1200, 2000)));
+
+          // 4. Resume
+          pausedForVerify = false;
+          runKerjaLoop();
+        } finally {
+          isAutoHandlingVerify = false;
+        }
+      })();
     }
 
     async function handleSesiAbsen(keHint: unknown): Promise<boolean> {
