@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from decimal import Decimal
@@ -27,15 +28,16 @@ from app.integrations.kampung.shop_locations import (
     BPJS_KANTOR_BY_VILLAGE,
     GYM_FACILITIES_BY_VILLAGE,
     STUDY_FACILITIES_BY_VILLAGE,
+    STUDY_FACILITY_ITEMS,
 )
 from app.modules.gameplay.recreation import solve_foto_shots
 from app.modules.gameplay.sppg import solve_nampan_picks
 from app.modules.gameplay.study import (
+    effective_subjects,
     extract_quiz_bank,
     is_track_max,
     quiz_answers,
     save_skills,
-    subjects,
 )
 from app.modules.worker.settings import auto_flags
 
@@ -277,14 +279,58 @@ class FacilityWorkflows:
             products=products,
         )
 
+    async def study_facility_id(self, me, mode):
+        """ID fasilitas belajar desa akun: peta statis, lalu cache, lalu proyek dunia terdekat.
+
+        Klien game memilih proyek `DONE` dengan item yang cocok dan jarak terdekat ke rumah.
+        """
+        home = me.get("home") or {}
+        desa = home.get("desa")
+        static = STUDY_FACILITIES_BY_VILLAGE.get(desa, {}).get(mode)
+        if static or not isinstance(desa, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", desa):
+            return static
+        cache_file = self.api.directory / "study-facilities.json"
+        key = f"{desa}:{home.get('plotId')}"
+        try:
+            cache = json.loads(cache_file.read_text())
+        except (OSError, ValueError):
+            cache = {}
+        if not isinstance(cache, dict):
+            cache = {}
+        cached = cache.get(key)
+        if isinstance(cached, dict) and mode in cached:
+            return cached[mode]
+        world = await self.api.request(f"/api/world/plots?desa={desa}")
+        projects = world.get("projects") if isinstance(world, dict) else None
+        hx, hy = home.get("x"), home.get("y")
+        found = {}
+        for study_mode, item in STUDY_FACILITY_ITEMS.items():
+            candidates = [
+                p
+                for p in projects or []
+                if isinstance(p, dict)
+                and p.get("state") == "DONE"
+                and re.sub(r"-t[0-9]+$", "", str(p.get("item") or "")) == item
+                and isinstance(p.get("id"), str)
+                and isinstance(p.get("x"), (int, float))
+                and isinstance(p.get("y"), (int, float))
+            ]
+            if candidates and isinstance(hx, (int, float)) and isinstance(hy, (int, float)):
+                nearest = min(candidates, key=lambda p: (p["x"] - hx) ** 2 + (p["y"] - hy) ** 2)
+                found[study_mode] = nearest["id"]
+            else:
+                found[study_mode] = None
+        cache[key] = found
+        with contextlib.suppress(OSError):
+            write_private(cache_file, cache)
+        return found.get(mode)
+
     async def study_status(self, mode):
         if mode not in STUDY_LABELS:
             raise HttpCoreError("Type belajar tidak didukung", category="blocked")
         me = await self.api.request("/api/game/me")
         self.api.config_version = me["configVersion"]
-        identifier = STUDY_FACILITIES_BY_VILLAGE.get((me.get("home") or {}).get("desa"), {}).get(
-            mode
-        )
+        identifier = await self.study_facility_id(me, mode)
         if identifier is None:
             raise HttpCoreError(
                 "Fasilitas belajar desa akun belum terverifikasi", category="blocked"
@@ -333,7 +379,7 @@ class FacilityWorkflows:
         self, mode, track, expected_price, expected_wallet, min_balance, request_id
     ):
         request_id = str(UUID(request_id))
-        if track not in SUBJECTS or subjects(self.api.directory).get(mode) not in (
+        if track not in SUBJECTS or effective_subjects(self.api.directory).get(mode) not in (
             track,
             AUTO_SUBJECT,
         ):

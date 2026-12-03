@@ -276,7 +276,15 @@ STUDY_FACILITIES_BY_VILLAGE = {
         "perpus": "2bc6a97e-82b9-48a1-8244-a37827ea6273",
         "kuliah": "8022c941-4160-4ac4-a124-35d3dda85798",
     },
+    # GET live 3 Des 2026: projects DONE terdekat dari rumah G46 (Pulau Seberang).
+    "pulau-seberang": {
+        "perpus": "759bf76a-3758-445d-9d92-7059ad96f9ca",  # Perpustakaan desa 2 (t4)
+        "kuliah": "56ab20a0-5df6-4e2d-a5fb-c23dd9844ecc",  # Universitas bangsa
+    },
 }
+
+# Item proyek dunia untuk mencari fasilitas belajar desa yang belum dipetakan.
+STUDY_FACILITY_ITEMS = {"perpus": "perpustakaan-desa", "kuliah": "universitas"}
 
 BPJS_KANTOR_BY_VILLAGE = {
     "desa-utara": "5149bd70-4b0b-4b4e-be2e-839b7099f8dc",

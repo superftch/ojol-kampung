@@ -295,6 +295,7 @@ def select_need(
     allow_fallback=False,
     streak_product: str | None = None,
     streak_count: int = 0,
+    free_only: bool = False,
 ) -> tuple[ShopPreview, PurchasePlan] | None:
     current = state.needs.get(resource)
     thresh = settings.threshold_for(resource)
@@ -361,6 +362,8 @@ def select_need(
             gain = min(100 - current, product.effects.get(resource, 0))
             is_free_mg = is_minigame_product(product, resource)
             if not product.enabled or (gain <= 0 and not is_free_mg):
+                continue
+            if free_only and product.price > Decimal(0):
                 continue
             if current >= thresh and not is_free_mg:
                 continue

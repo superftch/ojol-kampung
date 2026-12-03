@@ -14,7 +14,13 @@ from app.core.models import NEEDS, SUBJECTS
 from app.core.storage import status_record, status_timestamp
 from app.modules.captcha import get_all_pending_reviews
 from app.modules.gameplay.kerja import is_work_active_now, kerja_target_poin
-from app.modules.gameplay.study import cached_skills, kursus_cost_info, kursus_subject, subjects
+from app.modules.gameplay.study import (
+    DEFAULT_STUDY_SUBJECT,
+    cached_skills,
+    kursus_cost_info,
+    kursus_subject,
+    subjects,
+)
 from app.modules.ledger.finance import WIB, day_bounds, report_date
 from app.modules.notifications.repository import list_notifications
 from app.modules.worker.jaga_settings import JAGA_PRESETS, JAGA_STATUS_FILE, load_jaga_settings
@@ -723,7 +729,7 @@ def build_dashboard_payload(ctx: WebContext, user: dict[str, Any]) -> dict[str, 
 
     flags = auto_flags(directory)
     subj_dict = subjects(directory)
-    cur_subj = subj_dict.get("perpus") or subj_dict.get("kuliah") or "dagang"
+    cur_subj = subj_dict.get("perpus") or subj_dict.get("kuliah") or DEFAULT_STUDY_SUBJECT
     enabled_needs_count = sum(1 for key in NEEDS if flags.get(key))
 
     flags_payload = dict(flags)

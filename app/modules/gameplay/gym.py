@@ -39,7 +39,8 @@ async def run_gym(controller):
         c.check_cancel()
         if is_sleeping(c.state):
             break
-        success = await c.purchase(c.state, "fisik")
+        # Gym gratis menggantikan fasilitas fisik berbayar; jangan pernah jatuh ke produk berbayar.
+        success = await c.purchase(c.state, "fisik", free_only=True)
         if not success:
             c.gym_retry_at = time.monotonic() + 300
             break

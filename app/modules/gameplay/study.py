@@ -93,6 +93,16 @@ def subjects(directory):
     return {mode: saved.get(mode) for mode in STUDY_LABELS}
 
 
+# Dashboard menampilkan "Dagang" saat bidang belum pernah disimpan; worker wajib memakai
+# bidang yang sama agar toggle Auto Belajar tidak dilewati diam-diam.
+DEFAULT_STUDY_SUBJECT = "dagang"
+
+
+def effective_subjects(directory):
+    """Bidang belajar yang benar-benar dipakai worker (default bila belum disimpan)."""
+    return {mode: track or DEFAULT_STUDY_SUBJECT for mode, track in subjects(directory).items()}
+
+
 def set_subject(directory, mode, track, skills=None):
     if mode not in STUDY_LABELS or (track not in SUBJECTS and track != AUTO_SUBJECT):
         raise ValueError("Pilihan bidang belajar tidak valid.")
@@ -162,7 +172,7 @@ async def run_learning(controller):
 
     c = controller
     flags = auto_flags(c.settings.runtime_dir)
-    choices = subjects(c.settings.runtime_dir)
+    choices = effective_subjects(c.settings.runtime_dir)
     for mode in STUDY_LABELS:
         if not flags[mode] or not choices[mode] or time.monotonic() < c.study_retry_at.get(mode, 0):
             continue
@@ -525,3 +535,96 @@ async def run_kursus(c) -> bool:
     )
     c.kursus_retry_at = time.monotonic() + 5 + random.uniform(2.0, 5.0)  # noqa: S311
     return True
+
+
+KURSUS_WATCH_FILE = "kursus-watch.json"
+_HARI = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
+_BULAN = ("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+
+
+def format_wib(value: str | None) -> str | None:
+    """`2026-12-04T01:00:00.000Z` → `Kam 4 Des 08.00 WIB` (waktu server game)."""
+    from app.modules.ledger.finance import WIB
+
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = timestamp(value).astimezone(WIB)
+    except (TypeError, ValueError):
+        return None
+    return f"{_HARI[moment.weekday()]} {moment.day} {_BULAN[moment.month - 1]} {moment:%H.%M} WIB"
+
+
+def pending_kursus(tracks) -> dict[str, dict]:
+    """Kursus yang sedang berjalan per bidang dari `skill.tracks[].pending` /api/game/me."""
+    rows = {}
+    for row in tracks if isinstance(tracks, list) else []:
+        if not isinstance(row, dict) or row.get("id") not in SUBJECTS:
+            continue
+        pending = row.get("pending")
+        if not isinstance(pending, dict):
+            continue
+        rows[row["id"]] = {
+            "track": row["id"],
+            "label": SUBJECTS[row["id"]],
+            "level": pending.get("level"),
+            "ready_at": pending.get("readyAt"),
+            "ready_label": format_wib(pending.get("readyAt")),
+            "rush_milli": pending.get("rushMilli")
+            if type(pending.get("rushMilli")) is int
+            else None,
+            "hours": pending.get("hours"),
+        }
+    return rows
+
+
+def track_kursus_progress(settings, tracks) -> list[str]:
+    """Kirim notif saat kursus mulai (dengan jam selesai) dan saat kursus selesai.
+
+    Membandingkan `pending` terbaru dengan catatan sebelumnya; tanpa request tambahan.
+    """
+    from app.modules.notifications.service import queue_notice
+
+    if not isinstance(tracks, list) or not tracks:
+        return []
+    directory = settings.runtime_dir
+    path = directory / KURSUS_WATCH_FILE
+    try:
+        watched = json.loads(path.read_text())
+    except (OSError, ValueError):
+        watched = {}
+    if not isinstance(watched, dict):
+        watched = {}
+    current = pending_kursus(tracks)
+    levels = {
+        row["id"]: row.get("level")
+        for row in tracks
+        if isinstance(row, dict) and isinstance(row.get("level"), int)
+    }
+    messages = []
+    changed = False
+    for track, row in current.items():
+        before = watched.get(track)
+        if isinstance(before, dict) and before.get("level") == row["level"]:
+            if before.get("ready_at") != row["ready_at"]:
+                watched[track] = row
+                changed = True
+            continue
+        watched[track] = row
+        changed = True
+        when = row["ready_label"] or "waktu belum terbaca"
+        messages.append(f"🎓 Kursus {row['label']} ⭐{row['level']} berjalan · selesai {when}")
+    for track in [t for t in watched if t not in current]:
+        before = watched.pop(track)
+        changed = True
+        level = levels.get(track)
+        target = before.get("level") if isinstance(before, dict) else None
+        if isinstance(level, int) and isinstance(target, int) and level >= target:
+            messages.append(f"✅ Kursus {SUBJECTS.get(track, track)} selesai · sekarang ⭐{level}")
+    for message in messages:
+        queue_notice(settings, message, {"kind": "kursus"})
+    if changed:
+        with contextlib.suppress(OSError):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            write_private(path, watched)
+    return messages

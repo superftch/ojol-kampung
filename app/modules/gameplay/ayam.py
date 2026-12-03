@@ -82,6 +82,12 @@ async def run_ayam(c) -> bool:
                     c.settings.max_spend is None or c.spent + cost <= c.settings.max_spend
                 ):
                     return await _exec_ayam(c, "beli", cost=cost, barang="pakan", qty=need_karung)
+                c.report(
+                    "ayam_pakan_ditunda",
+                    reason="saldo/batas belanja tidak cukup untuk beli pakan",
+                    cost=str(cost),
+                    lapar=lapar,
+                )
             else:
                 return await _exec_ayam(c, "pakan")
 

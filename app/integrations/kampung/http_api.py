@@ -7,7 +7,6 @@ import json
 import logging
 import random
 import re
-import secrets
 import time
 from datetime import date
 from pathlib import Path
@@ -97,52 +96,97 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-BROWSER_PROFILES = [
-    {
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "sec_ch_ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"Windows"',
-    },
-    {
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-        "sec_ch_ua": '"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"Windows"',
-    },
-    {
-        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "sec_ch_ua": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"macOS"',
-    },
-    {
-        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-        "sec_ch_ua": '"Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"macOS"',
-    },
-    {
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
-        "sec_ch_ua": '"Microsoft Edge";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"Windows"',
-    },
-    {
-        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
-        "sec_ch_ua": '"Google Chrome";v="129", "Not=A?Brand";v="8", "Chromium";v="129"',
-        "sec_ch_ua_mobile": "?0",
-        "sec_ch_ua_platform": '"Windows"',
-    },
-]
+# Chrome rilis stabil tiap ~4 minggu; jangkar M144 = 13 Januari 2026. Profil dibangkitkan dari
+# versi mayor agar tidak basi (pesan WAF game meminta "Chrome ... terbaru").
+CHROME_ANCHOR_MAJOR = 144
+CHROME_ANCHOR_DATE = date(2026, 1, 13)
+CHROME_MIN_MAJOR = 131
+CHROME_RECENT_SPAN = 3  # versi mayor terbaru yang dipakai (mis. 154, 155, 156)
+_GREASE_CHARS = (" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_")
+_GREASE_VERSIONS = ("8", "99", "24")
+_GREASE_ORDERS = ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0))
+_UA_PLATFORMS = {
+    "Windows": "Windows NT 10.0; Win64; x64",
+    "macOS": "Macintosh; Intel Mac OS X 10_15_7",
+    "Linux": "X11; Linux x86_64",
+}
+# (platform, brand) — variasi yang umum di desktop.
+_PROFILE_VARIANTS = (
+    ("Windows", "Google Chrome"),
+    ("macOS", "Google Chrome"),
+    ("Windows", "Microsoft Edge"),
+    ("Linux", "Google Chrome"),
+)
+_CHROME_UA = re.compile(
+    r"^Mozilla/5\.0 \((?P<os>[^)]+)\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
+    r"Chrome/(?P<major>[0-9]+)\.0\.0\.0 Safari/537\.36(?P<edge> Edg/[0-9]+\.0\.0\.0)?$"
+)
 
-ACCEPT_VARIANTS = [
-    "application/json, text/plain, */*",
-    "*/*",
-    "application/json",
-    "application/json, text/javascript, */*; q=0.01",
-]
 
+def current_chrome_major(today: date | None = None) -> int:
+    """Perkiraan versi mayor Chrome stabil pada tanggal tertentu."""
+    today = today or date.today()
+    major = CHROME_ANCHOR_MAJOR + (today - CHROME_ANCHOR_DATE).days // 28
+    return max(CHROME_MIN_MAJOR, major)
+
+
+def chrome_sec_ch_ua(major: int, brand: str = "Google Chrome") -> str:
+    """Header `sec-ch-ua` persis algoritma GREASE Chromium untuk versi mayor ini."""
+    grease = (
+        f'"Not{_GREASE_CHARS[major % 11]}A{_GREASE_CHARS[(major + 1) % 11]}Brand";'
+        f'v="{_GREASE_VERSIONS[major % 3]}"'
+    )
+    items = (grease, f'"Chromium";v="{major}"', f'"{brand}";v="{major}"')
+    ordered = [""] * 3
+    for item, position in zip(items, _GREASE_ORDERS[major % 6], strict=True):
+        ordered[position] = item
+    return ", ".join(ordered)
+
+
+def chrome_profile(major: int, platform: str = "Windows", brand: str = "Google Chrome") -> dict:
+    edge = brand == "Microsoft Edge"
+    user_agent = (
+        f"Mozilla/5.0 ({_UA_PLATFORMS[platform]}) AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{major}.0.0.0 Safari/537.36" + (f" Edg/{major}.0.0.0" if edge else "")
+    )
+    return {
+        "user_agent": user_agent,
+        "sec_ch_ua": chrome_sec_ch_ua(major, brand),
+        "sec_ch_ua_mobile": "?0",
+        "sec_ch_ua_platform": f'"{platform}"',
+    }
+
+
+def browser_profiles(today: date | None = None) -> list[dict]:
+    """Semua variasi profil desktop untuk versi Chrome terbaru."""
+    newest = current_chrome_major(today)
+    majors = range(newest - CHROME_RECENT_SPAN + 1, newest + 1)
+    return [
+        chrome_profile(major, platform, brand)
+        for platform, brand in _PROFILE_VARIANTS
+        for major in majors
+    ]
+
+
+def _profile_shape(identity: dict) -> tuple[int, str, str] | None:
+    """(major, platform, brand) bila identitas adalah profil Chrome/Edge bangkitan kita."""
+    match = _CHROME_UA.match(str(identity.get("user_agent") or ""))
+    if not match:
+        return None
+    platform = next((name for name, os in _UA_PLATFORMS.items() if os == match["os"]), None)
+    if platform is None:
+        return None
+    brand = "Microsoft Edge" if match["edge"] else "Google Chrome"
+    return int(match["major"]), platform, brand
+
+
+BROWSER_PROFILES = browser_profiles()
+
+
+# Klien game memanggil API lewat `fetch(path, {cache: "no-store"})` (helper `api()` di main
+# chunk, snapshot `.local/all-chunks-20261203b/13w2ouetkqx1i.js`). Chrome lalu mengirim
+# Accept `*/*`, `Cache-Control: no-cache` + `Pragma: no-cache`, `Priority: u=1, i`, dan Origin
+# hanya untuk metode selain GET. Header dibuat stabil per akun seperti browser sungguhan.
 ACCEPT_LANGUAGE_VARIANTS = [
     "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
     "id-ID,id;q=0.9,en;q=0.8",
@@ -151,30 +195,48 @@ ACCEPT_LANGUAGE_VARIANTS = [
     "en-US,en;q=0.9,id;q=0.8",
 ]
 
-PRIORITY_VARIANTS = [
-    "u=1, i",
-    "u=1",
-]
 
-CACHE_CONTROL_VARIANTS = [
-    "no-cache",
-    "max-age=0",
-    "no-cache, no-store, max-age=0",
-]
+def rejected_user_agents(identity: dict) -> set[str]:
+    rejected = identity.get("rejected_user_agents")
+    return {ua for ua in rejected if isinstance(ua, str)} if isinstance(rejected, list) else set()
 
 
-def ensure_browser_identity(directory: Path) -> dict:
+def pick_browser_profile(directory: Path, rejected: set[str], today: date | None = None) -> dict:
+    """Profil deterministik per akun yang belum pernah ditolak WAF."""
+    profiles = [p for p in browser_profiles(today) if p["user_agent"] not in rejected]
+    if not profiles:
+        profiles = browser_profiles(today)
+    index = int(hashlib.sha256(str(directory).encode()).hexdigest(), 16) % len(profiles)
+    return dict(profiles[index])
+
+
+def ensure_browser_identity(directory: Path, today: date | None = None) -> dict:
     identity_file = directory / "browser-identity.json"
+    saved: dict = {}
     if identity_file.is_file():
         try:
             data = json.loads(identity_file.read_text())
             if isinstance(data, dict) and data.get("user_agent"):
-                return data
+                saved = data
         except (OSError, ValueError):
             pass
-
-    index = int(hashlib.sha256(str(directory).encode()).hexdigest(), 16) % len(BROWSER_PROFILES)
-    identity = dict(BROWSER_PROFILES[index])
+    rejected = rejected_user_agents(saved)
+    if saved:
+        shape = _profile_shape(saved)
+        newest = current_chrome_major(today)
+        if shape is None:
+            return saved  # profil custom milik user: jangan diubah
+        major, platform, brand = shape
+        if saved["user_agent"] not in rejected and major > newest - CHROME_RECENT_SPAN:
+            return saved
+        # Basi atau ditolak WAF: naikkan versi seperti Chrome auto-update, platform tetap.
+        identity = chrome_profile(newest, platform, brand)
+        if identity["user_agent"] in rejected:
+            identity = pick_browser_profile(directory, rejected, today)
+    else:
+        identity = pick_browser_profile(directory, rejected, today)
+    if rejected:
+        identity["rejected_user_agents"] = sorted(rejected)
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         write_private(identity_file, identity)
@@ -197,6 +259,15 @@ class OjolHttpApi:
         self.retries = 0
         self.expires_at = None
         self.browser_identity = ensure_browser_identity(self.directory)
+        self.accept_language = (
+            self.browser_identity.get("accept_language")
+            or (
+                ACCEPT_LANGUAGE_VARIANTS[
+                    int(hashlib.sha256(str(self.directory).encode()).hexdigest(), 16)
+                    % len(ACCEPT_LANGUAGE_VARIANTS)
+                ]
+            )
+        )
         self._shops = ShopWorkflows(self)
         self._facilities = FacilityWorkflows(self)
         self._trips = TripOrders(self)
@@ -206,32 +277,89 @@ class OjolHttpApi:
             raise HttpCoreError("Sesi game belum dibuka. Gunakan Import Cookie.", category="auth")
         return self.client
 
+    @staticmethod
+    def is_waf_script_rejection(response: httpx.Response) -> bool:
+        """WAF anti-script game: `{"error": {"code": "SCRIPT", ...}}` (peramban tidak dikenali)."""
+        if response.is_success:
+            return False
+        try:
+            error = response.json().get("error")
+        except (ValueError, AttributeError):
+            return "tidak dikenali" in response.text
+        return isinstance(error, dict) and error.get("code") == "SCRIPT"
+
+    def reject_browser_identity(self) -> dict:
+        """Catat UA yang ditolak WAF untuk akun ini lalu pindah ke profil lain yang belum ditolak."""
+        old_agent = self.browser_identity.get("user_agent")
+        rejected = rejected_user_agents(self.browser_identity)
+        if isinstance(old_agent, str):
+            rejected.add(old_agent)
+        identity = pick_browser_profile(self.directory, rejected)
+        identity["rejected_user_agents"] = sorted(rejected)
+        with contextlib.suppress(OSError):
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            write_private(self.directory / "browser-identity.json", identity)
+        self.browser_identity = identity
+        if self.client is not None:
+            self.client.headers["User-Agent"] = identity["user_agent"]
+        logger.warning("Profil peramban ditolak WAF game; ganti ke %s", identity["user_agent"])
+        return identity
+
     def browser_headers(self, path: str, method: str = "GET") -> dict:
+        """Header setara Chrome untuk navigasi `/kampung`, chunk JS, atau `fetch` API game."""
         is_html = path == "/kampung"
         is_script = path.endswith(".js")
-        headers = {
-            "User-Agent": self.browser_identity["user_agent"],
-            "Accept": (
-                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-                if is_html
-                else ("*/*" if is_script else secrets.choice(ACCEPT_VARIANTS))
-            ),
-            "Accept-Language": secrets.choice(ACCEPT_LANGUAGE_VARIANTS),
-            "Sec-Fetch-Site": "same-origin",
-            "Sec-Fetch-Mode": "navigate" if is_html else ("no-cors" if is_script else "cors"),
-            "Sec-Fetch-Dest": "document" if is_html else ("script" if is_script else "empty"),
-            "Origin": ORIGIN,
-            "Referer": f"{ORIGIN}/kampung",
-            "Cache-Control": secrets.choice(CACHE_CONTROL_VARIANTS),
-        }
-        if "sec_ch_ua" in self.browser_identity:
-            headers["sec-ch-ua"] = self.browser_identity["sec_ch_ua"]
-        if "sec_ch_ua_mobile" in self.browser_identity:
-            headers["sec-ch-ua-mobile"] = self.browser_identity["sec_ch_ua_mobile"]
-        if "sec_ch_ua_platform" in self.browser_identity:
-            headers["sec-ch-ua-platform"] = self.browser_identity["sec_ch_ua_platform"]
-        if not is_html and not is_script:
-            headers["Priority"] = secrets.choice(PRIORITY_VARIANTS)
+        # Gambar angka cek dimuat game lewat <img src>, bukan fetch.
+        is_image = path.startswith(("/api/cek-manusia?", "/api/ojol/cek?"))
+        identity = self.browser_identity
+        headers = {"User-Agent": identity["user_agent"]}
+        for key, name in (
+            ("sec_ch_ua", "sec-ch-ua"),
+            ("sec_ch_ua_mobile", "sec-ch-ua-mobile"),
+            ("sec_ch_ua_platform", "sec-ch-ua-platform"),
+        ):
+            if key in identity:
+                headers[name] = identity[key]
+        if is_html:
+            headers |= {
+                "Accept": (
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,"
+                    "image/webp,image/apng,*/*;q=0.8"
+                ),
+                "Upgrade-Insecure-Requests": "1",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Dest": "document",
+                "Cache-Control": "max-age=0",
+            }
+        elif is_image:
+            headers |= {
+                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "no-cors",
+                "Sec-Fetch-Dest": "image",
+            }
+        elif is_script:
+            headers |= {
+                "Accept": "*/*",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "no-cors",
+                "Sec-Fetch-Dest": "script",
+            }
+        else:
+            headers |= {
+                "Accept": "*/*",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Dest": "empty",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+                "Priority": "u=1, i",
+            }
+            if method.upper() != "GET":
+                headers["Origin"] = ORIGIN
+        headers["Accept-Language"] = self.accept_language
+        headers["Referer"] = f"{ORIGIN}/kampung"
         return headers
 
     async def __aenter__(self):
@@ -255,12 +383,7 @@ class OjolHttpApi:
                 trust_env=False,
                 follow_redirects=False,
                 timeout=10,
-                headers={
-                    "User-Agent": self.browser_identity["user_agent"],
-                    "Origin": ORIGIN,
-                    "Referer": ORIGIN + "/kampung",
-                    "Cache-Control": "no-cache",
-                },
+                headers={"User-Agent": self.browser_identity["user_agent"]},
             )
         return self
 
@@ -328,6 +451,7 @@ class OjolHttpApi:
                 r"/api/world/plots\?v=2&blocks=[A-Z][0-9]{2}(?:,[A-Z][0-9]{2}){0,23}", path
             )
             or re.fullmatch(r"/api/houses/land\?plotId=[A-Z0-9-]+", path)
+            or re.fullmatch(r"/api/world/plots\?desa=[a-z0-9-]{1,40}", path)
             or re.fullmatch(r"/api/shops/[a-f0-9-]{36}(?:/buy)?", path)
             or re.fullmatch(r"/api/daily/house\?plotId=[A-Z][0-9]{2}-[A-Z][0-9]{2}", path)
             or house_view
@@ -389,6 +513,15 @@ class OjolHttpApi:
                         category="uncertain",
                     ) from None
                 response = None
+            if response is not None and self.is_waf_script_rejection(response):
+                self.reject_browser_identity()
+                if payload is None and attempt < 2:
+                    continue
+                raise HttpCoreError(
+                    "Peramban ditolak WAF game; profil peramban diganti, coba lagi.",
+                    category="rejected" if payload is not None else "transport",
+                    recoverable=True,
+                )
             if response is not None:
                 if house_view and is_unavailable_house_response(response):
                     raise HouseUnavailable(
@@ -417,12 +550,18 @@ class OjolHttpApi:
                         if answered is not None:
                             return answered
                     if (
-                        path in {"/api/houses/land", "/api/land/purchase", "/api/pekarangan/ayam"}
+                        path
+                        in {
+                            "/api/houses/land",
+                            "/api/land/purchase",
+                            "/api/pekarangan/ayam",
+                            "/api/skills",
+                        }
                         and 400 <= response.status_code < 500
                     ):
                         msg = self._extract_error_message(response)
                         raise HttpCoreError(
-                            msg or f"Pembelian tanah ditolak (HTTP {response.status_code}).",
+                            msg or f"Transaksi ditolak game (HTTP {response.status_code}).",
                             category="rejected",
                             path=path,
                         )
@@ -920,6 +1059,19 @@ class OjolHttpApi:
         from uuid import uuid4
 
         return await self.request("/api/skills", {"requestId": str(uuid4()), "track": track})
+
+    async def rush_skill_course(self, track: str) -> dict:
+        """Selesaikan kursus berjalan sekarang (bayar `pending.rushMilli`) via POST /api/skills.
+
+        Payload sama dengan tombol "⚡ Selesaikan sekarang" di client:
+        `{"action": "rush", "requestId": uuid, "track": track}`.
+        """
+        from uuid import uuid4
+
+        res = await self.request(
+            "/api/skills", {"action": "rush", "requestId": str(uuid4()), "track": track}
+        )
+        return res if isinstance(res, dict) else {}
 
     async def fetch_game_me(self) -> dict:
         """Fetch /api/game/me and persist verified profile and skills when present."""

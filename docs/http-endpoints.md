@@ -533,6 +533,27 @@ Catatan ekonomi ayam/telur dari konfigurasi bundle `1guphnbxh_18x.js`:
 - Harga jual telur: `500` mili-koin (`0.5` koin/butir) ke pengepul (batas `12` butir/hari) atau ke usaha warga (`jual-usaha`, tanpa batas harian). Laba bersih: `+0.4` koin/butir/hari.
 - Telur membusuk dalam `3` hari di luar kulkas atau `7` hari di kulkas. Melepas ayam (`lepas`) memicu kotoran tiap jam setelah `1` jam aman dan memotong fisik `1.5` saat dibersihkan.
 
+### Pembaruan 3 Desember 2026: pupuk kandang (statis + GET live)
+
+Sumber: snapshot sore `.local/all-chunks-20261203b/` (main chunk `13w2ouetkqx1i.js`, menggantikan `1jgdastojg5hq.js` di snapshot pagi `.local/all-chunks-20261203/`). **GET live** `/api/pekarangan/ayam` (HTTP 200, artefak `.local/all-chunks-20261203b/ayam-status.json`). Belum ada probe POST.
+
+- Aksi `POST /api/pekarangan/ayam` **tidak berubah**: aksinya tetap `ambil`, `pakan`, `beli`, `jual`, `jual-usaha`, `buang`, `makan`, `lepas`, `giring`, dan `bersih`. Client tetap mengirim `pasangan: true` bila kandangnya milik pasangan; status pasangan dibaca dari GET `?pasangan=1`.
+- Respons GET live memuat field yang belum ada di tabel di atas: `lantaiMaks`, `jadiAt`, `kulkas {kapasitas, isi}`, `sisaMakan`, `lepasAt`, `kotorSimpan`, `kotorBerikut`, `fisikPerKotoran`, dan `harga.{kandang, lantaiBerikut, jamLantaiBerikut, makan}`. Field yang **baru di bundle sore ini**: `pupuk {simpan, kotoranPer, maks, persen}`. Contoh live: `kotoranPer 4`, `maks 3`, `persen 25`.
+- `bersih` kini mengubah tiap `kotoranPer` kotoran menjadi 1 pupuk kandang, disimpan maksimal `maks`. Respons `bersih` bisa memuat `pupuk` (jumlah yang didapat).
+- Aksi kebun baru: `POST /api/daily/garden/{gardenId}` dengan `{"action": "pupuk"}` (tambah `pasangan: true` untuk kebun pasangan). Client hanya menampilkannya saat kebun `tumbuh`, sudah `rawat` (`cared`), `pupuk.simpan >= 1`, dan `pupuk.sudah` false. Pemupukan dilakukan sekali tiap tanam dan mempercepat panen `pupuk.menit` menit. Tombol ini disembunyikan di kebun pasangan. Field `pupuk {simpan, sudah, menit}` ada per kebun di `GET /api/daily/garden`.
+- Helper `api()` client (fungsi `tD` di `13w2ouetkqx1i.js`) memanggil `fetch(path, {method, headers, body, cache: "no-store"})`. Header eksplisit hanya `Content-Type: application/json` untuk request ber-body, plus `X-Kades-Desa` khusus kades. Header lain diisi Chrome. `OjolHttpApi.browser_headers` kini meniru perilaku ini: `Accept */*`, `Cache-Control: no-cache` + `Pragma: no-cache`, `Origin` hanya untuk non-GET, dan nilai stabil per akun (tidak diacak). Gambar angka cek (`/api/cek-manusia?…`, `/api/ojol/cek?…`) dimuat lewat `<img src>`, jadi memakai header gambar (`Sec-Fetch-Dest: image`, `no-cors`).
+- Identitas peramban per akun (`browser-identity.json`): profil Chrome/Edge desktop dibangkitkan dari versi mayor perkiraan jadwal rilis 4 mingguan (jangkar M144 = 13 Jan 2026, tiga versi terbaru, variasi Windows/macOS/Linux). `sec-ch-ua` memakai algoritma GREASE Chromium, dan sudah dicocokkan dengan nilai nyata Chrome 129/130/131. Identitas yang versinya basi dinaikkan versinya dengan platform/brand tetap; profil custom tidak diubah. Bila server membalas `error.code = "SCRIPT"` (WAF "Peramban ini tidak dikenali"), UA itu dicatat di `rejected_user_agents` akun dan worker pindah ke profil lain. GET diulang, POST tidak. Versi mayor masih **perkiraan**, belum diverifikasi terhadap WAF.
+- Endpoint lain yang baru di snapshot ini: `POST /api/jobs/cuti` `{"untuk": "YYYY-MM-DD"}`. Isinya cuti tanpa gaji, maksimal `cuti.maks` hari per `cuti.perHari` hari (teks UI: 3 per 30), tidak bisa dibatalkan. Ada juga level stres kerja: Rekreasi turun lebih cepat di jam kerja (`stres.perJam`).
+
+## Bukti Belajar Pulau Seberang & Cepatkan Kursus (3 Desember 2026, statis + GET live)
+
+Sumber: GET live dengan cookie akun desa `pulau-seberang` (rumah `G46-R02`, x 1059, y 83), artefak di `.local/belajar-20261203/`. Snapshot bundle `.local/all-chunks-20261203b/`. Belum ada POST live untuk aksi di bawah.
+
+- `STUDY_FACILITIES_BY_VILLAGE` belum punya `pulau-seberang`, sehingga `study_status` selalu gagal dengan "Fasilitas belajar desa akun belum terverifikasi" dan Auto Belajar tidak pernah berjalan di desa itu.
+- GET `/api/world/plots` (opsional `?desa={slug}`, sekitar 1,3 MB) mengembalikan `projects[]` **semua desa** dengan field `id`, `title`, `x`, `y`, `state`, `item`. Klien memilih perpustakaan `state DONE` dengan item tanpa sufiks `-tN` yang cocok, lalu mengambil yang **terdekat ke `me.home.x/y`** (bundle `13w2ouetkqx1i.js`). Worker kini memakai aturan yang sama sebagai fallback untuk desa yang belum dipetakan, disimpan di cache `study-facilities.json` per `desa:plotId`.
+- Fasilitas terdekat yang terverifikasi (GET `/api/facilities/{id}` lolos validasi `study_status`): Perpustakaan desa 2 `759bf76a-3758-445d-9d92-7059ad96f9ca` (`perpustakaan-desa-t4`, `priceMilli 0`, `studySessions 2`, `studyTracks null`) dan Universitas bangsa `56ab20a0-5df6-4e2d-a5fb-c23dd9844ecc` (`priceMilli 4000`, `studySessions 2`). Kandidat lain di pulau: Perpustakaan desa `330379bb-…` (t5) dan Universitas Jaka Tarub `1081ba91-…`. `service.open` dan `nextAt` mengikuti jam buka; kuis menjawab `{"available": false, "reason": "belum"}` sebelum kunjungan.
+- Kursus berjalan dibaca dari `me.skill.tracks[].pending` dengan field `level`, `readyAt`, `hours`, dan `rushMilli`. Cepatkan: POST `/api/skills` `{"action": "rush", "requestId": uuid, "track": id}`, tombol "⚡ Selesaikan ⭐N sekarang" dinonaktifkan klien bila `balanceMilli < rushMilli`. Statis, bundle `13w2ouetkqx1i.js`; belum ada POST live.
+
 ## Bukti Lapangan Airsoft (30 November 2026, statis + GET live)
 
 Sumber: temuan **statis** saja. `GET /airsoft` tanpa cookie/login (header dari `OjolHttpApi.browser_headers`) dijawab HTTP 307 ke `/`, tetapi badan respons memuat payload RSC segmen `airsoft` beserta daftar chunk `/_next/static/chunks/*`. Chunk publik itu diunduh tanpa autentikasi ke `.local/airsoft-chunks-20261130/`. Pengambilan statis ini tidak memanggil endpoint `/api`.
@@ -581,3 +602,17 @@ Pesan WebSocket keluar yang terlihat di client: `{t:"pi", c, r?}` (ping tiap 2 d
 | POST `/api/intent` | Catat intent login/aplikasi (`{"intent": ...}`) sebelum alur login Apple/Google di aplikasi. | Statis, `0etk3v2jhspi8.js` (`.local/new-chunks-20261130/`). |
 | POST `/api/client-error` | Pelaporan error client otomatis (`sendBeacon` / `fetch` `keepalive`). | Statis, `0bazlo-d78dsy.js`, `23lca_yiq7lwd.js`, `0-o_ktygygnmk.js`. |
 | POST `/api/topups/play`, `/api/warga-plus/play`, `/api/play/barang`, `/api/cari-bayu/play` | Alur pembelian in-app / langganan Play Store & App Store (`{"aksi": "mulai" \| "klaim", ...}`; **dilarang dipakai otomasi**). | Statis, `23lca_yiq7lwd.js` & `0-o_ktygygnmk.js`. |
+
+## Bukti TPU & Pusaka Mbah Rukmi (3 Desember 2026, statis)
+
+Sumber: bundle live diambil 3 Desember 2026 dengan header browser `OjolHttpApi` ke `.local/tpu-live-20261203/` (diabaikan Git). Semua temuan di bawah **statis** (dibaca dari kode client), belum diverifikasi lewat request live.
+
+| Endpoint | Pemakaian | Bukti |
+|---|---|---|
+| GET `/api/tpu` | Info pemakaman; `sesi.realtime.url` dipakai scene untuk presence warga lain. | Statis `3vnvj5vtantkf.js`, `13w2ouetkqx1i.js` |
+| POST `/api/tpu` `{"aksi":"masuk"}` | Membuka sesi; scene memulai daftar benda yang sudah digeledah dari `pusaka.sudah` (array id) dan jeda dari `pusaka.jedaSampai`. | Statis `3vnvj5vtantkf.js` (`useState(() => t.pusaka?.sudah ?? [])`) |
+| POST `/api/tpu` `{"aksi":"cari","tempat":"<id benda>"}` | Geledah satu benda. Respons: `sudah` (daftar resmi terbaru, juga dibaca dari respons error), `jedaSampai`, `dapat`, `pusaka`, `temuan`. | Statis `3vnvj5vtantkf.js` |
+| POST `/api/tpu` `{"aksi":"keluar","id":"<sesi>"}` | Keluar pemakaman. | Statis `3vnvj5vtantkf.js` |
+| POST `/api/tpu` `{"aksi":"jual","id":"<pusaka>"}` | Jual pusaka ke kas desa. | Statis `13w2ouetkqx1i.js` |
+
+Aturan client terkait (statis): tombol Geledah / tulisan "Sudah digeledah. Masih N benda lain." berlaku untuk benda **terdekat** dengan jarak ke kotak <= `pusaka.jarak_geledah` (1.1 m), tanpa cek tembok (`13w2ouetkqx1i.js` modul `265409` fungsi `w`); N = 12 − panjang `sudah`. Peta dan tabrakan scene dibangun modul `437156` (`2vgzsn_f0d-qc.js`) dari config `348361`. Extension hanya mengamati respons `/api/tpu` milik halaman (fetch-observer pasif) dan tidak mengirim request sendiri.

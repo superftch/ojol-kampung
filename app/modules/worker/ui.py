@@ -84,6 +84,24 @@ class HttpUI:
     async def garden_action(self, garden_id: str, action: str):
         return await self.api.garden_action(garden_id, action)
 
+    async def daily_sell(self, item: str, qty: int, request_id: str) -> dict:
+        return await self.api.daily_sell(item, qty, request_id)
+
+    async def pancing_status(self) -> dict:
+        return await self.api.pancing_status()
+
+    async def pancing_sell_fish(self, lempar_id: str) -> dict:
+        return await self.api.pancing_sell_fish(lempar_id)
+
+    async def ayam_status(self) -> dict:
+        return await self.api.ayam_status()
+
+    async def ayam_action(self, aksi: str, **fields) -> dict:
+        return await self.api.ayam_action(aksi, **fields)
+
+    async def gym_plays_left(self) -> int:
+        return await self.api.gym_plays_left()
+
     async def study_status(self, mode):
         return await self.api.study_status(mode)
 

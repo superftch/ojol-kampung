@@ -23,6 +23,7 @@ WEB_TEST_FILES = [
     "tests/integration/test_captcha.py",
     "tests/integration/test_study.py",
     "tests/integration/test_browser_headers.py",
+    "tests/integration/test_http_ui_coverage.py",
 ]
 
 

@@ -62,7 +62,8 @@ async def test_gym_executes_3_times_directly(settings, state):
         c.state = state
         purchase_calls = []
 
-        async def fake_purchase(before, resource):
+        async def fake_purchase(before, resource, *, free_only=False):
+            assert free_only is True  # gym tidak boleh jatuh ke fasilitas berbayar
             purchase_calls.append(resource)
             return True
 
@@ -131,3 +132,24 @@ def test_select_need_rejects_paid_facilities_when_fisik_high(settings, state):
     # Without free minigame, paid facility is not selected when fisik >= threshold (30)
     choice = select_need(state_high, "fisik", [shop], settings, Decimal(0), {})
     assert choice is None
+
+
+def test_select_need_free_only_skips_paid_even_when_fisik_low(settings, state):
+    state_low = state.model_copy(update={"needs": {"fisik": 10, "makan": 100}})
+    paid_prod = Product(
+        name="Gym desa",
+        price=Decimal("1.5"),
+        effects={"fisik": 55},
+        row_text=json.dumps({"shop": "gym-1", "item": "use", "resource": "fisik"}),
+        enabled=True,
+    )
+    shop = ShopPreview(
+        id="gym-1",
+        plot_id="gym-1",
+        name="Gym desa 2",
+        category="fasum",
+        distance_squared=0,
+        products=[paid_prod],
+    )
+    assert select_need(state_low, "fisik", [shop], settings, Decimal(0), {}) is not None
+    assert select_need(state_low, "fisik", [shop], settings, Decimal(0), {}, free_only=True) is None

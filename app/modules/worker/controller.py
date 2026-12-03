@@ -18,7 +18,7 @@ from app.modules.gameplay.garden import run_garden
 from app.modules.gameplay.gym import run_gym
 from app.modules.gameplay.jaga_usaha import SCAN_PAUSE_SECONDS, JagaWorker
 from app.modules.gameplay.kerja import is_work_active_now, run_kerja
-from app.modules.gameplay.study import run_learning
+from app.modules.gameplay.study import cached_skills, run_learning, track_kursus_progress
 from app.modules.ledger.finance import completion_evidence
 from app.modules.ledger.reconciliation import reconcile, wait_until_resolved
 from app.modules.ledger.repository import load_journal_snapshot
@@ -242,6 +242,8 @@ class Controller:
         self.snapshot_read_at = time.monotonic()
         self.journal.sync_game(self.state)
         self.observation_failures = 0
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            track_kursus_progress(self.settings, cached_skills(self.settings.runtime_dir))
         return self.observed_state
 
     async def wait_for_wake(self):
@@ -374,7 +376,7 @@ class Controller:
         finally:
             self.wait_until = None
 
-    async def purchase(self, before, resource):
+    async def purchase(self, before, resource, *, free_only=False):
         self.check_cancel()
         if is_sleeping(before):
             return False
@@ -435,6 +437,7 @@ class Controller:
                 allow_fallback=True,
                 streak_product=streak_product,
                 streak_count=streak_count,
+                free_only=free_only,
             )
             if selection is None:
                 self.report(

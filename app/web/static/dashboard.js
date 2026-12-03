@@ -16,7 +16,7 @@ function showTab(tabId) {
     }
 
     if (tabId === 'tab-accounts') loadAccounts();
-    if (tabId === 'tab-auto') loadAyamSetup();
+    if (tabId === 'tab-auto') { loadAyamSetup(); loadKursusStatus(); }
     if (tabId === 'tab-notifications') switchNotifTab(currentNotifTab);
     if (tabId === 'tab-admin') loadAdminData();
     if (tabId === 'tab-bank-angka') loadBankAngka();
@@ -1497,7 +1497,7 @@ async function switchAccount(accountId) {
         const applied = await refreshDashboard();
         if (!applied && dashboardData?.account) selector.value = dashboardData.account.id;
         if (document.getElementById('tab-accounts').classList.contains('active')) await loadAccounts();
-        if (document.getElementById('tab-auto').classList.contains('active')) await loadAyamSetup();
+        if (document.getElementById('tab-auto').classList.contains('active')) { await loadAyamSetup(); await loadKursusStatus(); }
         if (document.getElementById('tab-jobs').classList.contains('active')) await loadJobVacancies();
         if (document.getElementById('tab-land').classList.contains('active')) await loadLandSniper();
     }
@@ -3329,5 +3329,87 @@ async function buyAyamItem(barang) {
         showToast(e.message || 'Gagal membeli item kandang.', 'error');
     } finally {
         ayamSetupBusy = false;
+    }
+}
+
+
+// ===== Kursus berjalan: jam selesai + cepatkan (bayar) =====
+let kursusBusy = false;
+let kursusTimer = null;
+
+function kursusSisa(readyAt) {
+    const ms = new Date(readyAt).getTime() - Date.now();
+    if (!Number.isFinite(ms)) return '';
+    if (ms <= 0) return 'sudah waktunya selesai';
+    const jam = Math.floor(ms / 3600000);
+    const menit = Math.floor((ms % 3600000) / 60000);
+    return `${jam > 0 ? `${jam} jam ` : ''}${menit} menit lagi`;
+}
+
+async function loadKursusStatus() {
+    const listEl = document.getElementById('kursusList');
+    if (!listEl) return;
+    listEl.textContent = 'Memuat status kursus...';
+    try {
+        renderKursusStatus(await apiFetch('/api/kursus/status', { timeoutMs: 15000 }));
+    } catch (e) {
+        listEl.textContent = e.message || 'Gagal memuat status kursus (pastikan cookie akun aktif).';
+    }
+}
+
+function renderKursusStatus(data) {
+    const listEl = document.getElementById('kursusList');
+    if (!listEl || !data) return;
+    if (kursusTimer) clearInterval(kursusTimer);
+    const pending = Array.isArray(data.pending) ? data.pending : [];
+    const course = data.course || {};
+    const kuota = course.daily_max != null
+        ? `Kuota kursus hari ini ${course.used_today ?? 0}/${course.daily_max}.`
+        : '';
+    if (!pending.length) {
+        listEl.innerHTML = `<div>Tidak ada kursus yang sedang berjalan. ${escapeHtml(kuota)}</div>`;
+        return;
+    }
+    const balance = Number(data.balance_milli || 0);
+    listEl.innerHTML = pending.map(k => {
+        const rush = k.rush_milli;
+        const kurang = rush != null && balance < rush;
+        const label = rush == null
+            ? 'Biaya cepatkan belum terbaca'
+            : kurang ? `Koin kurang (⚡ ${formatKoinMilli(rush)} koin)` : `⚡ Cepatkan · ${formatKoinMilli(rush)} koin`;
+        return `<div style="border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px;">
+            <div><strong style="color: var(--text);">${escapeHtml(k.label)} ⭐${escapeHtml(String(k.level ?? '?'))}</strong></div>
+            <div>Selesai: <strong style="color: var(--text);">${escapeHtml(k.ready_label || '-')}</strong>
+                · <span class="kursus-sisa" data-ready="${escapeHtml(k.ready_at || '')}">${escapeHtml(k.ready_at ? kursusSisa(k.ready_at) : '')}</span></div>
+            <button class="btn btn-primary" type="button" style="font-size: 12px;" ${kursusBusy || kurang || rush == null ? 'disabled' : ''}
+                onclick="rushKursus('${escapeHtml(k.track)}', ${rush == null ? 'null' : Number(rush)}, '${escapeHtml(k.label)}')">${escapeHtml(label)}</button>
+        </div>`;
+    }).join('') + (kuota ? `<div>${escapeHtml(kuota)} Notifikasi dikirim saat kursus mulai dan selesai.</div>` : '');
+    kursusTimer = setInterval(() => {
+        document.querySelectorAll('.kursus-sisa').forEach(el => {
+            if (el.dataset.ready) el.textContent = kursusSisa(el.dataset.ready);
+        });
+    }, 30000);
+}
+
+async function rushKursus(track, rushMilli, label) {
+    if (kursusBusy || rushMilli == null) return;
+    if (!confirm(`Bayar ${formatKoinMilli(rushMilli)} koin untuk menyelesaikan kursus ${label} sekarang? Koin langsung terpotong dan tidak bisa dibatalkan.`)) return;
+    kursusBusy = true;
+    try {
+        const res = await apiFetch('/api/kursus/rush', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ track, expected_rush_milli: rushMilli }),
+            timeoutMs: 25000,
+        });
+        showToast(res.message || 'Kursus dipercepat.', 'success');
+        renderKursusStatus(res);
+        await refreshDashboard();
+    } catch (e) {
+        showToast(e.message || 'Gagal mempercepat kursus.', 'error');
+        await loadKursusStatus();
+    } finally {
+        kursusBusy = false;
     }
 }

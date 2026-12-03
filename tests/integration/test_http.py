@@ -2941,4 +2941,7 @@ async def test_jaga_adapter_validates_paths_uses_browser_headers_and_preserves_r
         for request in requests:
             assert request.headers["user-agent"] == api.browser_identity["user_agent"]
             assert request.headers["sec-fetch-site"] == "same-origin"
-            assert request.headers["origin"] == ORIGIN
+            if request.method == "GET":
+                assert "origin" not in request.headers
+            else:
+                assert request.headers["origin"] == ORIGIN
