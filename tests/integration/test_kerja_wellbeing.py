@@ -65,7 +65,8 @@ def test_rekreasi_threshold_boost_only_during_work_hours():
 
 def test_cuti_parsing_and_today_detection():
     job = _job(terjadwal=["2026-12-04"])
-    assert job_cuti(job)["untuk"] == "2026-12-04"
+    cuti = job_cuti(job)
+    assert cuti is not None and cuti["untuk"] == "2026-12-04"
     assert is_cuti_today(job, date(2026, 12, 3)) is False
     assert is_cuti_today(job, date(2026, 12, 4)) is True
     assert is_cuti_today({"cutiHariIni": True}) is True
@@ -74,12 +75,12 @@ def test_cuti_parsing_and_today_detection():
 
 def test_wellbeing_payload_flags_wage_penalty():
     payload = wellbeing_payload(_job(), 8, base_threshold=50, in_work_hours=True)
+    assert payload is not None and payload["stres"] is not None
     assert payload["rekreasi_warning"] == "penalti"
     assert payload["rekreasi_threshold"] == 60 and payload["rekreasi_boost"] == 10
     assert payload["stres"]["per_jam"] == 0.5
-    assert wellbeing_payload(_job(), 15, base_threshold=50, in_work_hours=False)[
-        "rekreasi_warning"
-    ] == ("rendah")
+    low = wellbeing_payload(_job(), 15, base_threshold=50, in_work_hours=False)
+    assert low is not None and low["rekreasi_warning"] == "rendah"
     assert wellbeing_payload(None, 50, base_threshold=50, in_work_hours=True) is None
 
 
