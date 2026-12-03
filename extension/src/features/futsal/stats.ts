@@ -1,6 +1,8 @@
 // KampungSebelah - Futsal: statistik pertandingan & telemetri debug (murni, tanpa DOM/chrome).
 // Waktu (Date.now / performance.now) disuntikkan pemanggil agar bisa diuji.
-import { DEFAULT_RELEASE_LATENCY_SEC, FIELD, GK_REACTION_LEVELS, TACKLE_MODEL, type Player, type ShotPlan } from "./engine.ts";
+import {
+  DEFAULT_RELEASE_LATENCY_SEC, FIELD, GK_REACTION_LEVELS, TACKLE_MODEL, tackleRiskFromTerms, type Player, type ShotPlan
+} from "./engine.ts";
 import type { FutsalLiveState } from "./snapshot.ts";
 
 export const round1 = (v: unknown): number => Math.round((Number(v) || 0) * 10) / 10;
@@ -58,6 +60,8 @@ export interface ShotPlanTelemetry {
   /** Parameter model yang dipakai saat rencana dibuat (hasil kalibrasi saat itu). */
   gkReactionSec: number;
   tackleSuccessProb: number;
+  /** Faktor jangkau per bek [kontak, kejar] saat rencana dibuat (untuk kalibrasi peluang rebut). */
+  tackleTerms: Array<[number, number]> | null;
   releaseLatencyMs: number;
   /** Peluang lolos kiper bila level kiper sulit/sedang/mudah (untuk kalibrasi level). */
   kpByLevel: Record<GkLevel, number> | null;
@@ -65,7 +69,10 @@ export interface ShotPlanTelemetry {
 
 export type GkLevel = keyof typeof GK_REACTION_LEVELS;
 const GK_LEVELS = Object.keys(GK_REACTION_LEVELS) as GkLevel[];
-const TACKLE_CANDIDATES = [0.15, 0.25, 0.35, 0.5, 0.62] as const;
+/** Kandidat peluang rebut bek pengejar (bek yang sudah menempel memakai TACKLE_MODEL.contactProb). */
+const TACKLE_CANDIDATES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.45] as const;
+/** Laju minimum agar bola dianggap benar-benar ditendang (bukan dicolong saat lepas). */
+const CLEAN_RELEASE_SPEED = 8;
 
 /** Parameter model hasil kalibrasi dari tembakan laga ini (dipakai ulang oleh mesin keputusan). */
 export interface ShotCalibration {
@@ -155,7 +162,6 @@ export interface MatchStats {
   jukes: number;
   possessionTicks: number;
   totalTicks: number;
-  lastShotAt: number;
   lastTackleAt: number;
   prevHuyung: number;
   prevSkor: number[];
@@ -226,7 +232,6 @@ export function createMatchStats(nowMs: number): MatchStats {
     jukes: 0,
     possessionTicks: 0,
     totalTicks: 0,
-    lastShotAt: 0,
     lastTackleAt: 0,
     prevHuyung: 0,
     prevSkor: [0, 0],
@@ -334,7 +339,7 @@ function learnFromShot(s: MatchStats, d: ShotDetail): void {
   const plan = d.plan;
   if (!plan) return;
   const rel = d.release;
-  const cleanRelease = rel !== null && rel.ballSpeed >= 8;
+  const cleanRelease = rel !== null && rel.ballSpeed >= CLEAN_RELEASE_SPEED;
   if (cleanRelease) {
     const lat = rel.holdActualMs - plan.holdMs;
     if (lat > 0 && lat < 450) {
@@ -349,12 +354,14 @@ function learnFromShot(s: MatchStats, d: ShotDetail): void {
     }
     s.keeperSamples++;
   }
-  // Direbut = lost_in_charge, atau "blocked" dengan bola tak pernah melaju (dicolong saat lepas).
+  // Direbut = lost_in_charge (termasuk bola dicolong saat lepas, lihat resolveBlocked).
   const stolen = d.outcome === "lost_in_charge" || (d.outcome === "blocked" && !cleanRelease);
   if (stolen || cleanRelease) {
     const base = Math.max(0.05, plan.tackleSuccessProb);
+    const terms = plan.tackleTerms ? plan.tackleTerms.map(([contact, chase]) => ({ contact, chase })) : null;
     TACKLE_CANDIDATES.forEach((k, i) => {
-      const tr = plan.tackleRisk * (k / base);
+      // Telemetri lama tanpa faktor per bek: skala linear dari risiko yang tercatat.
+      const tr = terms ? tackleRiskFromTerms(terms, k) : plan.tackleRisk * (k / base);
       s.tackleLL[i] = (s.tackleLL[i] ?? 0) + safeLog(stolen ? tr : 1 - tr);
     });
     s.tackleSamples++;
@@ -400,7 +407,7 @@ export function shootingSummary(s: MatchStats): ShootingSummary {
   for (const d of s.shotsDetail) {
     outcomes[d.outcome] = (outcomes[d.outcome] || 0) + 1;
     if (d.plan) planned.push(d.plan.holdMs);
-    if (d.release && d.release.ballSpeed >= 8) {
+    if (d.release && d.release.ballSpeed >= CLEAN_RELEASE_SPEED) {
       actual.push(d.release.holdActualMs);
       speeds.push(d.release.ballSpeed);
       if (d.plan) latency.push(d.release.holdActualMs - d.plan.holdMs);
@@ -514,6 +521,12 @@ function resolvePending(s: MatchStats, outcome: string, nowMs: number): void {
     }
   }
   s.pendingShot = null;
+}
+
+/** Tembakan baru menggantikan yang masih terbuka: tutup dulu agar tidak tertinggal "pending". */
+function supersedePending(s: MatchStats, nowMs: number): void {
+  const p = s.pendingShot;
+  if (p) resolvePending(s, p.releasedAtMs === null ? "no_release" : "team_recovered", nowMs);
 }
 
 /**
@@ -655,7 +668,8 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
   s.prevHuyung = me.huyungT || 0;
 
   if ((s.skor[me.tim] || 0) > (s.prevSkor[me.tim] || 0)) {
-    if (nowMs - s.lastShotAt < 4500) s.goals++;
+    // Hanya gol dari tembakan sendiri; gol rekan dicatat di teammateGoals.
+    if (s.pendingShot && s.pendingShot.shooter === "me") s.goals++;
     if (s.pendingShot) {
       if (s.pendingShot.shooter === "teammate" && nowMs - s.pendingShot.firedAtMs < 4500) s.teammateGoals++;
       resolvePending(s, "goal", nowMs);
@@ -666,7 +680,7 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
   const owner = bola.pemilik >= 0 ? state.pemain.find((p) => p.id === bola.pemilik) : undefined;
   const gkHold = Boolean(owner && owner.kiper && owner.tim !== me.tim);
   if (gkHold && !s.prevGkHold) {
-    if (nowMs - s.lastShotAt < 3500) s.gkSaves++;
+    if (s.pendingShot && s.pendingShot.shooter === "me" && s.pendingShot.releasedAtMs !== null) s.gkSaves++;
     if (s.pendingShot) {
       const pending = s.pendingShot;
       const charging = pending.shooter === "me" && pending.releasedAtMs === null;
@@ -705,6 +719,7 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
     const projZ = Math.abs(bVx) > 0.5 ? bola.z + ((oppGoalX - bola.x) / bVx) * bVz : 99;
     if (towardsGoal && ballSpeed >= 9.5 && distGoalTm <= 14.5 && Math.abs(projZ) <= 3.2) {
       const oppGkTm = state.pemain.find((p) => p.tim !== me.tim && p.kiper);
+      supersedePending(s, nowMs);
       s.teammateShots++;
       s.teammateShotsDetail.push({
         sisa: state.sisa !== null ? round1(state.sisa) : null,
@@ -732,7 +747,17 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
   if (s.pendingShot && s.pendingShot.releasedAtMs !== null) {
     const sinceRelease = nowMs - s.pendingShot.releasedAtMs;
     if (owner && owner.tim !== me.tim && !owner.kiper && sinceRelease > 60) {
-      resolvePending(s, "blocked", nowMs);
+      const mine = myPendingShot(s);
+      if (mine && !(mine.release && mine.release.ballSpeed >= CLEAN_RELEASE_SPEED)) {
+        // Bola tak pernah melaju: dicolong saat lepas, bukan tembakan yang diblok.
+        mine.lostTo = owner.id;
+        resolvePending(s, "lost_in_charge", nowMs);
+      } else {
+        resolvePending(s, "blocked", nowMs);
+      }
+    } else if (owner && owner.tim === me.tim && sinceRelease > 60) {
+      // Bola kembali ke tim sendiri (pantulan/rebound) — tembakan ini selesai tanpa gol.
+      resolvePending(s, "team_recovered", nowMs);
     } else if (sinceRelease > 3200 || state.fase !== "main") {
       resolvePending(s, "miss", nowMs);
     }
@@ -795,6 +820,7 @@ function planTelemetry(plan: ShotPlan | undefined, ctx: ShotModelContext | undef
     predGkZ: round2(plan.gkZ),
     gkReactionSec: cal.gkReactionSec,
     tackleSuccessProb: cal.tackleSuccessProb,
+    tackleTerms: plan.tackleTerms ? plan.tackleTerms.map((t) => [round2(t.contact), round2(t.chase)]) : null,
     releaseLatencyMs: Math.round(cal.releaseLatencySec * 1000),
     kpByLevel: cal.kpByLevel
       ? { sulit: round2(cal.kpByLevel.sulit), sedang: round2(cal.kpByLevel.sedang), mudah: round2(cal.kpByLevel.mudah) }
@@ -832,8 +858,8 @@ export function noteChargeAbort(s: MatchStats): void {
 /** Catat awal tendangan (tembak/oper/rebut) yang baru dilepas HUD. */
 export function recordKick(s: MatchStats, state: FutsalLiveState, me: Player | undefined, kick: KickRecord, nowMs: number): void {
   if (kick.role === "shoot") {
+    supersedePending(s, nowMs);
     s.shots++;
-    s.lastShotAt = nowMs;
     const d = kick.distToGoal || 0;
     s.shotDistSum += d;
     s.shotMinDist = s.shotMinDist === null ? d : Math.min(s.shotMinDist, d);

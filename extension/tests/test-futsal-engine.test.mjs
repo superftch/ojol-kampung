@@ -965,6 +965,21 @@ test("planShot: nearby defender raises tackle risk and favours a short charge", 
   assert.equal(futsal.chargeTackleRisk([{ ...chaser, jedaRebut: 2 }], 15, 0.2, 15.6, 0.2, 0.17), 0, "tackle cooldown means no threat");
 });
 
+test("chargeTackleRisk: a defender already on the ball is a threat regardless of the learned chase odds", () => {
+  const glued = { id: 7, tim: 1, x: 15.05, z: 0.25, vx: 0, vz: 0 };
+  const risk = futsal.chargeTackleRisk([glued], 15, 0.2, 15.6, 0.2, 0.34, 0.15);
+  assert.ok(risk >= futsal.TACKLE_MODEL.contactProb - 1e-9, `glued defender must use contact odds, got ${risk}`);
+  const [term] = futsal.chargeTackleTerms([glued], 15, 0.2, 15.6, 0.2, 0.34);
+  assert.equal(term.contact, 1);
+  assert.deepEqual(futsal.chargeTackleTerms([{ ...glued, jedaRebut: 1 }], 15, 0.2, 15.6, 0.2, 0.34), [],
+    "defender still in tackle cooldown for the whole charge is no threat");
+  // Bek yang harus mengejar hanya memakai peluang kejar yang dikalibrasi.
+  const chaser = { id: 8, tim: 1, x: 16.8, z: 1.4, vx: 0, vz: 0 };
+  const [far] = futsal.chargeTackleTerms([chaser], 15, 0.2, 15.6, 0.2, 0.34);
+  assert.equal(far.contact, 0);
+  assert.ok(Math.abs(futsal.tackleRiskFromTerms([far], 0.1) - 0.1 * far.chase) < 1e-9);
+});
+
 test("reaimShot switches to the open corner when the keeper shifts mid-charge", () => {
   const me = { id: 1, tim: 0, x: 15.4, z: 0, stamina: 0.9 };
   const gkLeft = { id: 5, tim: 1, kiper: true, x: 19.0, z: -0.9, vx: 0, vz: 0 };

@@ -335,6 +335,8 @@ export interface ShotPlan {
   onTargetProb: number;
   /** Peluang bola direbut bek sebelum dilepas (selama charge). */
   tackleRisk: number;
+  /** Faktor jangkau per bek (kontak langsung & kejar) — untuk kalibrasi ulang peluang rebut per laga. */
+  tackleTerms: TackleTerm[];
   laneClear: boolean;
   guaranteed: boolean;
   releaseX: number;
@@ -353,7 +355,7 @@ export interface ShotPlanOptions {
    * Selama jeda ini pemain tetap membawa bola, kiper bergeser, dan bek mengejar.
    */
   releaseLatencySec?: number;
-  /** Peluang rebut bek berhasil saat terjangkau (dikalibrasi dari hasil tembakan). */
+  /** Peluang rebut bek yang harus mengejar dulu (dikalibrasi dari hasil tembakan). */
   tackleSuccessProb?: number;
   /** Peluang minimum agar dianggap pasti gol. */
   guaranteeProb?: number;
@@ -393,15 +395,27 @@ const REACTION_SCALES = [0.8, 0.9, 1.0, 1.1, 1.2];
 /**
  * Rebut bot (config `rebut` + `pemain`): lari kencang 6.3 m/s × kecepatan bot, terjang 7.6 m/s
  * selama 0.26 s (≈ +0.6 m), jangkau 0.85 m, peluang berhasil 0.5–0.82. Bot berpikir tiap ~0.16 s.
+ *
+ * Dua jenis ancaman dipisah: bek yang sudah dalam jangkauan saat charge mulai (kontak) dan bek yang
+ * harus mengejar dulu. Telemetri 2 Des 23:55: satu angka global turun ke batas bawah 0.15 karena
+ * bek pengejar jarang benar-benar merebut, sehingga bek yang menempel (0.07 m) ikut dinilai 15%.
  */
 export const TACKLE_MODEL = {
   reach: 0.85,
   lunge: 0.6,
   runSpeed: 6.2,
   thinkSec: 0.12,
-  /** Estimasi terbaik (MLE) dari 19 tembakan telemetri 2 Des 23:03; dikalibrasi ulang per laga. */
-  successProb: 0.35
+  /** Bek sudah menempel bola: 2 dari 4 tembakan dengan bek < 1 m direbut (telemetri 2 Des), sesuai sim ≥ 0.5. */
+  contactProb: 0.5,
+  /** Bek yang harus mengejar dulu (MLE telemetri 2 Des ≤ 0.15 untuk model gabungan); dikalibrasi ulang per laga. */
+  successProb: 0.2
 } as const;
+
+/** Faktor 0..1 satu bek: `contact` = sudah dalam jangkauan saat charge mulai, `chase` = sempat mengejar. */
+export interface TackleTerm {
+  contact: number;
+  chase: number;
+}
 
 export const DEFAULT_RELEASE_LATENCY_SEC = 0.17;
 
@@ -444,27 +458,44 @@ function makeShotCtx(state: FutsalState, me: Player, options: ShotPlanOptions): 
 }
 
 /**
- * Peluang bola direbut selama bola dibawa dari (ax,az) ke (bx,bz) dalam `exposureSec` detik:
- * tiap bek dicek apakah bisa mencapai titik bola (awal/tengah/akhir) tepat waktu.
+ * Faktor jangkau tiap bek selama bola dibawa dari (ax,az) ke (bx,bz) dalam `exposureSec` detik:
+ * `contact` bila bek sudah dalam jangkau+terjang dari bola saat charge mulai, `chase` bila bek bisa
+ * mencapai titik bola (awal/tengah/akhir) tepat waktu. Bek yang masih jeda rebut tidak mengancam.
  */
-export function chargeTackleRisk(tacklers: readonly Player[], ax: number, az: number, bx: number, bz: number,
-  exposureSec: number, successProb: number = TACKLE_MODEL.successProb): number {
+export function chargeTackleTerms(tacklers: readonly Player[], ax: number, az: number, bx: number, bz: number,
+  exposureSec: number): TackleTerm[] {
   const t = TACKLE_MODEL;
-  let survive = 1;
+  const terms: TackleTerm[] = [];
   for (const opp of tacklers) {
     const cooldown = Math.max(0, opp.jedaRebut || 0);
-    let risk = 0;
+    const contact = cooldown > 0 ? 0 : clamp((t.reach + t.lunge - Math.hypot(opp.x - ax, opp.z - az)) / t.lunge, 0, 1);
+    let chase = 0;
     for (const f of [0, 0.5, 1]) {
+      const tAvail = f * exposureSec - cooldown;
+      if (tAvail < 0) continue;
       const px = ax + (bx - ax) * f;
       const pz = az + (bz - az) * f;
-      const tAvail = f * exposureSec - cooldown;
       const reach = t.reach + t.lunge + t.runSpeed * Math.max(0, tAvail - t.thinkSec);
       const margin = reach - Math.hypot(opp.x - px, opp.z - pz);
-      risk = Math.max(risk, successProb * clamp(margin / 1.2 + 0.5, 0, 1));
+      chase = Math.max(chase, clamp(margin / 1.2 + 0.5, 0, 1));
     }
-    survive *= 1 - risk;
+    if (contact > 0 || chase > 0) terms.push({ contact, chase });
   }
+  return terms;
+}
+
+/** Gabungkan faktor jangkau jadi peluang direbut: tiap bek ambil ancaman terbesar (kontak vs kejar). */
+export function tackleRiskFromTerms(terms: readonly TackleTerm[], chaseProb: number = TACKLE_MODEL.successProb,
+  contactProb: number = TACKLE_MODEL.contactProb): number {
+  let survive = 1;
+  for (const term of terms) survive *= 1 - Math.max(contactProb * term.contact, chaseProb * term.chase);
   return 1 - survive;
+}
+
+/** Peluang bola direbut selama charge (lihat `chargeTackleTerms`). */
+export function chargeTackleRisk(tacklers: readonly Player[], ax: number, az: number, bx: number, bz: number,
+  exposureSec: number, successProb: number = TACKLE_MODEL.successProb): number {
+  return tackleRiskFromTerms(chargeTackleTerms(tacklers, ax, az, bx, bz, exposureSec), successProb);
 }
 
 /**
@@ -539,7 +570,8 @@ function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number
       isSegmentClear(blockers, ball.x, ball.z, goalX, zt, 0.85, 0, 0.95) &&
       isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, 0, 0.95) &&
       isSegmentClear(blockers, rx, rz, goalX, zt, 0.85, exposureSec + 0.12, 0.95));
-  const tackleRisk = chargeTackleRisk(ctx.tacklers, ball.x, ball.z, rx, rz, exposureSec + ctx.lagSec, ctx.tackleProb);
+  const tackleTerms = chargeTackleTerms(ctx.tacklers, ball.x, ball.z, rx, rz, exposureSec + ctx.lagSec);
+  const tackleRisk = tackleRiskFromTerms(tackleTerms, ctx.tackleProb);
   const goalProb = keeperProb * (laneClear ? 1 : 0.15) * (1 - tackleRisk) * closePenalty;
   return {
     holdSec: hold,
@@ -551,6 +583,7 @@ function evaluateShot(ctx: ShotCtx, ball: { x: number; z: number }, hold: number
     keeperProb,
     onTargetProb: onTarget,
     tackleRisk,
+    tackleTerms,
     laneClear,
     guaranteed: laneClear && goalProb >= ctx.guaranteeProb,
     releaseX: rx,

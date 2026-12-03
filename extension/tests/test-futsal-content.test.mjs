@@ -170,6 +170,60 @@ test("futsal stats: tembakan sendiri dilacak dari charge, lepas, sampai outcome"
   assert.deepEqual([sum.shooting.chargeAborts, sum.shooting.kicksSkipped.stale, sum.shooting.predictedGoals], [1, 1, 0.8]);
 });
 
+test("futsal stats: rebound ke rekan menutup tembakan sendiri, gol rekan tidak dihitung milik sendiri", () => {
+  const at = (bola, mates = {}) => parseFutsalState(rawState({
+    skor: mates.skor ?? [0, 0],
+    bola: { lindungT: 0, ...bola },
+    pemain: rawState().pemain.map((p) => (p.id === 1 ? { ...p, x: 14.5, z: 0.4 } : p.id === 2 ? { ...p, x: 16, z: -1 } : p))
+  }));
+  const s = createMatchStats(0);
+  const owned = at({ x: 15, z: 0.4, vx: 0, vz: 0, pemilik: 1 });
+  const me = findMe(owned);
+  recordMatchTick(s, owned, me, { nowMs: 1000, perfNow: 0 });
+  recordKick(s, owned, me, { role: "shoot", distToGoal: 5, shotType: "Quick Tap", chargeMs: 170, targetZ: 1, goalProb: 0.8, jx: 1, jy: 0 }, 1000);
+  const released = at({ x: 16, z: 0.4, vx: 16, vz: 0.5, pemilik: -1 });
+  recordMatchTick(s, released, findMe(released), { nowMs: 1340, perfNow: 16 });
+  // Kiper menepis tanpa menangkap, rekan (id 2) menguasai bola lalu menembak dan gol.
+  const mate = at({ x: 16, z: -1, vx: 0, vz: 0, pemilik: 2 });
+  recordMatchTick(s, mate, findMe(mate), { nowMs: 1900, perfNow: 32 });
+  assert.equal(s.shotsDetail[0].outcome, "team_recovered");
+  assert.equal(s.pendingShot, null);
+  const mateShot = at({ x: 16.3, z: -1, vx: 15, vz: 0.3, pemilik: -1 });
+  recordMatchTick(s, mateShot, findMe(mateShot), { nowMs: 1950, perfNow: 48 });
+  assert.equal(s.teammateShots, 1);
+  const goal = at({ x: 20.3, z: -0.9, vx: 0, vz: 0, pemilik: -1 }, { skor: [1, 0] });
+  recordMatchTick(s, goal, findMe(goal), { nowMs: 2200, perfNow: 64 });
+  assert.deepEqual([s.goals, s.teammateGoals, s.teammateShotsDetail[0].outcome], [0, 1, "goal"]);
+  assert.equal(formatDebugSummary(s).conversionPct, 0);
+
+  // Tembakan baru saat tembakan lama belum selesai → yang lama ditutup, bukan tertinggal "pending".
+  const s2 = createMatchStats(0);
+  recordMatchTick(s2, owned, me, { nowMs: 1000, perfNow: 0 });
+  recordKick(s2, owned, me, { role: "shoot", distToGoal: 5, shotType: "x", chargeMs: 170, targetZ: 1, goalProb: 0.5, jx: 1, jy: 0 }, 1000);
+  recordMatchTick(s2, released, findMe(released), { nowMs: 1340, perfNow: 16 });
+  recordKick(s2, owned, me, { role: "shoot", distToGoal: 5, shotType: "x", chargeMs: 170, targetZ: 1, goalProb: 0.5, jx: 1, jy: 0 }, 1500);
+  assert.equal(s2.shotsDetail[0].outcome, "team_recovered");
+  assert.equal(s2.shotsDetail[1].outcome, "charging");
+});
+
+test("futsal stats: bola dicolong saat lepas dicatat lost_in_charge, bukan blocked", () => {
+  const opp = { id: 7, tim: 1, kiper: false, x: 15.8, z: 0.6, vx: 0, vz: 0, stamina: 1 };
+  const at = (bola) => parseFutsalState(rawState({
+    bola: { lindungT: 0, ...bola },
+    pemain: [...rawState().pemain.map((p) => (p.id === 1 ? { ...p, x: 14.5, z: 0.4 } : p)), opp]
+  }));
+  const s = createMatchStats(0);
+  const owned = at({ x: 15, z: 0.4, vx: 0, vz: 0, pemilik: 1 });
+  const me = findMe(owned);
+  recordMatchTick(s, owned, me, { nowMs: 1000, perfNow: 0 });
+  recordKick(s, owned, me, { role: "shoot", distToGoal: 5, shotType: "Top Corner", chargeMs: 550, targetZ: -1, goalProb: 0.7, jx: 1, jy: 0 }, 1000);
+  const loose = at({ x: 15.3, z: 0.5, vx: 2.5, vz: 0, pemilik: -1 });
+  recordMatchTick(s, loose, findMe(loose), { nowMs: 1240, perfNow: 16 });
+  const taken = at({ x: 15.6, z: 0.6, vx: 0, vz: 0, pemilik: 7 });
+  recordMatchTick(s, taken, findMe(taken), { nowMs: 1400, perfNow: 32 });
+  assert.deepEqual([s.shotsDetail[0].outcome, s.shotsDetail[0].lostTo], ["lost_in_charge", 7]);
+});
+
 test("futsal stats: kalibrasi online level kiper, peluang rebut, dan jeda lepas", () => {
   const s = createMatchStats(0);
   assert.deepEqual(shotCalibration(s).gkLevel, "sulit", "tanpa data: anggap kiper tersulit");
