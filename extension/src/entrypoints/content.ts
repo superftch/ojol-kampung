@@ -16,6 +16,7 @@ import { start as startTpu } from "../features/tpu/content.ts";
 import { start as startBerburu } from "../features/berburu/content.ts";
 import { start as startFutsal } from "../features/futsal/content.ts";
 import { start as startAirsoft } from "../features/airsoft/content.ts";
+import { start as startGrafik } from "../features/grafik/content.ts";
 
 startAll([
   ["presence", startPresence],
@@ -28,5 +29,6 @@ startAll([
   ["tpu", startTpu],
   ["berburu", startBerburu],
   ["futsal", startFutsal],
-  ["airsoft", startAirsoft]
+  ["airsoft", startAirsoft],
+  ["grafik", startGrafik]
 ]);

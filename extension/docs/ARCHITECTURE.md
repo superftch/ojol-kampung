@@ -63,6 +63,7 @@ memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan 
 | futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | `background.ts` (unggah log laga gzip) | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts`, `recorder.ts` (event + frame 10 Hz satu laga) |
 | berburu | `content.ts` + `hud.ts` | `page.ts` | `background.ts` (OTA angka taktik & ekonomi) | `engine.ts` (keputusan auto-buru, tuning OTA, gerbang perintah, jeda WASD), `ballistics.ts`, `nav.ts` |
 | airsoft | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | `page.ts` | - | `engine.ts` |
+| grafik | `content.ts` (setelan popup → `ks_grafik_config`) | `page.ts` (pengatur render: tangkap renderer Three.js lewat fiber kanvas, FPS adaptif lewat gerbang `irama` game, resolusi dinamis, peta desa: bangun ulang `setWorld`/`flushLazy`/`updateRtrw` ditahan selama peta digeser/zoom, hiasan RT/RW dibangun dengan petak sebelah jalan saja, peta bayangan tidak digambar ulang selama kamera bergerak, lalu shader dikompilasi di muka) | - | `engine.ts` (mode, gerbang FPS, pemantau beban, pixel ratio), `rtrw.ts` (tanda tangan & dunia ringkas hiasan RT/RW) |
 | game-bridge | - | `page.ts` (boot) + modul per game: `prototype-hooks.ts`, `fetch-observer.ts`, `kru-log.ts`, `diving-autopilot.ts`, `diving-wallhack.ts`, `ojol-autopilot.ts`, `tpu.ts`; `globals.ts` satu-satunya pemilik `window.__KS_*` bridge | - | `guards.ts`, `fiber.ts`, `pancing-fetch.ts`, `diving-scene.ts`, `mancing-engine.ts`, `mancing-boats.ts` |
 
 Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
@@ -151,7 +152,7 @@ sudah dibuang tipenya. String, komentar, dan nama properti tidak memicu temuan p
 1. Tanpa siklus import dan tanpa modul yatim (setiap file dijangkau entrypoint).
 2. `core/` dan `shared/` tidak mengimpor fitur atau entrypoint.
 3. Fitur tidak mengimpor entrypoint atau fitur lain, kecuali `ALLOWED_CROSS_FEATURE`
-   (`game-bridge -> diving`).
+   (`game-bridge -> diving`, `grafik -> game-bridge` untuk `fiber.ts`/`guards.ts`).
 4. Graf tiap konteks hanya berisi modulnya (service worker tanpa `content/page`, content tanpa
    `page/background`, dunia halaman tanpa `content/background/core`).
 5. API `chrome.*` per konteks mengikuti allowlist `CHROME_API`; dunia halaman tanpa `chrome`.
@@ -206,9 +207,9 @@ CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 
 | Lokasi | Isi | Catatan |
 | --- | --- | --- |
-| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup | tidak terlihat halaman |
+| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup (termasuk `ks_grafik_mode`, `ks_grafik_afk`) | tidak terlihat halaman |
 | `chrome.storage.session` | `ks_mancing_protected_tabs` | dibaca ulang dengan validasi per entri |
-| `localStorage` origin game | setelan fitur (`ks_*_v1`, `ks_ojol_config`, `ks_mancing_settings_v1`, …), posisi HUD, riwayat | terbaca halaman; jangan simpan rahasia |
+| `localStorage` origin game | setelan fitur (`ks_*_v1`, `ks_ojol_config`, `ks_mancing_settings_v1`, …), posisi HUD, riwayat; mode Ringan memasang `ks-pasar-ringan` milik game (+ penanda `ks_grafik_ringan_v1` agar hanya nilai buatan extension yang dicabut) | terbaca halaman; jangan simpan rahasia |
 
 Semua kunci sama dengan v2, sehingga setelan pengguna tetap terbaca setelah update. Ganti format
 = sufiks versi baru dan baca format lama sebagai fallback.
