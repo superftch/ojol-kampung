@@ -518,6 +518,13 @@
                             </div>
                             <label class="switch"><input type="checkbox" id="autoJualTelur" aria-label="Auto Jual Telur" onchange="toggleAuto('jual_telur', this.checked)"><span class="slider"></span></label>
                         </div>
+                        <div class="toggle-item">
+                            <div class="toggle-info">
+                                <span class="toggle-title">Auto Makan Telur Sisa</span>
+                                <span class="toggle-desc">Makan telur yang tidak sempat terjual sebelum busuk (atau busuk &lt;24 jam bila Jual Telur mati). +15 Makan, maks 3/hari, hanya saat Makan masih muat.</span>
+                            </div>
+                            <label class="switch"><input type="checkbox" id="autoMakanTelur" aria-label="Auto Makan Telur Sisa" onchange="toggleAuto('makan_telur', this.checked)"><span class="slider"></span></label>
+                        </div>
 
                         <div id="ayamSetupBox" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">

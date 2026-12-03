@@ -38,7 +38,8 @@ def test_auto_flags_include_pekarangan_and_sell(tmp_path):
     assert flags["jual_kebun"] is False
     assert flags["jual_ikan"] is False
     assert flags["ayam"] is False
-    assert flags["jual_telur"] is False
+    assert flags["jual_telur"] is True  # default jual: telur jadi koin dulu (ROI kandang)
+    assert flags["makan_telur"] is False
 
     set_auto_flag(tmp_path, "ayam", True)
     set_auto_flag(tmp_path, "jual_telur", True)

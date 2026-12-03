@@ -19,6 +19,7 @@ AUTO_LABELS = {
     "jual_ikan": "Jual Ikan",
     "ayam": "Ayam & Telur",
     "jual_telur": "Jual Telur",
+    "makan_telur": "Makan Telur Sisa",
     "kerja": "Auto Kerja",
     "jaga": "Auto Jaga Usaha",
     "kursus": "Auto Kursus",
@@ -48,7 +49,7 @@ def auto_flags(directory):
             key,
             key not in STUDY_LABELS
             and key
-            not in {"kerja", "kursus", "jaga", "jual_kebun", "jual_ikan", "ayam", "jual_telur"},
+            not in {"kerja", "kursus", "jaga", "jual_kebun", "jual_ikan", "ayam", "makan_telur"},
         )
         for key in AUTO_LABELS
     }

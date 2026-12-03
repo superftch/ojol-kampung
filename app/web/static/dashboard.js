@@ -563,6 +563,7 @@ function renderDashboard(data) {
     if (document.getElementById('autoJualIkan')) document.getElementById('autoJualIkan').checked = !!flags.jual_ikan;
     if (document.getElementById('autoAyam')) document.getElementById('autoAyam').checked = !!flags.ayam;
     if (document.getElementById('autoJualTelur')) document.getElementById('autoJualTelur').checked = !!flags.jual_telur;
+    if (document.getElementById('autoMakanTelur')) document.getElementById('autoMakanTelur').checked = !!flags.makan_telur;
 
     if (data.study_subject && document.getElementById('studySubjectSelect')) {
         document.getElementById('studySubjectSelect').value = data.study_subject;

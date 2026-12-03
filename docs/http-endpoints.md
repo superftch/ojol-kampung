@@ -545,6 +545,14 @@ Sumber: snapshot sore `.local/all-chunks-20261203b/` (main chunk `13w2ouetkqx1i.
 - Identitas peramban per akun (`browser-identity.json`): profil Chrome/Edge desktop dibangkitkan dari versi mayor perkiraan jadwal rilis 4 mingguan (jangkar M144 = 13 Jan 2026, tiga versi terbaru, variasi Windows/macOS/Linux). `sec-ch-ua` memakai algoritma GREASE Chromium, dan sudah dicocokkan dengan nilai nyata Chrome 129/130/131. Identitas yang versinya basi dinaikkan versinya dengan platform/brand tetap; profil custom tidak diubah. Bila server membalas `error.code = "SCRIPT"` (WAF "Peramban ini tidak dikenali"), UA itu dicatat di `rejected_user_agents` akun dan worker pindah ke profil lain. GET diulang, POST tidak. Versi mayor masih **perkiraan**, belum diverifikasi terhadap WAF.
 - Endpoint lain yang baru di snapshot ini: `POST /api/jobs/cuti` `{"untuk": "YYYY-MM-DD"}`. Isinya cuti tanpa gaji, maksimal `cuti.maks` hari per `cuti.perHari` hari (teks UI: 3 per 30), tidak bisa dibatalkan. Ada juga level stres kerja: Rekreasi turun lebih cepat di jam kerja (`stres.perJam`).
 
+### Pembaruan 3 Desember 2026: makan telur (statis + GET live)
+
+Sumber: bundle `.local/all-chunks-20261203b/13w2ouetkqx1i.js` (lembar kandang `data-testid="ayam-lembar"`) dan GET live `ayam-status.json` (`sisaMakan 3`, `harga.makan 15`, `kulkas {kapasitas 60, isi 0}`). Belum ada POST live.
+
+- Tombol "Makan · +{harga.makan}" memanggil `w("makan")` tanpa field tambahan dan tanpa `requestId`, jadi body-nya `POST /api/pekarangan/ayam` `{"aksi": "makan"}`. Tombol nonaktif bila tidak ada telur segar atau `sisaMakan` 0. Teks klien: "Bisa makan {sisaMakan} telur lagi hari ini". Satu klik = 1 telur, +`harga.makan` Makan.
+- `telur.segar[]` berisi batch `{qty, kulkas, busukAt}`. Klien menghitung total segar = Σ`qty`, isi kulkas = Σ`qty` dengan `kulkas` true, dan "Busuk {tanggal}" = `busukAt` terkecil.
+- Worker (flag `makan_telur`, default OFF): jual tetap didahulukan (`jual_telur` kini default ON). Yang dimakan hanya telur yang tidak akan terjual sebelum busuk, dihitung per batch dengan kuota `sisaJual` hari ini + 12/hari. Bila Auto Jual Telur mati, hanya batch yang busuk dalam 24 jam. Telur dimakan bila Makan ≤ 100 − `harga.makan`, atau bila telur busuk dalam 6 jam dan Makan < 100.
+
 ## Bukti Belajar Pulau Seberang & Cepatkan Kursus (3 Desember 2026, statis + GET live)
 
 Sumber: GET live dengan cookie akun desa `pulau-seberang` (rumah `G46-R02`, x 1059, y 83), artefak di `.local/belajar-20261203/`. Snapshot bundle `.local/all-chunks-20261203b/`. Belum ada POST live untuk aksi di bawah.
@@ -553,6 +561,14 @@ Sumber: GET live dengan cookie akun desa `pulau-seberang` (rumah `G46-R02`, x 10
 - GET `/api/world/plots` (opsional `?desa={slug}`, sekitar 1,3 MB) mengembalikan `projects[]` **semua desa** dengan field `id`, `title`, `x`, `y`, `state`, `item`. Klien memilih perpustakaan `state DONE` dengan item tanpa sufiks `-tN` yang cocok, lalu mengambil yang **terdekat ke `me.home.x/y`** (bundle `13w2ouetkqx1i.js`). Worker kini memakai aturan yang sama sebagai fallback untuk desa yang belum dipetakan, disimpan di cache `study-facilities.json` per `desa:plotId`.
 - Fasilitas terdekat yang terverifikasi (GET `/api/facilities/{id}` lolos validasi `study_status`): Perpustakaan desa 2 `759bf76a-3758-445d-9d92-7059ad96f9ca` (`perpustakaan-desa-t4`, `priceMilli 0`, `studySessions 2`, `studyTracks null`) dan Universitas bangsa `56ab20a0-5df6-4e2d-a5fb-c23dd9844ecc` (`priceMilli 4000`, `studySessions 2`). Kandidat lain di pulau: Perpustakaan desa `330379bb-…` (t5) dan Universitas Jaka Tarub `1081ba91-…`. `service.open` dan `nextAt` mengikuti jam buka; kuis menjawab `{"available": false, "reason": "belum"}` sebelum kunjungan.
 - Kursus berjalan dibaca dari `me.skill.tracks[].pending` dengan field `level`, `readyAt`, `hours`, dan `rushMilli`. Cepatkan: POST `/api/skills` `{"action": "rush", "requestId": uuid, "track": id}`, tombol "⚡ Selesaikan ⭐N sekarang" dinonaktifkan klien bila `balanceMilli < rushMilli`. Statis, bundle `13w2ouetkqx1i.js`; belum ada POST live.
+
+## Bukti Stres Kerja & Cuti (3 Desember 2026, statis + GET live)
+
+Sumber: GET live `/api/game/me` akun #2 (artefak di `.local/belajar-20261203/`) dan bundle `.local/all-chunks-20261203b/13w2ouetkqx1i.js` (panel pekerjaan, `data-testid` `kerja-stres`, `cuti-sisa`, `cuti-ajukan`, `cuti-catatan`). Belum ada POST live.
+
+- `me.job.stres` = `{"tingkat": "sedang", "label": "Stres sedang", "perJam": 0.5}` (live). Teks klien: "di jam kerja Rekreasi turun {perJam} lebih cepat tiap jam"; `perJam 0` = pekerjaan tidak menambah stres. Config statis: ringan 0 / sedang 0.5 / berat 1. Rekreasi < 10 memotong gaji 10% dan membuat Kesehatan turun 1,25×.
+- `me.job.cuti` = `{"hariIni": false, "terjadwal": [], "untuk": "2026-12-04", "alasan": null, "sisa": 3, "maks": 3, "perHari": 30, "healingKali": 2}`, ditambah `me.job.cutiHariIni` (live). Tombol klien hanya muncul bila `untuk` terisi. Klien meminta klik dua kali dengan catatan "tanpa gaji dan tidak bisa dibatalkan", lalu mengirim POST `/api/jobs/cuti` `{"untuk": cuti.untuk}` tanpa `requestId` (statis).
+- Worker: target Auto Rekreasi naik `round(perJam × 20)` poin (maks +30, batas 90%) hanya selama jam kerja kontrak (`job.jam`) dan bukan di hari cuti. Auto Kantor tidak absen, detak, atau mengikuti sesi bila `cutiHariIni`/`cuti.hariIni` aktif atau tanggal WIB hari ini ada di `terjadwal`; status disimpan `state: "Cuti"`. Endpoint web `POST /api/kerja/cuti` membaca ulang `/api/game/me` dan hanya mengirim satu kali bila tanggal sama dengan `cuti.untuk`, belum ada di `terjadwal`, dan `sisa > 0`. Penolakan 4xx dari game diteruskan dengan kategori `rejected`, tanpa retry.
 
 ## Bukti Lapangan Airsoft (30 November 2026, statis + GET live)
 
