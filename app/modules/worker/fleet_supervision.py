@@ -36,6 +36,9 @@ class FleetSupervisor:
         self._last_presence_mono = 0.0
         self._sniper_next_check_ts: dict[str, float] = {}
         self._land_sniper_next_check_ts: dict[str, float] = {}
+        # In-flight sniper runs keyed by (cache id, account id); a Job Sniper burst can
+        # poll for up to ~90s, so runs never block the supervise loop or other accounts.
+        self._sniper_runs: dict[tuple[int, str], asyncio.Task] = {}
 
     def account_running(self, account) -> bool:
         service = self.fleet.services.get(account["id"])
@@ -178,15 +181,34 @@ class FleetSupervisor:
                         next_check_cache[row["id"]] = next_ts
             if next_ts is not None and now_ts < next_ts:
                 continue
-            with contextlib.suppress(Exception):
-                res = await run_once(directory, settings=service.settings)
-                if res.get("next_check_epoch") is not None:
-                    next_check_cache[row["id"]] = float(res["next_check_epoch"])
-                elif not res.get("checked"):
-                    # Outside active schedule window: re-evaluate every 60s without hitting game API.
-                    next_check_cache[row["id"]] = now_ts + 60.0
-                else:
-                    next_check_cache.pop(row["id"], None)
+            key = (id(next_check_cache), row["id"])
+            inflight = self._sniper_runs.get(key)
+            if inflight is not None and not inflight.done():
+                continue
+            self._sniper_runs[key] = asyncio.create_task(
+                self._run_sniper_account(
+                    next_check_cache, row["id"], run_once, directory, service.settings, now_ts
+                )
+            )
+
+    async def _run_sniper_account(
+        self,
+        next_check_cache: dict[str, float],
+        account_id: str,
+        run_once: Callable,
+        directory,
+        settings,
+        now_ts: float,
+    ) -> None:
+        with contextlib.suppress(Exception):
+            res = await run_once(directory, settings=settings)
+            if res.get("next_check_epoch") is not None:
+                next_check_cache[account_id] = float(res["next_check_epoch"])
+            elif not res.get("checked"):
+                # Outside active schedule window: re-evaluate every 60s without hitting game API.
+                next_check_cache[account_id] = now_ts + 60.0
+            else:
+                next_check_cache.pop(account_id, None)
 
     async def run_job_sniper_cycle(self) -> None:
         """Run scheduled Job Sniper checks for accounts with Job Sniper enabled."""
@@ -277,6 +299,7 @@ class FleetSupervisor:
 
     async def close(self) -> None:
         self.closing = True
-        for task in self.tasks:
+        sniper_runs = list(self._sniper_runs.values())
+        for task in [*self.tasks, *sniper_runs]:
             task.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*self.tasks, *sniper_runs, return_exceptions=True)

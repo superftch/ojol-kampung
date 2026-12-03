@@ -159,9 +159,9 @@ async def update_job_sniper(
 
     supervisor = getattr(getattr(ctx, "manager", None), "supervisor", None)
     if supervisor is not None and hasattr(supervisor, "_sniper_next_check_ts"):
-        if res.get("next_kosong_epoch") is not None:
+        if res.get("next_check_epoch") is not None:
             supervisor._sniper_next_check_ts[cur_service.account_id] = float(
-                res["next_kosong_epoch"]
+                res["next_check_epoch"]
             )
         else:
             supervisor._sniper_next_check_ts.pop(cur_service.account_id, None)
@@ -191,6 +191,7 @@ async def run_job_sniper_now(
                 directory,
                 settings=cur_service.settings,
                 force=True,
+                burst=False,
             )
     except TimeoutError:
         raise HTTPException(504, "Permintaan Job Sniper ke server game timeout.") from None

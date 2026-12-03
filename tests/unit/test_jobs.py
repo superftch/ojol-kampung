@@ -4,8 +4,14 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
+import pytest
+
+import app.modules.jobs.sniper as sniper_module
+from app.core.exceptions import HttpCoreError
 from app.modules.jobs.service import build_job_vacancies_payload
 from app.modules.jobs.sniper import (
+    FALLBACK_RECHECK_SECONDS,
+    KOSONG_LEAD_SECONDS,
     is_within_schedule,
     load_sniper_config,
     pick_best_sniper_candidate,
@@ -321,15 +327,91 @@ async def test_run_job_sniper_wait_kosong_sleeps_until_kosong_at(tmp_path):
         apply_biz_vacancy=AsyncMock(),
     )
 
-    res = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api))
+    kosong_epoch = datetime.fromisoformat("2026-12-03T03:27:00+00:00").timestamp()
+    near = datetime.fromisoformat("2026-12-03T03:26:00+00:00")
+    res = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api), current_dt=near)
     assert res["checked"] is True
     assert res["sniped"] is False
-    assert (
-        res["next_kosong_epoch"] == datetime.fromisoformat("2026-12-03T03:27:00+00:00").timestamp()
-    )
-    assert res["next_check_epoch"] == res["next_kosong_epoch"]
+    assert res["next_kosong_epoch"] == kosong_epoch
+    # Wake a little before kosongAt to absorb clock skew and the supervisor tick.
+    assert res["next_check_epoch"] == kosong_epoch - KOSONG_LEAD_SECONDS
     assert res["state"]["next_check_at"] is not None
     fake_api.apply_facility_job.assert_not_awaited()
+
+    # A far-away kosongAt is capped by the fallback recheck to catch unscheduled openings.
+    far = datetime.fromisoformat("2026-12-03T01:00:00+00:00")
+    res_far = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api), current_dt=far)
+    assert res_far["next_check_epoch"] == pytest.approx(
+        far.timestamp() + FALLBACK_RECHECK_SECONDS, abs=1
+    )
+
+
+def _dokter_full_me(kosong_at: str) -> dict:
+    me = _sample_me()
+    for v in me["catalog"]["vacancies"]:
+        if v["profession"] == "Dokter":
+            v["filled"] = v["slots"]
+            v["kosongAt"] = kosong_at
+    return me
+
+
+async def test_run_job_sniper_bursts_at_kosong_at_until_slot_opens(tmp_path, monkeypatch):
+    monkeypatch.setattr(sniper_module, "BURST_POLL_SECONDS", 0.01)
+    kosong_at = "2026-12-03T03:27:00.000Z"
+    full_me = _dokter_full_me(kosong_at)
+    save_sniper_config(tmp_path, {"enabled": True, "mode": "wait_kosong"})
+    fake_api = SimpleNamespace(
+        # Server still reports full for two polls after kosongAt, then frees the slot.
+        fetch_game_me=AsyncMock(
+            side_effect=[full_me, full_me, full_me, _sample_me(), _sample_me()]
+        ),
+        fetch_biz_vacancies=AsyncMock(return_value=[]),
+        apply_facility_job=AsyncMock(return_value={"ok": True}),
+        apply_biz_vacancy=AsyncMock(),
+    )
+
+    at_kosong = datetime.fromisoformat("2026-12-03T03:26:58+00:00")
+    res = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api), current_dt=at_kosong)
+    assert res["sniped"] is True
+    assert res["job"]["profession"] == "Dokter"
+    fake_api.apply_facility_job.assert_awaited_once_with("Dokter", "fac-rs", switch_job=True)
+    assert fake_api.fetch_game_me.await_count == 5  # 1 initial + 3 burst polls + refresh
+    # Facility-only burst does not hammer the business vacancy endpoint.
+    assert fake_api.fetch_biz_vacancies.await_count == 1
+
+
+async def test_run_job_sniper_retries_after_losing_race(tmp_path, monkeypatch):
+    monkeypatch.setattr(sniper_module, "BURST_POLL_SECONDS", 0.01)
+    save_sniper_config(tmp_path, {"enabled": True})
+    fake_api = SimpleNamespace(
+        fetch_game_me=AsyncMock(return_value=_sample_me()),
+        fetch_biz_vacancies=AsyncMock(return_value=[]),
+        apply_facility_job=AsyncMock(
+            side_effect=[HttpCoreError("Kuota sedang penuh."), {"ok": True}]
+        ),
+        apply_biz_vacancy=AsyncMock(),
+    )
+
+    res = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api))
+    assert res["sniped"] is True
+    assert fake_api.apply_facility_job.await_count == 2
+
+
+async def test_run_job_sniper_without_burst_reports_error_with_retry(tmp_path):
+    save_sniper_config(tmp_path, {"enabled": True})
+    fake_api = SimpleNamespace(
+        fetch_game_me=AsyncMock(return_value=_sample_me()),
+        fetch_biz_vacancies=AsyncMock(return_value=[]),
+        apply_facility_job=AsyncMock(side_effect=HttpCoreError("Kuota sedang penuh.")),
+        apply_biz_vacancy=AsyncMock(),
+    )
+
+    res = await run_job_sniper_once(tmp_path, api=cast(Any, fake_api), burst=False)
+    assert res["sniped"] is False
+    assert res["error"] == "Kuota sedang penuh."
+    assert res["next_check_epoch"] is not None
+    assert load_sniper_config(tmp_path)["enabled"] is True
+    fake_api.apply_facility_job.assert_awaited_once()
 
 
 def test_pick_best_sniper_candidate_specific_target():

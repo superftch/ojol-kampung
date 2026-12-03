@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,6 +29,14 @@ logger = logging.getLogger(__name__)
 WIB = ZoneInfo("Asia/Jakarta")
 SNIPER_CONFIG_FILE = "job-sniper.json"
 SNIPER_STATE_FILE = "job-sniper-state.json"
+
+# Timing for catching a slot the moment it frees up (kosongAt).
+KOSONG_LEAD_SECONDS = 3.0  # wake this long before kosongAt (absorb clock skew + supervisor tick)
+KOSONG_BURST_WINDOW_SECONDS = 90.0  # keep polling this long after kosongAt
+BURST_POLL_SECONDS = 0.75  # gap between polls during a burst
+APPLY_RETRY_WINDOW_SECONDS = 20.0  # keep retrying after a lost race on an open slot
+FALLBACK_RECHECK_SECONDS = 300.0  # max sleep while waiting, to catch unscheduled openings
+STALE_KOSONG_RECHECK_SECONDS = 30.0  # kosongAt already passed but slot still held
 
 DEFAULT_SNIPER_CONFIG: dict[str, Any] = {
     "enabled": False,
@@ -217,8 +227,14 @@ def _matches_sniper_filters(
 def pick_best_sniper_candidate(
     payload: dict[str, Any],
     config: dict[str, Any],
+    now_epoch: float | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Return (highest_salary_eligible_vacancy, earliest_matching_kosong_vacancy)."""
+    """Return (highest_salary_eligible_vacancy, earliest_matching_kosong_vacancy).
+
+    With ``now_epoch``, a kosongAt that passed long ago while the slot is still held is
+    treated as stale and only chosen when no upcoming schedule exists, so it cannot hide
+    a real upcoming opening.
+    """
     raw_vacancies = payload.get("vacancies")
     vacancies = raw_vacancies if isinstance(raw_vacancies, list) else []
     target_mode = config.get("target_mode", "highest")
@@ -266,9 +282,11 @@ def pick_best_sniper_candidate(
                 net_milli = int((v.get("salary") or {}).get("net_milli") or 0)
                 upcoming_full.append((epoch, -net_milli, v))
 
-    next_kosong = (
-        min(upcoming_full, key=lambda item: (item[0], item[1]))[2] if upcoming_full else None
-    )
+    def _kosong_key(item: tuple[float, int, dict[str, Any]]) -> tuple[bool, float, int]:
+        stale = now_epoch is not None and item[0] < now_epoch - KOSONG_BURST_WINDOW_SECONDS
+        return (stale, item[0], item[1])
+
+    next_kosong = min(upcoming_full, key=_kosong_key)[2] if upcoming_full else None
     return best_eligible, next_kosong
 
 
@@ -279,8 +297,14 @@ async def run_job_sniper_once(
     settings: Any = None,
     force: bool = False,
     current_dt: datetime | None = None,
+    burst: bool = True,
 ) -> dict[str, Any]:
-    """Execute one Job Sniper evaluation and apply to the highest-paying eligible job."""
+    """Execute one Job Sniper evaluation and apply to the highest-paying eligible job.
+
+    With ``burst`` (scheduled runs), polls quickly around ``kosongAt`` and retries a lost
+    race so the slot is grabbed the moment it frees up. Interactive callers with a short
+    request timeout pass ``burst=False``.
+    """
     cfg = load_sniper_config(directory)
     state = load_sniper_state(directory)
     moment = (current_dt or now()).astimezone(WIB)
@@ -313,13 +337,87 @@ async def run_job_sniper_once(
             "state": state,
         }
 
-    async def _execute(client: OjolHttpApi) -> dict[str, Any]:
+    start_mono = time.monotonic()
+
+    def clock() -> float:
+        """Current epoch anchored on `moment` so tests can inject time deterministically."""
+        return moment.timestamp() + (time.monotonic() - start_mono)
+
+    async def _fetch_payload(
+        client: OjolHttpApi, *, include_biz: bool = True, cached_biz: list[dict] | None = None
+    ) -> tuple[dict[str, Any], list[dict] | None]:
         me = await client.fetch_game_me()
-        biz_items: list[dict] | None = None
-        with suppress(HttpCoreError):
-            biz_items = await client.fetch_biz_vacancies()
-        payload = build_job_vacancies_payload(me, biz_items=biz_items)
-        best, next_kosong = pick_best_sniper_candidate(payload, cfg)
+        biz_items: list[dict] | None = cached_biz
+        if include_biz:
+            with suppress(HttpCoreError):
+                biz_items = await client.fetch_biz_vacancies()
+        return build_job_vacancies_payload(me, biz_items=biz_items), biz_items
+
+    async def _apply(
+        client: OjolHttpApi, job: dict[str, Any], payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        has_current = bool(payload.get("current_job"))
+        if job["kind"] == "facility":
+            return await client.apply_facility_job(
+                job["profession"],
+                job["facility_id"],
+                switch_job=has_current,
+            )
+        return await client.apply_biz_vacancy(job["vacancy_id"], switch_job=has_current)
+
+    def _kosong_burst_end(candidate: dict[str, Any] | None) -> float | None:
+        if not burst:
+            return None
+        epoch = _parse_iso_epoch(candidate.get("kosong_at")) if candidate else None
+        if epoch is None:
+            return None
+        current = clock()
+        if epoch - KOSONG_LEAD_SECONDS <= current <= epoch + KOSONG_BURST_WINDOW_SECONDS:
+            return epoch + KOSONG_BURST_WINDOW_SECONDS
+        return None
+
+    async def _execute(client: OjolHttpApi) -> dict[str, Any]:
+        payload, biz_cache = await _fetch_payload(client)
+        best, next_kosong = pick_best_sniper_candidate(payload, cfg, clock())
+
+        # Burst: around kosongAt (or after losing a race) poll fast and apply the
+        # moment a matching slot opens instead of checking once and sleeping again.
+        result: dict[str, Any] | None = None
+        burst_end = _kosong_burst_end(next_kosong) if best is None else None
+        apply_error: Exception | None = None
+        attempts = 0
+        while True:
+            if best is not None:
+                attempts += 1
+                try:
+                    result = await _apply(client, best, payload)
+                    break
+                except HttpCoreError as exc:
+                    apply_error = exc
+                    logger.info("Job Sniper apply %s gagal: %s", best.get("id"), exc)
+                    if burst and burst_end is None and attempts == 1:
+                        burst_end = clock() + APPLY_RETRY_WINDOW_SECONDS
+            if burst_end is None or clock() + BURST_POLL_SECONDS > burst_end:
+                break
+            await asyncio.sleep(BURST_POLL_SECONDS)
+            tracked = best or next_kosong
+            need_biz = bool(tracked and tracked.get("kind") == "business")
+            try:
+                payload, biz_cache = await _fetch_payload(
+                    client, include_biz=need_biz, cached_biz=biz_cache
+                )
+            except HttpCoreError as exc:
+                logger.info("Job Sniper burst fetch gagal: %s", exc)
+                continue
+            best, next_kosong = pick_best_sniper_candidate(payload, cfg, clock())
+            if best is None and burst_end is not None:
+                # A newly revealed kosongAt inside the window extends the burst.
+                extended = _kosong_burst_end(next_kosong)
+                if extended is not None and extended > burst_end:
+                    burst_end = extended
+
+        if result is None and apply_error is not None and best is not None:
+            raise apply_error
 
         next_kosong_at = next_kosong.get("kosong_at") if next_kosong else None
         next_kosong_prof = next_kosong.get("profession") if next_kosong else None
@@ -336,23 +434,29 @@ async def run_job_sniper_once(
             else None
         )
         checks_count = int(state.get("checks_count") or 0) + 1
+        current_epoch = clock()
+        wake_epoch: float | None = None
+        if next_kosong_epoch is not None:
+            wake_epoch = next_kosong_epoch - KOSONG_LEAD_SECONDS
+            if wake_epoch <= current_epoch:
+                # kosongAt already passed and the slot is still held: recheck soon,
+                # not every supervisor tick.
+                wake_epoch = current_epoch + STALE_KOSONG_RECHECK_SECONDS
 
-        if best is None:
+        if best is None or result is None:
             save_vacancies_cache(directory, payload)
             current_job = payload.get("current_job")
             if cfg.get("mode", "wait_kosong") == "wait_kosong":
-                if next_kosong_at and next_kosong_epoch is not None:
-                    next_check_dt = datetime.fromtimestamp(next_kosong_epoch, tz=WIB)
-                    next_check_at = next_check_dt.isoformat()
-                    next_check_epoch = next_kosong_epoch
+                fallback_epoch = current_epoch + FALLBACK_RECHECK_SECONDS
+                if next_kosong_at and wake_epoch is not None:
+                    next_check_epoch = min(wake_epoch, fallback_epoch)
                     msg = (
-                        f"Menunggu jadwal kosong {next_kosong_prof} "
-                        f"(hemat resource, tidak polling)."
+                        f"Menunggu jadwal kosong {next_kosong_prof}; "
+                        f"siaga {KOSONG_LEAD_SECONDS:g} detik sebelum slot kosong "
+                        "dan cek ulang berkala."
                     )
                 else:
-                    next_check_dt = moment + timedelta(minutes=30)
-                    next_check_at = next_check_dt.isoformat()
-                    next_check_epoch = next_check_dt.timestamp()
+                    next_check_epoch = fallback_epoch
                     if current_job and not cfg["allow_switch_job"]:
                         msg = (
                             f"Sudah bekerja sebagai {current_job.get('profession')}; "
@@ -360,16 +464,15 @@ async def run_job_sniper_once(
                         )
                     else:
                         msg = (
-                            "Belum ada slot/jadwal kosong sesuai kriteria; cek ulang 30 menit lagi."
+                            "Belum ada slot/jadwal kosong sesuai kriteria; "
+                            f"cek ulang {FALLBACK_RECHECK_SECONDS / 60:g} menit lagi."
                         )
             else:
-                interval_dt = moment + timedelta(seconds=cfg["interval_seconds"])
-                if next_kosong_epoch is not None and next_kosong_epoch < interval_dt.timestamp():
-                    next_check_epoch = next_kosong_epoch
-                    next_check_at = datetime.fromtimestamp(next_kosong_epoch, tz=WIB).isoformat()
+                interval_epoch = current_epoch + cfg["interval_seconds"]
+                if wake_epoch is not None and wake_epoch < interval_epoch:
+                    next_check_epoch = wake_epoch
                 else:
-                    next_check_epoch = interval_dt.timestamp()
-                    next_check_at = interval_dt.isoformat()
+                    next_check_epoch = interval_epoch
                 if current_job and not cfg["allow_switch_job"]:
                     msg = f"Sudah bekerja sebagai {current_job.get('profession')}; pindah kerja dinonaktifkan."
                 elif next_kosong:
@@ -379,6 +482,7 @@ async def run_job_sniper_once(
                     )
                 else:
                     msg = "Belum ada lowongan sesuai skill & kriteria yang tersedia."
+            next_check_at = datetime.fromtimestamp(next_check_epoch, tz=WIB).isoformat()
             updated_state = save_sniper_state(
                 directory,
                 {
@@ -402,19 +506,6 @@ async def run_job_sniper_once(
                 "config": cfg,
                 "state": updated_state,
             }
-
-        has_current = bool(payload.get("current_job"))
-        if best["kind"] == "facility":
-            result = await client.apply_facility_job(
-                best["profession"],
-                best["facility_id"],
-                switch_job=has_current,
-            )
-        else:
-            result = await client.apply_biz_vacancy(
-                best["vacancy_id"],
-                switch_job=has_current,
-            )
 
         with suppress(HttpCoreError):
             await client.fetch_game_me()
@@ -450,7 +541,7 @@ async def run_job_sniper_once(
                     "profession": best["profession"],
                     "place_name": best["place_name"],
                     "net_milli": net_milli,
-                    "sniped_at": moment.isoformat(),
+                    "sniped_at": datetime.fromtimestamp(current_epoch, tz=WIB).isoformat(),
                 },
                 "checks_count": checks_count,
                 "snipes_count": int(state.get("snipes_count") or 0) + 1,
@@ -478,12 +569,14 @@ async def run_job_sniper_once(
             return await _execute(client)
     except Exception as exc:
         err_msg = str(exc) or type(exc).__name__
+        retry_epoch = clock() + STALE_KOSONG_RECHECK_SECONDS
         updated_state = save_sniper_state(
             directory,
             {
                 **state,
                 "last_check_at": moment.isoformat(),
                 "last_error": err_msg,
+                "next_check_at": datetime.fromtimestamp(retry_epoch, tz=WIB).isoformat(),
                 "checks_count": int(state.get("checks_count") or 0) + 1,
             },
         )
@@ -492,6 +585,7 @@ async def run_job_sniper_once(
             "sniped": False,
             "message": f"Gagal memeriksa lowongan: {err_msg}",
             "error": err_msg,
+            "next_check_epoch": retry_epoch,
             "config": cfg,
             "state": updated_state,
         }
@@ -585,21 +679,27 @@ async def validate_and_configure_sniper(
             directory, build_job_vacancies_payload(me, biz_items=biz_items)
         )
 
-    best, next_kosong = pick_best_sniper_candidate(payload, cfg)
+    best, next_kosong = pick_best_sniper_candidate(payload, cfg, moment.timestamp())
 
     if best is not None:
         # Open slot available right now: save enabled momentarily and execute immediate snipe.
         save_sniper_config(directory, cfg)
         run_res = await run_job_sniper_once(
-            directory, api=api, settings=settings, force=True, current_dt=moment
+            directory, api=api, settings=settings, force=True, current_dt=moment, burst=False
         )
         if run_res.get("error"):
-            save_sniper_config(directory, {**cfg, "enabled": False})
+            # Lost the race (slot taken between listing and applying): stay armed so the
+            # scheduled run retries instead of silently turning the sniper off.
             return {
-                "accepted": False,
+                "accepted": True,
                 "sniped": False,
-                "error": run_res["error"],
-                "config": load_sniper_config(directory),
+                "message": (
+                    f"Lamaran langsung gagal ({run_res['error']}); "
+                    "Job Sniper tetap siaga dan mencoba lagi."
+                ),
+                "target_preview": None,
+                "next_check_epoch": run_res.get("next_check_epoch"),
+                "config": run_res["config"],
                 "state": run_res["state"],
             }
         return {
@@ -607,6 +707,7 @@ async def validate_and_configure_sniper(
             "sniped": bool(run_res.get("sniped")),
             "message": run_res.get("message") or "",
             "target_preview": None,
+            "next_check_epoch": run_res.get("next_check_epoch"),
             "config": run_res["config"],
             "state": run_res["state"],
         }
@@ -634,6 +735,10 @@ async def validate_and_configure_sniper(
         f"Target cocok: {next_kosong.get('profession')} di {next_kosong.get('place_name')} "
         f"({net_milli / 1000:g} koin/hari). Menunggu slot kosong."
     )
+    kosong_epoch = _parse_iso_epoch(kosong_at)
+    wake_epoch = moment.timestamp() + FALLBACK_RECHECK_SECONDS
+    if kosong_epoch is not None:
+        wake_epoch = min(wake_epoch, max(moment.timestamp(), kosong_epoch - KOSONG_LEAD_SECONDS))
     saved_cfg = save_sniper_config(directory, cfg)
     updated_state = save_sniper_state(
         directory,
@@ -642,7 +747,7 @@ async def validate_and_configure_sniper(
             "last_check_at": moment.isoformat(),
             "last_result": msg,
             "last_error": None,
-            "next_check_at": kosong_at,
+            "next_check_at": datetime.fromtimestamp(wake_epoch, tz=WIB).isoformat(),
             "next_kosong_at": kosong_at,
             "next_kosong_profession": next_kosong.get("profession"),
             "target_preview": target_preview,
@@ -653,7 +758,8 @@ async def validate_and_configure_sniper(
         "sniped": False,
         "message": msg,
         "target_preview": target_preview,
-        "next_kosong_epoch": _parse_iso_epoch(kosong_at),
+        "next_kosong_epoch": kosong_epoch,
+        "next_check_epoch": wake_epoch,
         "config": saved_cfg,
         "state": updated_state,
     }
