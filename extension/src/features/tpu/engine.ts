@@ -48,18 +48,127 @@ export function distanceToBox(px: number, py: number, kotak: Kotak): number {
   return Math.hypot(dx, dy);
 }
 
-export interface JamAngker { isAngker: boolean; hour: number; min: number; timeStr: string }
+/** jarak_geledah resmi (config 348361, pusaka.jarak_geledah). */
+export const JARAK_GELEDAH = 1.1;
 
-// Periksa apakah waktu saat ini masuk Jam Angker (23:00 - 03:00 WIB)
-export function checkJamAngker(customDate: Date | null = null): JamAngker {
-  const now = customDate || new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const wib = new Date(utc + 7 * 3600000);
-  const hour = wib.getHours();
-  const min = wib.getMinutes();
-  const isAngker = hour >= 23 || hour < 3;
-  const timeStr = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")} WIB`;
-  return { isAngker, hour, min, timeStr };
+// --- State game JelajahTpu (dibaca bridge dari React; bundle live 3 Des 2026, chunk 3vnvj5vtantkf.js) ---
+
+/** jam_angker resmi (config 348361): 23:00 sampai 03:00 WIB, dalam menit. */
+export const TPU_JAM_ANGKER = { dari: 23 * 60, sampai: 3 * 60 } as const;
+/** pusaka.jeda_menit (config 348361): jeda sesudah keluar sebelum bisa mencari lagi. */
+export const TPU_JEDA_MENIT = 10;
+
+/** Jam WIB pecahan dari jam server (port `tA`: ((serverNow / 36e5 + 7) % 24 + 24) % 24). */
+export function jamWib(serverNow: number): number {
+  return ((serverNow / 36e5 + 7) % 24 + 24) % 24;
+}
+
+/** Port `b.o` modul 437156: apakah jam WIB (pecahan) masuk jam_angker. */
+export function isJamAngker(jam: number): boolean {
+  const t = ((jam % 24) + 24) % 24 * 60;
+  const { dari, sampai } = TPU_JAM_ANGKER;
+  return dari <= sampai ? t >= dari && t < sampai : t >= dari || t < sampai;
+}
+
+export interface JamAngker { isAngker: boolean; timeStr: string }
+
+/** Jam angker & teks "HH:MM WIB" dari jam server game (`B`). */
+export function jamAngkerDari(serverNow: number): JamAngker {
+  const jam = jamWib(serverNow);
+  const total = Math.floor(jam * 60);
+  const hh = Math.floor(total / 60) % 24;
+  const mm = total % 60;
+  return { isAngker: isJamAngker(jam), timeStr: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")} WIB` };
+}
+
+/** Port `tv.z` modul 265409: sisa waktu seperti teks game ("6 menit" / "45 detik"). */
+export function formatSisaWaktu(sampai: number, sekarang: number): string {
+  const t = Math.max(0, Math.ceil((sampai - sekarang) / 1e3));
+  return t >= 60 ? `${Math.ceil(t / 60)} menit` : `${t} detik`;
+}
+
+export interface TpuHasil { tahap: "geledah" | "hasil"; perabot: string | null; pusaka: string | null; kecil: boolean; galat: string | null }
+
+/** State JelajahTpu yang sudah divalidasi (detail ks_tpu_game_state). */
+export interface TpuGame {
+  sesiId: string | null;
+  /** props.sesi.hangus (ms) atau null. */
+  hangus: number | null;
+  pusakaAktif: boolean;
+  tempat: string;
+  serverNow: number;
+  dekat: string | null;
+  jedaSampai: number | null;
+  sudah: ReadonlySet<string>;
+  hasil: TpuHasil | null;
+}
+
+const VALID_IDS = new Set(BENDA_TPU.map((b) => b.id));
+const SESI_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+/**
+ * Validasi detail ks_tpu_game_state (data tidak tepercaya). Mengembalikan `{game}` bila semua bagian
+ * sesuai pola bundle, atau `{alasan}`; tidak ada nilai pengganti/tebakan.
+ */
+export function parseTpuGame(detail: unknown): { game: TpuGame } | { alasan: string } {
+  if (!detail || typeof detail !== "object") return { alasan: "tidak ada data" };
+  const d = detail as Record<string, unknown>;
+  if (d.found !== true) return { alasan: "komponen TPU game belum ditemukan" };
+  if (typeof d.alasan === "string" && d.alasan) return { alasan: d.alasan.slice(0, 80) };
+  const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (!fin(d.serverNow)) return { alasan: "jam server tidak terbaca" };
+  if (typeof d.tempat !== "string") return { alasan: "tempat tidak terbaca" };
+  if (!Array.isArray(d.sudah) || d.sudah.length > BENDA_TPU.length || !d.sudah.every((id) => typeof id === "string" && VALID_IDS.has(id))) {
+    return { alasan: "daftar sudah digeledah tidak sesuai" };
+  }
+  if (d.dekat !== null && !(typeof d.dekat === "string" && VALID_IDS.has(d.dekat))) return { alasan: "benda terdekat tidak dikenal" };
+  if (d.jedaSampai !== null && !fin(d.jedaSampai)) return { alasan: "jeda tidak terbaca" };
+  const hangusMs = typeof d.hangus === "string" ? Date.parse(d.hangus) : NaN;
+  let hasil: TpuHasil | null = null;
+  const h = d.hasil;
+  if (h && typeof h === "object") {
+    const r = h as Record<string, unknown>;
+    if (r.tahap === "geledah" || r.tahap === "hasil") {
+      const txt = (v: unknown, max: number): string | null => (typeof v === "string" ? v.slice(0, max) : null);
+      const perabot = typeof r.perabot === "string" && VALID_IDS.has(r.perabot) ? r.perabot : null;
+      hasil = { tahap: r.tahap, perabot, pusaka: txt(r.pusaka, 80), kecil: r.kecil === true, galat: txt(r.galat, 160) };
+    }
+  }
+  return {
+    game: {
+      sesiId: typeof d.sesiId === "string" && SESI_RE.test(d.sesiId) ? d.sesiId : null,
+      hangus: Number.isFinite(hangusMs) ? hangusMs : null,
+      pusakaAktif: d.pusakaAktif === true,
+      tempat: d.tempat.slice(0, 32),
+      serverNow: d.serverNow,
+      dekat: d.dekat as string | null,
+      jedaSampai: d.jedaSampai as number | null,
+      sudah: new Set(d.sudah as string[]),
+      hasil
+    }
+  };
+}
+
+/** Status pencarian persis seperti cabang render tombol Geledah game. */
+export type TpuStatusKode = "selesai-kunjungan" | "nonaktif" | "bukan-jam" | "jeda" | "semua" | "siap";
+
+export interface TpuStatus { kode: TpuStatusKode; teks: string; bisaCari: boolean }
+
+/**
+ * Status dari state game: X = B >= hangus (kunjungan selesai), U = pusaka aktif, H = jam angker,
+ * Q = L != null && L > B (jeda), Z = 12 - sudah. Teks jeda memakai format `tv.z`.
+ */
+export function tpuStatus(game: TpuGame): TpuStatus {
+  const B = game.serverNow;
+  if (game.hangus !== null && B >= game.hangus) return { kode: "selesai-kunjungan", teks: "Kunjungan di pemakaman selesai", bisaCari: false };
+  if (!game.pusakaAktif) return { kode: "nonaktif", teks: "Pencarian pusaka sedang tidak aktif", bisaCari: false };
+  const jam = jamAngkerDari(B);
+  if (!jam.isAngker) return { kode: "bukan-jam", teks: "Di luar jam angker (23.00 sampai 03.00 WIB)", bisaCari: false };
+  const Q = game.jedaSampai !== null && game.jedaSampai > B ? game.jedaSampai : null;
+  if (Q !== null) return { kode: "jeda", teks: `Bisa cari lagi dalam ${formatSisaWaktu(Q, B)}`, bisaCari: false };
+  const sisa = BENDA_TPU.length - game.sudah.size;
+  if (sisa === 0) return { kode: "semua", teks: `Semua sudah digeledah. Keluar dulu, ${TPU_JEDA_MENIT} menit lagi bisa cari lagi.`, bisaCari: false };
+  return { kode: "siap", teks: `Siap cari · ${sisa} benda tersisa`, bisaCari: true };
 }
 
 const ORDER_PREFERENCE = [
@@ -88,15 +197,6 @@ export function calculateStick(targetX: number, targetY: number, px: number, py:
   return { sx: Math.sin(relAngle), sy: Math.cos(relAngle), dist, targetAngle };
 }
 
-export interface BendaJarak extends BendaTpu { dist: number; sudah: boolean }
-
-/** Benda terdekat dari posisi pemain (jarak dibulatkan 0,1 m), atau null. */
-export function nearestBenda(px: number, py: number, sudah: ReadonlySet<string>): BendaJarak | null {
-  const list = BENDA_TPU.map((b) => ({ ...b, dist: Math.round(distanceToBox(px, py, b.kotak) * 10) / 10, sudah: sudah.has(b.id) }))
-    .sort((a, b) => a.dist - b.dist);
-  return list[0] ?? null;
-}
-
 /** Posisi live dari game-bridge (ks_tpu_data_update), atau null bila tidak valid. */
 export function parseTpuPosition(detail: unknown): { x: number; y: number; yaw: number } | null {
   if (!detail || typeof detail !== "object") return null;
@@ -121,6 +221,8 @@ export interface TpuWorld {
   gerbang: { x: number; y: number; lebar: number };
   kisi: Map<string, Kotak[]>;
   bulat: Circle[];
+  /** Tembok rumah, sekat dapur, dan tembok teras (kotak tipis 0,24 m). */
+  tembok: Kotak[];
 }
 
 const TPU_NAV_CELL = 0.25;
@@ -283,7 +385,7 @@ export function buildTpuWorld(): TpuWorld {
   }
 
   const bulat: Circle[] = [...pohon.map((p) => ({ x: p.x, y: p.y, r: p.r })), sumur];
-  cachedTpuWorld = { w, h, gerbang: { x: gx, y: h, lebar: 3.4 }, kisi, bulat };
+  cachedTpuWorld = { w, h, gerbang: { x: gx, y: h, lebar: 3.4 }, kisi, bulat, tembok: houseWalls };
   return cachedTpuWorld;
 }
 
@@ -551,10 +653,42 @@ export const TPU_ARRIVE_M = 1.0;
  * Sudah tiba di target? Game memilih benda TERDEKAT dalam jarak_geledah (modul 13w2ouetkqx1i), jadi
  * selain dekat, target harus juga benda terdekat; kalau tidak, teruskan ke titik berdirinya.
  */
-export function arrivedAt(px: number, py: number, target: BendaTpu): boolean {
+export function arrivedAt(px: number, py: number, target: BendaTpu, world: TpuWorld = buildTpuWorld()): boolean {
   const own = distanceToBox(px, py, target.kotak);
   if (own > TPU_ARRIVE_M) return false;
-  return BENDA_TPU.every((b) => b.id === target.id || distanceToBox(px, py, b.kotak) > own);
+  if (!BENDA_TPU.every((b) => b.id === target.id || distanceToBox(px, py, b.kotak) > own)) return false;
+  return sameSideOfWalls(world, px, py, target);
+}
+
+/** Apakah ruas a-b memotong kotak (slab test). */
+function segmentHitsBox(ax: number, ay: number, bx: number, by: number, k: Kotak): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dy = by - ay;
+  for (const [p, q] of [[-dx, ax - k.x0], [dx, k.x1 - ax], [-dy, ay - k.y0], [dy, k.y1 - ay]] as const) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+  }
+  return true;
+}
+
+/**
+ * Game memilih benda hanya dari jarak (modul 13w2ouetkqx1i, fungsi w: terdekat <= jarak_geledah), tanpa
+ * peduli tembok, jadi lemari/meja/tong bisa "tergeledah" dari balik dinding. Extension mewajibkan pemain
+ * berada di sisi yang sama: garis dari pemain ke titik terdekat kotak benda tidak memotong tembok rumah,
+ * sekat dapur, atau tembok teras.
+ */
+export function sameSideOfWalls(world: TpuWorld, px: number, py: number, target: Pick<BendaTpu, "kotak">): boolean {
+  const k = target.kotak;
+  const cx = Math.max(k.x0, Math.min(px, k.x1));
+  const cy = Math.max(k.y0, Math.min(py, k.y1));
+  return !world.tembok.some((w) => segmentHitsBox(px, py, cx, cy, w));
 }
 
 /** Waypoint dianggap tercapai dalam radius ini. */
@@ -626,4 +760,27 @@ export function evaluateStuck(movedDist: number, stuckMs: number, hasPath: boole
   if (stuckMs > 3500) return "nudge";
   if (stuckMs > 1500 && hasPath) return "replan";
   return "wait";
+}
+
+// --- Checklist per sesi & penanda garis ---
+
+/**
+ * Tinggi tanah TPU (port fungsi `S`/`f` modul 437156): .075 * clamp(x, -78, 88) + sin(.11x + 1.3) * sin(.07y) * .16.
+ * Lantai rumah sedikit lebih tinggi (+0.35); ujung garis dinaikkan 0,6 m sehingga tetap terlihat.
+ */
+export function tpuGroundHeight(x: number, y: number): number {
+  return 0.075 * Math.max(-78, Math.min(88, x)) + Math.sin(0.11 * x + 1.3) * Math.sin(0.07 * y) * 0.16;
+}
+
+export interface GarisItem { id: string; x: number; y: number; h: number; color: number }
+
+export const GARIS_WARNA = { belum: 0xffd24a, target: 0x4ade80 } as const;
+
+/** Ujung garis penanda untuk setiap benda yang masih bisa digeledah (belum ada di checklist). */
+export function garisItems(sudah: ReadonlySet<string>, targetId: string | null): GarisItem[] {
+  return BENDA_TPU.filter((b) => !sudah.has(b.id)).map((b) => {
+    const x = (b.kotak.x0 + b.kotak.x1) / 2;
+    const y = (b.kotak.y0 + b.kotak.y1) / 2;
+    return { id: b.id, x, y, h: tpuGroundHeight(x, y), color: b.id === targetId ? GARIS_WARNA.target : GARIS_WARNA.belum };
+  });
 }

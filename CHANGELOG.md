@@ -6,6 +6,41 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
+## [Unreleased] — Extension v3.7.0
+
+### Added
+- **TPU — garis penanda**: toggle baru "〰️ Garis" di HUD Radar TPU (tersimpan di `localStorage`
+  `ks_tpu_garis`). Menarik garis bercahaya dari pemain ke setiap benda yang masih bisa digeledah
+  (kuning; target auto-geledah hijau), digambar menembus tembok/pohon di scene Three.js game dan
+  mengikuti pemain tiap ~33 ms. Garis ke benda hilang begitu benda tercentang; semua garis dibongkar
+  saat keluar TPU atau toggle dimatikan.
+- **TPU — status cari & jeda di HUD**: baris status baru menampilkan keadaan cari persis seperti game:
+  "⏳ Bisa cari lagi dalam N menit/detik" (jeda `jedaSampai`, format sama dengan teks game), di luar jam
+  angker, pencarian pusaka nonaktif, kunjungan selesai (`hangus`), semua benda sudah digeledah, atau
+  "✅ Siap cari · N benda tersisa". Jam server di HUD kini jam server game, bukan jam komputer.
+- **TPU — checklist mengikuti state game**: daftar benda yang sudah digeledah dibaca dari state React
+  `JelajahTpu({sesi, ...})` (state `$`, isi dari `pusaka.sudah` dan respons `/api/tpu`). Data per sesi
+  dan tidak bisa dikosongkan; tombol Reset diganti **Refresh** yang langsung membaca ulang state game.
+
+### Changed
+- **TPU — tanpa logika menebak (bundle live 2026-12-03)**: bridge membaca 16 hook `JelajahTpu` sesuai
+  urutan bundle (jam server `B`, benda terdekat `N`, jeda `L`, daftar `$`, hasil geledah `_`) dan memeriksa
+  bentuk setiap hook. Bila satu saja berbeda, state dinyatakan "tidak terbaca" (HUD menampilkan "-",
+  auto-geledah berhenti dengan alasan), tanpa nilai pengganti. Dihapus: tebakan dari teks DOM
+  ("Sudah digeledah", "Masih N benda", teks modal hasil), checklist cadangan di localStorage, jam angker
+  dari jam komputer, benda terdekat versi extension, dan pengamat fetch `/api/tpu`.
+- Auto-geledah menolak mulai/berhenti saat jeda, di luar jam angker, pusaka nonaktif, atau kunjungan
+  selesai, dan hanya mengklik Geledah bila benda yang dipilih game (`N.id`) adalah target. Hasil geledah
+  (pusaka/kosong/galat) dicatat dari state `_`, bukan dari teks modal.
+
+### Fixed
+- **TPU — garis penanda tidak tampil**: atribut posisi dibuat dengan konstruktor yang dipinjam dari scene
+  (`Float32BufferAttribute` menyalin array masukan), sehingga posisi garis yang ditulis tidak pernah
+  sampai ke GPU. Garis kini ditulis ke `attribute.array` milik atribut itu sendiri.
+- **TPU — sisi tembok**: auto-geledah tidak lagi menggeledah dari balik tembok: tiba hanya bila garis ke
+  kotak benda tidak memotong tembok rumah, sekat dapur, atau tembok teras (game sendiri tidak mengecek
+  tembok).
+
 ## [Unreleased] — Extension v3.6.3
 
 ### Fixed

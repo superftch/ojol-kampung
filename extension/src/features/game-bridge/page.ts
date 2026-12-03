@@ -20,7 +20,7 @@ import {
 } from "./mancing-engine.ts";
 import { installOjolAutopilot } from "./ojol-autopilot.ts";
 import { installPrototypeHooks } from "./prototype-hooks.ts";
-import { installTpuCommands, isTpuFiberInstance, tpuDataFromInstance, tpuDataFromKeadaan, type TpuData } from "./tpu.ts";
+import { installTpuCommands, installTpuGaris, installTpuRefresh, isTpuFiberInstance, tpuDataFromInstance, tpuDataFromKeadaan, type TpuData } from "./tpu.ts";
 
 const FIBER_SCAN_FAST_MS = 50;
 const FIBER_SCAN_SLOW_MS = 1000;
@@ -242,6 +242,8 @@ export function start(): () => void {
 
     // 3d. Stik & teleport TPU / Rumah Mbah Rukmi
     installTpuCommands(life);
+    installTpuGaris(life);
+    installTpuRefresh(life);
 
     // 5. Auto-pilot Ojol mode kendarai
     installOjolAutopilot(life);

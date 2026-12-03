@@ -3,7 +3,7 @@
 import { makeDraggable } from "../../shared/draggable.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
-import { BENDA_TPU, type BendaJarak, type JamAngker } from "./engine.ts";
+import { BENDA_TPU, type BendaTpu, type JamAngker, type TpuStatus } from "./engine.ts";
 
 export const TPU_HUD_ID = "ks-tpu-hud-panel";
 const HUD_POS_STORAGE_KEY = "ks_tpu_hud_pos";
@@ -13,17 +13,28 @@ export type TpuMode = "kilat" | "jalan";
 export interface TpuHudHandlers {
   onToggleAuto(): void;
   onToggleMode(): void;
-  onReset(): void;
+  /** Sinkron ulang checklist dari game (tidak pernah mengosongkan checklist sesi). */
+  onRefresh(): void;
+  onToggleGaris(): void;
 }
 
+/** Benda yang dipilih game untuk tombol Geledah (state `N`), dengan jarak ke kotaknya. */
+export interface TpuTerdekat { benda: BendaTpu; dist: number; sudah: boolean }
+
 export interface TpuHudView {
-  jam: JamAngker;
-  sisaCount: number;
+  /** null = state game tidak terbaca (HUD tidak menebak). */
+  jam: JamAngker | null;
+  /** Status cari dari state game (jeda, jam angker, dst.), atau null bila tidak terbaca. */
+  status: TpuStatus | null;
+  /** Alasan state game tidak terbaca, ditampilkan di baris status. */
+  alasan: string | null;
+  sisaCount: number | null;
   autoGeledah: boolean;
   mode: TpuMode;
-  terdekat: BendaJarak | null;
+  terdekat: TpuTerdekat | null;
   sudah: ReadonlySet<string>;
   currentTargetId: string | null;
+  garis: boolean;
 }
 
 export interface TpuHud {
@@ -59,7 +70,9 @@ function hudMarkup(): string {
           </div>
         </div>
 
-        <div class="ks-hud__status" role="status">
+        <div id="ks-tpu-status-cari" class="ks-hud__status" role="status" data-kode="">Membaca state game...</div>
+
+        <div class="ks-hud__status">
           <div id="ks-tpu-terdekat-nama">📍 Terdekat: -</div>
           <div class="ks-hud__row ks-hud__meta">
             <span><b id="ks-tpu-terdekat-jarak">-</b> <span id="ks-tpu-siap-geledah" style="color:var(--hud-success);display:none;">· siap geledah</span></span>
@@ -70,7 +83,8 @@ function hudMarkup(): string {
         <div class="ks-hud__actions" style="grid-template-columns:1fr 1fr;">
           <button type="button" id="ks-btn-auto-geledah" class="ks-hud__primary">▶ Geledah 12 Benda</button>
           <button type="button" id="ks-btn-mode-tpu" title="Kilat: pindah instan. Jalan: navigasi alami.">⚡ Kilat</button>
-          <button type="button" id="ks-btn-reset-tpu" title="Reset daftar periksa 12 benda">🔄 Reset</button>
+          <button type="button" id="ks-btn-refresh-tpu" title="Sinkron ulang checklist dari game. Checklist tersimpan per sesi dan tidak bisa dikosongkan.">🔄 Refresh</button>
+          <button type="button" id="ks-btn-garis-tpu" aria-pressed="false" title="Tarik garis dari pemain ke setiap benda yang masih bisa digeledah">〰️ Garis: Mati</button>
         </div>
 
         <div id="ks-tpu-grid-benda" class="ks-tpu-grid" aria-label="Checklist perabot">
@@ -111,7 +125,8 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
   };
   onClick("#ks-btn-auto-geledah", handlers.onToggleAuto);
   onClick("#ks-btn-mode-tpu", handlers.onToggleMode);
-  onClick("#ks-btn-reset-tpu", handlers.onReset);
+  onClick("#ks-btn-refresh-tpu", handlers.onRefresh);
+  onClick("#ks-btn-garis-tpu", handlers.onToggleGaris);
 
   const body = q("#ks-tpu-body");
   const toggle = q("#ks-tpu-min");
@@ -141,11 +156,19 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
     render(view) {
       const jamBadge = q("#ks-tpu-jam-badge");
       if (jamBadge) {
-        jamBadge.dataset.live = String(view.jam.isAngker);
-        jamBadge.textContent = view.jam.isAngker ? "Jam angker" : "Di luar jam";
+        jamBadge.dataset.live = String(view.jam?.isAngker ?? false);
+        jamBadge.textContent = view.jam ? (view.jam.isAngker ? "Jam angker" : "Di luar jam") : "Menunggu jam server";
       }
-      setText("#ks-tpu-waktu-server", view.jam.timeStr);
-      setText("#ks-tpu-sisa-benda", `${view.sisaCount} / 12 Benda`);
+      setText("#ks-tpu-waktu-server", view.jam?.timeStr ?? "--:-- WIB");
+      setText("#ks-tpu-sisa-benda", view.sisaCount === null ? "- / 12 Benda" : `${view.sisaCount} / 12 Benda`);
+      const statusCari = q("#ks-tpu-status-cari");
+      if (statusCari) {
+        const kode = view.status?.kode ?? "tak-terbaca";
+        statusCari.dataset.kode = kode;
+        statusCari.style.color = view.status?.bisaCari ? "var(--hud-success)" : kode === "jeda" || kode === "semua" ? "var(--hud-warning)" : "var(--hud-danger)";
+        const ikon = kode === "jeda" ? "⏳" : kode === "siap" ? "✅" : kode === "semua" ? "🏁" : kode === "bukan-jam" ? "🌙" : "⚠️";
+        statusCari.textContent = `${ikon} ${view.status?.teks ?? `State game tidak terbaca${view.alasan ? `: ${view.alasan}` : ""}`}`;
+      }
 
       const btnAuto = q("#ks-btn-auto-geledah");
       if (btnAuto) {
@@ -153,16 +176,21 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
         btnAuto.textContent = view.autoGeledah ? "⏹ Berhenti" : "▶ Geledah 12 Benda";
       }
       setText("#ks-btn-mode-tpu", view.mode === "kilat" ? "⚡ Kilat" : "🚶 Jalan");
+      const garis = q("#ks-btn-garis-tpu");
+      if (garis) {
+        garis.setAttribute("aria-pressed", String(view.garis));
+        garis.textContent = view.garis ? "〰️ Garis: Nyala" : "〰️ Garis: Mati";
+      }
 
       const t = view.terdekat;
-      setText("#ks-tpu-terdekat-nama", `📍 Terdekat: ${t ? `${t.icon} ${t.nama}` : "-"}`);
-      setText("#ks-tpu-terdekat-jarak", t ? `${t.dist}m` : "-");
+      setText("#ks-tpu-terdekat-nama", `📍 Dalam jangkauan: ${t ? `${t.benda.icon} ${t.benda.nama}` : "-"}`);
+      setText("#ks-tpu-terdekat-jarak", t ? `${t.dist.toFixed(1)}m` : "-");
       const siap = q("#ks-tpu-siap-geledah");
-      if (siap) siap.style.display = t && t.dist <= 1.1 ? "inline" : "none";
+      if (siap) siap.style.display = t && !t.sudah && view.status?.bisaCari ? "inline" : "none";
       const status = q("#ks-tpu-terdekat-status");
       if (status) {
         status.style.color = t?.sudah ? "var(--hud-success)" : "var(--hud-warning)";
-        status.textContent = t?.sudah ? "Sudah Diperiksa" : "Belum Diperiksa";
+        status.textContent = t ? (t.sudah ? "Sudah Diperiksa" : "Belum Diperiksa") : "";
       }
 
       for (const b of BENDA_TPU) {

@@ -4,6 +4,17 @@ import * as tpu from "../src/features/tpu/engine.ts";
 import { logsHtml } from "../src/features/tpu/hud.ts";
 import { runModule } from "./helpers/bundle.mjs";
 
+/** 23:30 WIB, 3 Des 2026 (jam angker). */
+const ANGKER = Date.parse("2026-12-03T16:30:00Z");
+
+/** Detail ks_tpu_game_state seperti yang dikirim bridge (tpuSudahFromFiber). */
+function gameDetail(o = {}) {
+  return {
+    found: true, alasan: null, sesiId: "sesiA", hangus: "2026-12-03T18:00:00Z", pusakaAktif: true, tempat: "tpu",
+    serverNow: ANGKER, dekat: null, jedaSampai: null, sudah: [], hasil: null, ...o
+  };
+}
+
 describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
   it("BENDA_TPU contains exactly 12 official objects (7 inside, 5 outside)", () => {
     assert.strictEqual(tpu.BENDA_TPU.length, 12);
@@ -49,31 +60,22 @@ describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
     assert.strictEqual(tpu.distanceToBox(23, 24, box), 5);
   });
 
-  it("checkJamAngker identifies Jam Angker (23:00 - 03:00 WIB) accurately", () => {
-    // 23:30 WIB -> Jam Angker
-    const d2330 = new Date("2026-11-23T16:30:00Z"); // 16:30 UTC = 23:30 WIB
-    const res2330 = tpu.checkJamAngker(d2330);
-    assert.strictEqual(res2330.hour, 23);
-    assert.strictEqual(res2330.min, 30);
-    assert.strictEqual(res2330.isAngker, true);
+  it("jam angker dari jam server game (port tA + b.o, 23:00 sampai 03:00 WIB)", () => {
+    const at = (iso) => tpu.jamAngkerDari(Date.parse(iso));
+    assert.deepStrictEqual(at("2026-11-23T16:30:00Z"), { isAngker: true, timeStr: "23:30 WIB" });
+    assert.deepStrictEqual(at("2026-11-23T18:15:00Z"), { isAngker: true, timeStr: "01:15 WIB" });
+    assert.deepStrictEqual(at("2026-11-23T07:00:00Z"), { isAngker: false, timeStr: "14:00 WIB" });
+    assert.deepStrictEqual(at("2026-11-23T15:59:59Z"), { isAngker: false, timeStr: "22:59 WIB" });
+    assert.deepStrictEqual(at("2026-11-23T20:00:00Z"), { isAngker: false, timeStr: "03:00 WIB" }, "03:00 sudah selesai (t < sampai)");
+    assert.strictEqual(tpu.isJamAngker(23), true);
+    assert.strictEqual(tpu.isJamAngker(2.999), true);
+  });
 
-    // 01:15 WIB -> Jam Angker
-    const d0115 = new Date("2026-11-23T18:15:00Z"); // 18:15 UTC = 01:15 WIB
-    const res0115 = tpu.checkJamAngker(d0115);
-    assert.strictEqual(res0115.hour, 1);
-    assert.strictEqual(res0115.isAngker, true);
-
-    // 14:00 WIB -> Bukan Jam Angker
-    const d1400 = new Date("2026-11-23T07:00:00Z"); // 07:00 UTC = 14:00 WIB
-    const res1400 = tpu.checkJamAngker(d1400);
-    assert.strictEqual(res1400.hour, 14);
-    assert.strictEqual(res1400.isAngker, false);
-
-    // 22:59 WIB -> Bukan Jam Angker (belum mulai)
-    const d2259 = new Date("2026-11-23T15:59:00Z"); // 15:59 UTC = 22:59 WIB
-    const res2259 = tpu.checkJamAngker(d2259);
-    assert.strictEqual(res2259.hour, 22);
-    assert.strictEqual(res2259.isAngker, false);
+  it("formatSisaWaktu sama dengan tv.z game", () => {
+    assert.strictEqual(tpu.formatSisaWaktu(10_000, 0), "10 detik");
+    assert.strictEqual(tpu.formatSisaWaktu(60_000, 0), "1 menit");
+    assert.strictEqual(tpu.formatSisaWaktu(5 * 60_000 + 1, 0), "6 menit");
+    assert.strictEqual(tpu.formatSisaWaktu(0, 5_000), "0 detik");
   });
 
   it("getOptimalSearchRoute prioritizes logical traversal progression", () => {
@@ -253,6 +255,154 @@ describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
   });
 });
 
+describe("TPU status geledah & sisi tembok (bundle live 2026-12-03)", () => {
+  it("parseTpuGame hanya menerima state yang lengkap & sesuai bundle", () => {
+    const ok = tpu.parseTpuGame(gameDetail({ sudah: ["sumur", "tong"], dekat: "sumur" }));
+    assert.ok("game" in ok);
+    assert.deepStrictEqual([...ok.game.sudah], ["sumur", "tong"]);
+    assert.strictEqual(ok.game.dekat, "sumur");
+    assert.strictEqual(ok.game.hangus, Date.parse("2026-12-03T18:00:00Z"));
+    for (const [rusak, alasan] of [
+      [{ found: false }, "komponen TPU game belum ditemukan"],
+      [{ alasan: "hook #12 (terdekat) tidak sesuai bundle" }, "hook #12 (terdekat) tidak sesuai bundle"],
+      [{ serverNow: null }, "jam server tidak terbaca"],
+      [{ sudah: ["sumur", "bogus"] }, "daftar sudah digeledah tidak sesuai"],
+      [{ dekat: "bogus" }, "benda terdekat tidak dikenal"],
+      [{ jedaSampai: "nanti" }, "jeda tidak terbaca"]
+    ]) {
+      assert.deepStrictEqual(tpu.parseTpuGame(gameDetail(rusak)), { alasan });
+    }
+    assert.deepStrictEqual(tpu.parseTpuGame("x"), { alasan: "tidak ada data" });
+  });
+
+  it("tpuStatus mengikuti cabang render tombol Geledah game", () => {
+    const st = (o) => tpu.tpuStatus(tpu.parseTpuGame(gameDetail(o)).game);
+    assert.deepStrictEqual(st({}), { kode: "siap", teks: "Siap cari · 12 benda tersisa", bisaCari: true });
+    const jeda = st({ jedaSampai: ANGKER + 5 * 60_000 + 1 });
+    assert.deepStrictEqual(jeda, { kode: "jeda", teks: "Bisa cari lagi dalam 6 menit", bisaCari: false });
+    assert.strictEqual(st({ jedaSampai: ANGKER - 1 }).kode, "siap", "jeda yang sudah lewat diabaikan (L > B)");
+    assert.strictEqual(st({ serverNow: Date.parse("2026-12-03T07:00:00Z") }).kode, "bukan-jam");
+    assert.strictEqual(st({ pusakaAktif: false }).kode, "nonaktif");
+    assert.strictEqual(st({ hangus: "2026-12-03T16:00:00Z" }).kode, "selesai-kunjungan");
+    assert.strictEqual(st({ sudah: tpu.BENDA_TPU.map((b) => b.id) }).kode, "semua");
+  });
+
+  it("benda dalam rumah tidak dianggap tiba dari balik tembok", () => {
+    const world = tpu.buildTpuWorld();
+    const lemari = tpu.findBenda("lemari");
+    // Di luar tembok timur (x1 rumah 50.5): 0.6 m dari kotak lemari tapi terhalang dinding.
+    assert.ok(tpu.distanceToBox(50.9, 13.15, lemari.kotak) <= 1.0);
+    assert.strictEqual(tpu.sameSideOfWalls(world, 50.9, 13.15, lemari), false);
+    assert.strictEqual(tpu.arrivedAt(50.9, 13.15, lemari), false);
+    // Tong di luar tembok utara: dari dalam dapur tidak boleh.
+    const tong = tpu.findBenda("tong");
+    assert.strictEqual(tpu.sameSideOfWalls(world, 44.7, 8.5, tong), false);
+    // Meja dalam rumah dari teras: terhalang tembok depan.
+    assert.strictEqual(tpu.sameSideOfWalls(world, 49.2, 16.8, tpu.findBenda("meja")), false);
+  });
+
+  it("semua titik berdiri berada di sisi tembok yang sama dengan bendanya dan dianggap tiba", () => {
+    const world = tpu.buildTpuWorld();
+    for (const b of tpu.BENDA_TPU) {
+      assert.strictEqual(tpu.sameSideOfWalls(world, b.standX, b.standY, b), true, `${b.id} terhalang tembok`);
+      assert.strictEqual(tpu.arrivedAt(b.standX, b.standY, b), true, `${b.id} belum dianggap tiba di titik berdiri`);
+    }
+  });
+});
+
+describe("TPU state game & garis penanda", () => {
+  it("garisItems: ujung garis di pusat kotak benda yang belum digeledah, warna target berbeda", () => {
+    const items = tpu.garisItems(new Set(["sumur"]), "lesung");
+    assert.strictEqual(items.length, 11);
+    const lesung = items.find((i) => i.id === "lesung");
+    assert.strictEqual(lesung.color, tpu.GARIS_WARNA.target);
+    assert.ok(Math.abs(lesung.x - 52.9) < 1e-9 && Math.abs(lesung.y - 15.625) < 1e-9);
+    assert.ok(items.filter((i) => i.id !== "lesung").every((i) => i.color === tpu.GARIS_WARNA.belum));
+  });
+
+  it("bridge: parseTpuGaris memvalidasi, writeGaris menulis pita pemain -> benda", async () => {
+    const bridge = await import("../src/features/game-bridge/tpu.ts");
+    const p = bridge.parseTpuGaris({ on: true, items: [{ id: "sumur", x: 39.5, y: 21.5, h: 1, color: 0xffd24a }, { id: "<x>", x: 1, y: 1, h: 1, color: 1 }, { id: "tong", x: NaN, y: 1, h: 0, color: 1 }] });
+    assert.strictEqual(p.on, true);
+    assert.deepStrictEqual(p.items.map((i) => i.id), ["sumur"]);
+    assert.strictEqual(bridge.parseTpuGaris("x").on, false);
+    const arr = new Float32Array(bridge.GARIS_VERTICES * 3);
+    const a = { x: 31.5, y: 2, z: 150 };
+    const b = { x: 39.5, y: 1.6, z: 21.5 };
+    assert.strictEqual(bridge.writeGaris(arr, 0, a, b, 0.1), bridge.GARIS_VERTICES);
+    // Semua vertex berada dalam 0,05 m dari ruas a-b (pita tipis sepanjang garis).
+    for (let i = 0; i < arr.length; i += 3) {
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const t = Math.max(0, Math.min(1, ((arr[i] - a.x) * dx + (arr[i + 1] - a.y) * dy + (arr[i + 2] - a.z) * dz) / (dx * dx + dy * dy + dz * dz)));
+      const d = Math.hypot(arr[i] - (a.x + dx * t), arr[i + 1] - (a.y + dy * t), arr[i + 2] - (a.z + dz * t));
+      assert.ok(d <= 0.0501, `vertex ${i / 3} melenceng ${d}`);
+    }
+    assert.strictEqual(bridge.writeGaris(new Float32Array(3), 0, a, b, 0.1), 0, "kapasitas kurang: tidak menulis");
+    assert.strictEqual(bridge.writeGaris(arr, 0, a, { ...a }, 0.1), 0, "garis nol: tidak ditulis");
+  });
+
+  it("bridge: garis hanya meminjam konstruktor dari Mesh biasa, bukan InstancedMesh nisan/pohon", async () => {
+    const bridge = await import("../src/features/game-bridge/tpu.ts");
+    const geometry = { attributes: {} };
+    const material = { type: "MeshLambertMaterial" };
+    assert.strictEqual(bridge.isPlainMesh({ type: "Mesh", isMesh: true, geometry, material }), true);
+    assert.strictEqual(bridge.isPlainMesh({ type: "InstancedMesh", isMesh: true, isInstancedMesh: true, geometry, material }), false);
+    assert.strictEqual(bridge.isPlainMesh({ type: "SkinnedMesh", isMesh: true, isSkinnedMesh: true, geometry, material }), false);
+    assert.strictEqual(bridge.isPlainMesh({ type: "Mesh", isMesh: true, geometry, material: [material] }), false);
+  });
+
+  it("bridge: geometri garis membawa normal (0,1,0) per vertex untuk material berpencahayaan", async () => {
+    const bridge = await import("../src/features/game-bridge/tpu.ts");
+    const n = bridge.garisNormals();
+    assert.strictEqual(n.length, bridge.GARIS_VERTICES * 3);
+    for (let i = 0; i < n.length; i += 3) assert.deepStrictEqual([n[i], n[i + 1], n[i + 2]], [0, 1, 0]);
+  });
+
+  it("bridge: garisArray hanya memakai Float32Array milik atribut (Float32BufferAttribute menyalin input)", async () => {
+    const bridge = await import("../src/features/game-bridge/tpu.ts");
+    class Float32BufferAttribute { constructor(arr, n) { this.array = new Float32Array(arr); this.itemSize = n; } }
+    const input = new Float32Array(bridge.GARIS_VERTICES * 3);
+    const attr = new Float32BufferAttribute(input, 3);
+    const arr = bridge.garisArray(attr.array);
+    assert.ok(arr && arr !== input, "menulis ke array atribut, bukan array masukan");
+    assert.strictEqual(bridge.garisArray(new Float32Array(3)), null);
+    assert.strictEqual(bridge.garisArray([0, 0, 0]), null);
+  });
+
+  it("bridge: tpuSudahFromFiber membaca hook JelajahTpu sesuai urutan bundle, tanpa tebakan", async () => {
+    const bridge = await import("../src/features/game-bridge/tpu.ts");
+    const chain = (vals) => vals.reduceRight((next, memoizedState) => ({ memoizedState, next }), null);
+    const hookVals = () => [
+      { current: null }, { current: null }, { current: null }, { current: "wss://x" }, [null, ["sesiA"]],
+      "rumah", 3, 0.8, false, false, false,
+      ANGKER, { id: "sumur", nama: "Sumur", luar: true }, ANGKER + 60_000, ["sumur", "tong"],
+      { tahap: "hasil", perabot: { id: "sumur", nama: "Sumur" }, pusaka: { nama: "Keris", kecil: false }, kosong: "x", galat: null },
+      { current: true }
+    ];
+    const sesi = { id: "sesiA", hangus: "2026-12-03T18:00:00Z", pusaka: { sudah: ["lesung"], aktif: true }, realtime: null };
+    const comp = (vals) => ({ memoizedProps: { sesi, look: {}, nickname: "x", ringan: false }, memoizedState: chain(vals), return: null });
+    const host = (c) => ({ memoizedProps: { className: "layar", "data-testid": "jelajah-tpu" }, memoizedState: null, return: c });
+    const res = bridge.tpuSudahFromFiber(host(comp(hookVals())));
+    assert.deepStrictEqual(res, {
+      found: true, alasan: null, sesiId: "sesiA", hangus: "2026-12-03T18:00:00Z", pusakaAktif: true, tempat: "rumah",
+      serverNow: ANGKER, dekat: "sumur", jedaSampai: ANGKER + 60_000, sudah: ["sumur", "tong"],
+      hasil: { tahap: "hasil", perabot: "sumur", pusaka: "Keris", kecil: false, galat: null }
+    });
+    const game = tpu.parseTpuGame(res).game;
+    assert.strictEqual(tpu.tpuStatus(game).teks, "Bisa cari lagi dalam 1 menit");
+    // Satu hook bergeser (mis. bundle berubah): tidak dibaca sama sekali.
+    const geser = hookVals();
+    geser.splice(5, 1);
+    const bad = bridge.tpuSudahFromFiber(host(comp(geser)));
+    assert.strictEqual(bad.found, true);
+    assert.match(bad.alasan, /tidak sesuai bundle/);
+    assert.strictEqual(bad.sudah, null);
+    assert.ok("alasan" in tpu.parseTpuGame(bad));
+    // Props langsung berisi hangus/pusaka (bukan komponen) tidak dianggap komponen TPU.
+    assert.strictEqual(bridge.tpuSudahFromFiber({ memoizedProps: sesi, memoizedState: null, return: null }).found, false);
+  });
+});
+
 describe("TPU helper murni", () => {
   it("parseTpuPosition menolak detail event yang tidak valid", () => {
     assert.deepStrictEqual(tpu.parseTpuPosition({ x: 1, y: 2, yaw: 0.5 }), { x: 1, y: 2, yaw: 0.5 });
@@ -262,15 +412,10 @@ describe("TPU helper murni", () => {
     assert.strictEqual(tpu.parseTpuPosition(null), null);
   });
 
-  it("nextTargetId, nearestBenda, dan evaluateStuck", () => {
+  it("nextTargetId dan evaluateStuck", () => {
     assert.strictEqual(tpu.nextTargetId(new Set()), "sumur");
     assert.strictEqual(tpu.nextTargetId(new Set(["sumur", "lesung"])), "kandang");
     assert.strictEqual(tpu.nextTargetId(new Set(tpu.BENDA_TPU.map((b) => b.id))), null);
-
-    const near = tpu.nearestBenda(39.5, 20.0, new Set(["sumur"]));
-    assert.strictEqual(near.id, "sumur");
-    assert.strictEqual(near.sudah, true);
-    assert.ok(near.dist <= 1.1);
 
     assert.strictEqual(tpu.evaluateStuck(0.5, 9999, true), "moved");
     assert.strictEqual(tpu.evaluateStuck(0.1, 3600, false), "nudge");
@@ -336,8 +481,9 @@ describe("TPU runtime", () => {
       ...fakeTarget(), id: "", style: {}, dataset: {}, innerHTML: "", isConnected: true, offsetWidth: 0, offsetHeight: 0,
       setAttribute() {}, querySelector: el, remove() { removed.push(this.id); }, contains: () => false
     };
-    const dom = new Set(['[data-testid="jelajah-tpu"], [data-testid="tpu-panel"]']);
+    const dom = new Map([['[data-testid="jelajah-tpu"]', {}]]);
     let observers = 0;
+    const store = new Map();
     const sandbox = {
       console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
       window: win,
@@ -345,39 +491,124 @@ describe("TPU runtime", () => {
         ...fakeTarget(), readyState: "complete", documentElement: {},
         body: { appendChild(c) { appended.push(c); return c; }, style: {} },
         createElement: () => root,
-        querySelector: (sel) => (dom.has(sel) ? {} : null)
+        querySelector: (sel) => dom.get(sel) ?? null
       },
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k)
+      },
       MutationObserver: class { observe() { observers++; } disconnect() { observers--; } },
       CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
       setInterval: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
       clearInterval: (h) => live.delete(h),
       setTimeout: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
-      clearTimeout: (h) => live.delete(h)
+      clearTimeout: (h) => live.delete(h),
+      Date: class extends Date { static now() { return clock; } }
     };
+    let clock = 1_000_000;
     const stop = runModule("features/tpu/content.ts", sandbox).start();
-    assert.deepStrictEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_tpu_data_update", "resize"], "posisi live + jepit HUD saat resize");
+    assert.deepStrictEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_tpu_data_update", "ks_tpu_game_state", "ks_tpu_garis_status", "resize"], "state game + posisi live + jepit HUD saat resize");
     assert.deepStrictEqual([...live.values()].map((t) => t.ms), [100]);
     assert.strictEqual(observers, 1);
     assert.deepStrictEqual(appended, [root]);
     assert.strictEqual(root.style.display, "block", "HUD tampil di halaman TPU");
+    const click = (sel) => el(sel).onclick({ preventDefault() {}, stopPropagation() {} });
+    const state = (o) => win.dispatchEvent({ type: "ks_tpu_game_state", detail: gameDetail(o) });
+    const loop = [...live.values()][0].fn;
+    const logs = () => el("#ks-tpu-log-list").innerHTML;
+
+    // Tanpa state game: HUD tidak menebak dan auto-geledah menolak mulai.
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "- / 12 Benda");
+    assert.match(el("#ks-tpu-status-cari").textContent, /State game tidak terbaca/);
+    click("#ks-btn-auto-geledah");
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "▶ Geledah 12 Benda");
+    assert.match(logs(), /Tidak bisa mulai: state game tidak terbaca/);
 
     // Posisi palsu diabaikan; posisi valid dipakai.
     win.dispatchEvent({ type: "ks_tpu_data_update", detail: { x: "1", y: 2 } });
     win.dispatchEvent({ type: "ks_tpu_data_update", detail: { x: 31.5, y: 150.8, yaw: 0 } });
 
-    el("#ks-btn-auto-geledah").onclick({ preventDefault() {}, stopPropagation() {} });
-    const loop = [...live.values()][0].fn;
+    // Jeda dari state game (`L`): tampil persis seperti game dan auto menolak mulai.
+    state({ jedaSampai: ANGKER + 5 * 60_000 + 1, sudah: ["lesung", "kandang", "bogus"] });
+    assert.match(logs(), /tidak terbaca: daftar sudah digeledah tidak sesuai/, "id asing = state ditolak utuh");
+    state({ jedaSampai: ANGKER + 5 * 60_000 + 1, sudah: ["lesung", "kandang"] });
+    assert.strictEqual(el("#ks-tpu-status-cari").textContent, "⏳ Bisa cari lagi dalam 6 menit");
+    assert.strictEqual(el("#ks-tpu-status-cari").dataset.kode, "jeda");
+    assert.strictEqual(el("#ks-tpu-waktu-server").textContent, "23:30 WIB");
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "10 / 12 Benda");
+    assert.strictEqual(el("#ks-item-lesung").dataset.state, "done");
+    click("#ks-btn-auto-geledah");
+    assert.match(logs(), /Tidak bisa mulai: Bisa cari lagi dalam 6 menit/);
+
+    // Jeda selesai: mulai, target pertama yang belum ada di daftar game.
+    state({ sudah: ["lesung", "kandang"] });
+    assert.strictEqual(el("#ks-tpu-status-cari").textContent, "✅ Siap cari · 10 benda tersisa");
+    click("#ks-btn-auto-geledah");
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "⏹ Berhenti");
     loop(); // IDLE -> target sumur
     assert.strictEqual(el("#ks-item-sumur").dataset.state, "target");
-    loop(); // terlalu cepat (< 150 ms): tidak ada aksi
-    assert.ok(!events.some((e) => e.type === "ks_tpu_teleport"));
+    clock += 200;
+    loop(); // kilat: teleport ke titik berdiri sumur
+    assert.ok(events.some((e) => e.type === "ks_tpu_teleport"));
+
+    // Tiba di sumur, tapi game belum memilih sumur (`N` null): tidak klik.
+    const sumur = { x: 39.5, y: 20.0 };
+    win.dispatchEvent({ type: "ks_tpu_data_update", detail: { ...sumur, yaw: 0 } });
+    const btn = { disabled: false, clicks: 0, click() { this.clicks++; } };
+    dom.set('[data-testid="tpu-geledah-btn"]', btn);
+    clock += 200;
+    loop();
+    assert.strictEqual(btn.clicks, 0, "tidak klik sebelum game memilih target");
+    state({ sudah: ["lesung", "kandang"], dekat: "sumur" });
+    clock += 200;
+    loop();
+    assert.strictEqual(btn.clicks, 1, "klik saat N.id = target");
+
+    // Hasil dari state game (`_`), daftar `$` bertambah; kartu hasil ditutup.
+    const tutup = { clicks: 0, click() { this.clicks++; } };
+    dom.set('[data-testid="tpu-hasil-tutup"]', tutup);
+    clock += 500;
+    state({ sudah: ["lesung", "kandang", "sumur"], dekat: "sumur", hasil: { tahap: "hasil", perabot: "sumur", pusaka: null, kecil: false, galat: null } });
+    assert.match(logs(), /Tercatat game: Sumur tua \(3\/12\)/);
+    loop();
+    assert.strictEqual(tutup.clicks, 1);
+    assert.strictEqual(el("#ks-item-sumur").dataset.state, "done");
+
+    // Game keluar dari jam angker / state hilang: auto berhenti dengan alasan.
+    state({ sudah: ["lesung", "kandang", "sumur"], serverNow: Date.parse("2026-12-03T10:00:00Z") });
+    loop();
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "▶ Geledah 12 Benda");
+    assert.match(logs(), /Auto-geledah berhenti: Di luar jam angker/);
+
+    // Refresh meminta state baru dari bridge.
+    click("#ks-btn-refresh-tpu");
+    assert.ok(events.some((e) => e.type === "ks_tpu_refresh"));
+
+    // Garis penanda: hanya ke benda yang belum ada di daftar game.
+    click("#ks-btn-garis-tpu");
+    const garis = events.filter((e) => e.type === "ks_tpu_garis").at(-1);
+    assert.strictEqual(garis.detail.on, true);
+    assert.strictEqual(garis.detail.items.length, 9);
+    assert.ok(!garis.detail.items.some((it) => ["sumur", "lesung", "kandang"].includes(it.id)));
+    assert.strictEqual(store.get("ks_tpu_garis"), "1");
+
+    // State basi (> 1,5 dtk tanpa kiriman bridge): tidak dipakai.
+    clock += 2000;
+    loop();
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "- / 12 Benda");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(events.at(-1))), { type: "ks_tpu_garis", detail: { on: false, items: [] } }, "garis dihapus saat state basi");
+    assert.ok(events.some((e) => e.type === "ks_tpu_set_stick" && e.detail.turn === 0 && e.detail.forward === 0), "stick dilepas saat auto berhenti");
+
+    // State segar lagi -> garis tampil; stop() harus menghapusnya.
+    state({ sudah: ["lesung", "kandang", "sumur"] });
+    clock += 1100;
+    loop();
+    assert.strictEqual(events.filter((e) => e.type === "ks_tpu_garis").at(-1).detail.on, true);
 
     stop();
     assert.strictEqual(win.count(), 0, "listener window dilepas");
     assert.strictEqual(live.size, 0, "loop dihentikan");
     assert.strictEqual(observers, 0, "observer diputus");
     assert.deepStrictEqual(removed, ["ks-tpu-hud-panel"]);
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(events.at(-1))), { type: "ks_tpu_set_stick", detail: { turn: 0, forward: 0 } }, "stick dilepas");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(events.at(-1))), { type: "ks_tpu_garis", detail: { on: false, items: [] } }, "garis dihapus");
   });
 });
