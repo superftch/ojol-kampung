@@ -20,6 +20,20 @@ Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 - **PATCH**: perbaikan bug atau penyesuaian kecil (termasuk perubahan tampilan) tanpa fitur baru.
 - Saat MINOR naik, PATCH kembali ke `0`; saat MAJOR naik, MINOR dan PATCH kembali ke `0`.
 
+### Kapan versi dinaikkan
+
+Versi naik **sekali per rilis**, bukan per commit atau per fitur.
+
+- **Jangan** mengubah `version` di [extension/package.json](extension/package.json) saat mengerjakan fitur/perbaikan biasa, dan jangan menaikkannya di branch fitur. Catat perubahan di bagian `## [Unreleased]` pada [CHANGELOG.md](CHANGELOG.md) tanpa nomor versi.
+- Versi hanya dinaikkan saat rilis diminta secara eksplisit, di `main`, dalam satu commit rilis (`chore(release): vX.Y.Z`).
+- **Validasi tingkat bump sebelum menaikkan versi.** Tinjau seluruh perubahan sejak rilis terakhir (`git log`/`git diff` dari commit rilis sebelumnya dan isi `[Unreleased]`), lalu tentukan satu tingkat bump berdasarkan perubahan paling berat:
+  - Ada perubahan yang membuat extension lama tidak kompatibel atau pengguna harus mengubah cara pakai → **MAJOR**.
+  - Tidak ada itu, tetapi ada fitur/opsi/toggle baru yang terlihat pengguna → **MINOR**.
+  - Hanya perbaikan bug, penyesuaian tampilan/teks, atau tuning nilai → **PATCH**.
+  - Refactor internal, migrasi tooling/build, tes, dan dokumentasi **tidak** menaikkan MAJOR atau MINOR; jika hanya itu yang berubah, cukup PATCH atau tidak perlu rilis.
+- Sebutkan hasil validasi (tingkat bump beserta alasannya, dengan menunjuk perubahan yang menentukannya) kepada user dan tunggu persetujuan sebelum mengubah `version`.
+- Versi baru harus selalu lebih besar dari versi rilis sebelumnya. Chrome tidak memperbarui extension ke versi yang lebih kecil.
+
 ### Kompatibilitas lobby mancing
 
 Kompatibilitas lobby ditentukan oleh **versi protokol lobby**, bukan versi extension. Rilis extension (patch, minor, maupun major) tidak boleh memblokir lobby.
