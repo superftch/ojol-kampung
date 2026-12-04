@@ -133,7 +133,7 @@ async def pair_start(request: Request, links: Annotated[ExtensionLinks, Depends(
 async def pair_poll(request: Request, links: Annotated[ExtensionLinks, Depends(get_links)]):
     body = await read_json(request, PairPoll)
     state, token = links.poll(body.device_code, device_label(request.headers.get("user-agent", "")))
-    if state != "linked":
+    if state != "linked" or token is None:
         return {"state": state}
     user = links.user_for_token(token)
     return {"state": "linked", "token": token, "user": _public(user)}
