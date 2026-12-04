@@ -274,18 +274,19 @@
 .ks-hud__body { padding: 12px; min-width: 0; }
 .ks-hud__section {
   background: var(--hud-surface);
-  border: 1px solid var(--kp-line);
+  border: 1px solid transparent;
   border-radius: var(--kp-radius-section);
   padding: 8px 10px;
 }
 .ks-hud__status {
   background: var(--hud-surface);
-  border: 1px solid var(--kp-line);
+  border: 1px solid transparent;
   color: var(--hud-text);
   border-radius: var(--kp-radius-section);
   padding: 8px 10px;
 }
 .ks-hud__meta { color: var(--hud-muted); font-size: 11.5px; }
+.ks-hud__meta:empty { display: none; }
 .ks-hud__badge {
   display: inline-flex;
   align-items: center;
@@ -318,16 +319,17 @@
   min-height: var(--hud-height);
   max-width: 100%;
 }
-.ks-hud :is(button, .ks-hud__link, select, input[type="number"], input[type="text"]) {
+/* R6.3B: :where() keeps the base control style at low specificity so shared component classes win. */
+.ks-hud :where(button, select, input[type="number"], input[type="text"]), .ks-hud .ks-hud__link {
   color: var(--hud-text);
   background: var(--hud-raised);
   border: 1px solid var(--hud-control);
   border-radius: var(--kp-radius-control);
   padding: 5px 9px;
 }
-.ks-hud :is(select, input[type="number"], input[type="text"]) { background: var(--kp-field); }
+.ks-hud :where(select, input[type="number"], input[type="text"]) { background: var(--kp-field); }
 .ks-hud :is(button, .ks-hud__link, summary) {
-  font-weight: 600;
+  font-weight: var(--kp-fw-regular);
   cursor: pointer;
   transition: background-color var(--kp-motion-hover) var(--kp-ease-out), border-color var(--kp-motion-hover) var(--kp-ease-out), color var(--kp-motion-hover) var(--kp-ease-out), transform var(--kp-motion-fast) var(--kp-ease-out);
 }
@@ -346,9 +348,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 .ks-hud :is(button, .ks-hud__link, summary, input, select):focus-visible {
-  outline: 2px solid var(--hud-accent);
-  outline-offset: -2px;
+  outline: 2px solid var(--kp-focus);
+  outline-offset: 1px;
 }
+/* Pointer focus never leaves a ring (R6.3B); the ring above is keyboard-only (:focus-visible). */
+:is(.ks-hud, .kp-popup) :is(button, summary, input, select, [tabindex]):focus:not(:focus-visible) { outline: none; }
 .ks-hud :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
   accent-color: var(--kp-primary);
   flex: none;
@@ -363,14 +367,16 @@
 .ks-hud button[aria-pressed="true"] {
   background: var(--kp-selected-bg);
   border-color: var(--kp-primary);
+  box-shadow: inset 0 0 0 1px var(--kp-primary);
   color: var(--kp-text);
+  font-weight: var(--kp-fw-strong);
 }
 .ks-hud .ks-hud__primary:not(:disabled) {
   background: var(--kp-primary);
   color: var(--kp-text-on-primary);
   border-color: transparent;
   border-radius: var(--kp-radius-control);
-  font-weight: var(--kp-fw-title);
+  font-weight: var(--kp-fw-strong);
   box-shadow: var(--kp-lift);
 }
 .ks-hud .ks-hud__primary:not(:disabled):hover { background: var(--kp-primary-hover); border-color: transparent; }
@@ -387,6 +393,14 @@
   background: var(--hud-hover);
   border-color: currentColor;
 }
+/* R7B: prasyarat belum terpenuhi (Signed out) — tombol tetap aktif, tetapi tampil sekunder; baris status menjelaskan. */
+.ks-hud .ks-hud__primary[data-prereq="unmet"]:not(:disabled) {
+  background: var(--kp-raised);
+  color: var(--kp-text);
+  border-color: var(--kp-line-strong);
+  box-shadow: var(--kp-bevel);
+}
+.ks-hud .ks-hud__primary[data-prereq="unmet"]:not(:disabled):hover { background: var(--kp-hover); border-color: var(--kp-line-strong); }
 
 .ks-hud .ks-hud__icon {
   display: inline-grid;
@@ -420,16 +434,17 @@
   border: 1px solid transparent;
   background: transparent;
   color: var(--hud-muted);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--kp-fs-control);
+  font-weight: var(--kp-fw-regular);
   text-align: center;
 }
 .ks-hud .ks-hud__tabs .ks-hud__tab:not([aria-selected="true"]):hover { background: var(--kp-hover); border-color: transparent; color: var(--kp-text); }
 .ks-hud .ks-hud__tabs .ks-hud__tab[aria-selected="true"] {
-  background: var(--hud-raised);
+  background: var(--kp-segment-on);
   border-color: var(--kp-line-strong);
-  box-shadow: var(--kp-lift);
+  box-shadow: var(--kp-bevel), var(--kp-lift);
   color: var(--hud-text);
+  font-weight: var(--kp-fw-strong);
 }
 
 /* Disclosure: chevron CSS (tanpa glyph) berputar saat dibuka; isi muncul langsung (fade ringan). */
@@ -493,89 +508,203 @@
   background: transparent;
   border-color: transparent;
 }
-.ks-hud--compass .ks-hud__meta { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+/* Compass telemetry: distance, depth and ETA read as separate labelled values (mono numbers). */
+.ks-hud--compass .ks-hud__meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; }
 
 #ks-radar-content { min-height: 0; overscroll-behavior: contain; }
-#ks-diving-radar-hud .ks-diving-options { margin-bottom: 8px; }
 
 /* Diving Radar: setelan dikelompokkan per kartu (judul + baris toggle + tombol segmen). */
-#ks-diving-radar-hud .ks-diving-live { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-#ks-diving-radar-hud .ks-diving-live__text { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; line-height: 1.35; }
-#ks-diving-radar-hud .ks-diving-panel > * + * { margin-top: 8px; }
-#ks-diving-radar-hud .ks-diving-group { display: grid; gap: 6px; }
-#ks-diving-radar-hud .ks-diving-group__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-#ks-diving-radar-hud .ks-diving-group__title {
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-live { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-live__text { flex: 1; min-width: 0; font-size: 12px; font-weight: var(--kp-fw-regular); line-height: 1.35; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-panel > * + * { margin-top: 8px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-group { display: grid; gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-group__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-group__title {
   margin: 0;
-  font: var(--kp-fw-title) 12px/1.3 var(--kp-font);
+  font: var(--kp-fw-strong) 12px/1.3 var(--kp-font);
   color: var(--kp-text);
 }
-#ks-diving-radar-hud .ks-diving-target .ks-diving-group__title { color: var(--hud-accent); }
-#ks-diving-radar-hud .ks-diving-target__coords { font-size: 12px; color: var(--hud-text); }
-#ks-diving-radar-hud .ks-diving-num { color: var(--hud-success); font-weight: 800; }
-#ks-diving-radar-hud .ks-diving-label { font-size: 11px; color: var(--hud-muted); font-weight: 600; margin-top: 2px; }
-#ks-diving-radar-hud .ks-diving-hint { font-size: 11px; color: var(--hud-muted); }
-#ks-diving-radar-hud .ks-diving-warn { font-size: 11px; color: var(--hud-warning); }
-#ks-diving-radar-hud .ks-diving-status { font-size: 12px; font-weight: 600; color: var(--hud-accent); }
-#ks-diving-radar-hud .ks-diving-wide { width: 100%; font-weight: 700; }
-#ks-diving-radar-hud .ks-diving-divider { height: 1px; background: var(--kp-line); margin: 2px 0; }
-#ks-diving-radar-hud .ks-diving-summary {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-target .ks-diving-group__title { color: var(--hud-accent); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-target__coords { font-size: 12px; color: var(--hud-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-num { color: var(--hud-success); font-weight: var(--kp-fw-strong); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-label { font-size: 11px; color: var(--hud-muted); font-weight: 600; margin-top: 2px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-hint { font-size: 11px; color: var(--hud-muted); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-warn { font-size: 11px; color: var(--hud-warning); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-status { font-size: 12px; font-weight: 600; color: var(--hud-accent); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-wide { width: 100%; font-weight: var(--kp-fw-regular); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-divider { height: 1px; background: var(--kp-line); margin: 2px 0; }
+/* Route summary: Kerang count, then labelled distance / ETA / speed so units never blur. */
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-summary {
+  display: grid; align-items: center; justify-content: stretch; gap: 4px;
   padding: 5px 8px; border-radius: var(--kp-radius-control); background: var(--hud-raised);
-  font-size: 12px; color: var(--hud-accent);
+  font-size: 12px; color: var(--kp-text);
 }
 
-#ks-diving-radar-hud .ks-diving-toggle {
-  display: flex; align-items: flex-start; gap: 8px;
-  padding: 5px 6px; border-radius: var(--kp-radius-control); cursor: pointer;
-}
-#ks-diving-radar-hud .ks-diving-toggle:hover { background: var(--hud-raised); }
-#ks-diving-radar-hud .ks-diving-toggle > input { margin: 2px 0 0; flex: none; cursor: pointer; accent-color: var(--kp-primary); }
-#ks-diving-radar-hud .ks-diving-toggle__text { display: grid; gap: 1px; min-width: 0; font-size: 12px; color: var(--hud-text); }
-#ks-diving-radar-hud .ks-diving-toggle__text > small { font-size: 11px; color: var(--hud-muted); }
-#ks-diving-radar-hud .ks-diving-toggle[data-tone="warn"] b { color: var(--kp-wait-text); }
-#ks-diving-radar-hud .ks-diving-toggle[data-tone="safe"] b { color: var(--kp-run-text); }
-#ks-diving-radar-hud .ks-diving-sub {
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-toggle[data-tone="warn"] .kp-t-label { color: var(--kp-wait-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-toggle[data-tone="safe"] .kp-t-label { color: var(--kp-run-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-sub {
   flex-direction: column; gap: 4px;
   margin-left: 14px; padding-left: 10px;
   border-left: 2px solid var(--kp-line-strong);
 }
-#ks-diving-radar-hud .ks-diving-radio { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--hud-muted); cursor: pointer; }
-#ks-diving-radar-hud .ks-diving-radio > input { margin: 0; accent-color: var(--kp-primary); }
-#ks-diving-radar-hud .ks-diving-radio:has(input:checked) { color: var(--hud-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-radio { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--hud-muted); cursor: pointer; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-radio > input { margin: 0; accent-color: var(--kp-primary); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-radio:has(input:checked) { color: var(--hud-text); }
 
-#ks-diving-radar-hud .ks-diving-seg { display: grid; gap: 4px; }
-#ks-diving-radar-hud .ks-diving-seg--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#ks-diving-radar-hud .ks-diving-seg--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#ks-diving-radar-hud .ks-diving-seg--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-#ks-diving-radar-hud .ks-diving-seg > button { cursor: pointer; padding-inline: 4px; }
-#ks-diving-radar-hud .ks-diving-seg > button > small { display: block; font-size: 11px; opacity: 0.75; }
-#ks-diving-radar-hud .ks-diving-seg > button[aria-pressed="true"] {
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg { display: grid; gap: 4px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg > button { cursor: pointer; padding-inline: 4px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg > button > small { display: block; font-size: 11px; opacity: 0.75; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg > button[aria-pressed="true"] {
   font-weight: 700;
   color: var(--hud-text);
   background: var(--kp-selected-bg);
   border-color: var(--kp-primary);
 }
-#ks-diving-radar-hud .ks-diving-stat { display: grid; gap: 2px; padding: 5px 7px; border-radius: 6px; background: var(--hud-raised); }
-#ks-diving-radar-hud .ks-diving-stat__label { font-size: 11px; font-weight: 700; }
-#ks-diving-radar-hud .ks-diving-stat__value { font-size: 11px; font-weight: 800; }
-#ks-diving-radar-hud .ks-diving-stat__sub { font-size: 11px; color: var(--hud-muted); text-align: right; }
-#ks-diving-radar-hud :is(.ks-diving-stat__sub, #ks-stat-mutiara-server)[data-tone="ok"] { color: var(--kp-run-text); }
-#ks-diving-radar-hud :is(.ks-diving-stat__sub, #ks-stat-mutiara-server)[data-tone="fail"] { color: var(--kp-stop-text); }
-#ks-diving-radar-hud .ks-diving-toolbar { gap: 6px; }
-#ks-diving-radar-hud .ks-diving-list {
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat { display: grid; gap: 2px; padding: 5px 0; border-radius: 6px; background: transparent; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat__label { font-size: 11px; font-weight: var(--kp-fw-regular); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat__value { font-size: 11px; font-weight: var(--kp-fw-strong); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat__sub { font-size: 11px; color: var(--hud-muted); text-align: left; }
+:is(#ks-diving-radar-hud, #ks-diving-view) :is(.ks-diving-stat__sub, #ks-stat-mutiara-server)[data-tone="ok"] { color: var(--kp-run-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) :is(.ks-diving-stat__sub, #ks-stat-mutiara-server)[data-tone="fail"] { color: var(--kp-stop-text); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-toolbar { gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-list {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start;
   max-height: 240px; overflow-y: auto; font-size: 12px; color: var(--hud-muted);
 }
-#ks-diving-radar-hud .ks-diving-list--tall { max-height: 300px; gap: 6px; }
-#ks-diving-radar-hud .ks-diving-list--short { max-height: 140px; font-size: 11.5px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-list--tall { max-height: 300px; gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-list--short { max-height: 140px; font-size: 11.5px; }
 
+/* R6.3D (≤ 900 px): the compass sits above the game's bottom navigation (56 px bar, 10 px from the edge) instead of
+   on top of it. While the workspace sheet is open it is centred in the free band beside the sheet (the sheet follows
+   the dock side), wrapping its telemetry when narrow. A dragged position still wins (inline left/top, bottom auto). */
 @media (max-width: 900px) {
-  .ks-hud--compass { top: auto; bottom: 12px; }
+  .ks-hud--compass { top: auto; bottom: 78px; max-width: calc(100vw - 144px); }
+  /* Band between the sheet (dock on the left: sheet ends ~460px) and the native right toolbar (~72px from the edge). */
+  html:has(#ks-workspace[data-ks-dock-side="left"]:not([hidden])) .ks-hud--compass { left: calc(50% + 194px); max-width: max(220px, calc(100vw - 544px)); }
+  html:has(#ks-workspace[data-ks-dock-side="right"]:not([hidden])) .ks-hud--compass { left: calc(50% - 230px); max-width: max(260px, calc(100vw - 472px)); }
+}
+/* Below ~844 px the band beside the sheet is under 300 px: the compass moves to the top band (where wider screens keep
+   it), right-aligned before the native compass button, above the sheet's top edge, at 300 px instead of squeezing. */
+@media (max-width: 843px) {
+  html:has(#ks-workspace[data-ks-dock-side="left"]:not([hidden])) .ks-hud--compass { top: 18px; bottom: auto; left: auto; right: 72px; transform: none; max-width: 300px; }
+}
+/* The compass action keeps its label on one line in narrow bands; the telemetry wraps instead. */
+#ks-compass-hud #ks-hud-autopilot-btn { white-space: nowrap; flex: none; }
+/* R6.3C: below 1440px the centred compass ran into the open workspace sheet (top right). Centre it in the band
+   between the game's left buttons (~210px) and the sheet (~460px incl. its gutter); narrow bands wrap the
+   telemetry instead of widening. A dragged position still wins (inline left/top). */
+@media (min-width: 901px) and (max-width: 1439px) {
+  .ks-hud--compass { left: calc(50% - 125px); max-width: max(300px, calc(100vw - 690px)); }
 }
 
 /* Instrument components: shared by module HUDs. State lives in data-* so JS
    never hard-codes colors and every module reads the same semantic palette. */
 .ks-hud__stack { display: grid; gap: 10px; }
+
+/* Unified Workspace (R6.2A.1, L-01): header and view tabs stay in place; only the view content scrolls.
+   The root's max-height (above) bounds the column; exactly one element scrolls at a time. */
+.ks-hud.ks-hud--workspace { display: flex; flex-direction: column; overflow: hidden; }
+.ks-hud--workspace > .ks-hud__header { flex: none; cursor: default; }
+.ks-hud--workspace > .ks-hud__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+  padding: 12px 0 0;
+}
+.ks-hud--workspace > .ks-hud__body > .ks-hud__tabs { flex: none; margin-inline: 12px; }
+.ks-hud--workspace > .ks-hud__body > [role="tabpanel"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kp-line-strong) transparent;
+  padding: 0 12px 12px;
+}
+/* Activity view: the "All activities" row stays put and the activity content scrolls instead of the panel. */
+.ks-hud--workspace > .ks-hud__body > [role="tabpanel"]:has(> .ks-hud__scroll) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-inline-end: 0;
+  scrollbar-gutter: auto;
+}
+.ks-hud--workspace .ks-hud__scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--kp-line-strong) transparent;
+  padding-inline-end: 12px;
+  align-content: start;
+}
+.ks-hud--workspace .ks-hud__scroll::-webkit-scrollbar,
+.ks-hud--workspace [role="tabpanel"]::-webkit-scrollbar { width: 5px; }
+.ks-hud--workspace .ks-hud__scroll::-webkit-scrollbar-thumb,
+.ks-hud--workspace [role="tabpanel"]::-webkit-scrollbar-thumb { background: var(--kp-line-strong); border-radius: 999px; }
+/* Floating Dock (R6.2A.1): the minimized workspace is one icon button that continues the game's right toolbar:
+   the same measured button size (40-48 px → --ks-dock-size), corner radius and gap, placed right after its last
+   button. Light chrome like the native buttons; the Pocket icon carries the green accent. The expanded panel is
+   anchored to it (shared/workspace/dock.ts). */
+.ks-hud.ks-hud--workspace[hidden] { display: none !important; }
+/* Views never stretch to the sheet's height: content stays at its natural size at the top. */
+.ks-hud--workspace [role="tabpanel"], .ks-hud--workspace .ks-hud__stack { align-content: start; }
+.ks-hud.ks-ws-dock {
+  --ks-dock-size: 44px;
+  display: inline-grid;
+  place-items: center;
+  width: var(--ks-dock-size);
+  height: var(--ks-dock-size);
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  border: 1px solid var(--kp-line);
+  border-radius: var(--kp-radius-hud);
+  background: var(--kp-screen);
+  color: var(--kp-primary);
+  box-shadow: var(--kp-lift);
+  cursor: grab;
+  touch-action: none;
+  /* One layer above the other extension panels so the dock is never buried under them. */
+  z-index: 999999;
+  transition: background-color var(--kp-motion-hover) var(--kp-ease-out), border-color var(--kp-motion-hover) var(--kp-ease-out);
+}
+.ks-hud.ks-ws-dock:hover { background: var(--kp-hover); }
+.ks-hud.ks-ws-dock:active { background: var(--kp-pressed); }
+/* Open state keeps the same solid button (no see-through tint over the map); only the border turns green. */
+.ks-hud.ks-ws-dock[aria-expanded="true"] { border-color: var(--kp-primary); box-shadow: var(--kp-lift), inset 0 0 0 1px var(--kp-primary); }
+.ks-hud.ks-ws-dock[data-ks-dragging] { cursor: grabbing; }
+/* Floating Dock follows the shared focus ring. */
+.ks-hud.ks-ws-dock:focus-visible { outline: none; box-shadow: var(--kp-lift), var(--kp-ring); }
+/* Same icon style as the game's toolbar: dark outline with a coloured fill (duotone), not a thin line. */
+.ks-hud.ks-ws-dock > .kp-icon { color: var(--kp-text); stroke-width: 2.25; }
+.ks-hud.ks-ws-dock > .kp-icon > rect:first-child { fill: var(--kp-run); }
+.ks-hud.ks-ws-dock > .kp-icon > rect:not(:first-child) { fill: var(--kp-sage); }
+.ks-ws-dock__badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--kp-radius-pill);
+  border: 2px solid var(--kp-screen);
+  background: var(--kp-primary);
+  color: var(--kp-text-on-primary);
+  font: var(--kp-fw-title) var(--kp-fs-meta)/1 var(--kp-font);
+  pointer-events: none;
+}
 .ks-hud__row {
   display: flex;
   align-items: center;
@@ -587,10 +716,36 @@
 
 /* Utilitas kecil pengganti style inline di markup HUD (warna lewat token, bukan hex). */
 .ks-hud__list { display: grid; gap: 2px; }
+/* R7A.2: baris navigasi penuh (Activities, Overview) — seluruh baris adalah satu tombol, chevron = "buka".
+   `button.` menyamai spesifisitas gaya tombol umum (0,2,1) agar min-height baris menang. */
+.ks-hud button.ks-hud__nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--kp-row-h);
+  padding: 4px 6px;
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+  font-weight: var(--kp-fw-regular);
+  cursor: pointer;
+  transition: background-color var(--kp-motion-hover) var(--kp-ease-out);
+}
+.ks-hud .ks-hud__nav-row:hover { background: var(--kp-hover); }
+/* R7B: aksi kontekstual di pemberitahuan aktivitas (tautan "Go to …", Mancing mini window). */
+.ks-hud .ks-ws-notice-actions { display: flex; flex-wrap: wrap; gap: var(--kp-space-3); }
+/* A link styled as a button gets the same base size as <button> (`.ks-hud :is(button, …)` above outranks
+   .kp-btn--sm), so "Go to <area>" matches the action button beside it. */
+.ks-hud a.kp-btn { text-decoration: none; min-height: var(--hud-height); font-size: 12px; line-height: 1.25; }
+.ks-hud .ks-hud__nav-row > .kp-with-icon > .kp-icon { color: var(--kp-activity); }
+.ks-hud .ks-hud__nav-row > .ks-hud__inline > .kp-icon:last-child { color: var(--kp-text-muted); }
+.ks-hud .ks-hud__nav-row + .ks-hud__nav-row { border-top-color: var(--kp-line); border-top-left-radius: 0; border-top-right-radius: 0; }
 .ks-hud__inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .ks-hud__strong { color: var(--hud-text); }
 .ks-hud__small { font-size: 11px; line-height: 1.4; }
-.ks-hud__label { font-size: 11px; font-weight: 700; color: var(--hud-muted); }
+.ks-hud__label { font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); color: var(--kp-text); letter-spacing: 0.01em; }
 .ks-hud__divider { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--kp-line); }
 .ks-hud__panel {
   background: var(--hud-surface);
@@ -601,20 +756,18 @@
 }
 .ks-hud__scroll { overflow-y: auto; overscroll-behavior: contain; }
 .ks-hud__ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.ks-hud__grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; }
 .ks-hud__tone-muted { color: var(--hud-muted); }
 .ks-hud__tone-ok { color: var(--hud-success); }
 .ks-hud__tone-warn { color: var(--hud-warning); }
 .ks-hud__tone-danger { color: var(--hud-danger); }
 .ks-hud__tone-accent { color: var(--hud-accent); }
 .ks-hud .ks-hud__num { width: 64px; text-align: right; }
-.ks-hud__options--single { grid-template-columns: 1fr; }
 .ks-hud__actions--pair { grid-template-columns: 1fr auto; }
 
 .ks-hud .ks-hud__status {
   position: relative;
   padding-inline-start: 14px;
-  font-weight: 600;
+  font-weight: var(--kp-fw-regular);
 }
 .ks-hud .ks-hud__status::before {
   content: '';
@@ -625,32 +778,32 @@
   border-radius: 2px;
   background: var(--hud-muted);
 }
-.ks-hud[data-run="on"] .ks-hud__status::before { background: var(--hud-success); }
+/* Running accent: legacy panel root, or an activity view inside the workspace (R6.2A). */
+:is(.ks-hud[data-run="on"], .ks-hud [data-run="on"]) .ks-hud__status::before { background: var(--hud-success); }
 
 .ks-hud__stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
-  gap: 1px;
-  border-radius: var(--kp-radius-section);
-  overflow: hidden;
-  background: var(--kp-line);
-  border: 1px solid var(--kp-line);
+  gap: 0;
 }
 .ks-hud__stat {
   display: grid;
   gap: 1px;
-  padding: 7px 10px;
-  background: var(--hud-surface);
+  padding: 2px 12px;
+  border-left: 1px solid var(--kp-line);
   min-width: 0;
 }
+.ks-hud__stat:first-child { padding-left: 0; border-left: 0; }
 .ks-hud__stat-label { color: var(--hud-muted); font-size: 11px; }
 .ks-hud__stat-value {
-  font: 600 17px/1.15 var(--kp-font-mono);
+  font: 600 15px/1.2 var(--kp-font-mono);
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--hud-text);
 }
 .ks-hud__stat-value[data-tone="coin"] { color: var(--hud-warning); }
+/* Unit written once beside the number (Minigame); it stays with the number instead of wrapping alone. */
+.ks-hud__stat-unit { margin-inline-start: 4px; font: var(--kp-fw-regular) var(--kp-fs-meta)/1 var(--kp-font); letter-spacing: 0; color: var(--kp-text-muted); white-space: nowrap; }
 
 .ks-hud__meters { display: grid; gap: 7px; }
 .ks-hud__meter {
@@ -661,7 +814,7 @@
   font-size: 12px;
 }
 .ks-hud__meter-label { color: var(--hud-muted); }
-.ks-hud__meter-value { font-weight: 700; color: var(--hud-success); }
+.ks-hud__meter-value { font-family: var(--kp-font-mono); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-regular); color: var(--hud-text); }
 .ks-hud__meter-track {
   grid-column: 1 / -1;
   height: 6px;
@@ -683,7 +836,7 @@
 .ks-hud__meter[data-level="none"] .ks-hud__meter-value { color: var(--hud-muted); }
 
 .ks-hud__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.ks-hud__actions > .ks-hud__primary { grid-column: 1 / -1; min-height: 40px; font-size: 13px; }
+.ks-hud__actions > .ks-hud__primary { grid-column: 1 / -1; min-height: 38px; font-size: 13px; }
 .ks-hud__actions > .ks-hud__wide { grid-column: 1 / -1; }
 .ks-hud__actions > :is(button, .ks-hud__link) {
   display: grid;
@@ -736,31 +889,33 @@
   border-color: var(--kp-info);
 }
 
-.ks-hud__options {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px 10px;
-  font-size: 12px;
-}
-.ks-hud__options > label { display: flex; align-items: center; gap: 6px; }
-.ks-hud__options > .ks-hud__wide { grid-column: 1 / -1; }
 .ks-hud__field {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   font-size: 12px;
   color: var(--hud-muted);
 }
 .ks-hud__field > :is(input, select) { width: 120px; flex: none; }
-.ks-hud details.ks-hud__section > summary { margin: -4px -6px; }
+/* R6.3B: a select keeps its whole selected value; when the row is too narrow it moves under its label. */
+.ks-hud__field > select { width: auto; flex: 1 0 140px; max-width: 100%; }
+.ks-hud__field > span:first-child { flex: 1 1 auto; min-width: 0; }
+.ks-hud details.ks-hud__section > summary { margin: -4px -6px; font-weight: var(--kp-fw-strong); }
 .ks-hud details.ks-hud__section[open] > summary { margin-bottom: 6px; }
 .ks-hud details.ks-hud__section > :not(summary) + * { margin-top: 8px; }
+/* R6.3D: routine activity logs sit in a quiet, collapsed "Activity log" disclosure below the controls. */
+.ks-hud details.ks-hud__logs { padding-block: 4px; border-color: transparent; background: transparent; box-shadow: none; }
+.ks-hud details.ks-hud__logs > summary { font-weight: var(--kp-fw-regular); font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
+.ks-hud details.ks-hud__logs[open] > summary { color: var(--kp-text); }
+/* Kerja (R6.3D): Kantor availability (open/closed) is its own line, separate from the execution status. */
+.ks-hud .ks-kerja-avail { display: inline-flex; align-items: center; gap: var(--kp-space-2); font-weight: var(--kp-fw-strong); color: var(--kp-wait-text); }
+.ks-hud .ks-kerja-avail[data-state="open"] { color: var(--kp-run-text); }
 .ks-hud__actions--tools { grid-template-columns: 1fr auto auto; }
 .ks-hud__actions--tools > .ks-hud__primary { grid-column: auto; }
 .ks-hud__actions--tools > .ks-hud__icon-btn { width: 40px; padding: 0; }
 .ks-keb-meter .ks-hud__meter-label { display: flex; align-items: center; gap: 6px; }
-.ks-keb-meter input { margin: 0; }
 .ks-mg-quota { font: 600 11.5px/1 var(--kp-font-mono); color: var(--kp-text-muted); }
 .ks-mg-quota[data-left="yes"] { color: var(--kp-run-text); }
 
@@ -770,7 +925,7 @@
   background: var(--kp-stop);
   border: 1px solid var(--kp-stop-text);
   color: var(--kp-text-on-primary);
-  font-weight: 750;
+  font-weight: var(--kp-fw-strong);
   text-align: center;
 }
 .ks-hud .ks-bb-num { width: 52px; min-height: 28px; padding: 2px 4px; text-align: center; }
@@ -778,7 +933,7 @@
 .ks-futsal-score {
   display: flex;
   justify-content: center;
-  font: 650 20px/1.1 var(--kp-font-mono);
+  font: var(--kp-fw-strong) 18px/1.1 var(--kp-font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
@@ -796,86 +951,77 @@
 .ks-futsal-debug__text { margin: 0 0 6px; white-space: pre-wrap; font: 11px/1.45 var(--kp-font-mono); color: var(--kp-text); }
 
 /* Berburu: tata letak HUD (dulu style inline di berburu/hud.ts). */
-#ks-berburu-hud #ks-berburu-body { flex-direction: column; gap: 8px; }
-#ks-berburu-hud .ks-bb-radar-wrap {
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-body { flex-direction: column; gap: 8px; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-radar-wrap {
   display: flex; align-items: center; gap: 10px; padding: 7px;
   background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: var(--kp-radius-section);
 }
-#ks-berburu-hud #ks-berburu-radar {
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-radar {
   flex-shrink: 0; border-radius: 50%;
   background: var(--kp-radar-bg); border: 1px solid var(--hud-control);
 }
-#ks-berburu-hud .ks-bb-readout { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-#ks-berburu-hud #ks-berburu-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; color: var(--hud-muted); }
-#ks-berburu-hud .ks-bb-span2 { grid-column: span 2; }
-#ks-berburu-hud .ks-bb-card {
-  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: var(--kp-radius-control); overflow: hidden;
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-readout { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; color: var(--hud-muted); }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-span2 { grid-column: span 2; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-card {
+  background: var(--hud-surface); border: 1px solid transparent; border-radius: var(--kp-radius-control); overflow: hidden;
 }
-#ks-berburu-hud #ks-bb-plan-toggle {
-  width: 100%; display: flex; align-items: center; justify-content: space-between; font-weight: 700;
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-bb-plan-toggle {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--kp-space-4);
+  padding: var(--kp-space-4) var(--kp-space-5); font-weight: var(--kp-fw-strong);
 }
-#ks-berburu-hud #ks-bb-plan-body { flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid var(--hud-control); }
-#ks-berburu-hud .ks-bb-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-#ks-berburu-hud .ks-bb-plan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
-#ks-berburu-hud .ks-bb-plan-opts {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 12px; color: var(--hud-muted);
+/* Satu garis tepi isi kartu planner: judul, progres, dan isi sama-sama menjorok --kp-space-5. */
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-bb-plan-body {
+  flex-direction: column; gap: var(--kp-space-4); padding: var(--kp-space-5); border-top: 1px solid var(--kp-line);
 }
-#ks-berburu-hud .ks-bb-plan-opts > label { display: flex; align-items: center; gap: 4px; }
-#ks-berburu-hud #ks-bb-plan-apply { width: 100%; font-weight: 700; }
-#ks-berburu-hud .ks-bb-sum-row { display: flex; justify-content: space-between; }
-#ks-berburu-hud .ks-bb-sum-total {
-  align-items: center; margin-top: 2px; padding-top: 3px; border-top: 1px solid var(--kp-line);
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-plan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-bb-progress { display: grid; gap: var(--kp-space-4); padding: var(--kp-space-4) var(--kp-space-5) var(--kp-space-5); }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-animals > dd { font-family: inherit; }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-bb-plan-summary { padding: 0; background: transparent; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-plan-custom:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
+/* Tanpa jarak kolom supaya garis total menyambung; jarak label–nilai dari padding dt. */
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-plan-kv { column-gap: 0; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-plan-kv > dt { padding-right: var(--kp-space-4); }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-plan-kv > .ks-bb-sum-total {
+  margin-top: var(--kp-space-2); padding-top: var(--kp-space-3); border-top: 1px solid var(--kp-line); color: var(--kp-text); font-weight: var(--kp-fw-strong);
 }
-#ks-berburu-hud .ks-bb-profit { font-weight: 700; }
-#ks-berburu-hud .ks-bb-sum-warn { margin-top: 3px; }
-#ks-berburu-hud .ks-bb-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-#ks-berburu-hud .ks-bb-toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-#ks-berburu-hud #ks-berburu-list { display: flex; flex-direction: column; gap: 5px; max-height: 240px; }
-#ks-berburu-hud .ks-bb-empty { text-align: center; padding: 8px; }
-#ks-berburu-hud .ks-bb-animal {
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-profit { font-weight: var(--kp-fw-strong); }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-sum-warn { margin-top: var(--kp-space-4); }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-list { display: flex; flex-direction: column; gap: 5px; max-height: 240px; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-empty { text-align: center; padding: 8px; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-animal {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px;
   background: var(--kp-raised); border: 1px solid var(--kp-line); border-radius: var(--kp-radius-control);
 }
-#ks-berburu-hud .ks-bb-animal__main { flex: 1; min-width: 0; }
-#ks-berburu-hud .ks-bb-animal__name { font-weight: 600; }
-#ks-berburu-hud .ks-bb-animal__actions { display: flex; gap: 4px; flex-shrink: 0; }
-#ks-berburu-hud :is(.ks-bb-aim-one, .ks-bb-walk-one) {
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-animal__main { flex: 1; min-width: 0; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-animal__name { font-weight: 600; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-animal__actions { display: flex; gap: 4px; flex-shrink: 0; }
+:is(#ks-berburu-hud, #ks-berburu-view) :is(.ks-bb-aim-one, .ks-bb-walk-one) {
+  display: inline-grid; place-items: center; min-width: 28px;
   border: none; border-radius: 5px; padding: 4px 7px; font-size: 11px;
   background: var(--hud-raised); color: var(--hud-text);
 }
-#ks-berburu-hud .ks-bb-aim-one { background: var(--kp-primary); color: var(--kp-text-on-primary); }
-#ks-berburu-hud :is(.ks-bb-aim-one, .ks-bb-walk-one) { display: inline-grid; place-items: center; min-width: 28px; }
+:is(#ks-berburu-hud, #ks-berburu-view) .ks-bb-aim-one { background: var(--kp-primary); color: var(--kp-text-on-primary); }
 /* Peringatan: ikon + teks (tanpa denyut); [hidden] menyembunyikan. */
-#ks-berburu-hud #ks-berburu-alert { display: flex; align-items: center; justify-content: center; gap: var(--kp-space-3); }
-#ks-berburu-hud #ks-berburu-autostatus > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-alert { display: flex; align-items: center; justify-content: center; gap: var(--kp-space-3); }
+:is(#ks-berburu-hud, #ks-berburu-view) #ks-berburu-autostatus > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Airsoft: tata letak HUD (dulu style inline di airsoft/hud.ts). */
-#ks-airsoft-hud #ks-as-tiket { font-weight: 700; margin-bottom: 4px; }
-#ks-airsoft-hud :is(#ks-as-ruang, #ks-as-laga, #ks-as-rekap) { margin-bottom: 6px; }
-#ks-airsoft-hud #ks-as-rekap { font-size: 12px; }
-#ks-airsoft-hud .ks-as-radar { border-top: 1px solid var(--hud-control); padding-top: 6px; margin-bottom: 6px; }
-#ks-airsoft-hud .ks-as-radar__head { margin-bottom: 4px; }
-#ks-airsoft-hud .ks-as-radar__title { font-size: 12px; font-weight: 700; color: var(--kp-run-text); }
-#ks-airsoft-hud #ks-as-3d-status { font-size: 12px; color: var(--hud-muted); }
-#ks-airsoft-hud #ks-as-3d-status[data-tone="ok"] { color: var(--hud-success); }
-#ks-airsoft-hud #ks-as-3d-status[data-tone="warn"] { color: var(--hud-warning); }
-#ks-airsoft-hud .ks-as-opts {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; margin-bottom: 5px;
-  font-size: 12px; color: var(--hud-muted);
-}
-#ks-airsoft-hud .ks-as-alerts {
-  display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px;
-  font-size: 12px; color: var(--hud-muted);
-}
-#ks-airsoft-hud :is(.ks-as-opts, .ks-as-alerts) > label { display: flex; align-items: center; gap: 6px; }
-#ks-airsoft-hud #ks-as-radar-list { max-height: 115px; padding: 4px 6px; }
-#ks-airsoft-hud #ks-as-warn {
-  width: 42px; padding: 1px 3px; border-radius: 4px;
-  background: var(--hud-surface); color: var(--hud-text); border: 1px solid var(--hud-control);
-}
-#ks-airsoft-hud .ks-as-actions { display: flex; gap: 6px; }
-#ks-airsoft-hud #ks-as-refresh { flex: 1; justify-content: center; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-tiket { font-weight: var(--kp-fw-strong); margin-bottom: 4px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) :is(#ks-as-ruang, #ks-as-laga, #ks-as-rekap) { margin-bottom: 6px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-rekap { font-size: 12px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) .ks-as-radar { border-top: 1px solid var(--hud-control); padding-top: 6px; margin-bottom: 6px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) .ks-as-radar__head { margin-bottom: 4px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) .ks-as-radar__title { font-size: 12px; font-weight: var(--kp-fw-strong); color: var(--kp-run-text); }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-3d-status { font-size: 12px; color: var(--hud-muted); }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-3d-status[data-tone="ok"] { color: var(--hud-success); }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-3d-status[data-tone="warn"] { color: var(--hud-warning); }
+:is(#ks-airsoft-hud, #ks-airsoft-view) :is(.ks-as-opts, .ks-as-alerts) { margin-bottom: 6px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-radar-list { max-height: 115px; padding: 4px 6px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-warn { width: 56px; text-align: center; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) .ks-as-actions { display: flex; gap: 6px; }
+:is(#ks-airsoft-hud, #ks-airsoft-view) #ks-as-refresh { flex: 1; justify-content: center; }
 /* Armed confirm "Delete history": tekan pertama menampilkan konsekuensi. */
 
 /* Diving: kompas & daftar (dulu style inline di diving/hud.ts). */
@@ -910,39 +1056,41 @@
 #ks-compass-hud #ks-compass-badge[data-state="langka"] { background: var(--kp-selected-bg); border-color: var(--kp-primary); color: var(--kp-primary); }
 #ks-compass-hud #ks-compass-badge[data-state="biasa"] { background: var(--kp-wait-bg); border-color: var(--kp-currency); color: var(--kp-currency); }
 #ks-diving-radar-hud #ks-radar-content { flex: 1; overflow-y: auto; }
-#ks-diving-radar-hud .ks-diving-spawn { display: flex; justify-content: space-between; gap: 6px; }
-#ks-diving-radar-hud .ks-diving-spawn__total { font-weight: 700; color: var(--kp-info-text); margin-bottom: 2px; }
-#ks-diving-radar-hud .ks-diving-dim { color: var(--kp-text-muted); }
-#ks-diving-radar-hud .ks-diving-rank {
+/* R6.2C: inside the workspace the activity view scrolls as a whole (L-01), so feature lists do not scroll on their own. */
+:is(#ks-diving-view .ks-diving-list, #ks-berburu-view #ks-berburu-list, #ks-airsoft-view #ks-as-radar-list) { max-height: none; overflow: visible; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-spawn { display: flex; justify-content: space-between; gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-spawn__total { font-weight: var(--kp-fw-strong); color: var(--kp-info-text); margin-bottom: 2px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-dim { color: var(--kp-text-muted); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-rank {
   margin-right: 4px; padding: 1px 4px; border-radius: 3px; font-size: 11px;
   background: var(--kp-info-bg); color: var(--kp-info-text);
 }
-#ks-diving-radar-hud .ks-diving-item__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
-#ks-diving-radar-hud .ks-diving-item__name { font-weight: 700; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item__name { font-weight: var(--kp-fw-strong); }
 /* Baris kerang: state & kategori dari data-* (dulu kerangItemStyle inline). */
-#ks-diving-radar-hud .ks-diving-item {
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item {
   width: 100%; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px;
   padding: 8px; text-align: left; border-radius: 4px; cursor: default;
   background: var(--kp-raised); border: 1px solid var(--kp-line); border-left: 4px solid var(--kp-line-strong);
 }
-#ks-diving-radar-hud button.ks-diving-item { cursor: pointer; }
-#ks-diving-radar-hud .ks-diving-item[data-kategori="langka"] { border-left-color: var(--kp-primary); }
-#ks-diving-radar-hud .ks-diving-item[data-kategori="biasa"] { border-left-color: var(--kp-currency); }
-#ks-diving-radar-hud .ks-diving-item[data-kategori="langka"] .ks-diving-item__name { color: var(--kp-primary); }
-#ks-diving-radar-hud .ks-diving-item[data-kategori="biasa"] .ks-diving-item__name { color: var(--kp-currency); }
-#ks-diving-radar-hud .ks-diving-item[data-state="selected"] { background: var(--kp-selected-bg); border-color: var(--kp-primary); }
-#ks-diving-radar-hud .ks-diving-item[data-state="skipped"] { border-left-color: var(--kp-wait); }
-#ks-diving-radar-hud .ks-diving-item[data-state="opened"] { opacity: 0.6; text-decoration: line-through; border-left-color: var(--kp-line); }
-#ks-diving-radar-hud .ks-diving-item[data-state="opened"] .ks-diving-item__name { color: var(--kp-text-muted); }
-#ks-diving-radar-hud .ks-diving-row { display: flex; justify-content: space-between; gap: 6px; }
-#ks-diving-radar-hud .ks-diving-row--card { padding: 4px 6px; border-radius: 4px; background: var(--kp-raised); }
+:is(#ks-diving-radar-hud, #ks-diving-view) button.ks-diving-item { cursor: pointer; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-kategori="langka"] { border-left-color: var(--kp-primary); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-kategori="biasa"] { border-left-color: var(--kp-currency); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-kategori="langka"] .ks-diving-item__name { color: var(--kp-primary); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-kategori="biasa"] .ks-diving-item__name { color: var(--kp-currency); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-state="selected"] { background: var(--kp-selected-bg); border-color: var(--kp-primary); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-state="skipped"] { border-left-color: var(--kp-wait); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-state="opened"] { opacity: 0.6; text-decoration: line-through; border-left-color: var(--kp-line); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item[data-state="opened"] .ks-diving-item__name { color: var(--kp-text-muted); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-row { display: flex; justify-content: space-between; gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-row--card { padding: 4px 6px; border-radius: 4px; background: var(--kp-raised); }
 /* Kotak salin manual log Diving (di luar .ks-hud: tanpa token). */
 .ks-diving-copy-fallback {
   position: fixed; left: 8px; bottom: 8px; width: 420px; height: 160px; z-index: 2147483647;
   font: 12px/1.35 ui-monospace, monospace;
 }
-#ks-diving-radar-hud .ks-diving-item__dist { font-size: 11px; font-weight: 700; color: var(--hud-accent); }
-#ks-diving-radar-hud .ks-diving-item__line { display: block; font-size: 11px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item__dist { font-size: 11px; font-weight: var(--kp-fw-strong); color: var(--hud-accent); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-item__line { display: block; font-size: 11px; }
 
 /* ---------------------------------------------------------------------------------------------
    Komponen bersama R3 (docs/DESIGN-SYSTEM.md §5). Dipakai HUD dan popup; semua state lewat
@@ -1014,3 +1162,402 @@
 
 /* State kosong/memuat/galat: satu pola. */
 :is(.ks-hud, .kp-popup) .kp-empty { display: flex; align-items: center; justify-content: center; gap: var(--kp-space-3); padding: var(--kp-space-4); color: var(--kp-text-muted); font-size: var(--kp-fs-control); text-align: center; }
+
+/* ---------------------------------------------------------------------------------------------
+   R6.3B: komponen global yang disetujui (R6.3A showcase/components.css). Selektor datar, dicakup ke akar
+   extension; state paksa showcase (`data-force`) tidak ikut. Hierarki dari tipe & spasi, bukan garis; satu
+   status per header; kontrol seukuran tugasnya.
+   --------------------------------------------------------------------------------------------- */
+:is(.ks-hud, .kp-popup) {
+  --kp-fw-body: 400;
+  --kp-row-h: 36px;
+  --kp-ctl-h: 30px;
+  --kp-ctl-h-xs: 24px;
+  --kp-ring: 0 0 0 2px var(--kp-screen), 0 0 0 4px var(--kp-focus);
+}
+/* Proposed scale additions (derived, no new colours). */
+/* ── Typography ─────────────────────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-t-title { font-size: 14px; font-weight: var(--kp-fw-strong); letter-spacing: var(--kp-tracking-tight); line-height: 1.25; color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-t-section { margin: 0; font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); line-height: 1.3; color: var(--kp-text); letter-spacing: 0.01em; }
+:is(.ks-hud, .kp-popup) .kp-t-label { font-size: var(--kp-fs-body); font-weight: var(--kp-fw-regular); line-height: 1.3; color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-t-desc { font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-body); line-height: 1.35; color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-t-data { font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: var(--kp-fs-meta); color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-t-num { font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: 15px; font-weight: var(--kp-fw-strong); line-height: 1.2; color: var(--kp-text); }
+/* ── Group & setting row (replaces bordered .ks-card / .ks-chk boxes) ─────── */
+:is(.ks-hud, .kp-popup) .kp-group { display: grid; gap: 0; margin: 0; }
+:is(.ks-hud, .kp-popup) .kp-group + .kp-group { margin-top: var(--kp-space-6); }
+:is(.ks-hud, .kp-popup) .kp-group__title { margin: 0 0 var(--kp-space-2); }
+:is(.ks-hud, .kp-popup) .kp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--kp-space-5); min-height: var(--kp-row-h); padding-block: var(--kp-space-3); border-top: 1px solid var(--kp-line); }
+:is(.ks-hud, .kp-popup) .kp-group__title + .kp-row, :is(.ks-hud, .kp-popup) .kp-row:first-child { border-top: 0; }
+:is(.ks-hud, .kp-popup) .kp-row--stack { grid-template-columns: minmax(0, 1fr); row-gap: var(--kp-space-3); }
+:is(.ks-hud, .kp-popup) .kp-row__text { display: grid; gap: 1px; min-width: 0; }
+:is(.ks-hud, .kp-popup) .kp-row__text > .kp-t-desc { text-wrap: pretty; }
+:is(.ks-hud, .kp-popup) label.kp-row { cursor: pointer; }
+:is(.ks-hud, .kp-popup) label.kp-row:has(:disabled) { cursor: not-allowed; }
+:is(.ks-hud, .kp-popup) label.kp-row:has(:disabled) .kp-row__text { opacity: 0.55; }
+:is(.ks-hud, .kp-popup) .kp-tag { font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-strong); color: var(--kp-wait-text); }
+/* ── Switch: binary setting that applies immediately (native checkbox, role="switch") ─ */
+:is(.ks-hud, .kp-popup) .kp-switch { appearance: none; flex: none; position: relative; width: 30px; height: 18px; margin: 0; border-radius: var(--kp-radius-pill); background: var(--kp-line-strong); box-shadow: var(--kp-press); cursor: pointer; transition: background-color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-switch::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--kp-text-muted); transition: transform var(--kp-motion-normal) var(--kp-ease-out), background-color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-switch:checked { background: var(--kp-primary); box-shadow: none; }
+:is(.ks-hud, .kp-popup) .kp-switch:checked::before { transform: translateX(12px); background: var(--kp-text-on-primary); }
+:is(.ks-hud, .kp-popup) .kp-switch:hover:not(:disabled)::before { background: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-switch:checked:hover:not(:disabled) { background: var(--kp-primary-hover); }
+:is(.ks-hud, .kp-popup) .kp-switch:checked:hover:not(:disabled)::before { background: var(--kp-text-on-primary); }
+:is(.ks-hud, .kp-popup) .kp-switch:active:not(:disabled)::before { width: 14px; }
+:is(.ks-hud, .kp-popup) .kp-switch:checked:active:not(:disabled)::before { transform: translateX(10px); }
+:is(.ks-hud, .kp-popup) .kp-switch:disabled { opacity: 0.45; cursor: not-allowed; }
+:is(.ks-hud, .kp-popup) .kp-switch:focus-visible { outline: none; box-shadow: var(--kp-ring); }
+/* Switch row on a toggle button (aria-pressed): same row and track as the checkbox switch; the state is aria-pressed. */
+:is(.ks-hud, .kp-popup) span.kp-switch { display: inline-block; pointer-events: none; }
+:is(.ks-hud, .kp-popup) [aria-pressed="true"] > .kp-switch { background: var(--kp-primary); box-shadow: none; }
+:is(.ks-hud, .kp-popup) [aria-pressed="true"] > .kp-switch::before { transform: translateX(12px); background: var(--kp-text-on-primary); }
+:is(.ks-hud, .kp-popup) button.kp-row--switch { width: 100%; min-height: var(--kp-row-h); margin: 0; padding: var(--kp-space-3) 0; border: 0; border-top: 1px solid var(--kp-line); border-radius: 0; background: transparent; box-shadow: none; color: var(--kp-text); font: inherit; text-align: start; }
+:is(.ks-hud, .kp-popup) button.kp-row--switch:first-child { border-top: 0; }
+:is(.ks-hud, .kp-popup) button.kp-row--switch[aria-pressed="true"],
+:is(.ks-hud, .kp-popup) button.kp-row--switch:not(:disabled):hover,
+:is(.ks-hud, .kp-popup) button.kp-row--switch:not(:disabled):active { background: transparent; border-color: var(--kp-line); box-shadow: none; transform: none; font-weight: inherit; }
+:is(.ks-hud, .kp-popup) button.kp-row--switch:not(:disabled):hover > .kp-switch::before { background: var(--kp-text); }
+:is(.ks-hud, .kp-popup) button.kp-row--switch[aria-pressed="true"]:not(:disabled):hover > .kp-switch { background: var(--kp-primary-hover); }
+:is(.ks-hud, .kp-popup) button.kp-row--switch[aria-pressed="true"]:not(:disabled):hover > .kp-switch::before { background: var(--kp-text-on-primary); }
+:is(.ks-hud, .kp-popup) button.kp-row--switch:focus-visible { outline: none; box-shadow: var(--kp-ring); }
+/* ── Checkbox: pick several items from a list (multi-selection only) ──────── */
+:is(.ks-hud, .kp-popup) .kp-check { appearance: none; flex: none; position: relative; width: 16px; height: 16px; margin: 0; border-radius: 4px; border: 1.5px solid var(--kp-text-muted); background: var(--kp-field); cursor: pointer; transition: background-color var(--kp-motion-hover) var(--kp-ease-out), border-color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-check::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--kp-text-on-primary); border-width: 0 2px 2px 0; transform: rotate(45deg); opacity: 0; }
+:is(.ks-hud, .kp-popup) .kp-check:checked { background: var(--kp-primary); border-color: var(--kp-primary); }
+:is(.ks-hud, .kp-popup) .kp-check:checked::after { opacity: 1; }
+:is(.ks-hud, .kp-popup) .kp-check:hover:not(:disabled):not(:checked) { border-color: var(--kp-text); background: var(--kp-hover); }
+:is(.ks-hud, .kp-popup) .kp-check:disabled { opacity: 0.45; cursor: not-allowed; }
+:is(.ks-hud, .kp-popup) .kp-check:focus-visible { outline: none; box-shadow: var(--kp-ring); }
+:is(.ks-hud, .kp-popup) .kp-checklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 0 var(--kp-space-5); }
+:is(.ks-hud, .kp-popup) .kp-checkitem { display: flex; align-items: center; gap: var(--kp-space-4); min-height: 30px; cursor: pointer; font-size: var(--kp-fs-body); }
+:is(.ks-hud, .kp-popup) .kp-checkitem:has(:disabled) { opacity: 0.55; cursor: not-allowed; }
+/* ── Segmented: one choice among 2–4 short options (radios) ─────────────── */
+:is(.ks-hud, .kp-popup) .kp-seg { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 2px; padding: 2px; margin: 0; border: 0; border-radius: var(--kp-radius-control); background: var(--kp-surface); box-shadow: var(--kp-screen-inset); min-inline-size: 0; }
+:is(.ks-hud, .kp-popup) .kp-seg--wrap { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:is(.ks-hud, .kp-popup) .kp-seg > label { position: relative; display: grid; place-items: center; align-content: center; min-height: 26px; padding: 3px 6px; border-radius: 4px; color: var(--kp-text-muted); font-size: var(--kp-fs-control); font-weight: var(--kp-fw-regular); line-height: 1.2; text-align: center; cursor: pointer; transition: background-color var(--kp-motion-hover) var(--kp-ease-out), color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-seg > label > input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: inherit; }
+:is(.ks-hud, .kp-popup) .kp-seg > label > small { font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-body); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-seg > label:hover:not(:has(:checked, :disabled)) { color: var(--kp-text); background: var(--kp-hover); }
+:is(.ks-hud, .kp-popup) .kp-seg > label:has(:checked) { background: var(--kp-segment-on); color: var(--kp-text); font-weight: var(--kp-fw-strong); box-shadow: var(--kp-bevel), var(--kp-lift), inset 0 0 0 1px var(--kp-line-strong); }
+:is(.ks-hud, .kp-popup) .kp-seg > label:has(:focus-visible) { box-shadow: var(--kp-ring); z-index: 1; }
+:is(.ks-hud, .kp-popup) .kp-seg > label:has(:disabled) { opacity: 0.45; cursor: not-allowed; }
+/* Segmented control on aria-pressed buttons (exclusive filters/themes already bound as buttons). */
+:is(.ks-hud, .kp-popup) .kp-seg--buttons > button { min-height: 26px; padding: 3px 6px; border: 0; border-radius: 4px; background: transparent; box-shadow: none; color: var(--kp-text-muted); font-size: var(--kp-fs-control); font-weight: var(--kp-fw-regular); }
+:is(.ks-hud, .kp-popup) .kp-seg--buttons > button:not([aria-pressed="true"]):not(:disabled):hover { color: var(--kp-text); background: var(--kp-hover); border-color: transparent; }
+:is(.ks-hud, .kp-popup) .kp-seg--buttons > button[aria-pressed="true"] { background: var(--kp-segment-on); color: var(--kp-text); font-weight: var(--kp-fw-strong); box-shadow: var(--kp-bevel), var(--kp-lift), inset 0 0 0 1px var(--kp-line-strong); }
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--kp-space-3); min-width: 0; height: var(--kp-ctl-h); padding: 0 12px; border: 1px solid var(--kp-line); border-radius: var(--kp-radius-control); background: var(--kp-raised); box-shadow: var(--kp-bevel), var(--kp-lift); color: var(--kp-text); font: var(--kp-fw-strong) var(--kp-fs-control)/1 var(--kp-font); white-space: nowrap; cursor: pointer; transition: background-color var(--kp-motion-hover) var(--kp-ease-out), color var(--kp-motion-hover) var(--kp-ease-out), transform var(--kp-motion-fast) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-btn .kp-icon { width: var(--kp-icon-sm); height: var(--kp-icon-sm); }
+:is(.ks-hud, .kp-popup) .kp-btn:hover:not(:disabled) { background: var(--kp-hover); }
+:is(.ks-hud, .kp-popup) .kp-btn:active:not(:disabled) { background: var(--kp-pressed); box-shadow: var(--kp-press); transform: translateY(1px); }
+:is(.ks-hud, .kp-popup) .kp-btn:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
+:is(.ks-hud, .kp-popup) .kp-btn[aria-busy="true"] { cursor: progress; }
+:is(.ks-hud, .kp-popup) .kp-btn[aria-busy="true"] .kp-icon[data-icon="loading"] { animation: kp-spin 900ms linear infinite; }
+:is(.ks-hud, .kp-popup) .kp-btn--primary { background: var(--kp-primary); border-color: transparent; color: var(--kp-text-on-primary); box-shadow: var(--kp-lift); }
+:is(.ks-hud, .kp-popup) .kp-btn--primary:hover:not(:disabled) { background: var(--kp-primary-hover); }
+:is(.ks-hud, .kp-popup) .kp-btn--primary:active:not(:disabled) { background: var(--kp-primary-pressed); }
+:is(.ks-hud, .kp-popup) .kp-btn--quiet { background: transparent; border-color: transparent; box-shadow: none; color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-btn--quiet:hover:not(:disabled) { color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-btn--danger { background: var(--kp-stop-bg); border-color: transparent; color: var(--kp-stop-text); box-shadow: none; }
+:is(.ks-hud, .kp-popup) .kp-btn--danger:hover:not(:disabled) { background: var(--kp-stop-bg); color: var(--kp-stop-text); box-shadow: inset 0 0 0 1px var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-btn--stop { background: var(--kp-stop-bg); border-color: var(--kp-stop); color: var(--kp-stop-text); box-shadow: none; }
+:is(.ks-hud, .kp-popup) .kp-btn--stop:hover:not(:disabled) { background: var(--kp-stop-bg); box-shadow: inset 0 0 0 1px var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-btn:is(.kp-btn--stop, .kp-btn--danger):active:not(:disabled) { background: var(--kp-stop-bg); color: var(--kp-stop-text); box-shadow: var(--kp-press), inset 0 0 0 1px var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-btn--sm { height: var(--kp-ctl-h-xs); padding: 0 8px; font-size: var(--kp-fs-meta); }
+:is(.ks-hud, .kp-popup) .kp-btn--block { width: 100%; }
+:is(.ks-hud, .kp-popup) .kp-btn--icon { width: 28px; height: 28px; padding: 0; background: transparent; border-color: transparent; box-shadow: none; color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-btn--icon .kp-icon { width: var(--kp-icon-md); height: var(--kp-icon-md); }
+:is(.ks-hud, .kp-popup) .kp-btn--icon:hover:not(:disabled) { color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-btn[data-armed="true"]:not(:disabled) { background: var(--kp-wait-bg); border-color: var(--kp-wait); box-shadow: inset 0 0 0 1px var(--kp-wait); color: var(--kp-wait-text); }
+:is(.ks-hud, .kp-popup) .kp-btn:focus-visible { outline: none; box-shadow: var(--kp-ring); }
+/* ── Inputs & selects ─────────────────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-field { display: grid; gap: var(--kp-space-2); min-width: 0; }
+:is(.ks-hud, .kp-popup) .kp-input, :is(.ks-hud, .kp-popup) .kp-select { width: 100%; min-width: 0; height: var(--kp-ctl-h); padding: 0 8px; border: 1px solid var(--kp-line-strong); border-radius: var(--kp-radius-control); background: var(--kp-field); color: var(--kp-text); font: var(--kp-fw-regular) var(--kp-fs-body)/1 var(--kp-font); transition: border-color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-input[type="number"] { font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; }
+:is(.ks-hud, .kp-popup) .kp-select { appearance: none; padding-right: 26px; text-overflow: ellipsis; cursor: pointer; }
+:is(.ks-hud, .kp-popup) .kp-select-wrap { position: relative; display: block; min-width: 0; }
+:is(.ks-hud, .kp-popup) .kp-select-wrap > [data-icon] { position: absolute; right: 8px; top: 50%; margin-top: calc(var(--kp-icon-sm) / -2); }
+:is(.ks-hud, .kp-popup) .kp-select-wrap .kp-icon { display: block; width: var(--kp-icon-sm); height: var(--kp-icon-sm); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-input:hover:not(:disabled), :is(.ks-hud, .kp-popup) .kp-select:hover:not(:disabled) { border-color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-input:focus-visible, :is(.ks-hud, .kp-popup) .kp-select:focus-visible { outline: none; border-color: var(--kp-focus); box-shadow: 0 0 0 1px var(--kp-focus); }
+:is(.ks-hud, .kp-popup) .kp-input:disabled, :is(.ks-hud, .kp-popup) .kp-select:disabled { opacity: 0.5; cursor: not-allowed; }
+:is(.ks-hud, .kp-popup) .kp-input[aria-invalid="true"] { border-color: var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-input-group { display: flex; align-items: center; min-width: 0; position: relative; }
+:is(.ks-hud, .kp-popup) .kp-input-group > .kp-input { padding-right: 36px; }
+:is(.ks-hud, .kp-popup) .kp-input-group > .kp-unit { position: absolute; right: 8px; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); pointer-events: none; }
+:is(.ks-hud, .kp-popup) .kp-help { font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-help[data-tone="fail"] { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-inline { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: var(--kp-space-4); align-items: center; }
+/* ── Tabs: underline, in-view sections (workspace level keeps the recessed strip) ─ */
+:is(.ks-hud, .kp-popup) .kp-tabs { display: flex; gap: var(--kp-space-5); overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--kp-line); }
+:is(.ks-hud, .kp-popup) .kp-tabs::-webkit-scrollbar { display: none; }
+:is(.ks-hud, .kp-popup) .kp-tab { position: relative; flex: none; display: inline-flex; align-items: baseline; gap: 4px; height: 30px; padding: 0 1px; border: 0; background: none; color: var(--kp-text-muted); font: var(--kp-fw-regular) var(--kp-fs-control)/30px var(--kp-font); cursor: pointer; transition: color var(--kp-motion-hover) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-tab > .kp-count { font-family: var(--kp-font-mono); font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-tab:hover { color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-tab[aria-selected="true"] { color: var(--kp-text); font-weight: var(--kp-fw-strong); }
+:is(.ks-hud, .kp-popup) .kp-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 1px; background: var(--kp-activity); }
+:is(.ks-hud, .kp-popup) .kp-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--kp-focus); border-radius: 4px; }
+:is(.ks-hud, .kp-popup) .kp-tab:disabled { opacity: 0.45; cursor: not-allowed; }
+/* ── Disclosure: rare options, flat (no card) ─────────────────────────────── */
+:is(.ks-hud, .kp-popup) details.kp-disclosure { border-top: 1px solid var(--kp-line); }
+:is(.ks-hud, .kp-popup) details.kp-disclosure > summary { display: flex; align-items: center; gap: var(--kp-space-3); min-height: var(--kp-row-h); padding: 0; margin: 0; font-size: var(--kp-fs-body); font-weight: var(--kp-fw-regular); color: var(--kp-text); cursor: pointer; }
+:is(.ks-hud, .kp-popup) details.kp-disclosure > summary > .kp-t-desc { margin-left: auto; }
+:is(.ks-hud, .kp-popup) details.kp-disclosure > summary:hover { color: var(--kp-text); background: none; }
+:is(.ks-hud, .kp-popup) details.kp-disclosure > summary:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--kp-focus); border-radius: 4px; }
+:is(.ks-hud, .kp-popup) details.kp-disclosure[open] > summary { margin-bottom: 0; }
+:is(.ks-hud, .kp-popup) details.kp-disclosure > .kp-disclosure__body { padding: 0 0 var(--kp-space-5); }
+/* ── Status: one indicator per view (dot + word; never colour alone) ──────── */
+:is(.ks-hud, .kp-popup) .kp-status { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-strong); color: var(--kp-text-muted); white-space: nowrap; }
+:is(.ks-hud, .kp-popup) .kp-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--kp-idle); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="running"] { color: var(--kp-run-text); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="running"]::before { background: var(--kp-run); box-shadow: 0 0 0 3px var(--kp-run-bg); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="waiting"] { color: var(--kp-wait-text); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="waiting"]::before { background: var(--kp-wait); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="stopped"]::before { border-radius: 1px; }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="failed"] { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="failed"]::before { background: var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="completed"] { color: var(--kp-info-text); }
+:is(.ks-hud, .kp-popup) .kp-status[data-state="completed"]::before { background: var(--kp-info); }
+/* Secondary indicators: plain meta, not badges. */
+:is(.ks-hud, .kp-popup) .kp-indicators { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-indicators > span { display: inline-flex; align-items: center; gap: 4px; }
+:is(.ks-hud, .kp-popup) .kp-indicators > span > b { font-weight: var(--kp-fw-strong); color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-indicators > span[data-on="true"] > b { color: var(--kp-run-text); }
+/* ── Progress & telemetry ─────────────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px var(--kp-space-4); }
+:is(.ks-hud, .kp-popup) .kp-meter > .kp-meter__value { font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: var(--kp-fs-meta); color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-meter > .kp-meter__track { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--kp-shell-lo); overflow: hidden; }
+:is(.ks-hud, .kp-popup) .kp-meter__fill { display: block; height: 100%; width: 100%; border-radius: inherit; background: var(--kp-run); transform: scaleX(var(--value, 0)); transform-origin: left center; transition: transform var(--kp-motion-normal) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-meter[data-level="warn"] .kp-meter__fill { background: var(--kp-wait); }
+:is(.ks-hud, .kp-popup) .kp-meter[data-level="warn"] .kp-meter__value { color: var(--kp-wait-text); }
+:is(.ks-hud, .kp-popup) .kp-meter[data-level="crit"] .kp-meter__fill { background: var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-meter[data-level="crit"] .kp-meter__value { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-meter[data-level="idle"] .kp-meter__fill { background: var(--kp-idle); }
+:is(.ks-hud, .kp-popup) .kp-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--kp-space-4) var(--kp-space-5); }
+:is(.ks-hud, .kp-popup) .kp-stats { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); }
+:is(.ks-hud, .kp-popup) .kp-stat { display: grid; gap: 1px; min-width: 0; padding: 0 var(--kp-space-5); border-left: 1px solid var(--kp-line); }
+:is(.ks-hud, .kp-popup) .kp-stat:first-child { padding-left: 0; border-left: 0; }
+:is(.ks-hud, .kp-popup) .kp-stat > .kp-t-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(.ks-hud, .kp-popup) .kp-stat > .kp-t-num > small { font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-regular); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--kp-space-4); font-size: var(--kp-fs-control); }
+:is(.ks-hud, .kp-popup) .kp-kv > dt { color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-kv > dd { margin: 0; font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+/* ── Log ──────────────────────────────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-log { display: grid; gap: 3px; max-height: 148px; overflow: auto; overscroll-behavior: contain; font-size: var(--kp-fs-meta); line-height: 1.4; scrollbar-width: thin; }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row { display: grid; grid-template-columns: auto 12px minmax(0, 1fr); align-items: start; gap: var(--kp-space-3); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row > time { font-family: var(--kp-font-mono); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row .kp-icon { width: 12px; height: 12px; margin-top: 2px; color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row > span { color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row[data-tone="ok"] .kp-icon { color: var(--kp-run-text); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row[data-tone="warn"] > :is(span, .kp-icon) { color: var(--kp-wait-text); }
+:is(.ks-hud, .kp-popup) .kp-log > .kp-log-row[data-tone="fail"] > :is(span, .kp-icon) { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-head-row { display: flex; align-items: center; justify-content: space-between; gap: var(--kp-space-4); min-height: 28px; }
+/* ── Empty, error and confirmation ────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-blank { display: grid; justify-items: center; gap: var(--kp-space-3); padding: var(--kp-space-6) var(--kp-space-4); text-align: center; color: var(--kp-text-muted); font-size: var(--kp-fs-control); }
+:is(.ks-hud, .kp-popup) .kp-blank > [data-icon] .kp-icon { width: var(--kp-icon-lg); height: var(--kp-icon-lg); opacity: 0.8; }
+:is(.ks-hud, .kp-popup) .kp-blank > strong { color: var(--kp-text); font-weight: var(--kp-fw-regular); font-size: var(--kp-fs-body); }
+:is(.ks-hud, .kp-popup) .kp-callout { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 2px var(--kp-space-4); padding: var(--kp-space-4) var(--kp-space-5); border-radius: var(--kp-radius-control); background: var(--kp-info-bg); font-size: var(--kp-fs-meta); line-height: 1.4; color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-callout > [data-icon] .kp-icon { width: 14px; height: 14px; margin-top: 1px; color: var(--kp-info-text); }
+:is(.ks-hud, .kp-popup) .kp-callout > div > b { font-weight: var(--kp-fw-strong); }
+:is(.ks-hud, .kp-popup) .kp-callout > .kp-callout__actions { grid-column: 2; display: flex; gap: var(--kp-space-3); margin-top: var(--kp-space-3); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="warn"] { background: var(--kp-wait-bg); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="warn"] > [data-icon] .kp-icon, :is(.ks-hud, .kp-popup) .kp-callout[data-tone="warn"] > div > b { color: var(--kp-wait-text); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="fail"] { background: var(--kp-stop-bg); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="fail"] > [data-icon] .kp-icon, :is(.ks-hud, .kp-popup) .kp-callout[data-tone="fail"] > div > b { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="ok"] { background: var(--kp-run-bg); }
+:is(.ks-hud, .kp-popup) .kp-callout[data-tone="ok"] > [data-icon] .kp-icon, :is(.ks-hud, .kp-popup) .kp-callout[data-tone="ok"] > div > b { color: var(--kp-run-text); }
+/* ── Compact activity header ──────────────────────────────────────────────── */
+/* Wraps instead of squeezing: when the actions don't fit beside the name, they move to their own line. */
+:is(.ks-hud, .kp-popup) .kp-act { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--kp-space-4); }
+:is(.ks-hud, .kp-popup) .kp-act__name { display: flex; align-items: center; gap: var(--kp-space-3); flex: 1 0 auto; min-width: 0; }
+:is(.ks-hud, .kp-popup) .kp-act__name .kp-icon { width: var(--kp-icon-md); height: var(--kp-icon-md); color: var(--kp-activity); }
+:is(.ks-hud, .kp-popup) .kp-act__name > .kp-t-title { white-space: nowrap; }
+:is(.ks-hud, .kp-popup) .kp-act__name > .kp-status { margin-left: var(--kp-space-3); }
+:is(.ks-hud, .kp-popup) .kp-act__actions { display: flex; align-items: center; gap: var(--kp-space-2); margin-left: auto; }
+:is(.ks-hud, .kp-popup) .kp-act__detail { flex: 1 0 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-act__detail > b { color: var(--kp-text); font-weight: var(--kp-fw-regular); }
+/* ── Diving compass (page overlay) ────────────────────────────────────────── */
+:is(.ks-hud, .kp-popup) .kp-compass { display: grid; grid-template-columns: 14px 40px minmax(0, 1fr) auto; align-items: center; gap: var(--kp-space-4); width: fit-content; min-width: min(340px, 100%); max-width: min(440px, 100%); padding: 6px 8px 6px 4px; border-radius: var(--kp-radius-hud); border: 1px solid var(--kp-shell-lo); background: var(--kp-screen); box-shadow: var(--kp-elevation-hud); }
+:is(.ks-hud, .kp-popup) .kp-compass__grip { color: var(--kp-text-muted); cursor: grab; display: grid; place-items: center; }
+:is(.ks-hud, .kp-popup) .kp-compass__grip .kp-icon { width: 14px; height: 14px; }
+:is(.ks-hud, .kp-popup) .kp-compass__dial { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--kp-surface); box-shadow: var(--kp-screen-inset); color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-compass__dial::before { content: ""; position: absolute; top: 3px; left: 50%; width: 2px; height: 4px; margin-left: -1px; border-radius: 1px; background: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-compass__dial .kp-icon { width: 20px; height: 20px; transform: rotate(var(--bearing, 0deg)); transition: transform var(--kp-motion-normal) var(--kp-ease-out); }
+:is(.ks-hud, .kp-popup) .kp-compass[data-state="idle"] .kp-compass__dial { color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-compass[data-state="running"] .kp-compass__dial { color: var(--kp-activity); }
+:is(.ks-hud, .kp-popup) .kp-compass[data-state="danger"] .kp-compass__dial { color: var(--kp-stop); box-shadow: var(--kp-screen-inset), inset 0 0 0 1.5px var(--kp-stop); }
+:is(.ks-hud, .kp-popup) .kp-compass__info { display: grid; gap: 1px; min-width: 0; padding: 2px 4px; margin: 0; border: 0; border-radius: 4px; background: none; color: inherit; text-align: left; cursor: pointer; }
+:is(.ks-hud, .kp-popup) .kp-compass__info:hover { background: var(--kp-hover); }
+:is(.ks-hud, .kp-popup) .kp-compass__info:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--kp-focus); }
+:is(.ks-hud, .kp-popup) .kp-compass__title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); color: var(--kp-text); }
+:is(.ks-hud, .kp-popup) .kp-compass__title > span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:is(.ks-hud, .kp-popup) .kp-compass__data { display: flex; gap: 10px; font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: var(--kp-fs-meta); color: var(--kp-text-muted); white-space: nowrap; overflow: hidden; }
+:is(.ks-hud, .kp-popup) .kp-compass__data > span > b { color: var(--kp-text); font-weight: var(--kp-fw-regular); }
+:is(.ks-hud, .kp-popup) .kp-compass__data > span[data-tone="fail"], :is(.ks-hud, .kp-popup) .kp-compass__data > span[data-tone="fail"] > b { color: var(--kp-stop-text); }
+/* ── Gameplay overlay shell (Berburu radar, Futsal pitch; R6.3 owner decision R-OV1–5) ──
+     Compact, independent of the workspace: own visibility + position, no controls beyond Hide. */
+:is(.ks-hud, .kp-popup) .kp-overlay { display: grid; gap: var(--kp-space-3); width: max-content; min-width: 164px; padding: 4px 6px 8px; border-radius: var(--kp-radius-hud); border: 1px solid var(--kp-shell-lo); background: var(--kp-screen); box-shadow: var(--kp-elevation-hud); }
+:is(.ks-hud, .kp-popup) .kp-overlay__bar { display: flex; align-items: center; gap: var(--kp-space-3); min-height: 28px; }
+:is(.ks-hud, .kp-popup) .kp-overlay__grip { display: grid; place-items: center; width: 14px; color: var(--kp-text-muted); cursor: grab; }
+:is(.ks-hud, .kp-popup) .kp-overlay__grip .kp-icon { width: 14px; height: 14px; }
+:is(.ks-hud, .kp-popup) .kp-overlay__title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); color: var(--kp-text); white-space: nowrap; }
+:is(.ks-hud, .kp-popup) .kp-overlay__title .kp-icon { width: var(--kp-icon-sm); height: var(--kp-icon-sm); color: var(--kp-activity); }
+:is(.ks-hud, .kp-popup) .kp-overlay__meta { margin-left: auto; font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: var(--kp-fs-meta); color: var(--kp-text-muted); white-space: nowrap; }
+:is(.ks-hud, .kp-popup) .kp-overlay__meta > b { color: var(--kp-text); font-weight: var(--kp-fw-strong); }
+:is(.ks-hud, .kp-popup) .kp-overlay__bar > .kp-btn--icon { width: 24px; height: 24px; margin-right: -2px; }
+:is(.ks-hud, .kp-popup) .kp-overlay__bar > .kp-overlay__meta + .kp-btn--icon { margin-left: 0; }
+:is(.ks-hud, .kp-popup) .kp-overlay__bar > .kp-overlay__title + .kp-btn--icon { margin-left: auto; }
+:is(.ks-hud, .kp-popup) .kp-overlay__canvas { display: block; justify-self: center; border-radius: var(--kp-radius-control); background: var(--kp-radar-bg); }
+:is(.ks-hud, .kp-popup) .kp-overlay__canvas--round { border-radius: 50%; }
+:is(.ks-hud, .kp-popup) .kp-overlay__readout { display: grid; gap: 1px; padding: 0 2px; font-size: var(--kp-fs-meta); line-height: 1.35; color: var(--kp-text-muted); }
+:is(.ks-hud, .kp-popup) .kp-overlay__readout > b { color: var(--kp-text); font-weight: var(--kp-fw-strong); font-size: var(--kp-fs-control); }
+:is(.ks-hud, .kp-popup) .kp-overlay__readout[data-tone="fail"] > b { color: var(--kp-stop-text); }
+:is(.ks-hud, .kp-popup) .kp-overlay .kp-meter { padding: 0 2px; }
+/* ── Coarse pointers keep 44px targets (existing rule, restated for new parts) ─ */
+@media (pointer: coarse) {
+  :is(.ks-hud, .kp-popup) .kp-btn, :is(.ks-hud, .kp-popup) .kp-input, :is(.ks-hud, .kp-popup) .kp-select { height: 44px; }
+  :is(.ks-hud, .kp-popup) :is(.kp-row, button.kp-row--switch) { min-height: 44px; }
+  :is(.ks-hud, .kp-popup) .kp-seg > label { min-height: 40px; }
+  :is(.ks-hud, .kp-popup) .kp-tab { height: 44px; line-height: 44px; }
+}
+
+/* ---------------------------------------------------------------------------------------------
+   R6.3B: the approved system applied to the existing shared classes, so every activity view, the popup,
+   the dock, the compass, the radar overlays and the Mancing mini window read as one system without
+   changing their markup contracts (ids, data-*, roles).
+   --------------------------------------------------------------------------------------------- */
+
+/* Idle line ("Press Start to begin."): the status badge and the Start button already say it (hud-shell markIdle). */
+.ks-hud [data-idle="true"] { display: none; }
+
+/* Wordmark (R6.3D): the same `pocket.` mark in the popup header and the workspace header. Decorative
+   (aria-hidden); the accessible name "Kampung Pocket" sits beside it in .kp-sr-only / .sr-only. */
+:is(.ks-hud, .kp-popup) .kp-wordmark { font: 800 var(--kp-wordmark-size, 21px)/1 var(--kp-font); letter-spacing: -0.045em; color: var(--kp-text); white-space: nowrap; }
+:is(.ks-hud, .kp-popup) .kp-wordmark__dot { color: var(--kp-primary); }
+.ks-hud--workspace .ks-hud__title > .kp-wordmark { --kp-wordmark-size: 19px; display: block; padding-block: 2px; }
+:is(.ks-hud, .kp-popup) .kp-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Activity view: "All activities" is a secondary navigation button (arrow-left + label, raised, pressed,
+   keyboard focus ring), compact title, one status per header. */
+.ks-hud--workspace .kp-btn--back { padding: 0 10px 0 6px; color: var(--kp-text); }
+.ks-hud--workspace .kp-btn--back > .kp-icon { color: var(--kp-text-muted); transition: transform var(--kp-motion-fast) var(--kp-ease-out); }
+.ks-hud--workspace .kp-btn--back:not(:disabled):hover { background: var(--kp-hover); border-color: var(--kp-line-strong); }
+.ks-hud--workspace .kp-btn--back:not(:disabled):hover > .kp-icon { color: var(--kp-text); transform: translateX(-2px); }
+.ks-hud--workspace .kp-btn--back:focus-visible { outline: 2px solid var(--kp-focus); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .ks-hud--workspace .kp-btn--back > .kp-icon { transition: none; } .ks-hud--workspace .kp-btn--back:hover > .kp-icon { transform: none; } }
+#ks-ws-activity-view .ks-hud__title { font-size: 14px; font-weight: var(--kp-fw-strong); }
+#ks-ws-activity-view > .ks-hud__stack > .ks-hud__row:first-child { min-height: 28px; }
+/* Status badges inside activity views: dot + word (never colour alone), not a bordered pill. */
+#ks-ws-activity-view .ks-hud__badge, #ks-ws-panel-overview .ks-hud__badge, #ks-ws-panel-activities .ks-hud__badge {
+  gap: 6px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-weight: var(--kp-fw-strong);
+  color: var(--kp-text-muted);
+}
+#ks-ws-activity-view .ks-hud__badge::before, #ks-ws-panel-overview .ks-hud__badge::before, #ks-ws-panel-activities .ks-hud__badge::before {
+  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--kp-idle);
+}
+:is(#ks-ws-activity-view, #ks-ws-panel-overview, #ks-ws-panel-activities) .ks-hud__badge[data-live="true"] { background: transparent; color: var(--kp-run-text); }
+:is(#ks-ws-activity-view, #ks-ws-panel-overview, #ks-ws-panel-activities) .ks-hud__badge[data-live="true"]::before { background: var(--kp-run); box-shadow: 0 0 0 3px var(--kp-run-bg); }
+:is(#ks-ws-activity-view, #ks-ws-panel-overview, #ks-ws-panel-activities) .ks-hud__badge[data-state="waiting"] { background: transparent; color: var(--kp-wait-text); }
+:is(#ks-ws-activity-view, #ks-ws-panel-overview, #ks-ws-panel-activities) .ks-hud__badge[data-state="waiting"]::before { background: var(--kp-wait); }
+/* Header context chip stays a chip, lighter. */
+.ks-hud__header .ks-hud__badge { font-weight: var(--kp-fw-strong); }
+
+/* No card inside a card: groups nested in a section are flat, separated by spacing (one hairline at most). */
+.ks-hud__section :is(.ks-hud__section, .ks-hud__panel, .ks-hud__status) { background: transparent; border-color: transparent; padding-inline: 0; }
+.ks-hud__section .ks-hud__status::before { display: none; }
+
+/* In-view tabs (Diving, Mancing): underline tabs; the workspace level keeps the recessed strip. */
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs {
+  display: flex;
+  gap: var(--kp-space-5);
+  padding: 0;
+  margin-bottom: var(--kp-space-4);
+  overflow-x: auto;
+  scrollbar-width: none;
+  border: 0;
+  border-bottom: 1px solid var(--kp-line);
+  border-radius: 0;
+  background: transparent;
+}
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs .ks-hud__tab {
+  position: relative;
+  flex: none;
+  min-height: 30px;
+  padding: 0 1px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--kp-text-muted);
+  font-weight: var(--kp-fw-regular);
+}
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs .ks-hud__tab:not([aria-selected="true"]):hover { background: transparent; color: var(--kp-text); }
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs .ks-hud__tab[aria-selected="true"] { background: transparent; box-shadow: none; color: var(--kp-text); font-weight: var(--kp-fw-strong); }
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs .ks-hud__tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 1px; background: var(--kp-activity);
+}
+#ks-ws-activity-view .ks-hud__tabs.ks-hud__tabs .ks-hud__tab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--kp-focus); border-radius: 4px; }
+
+/* Berburu in the workspace: the radar is an overlay, so the readout block is plain text, not a framed card. */
+#ks-berburu-view .ks-bb-radar-wrap[data-overlay="true"] { padding: 0; border: 0; background: transparent; }
+
+/* Rows that pair a text block with trailing controls (overlay switch + reset). */
+:is(.ks-hud, .kp-popup) .kp-row__end { display: flex; align-items: center; gap: var(--kp-space-3); }
+:is(.ks-hud, .kp-popup) .kp-row__end > .kp-btn--icon { width: 28px; height: 28px; min-height: 0; }
+
+/* Gameplay overlays (R6.3B): the overlay root is itself a .ks-hud. */
+.ks-hud.kp-overlay {
+  display: grid;
+  gap: var(--kp-space-3);
+  width: max-content;
+  min-width: 164px;
+  max-width: calc(100vw - 24px);
+  max-height: none;
+  padding: 4px 6px 8px;
+  overflow: visible;
+  border: 1px solid var(--kp-shell-lo);
+  border-radius: var(--kp-radius-hud);
+  background: var(--kp-screen);
+  box-shadow: var(--kp-elevation-hud);
+}
+.ks-hud.kp-overlay[hidden] { display: none !important; }
+.ks-hud.kp-overlay .kp-overlay__bar { user-select: none; }
+.ks-hud.kp-overlay .kp-overlay__bar > .kp-btn--icon { width: 24px; height: 24px; min-height: 0; margin-left: auto; margin-right: -2px; }
+.ks-hud.kp-overlay .kp-overlay__meta:empty { display: none; }
+.ks-hud.kp-overlay .kp-overlay__meta:not(:empty) + .kp-btn--icon { margin-left: 0; }
+.ks-hud.kp-overlay .kp-overlay__canvas { display: block; justify-self: center; border-radius: var(--kp-radius-control); background: var(--kp-radar-bg); }
+.ks-hud.kp-overlay .kp-overlay__canvas--round { border-radius: 50%; }
+/* Two readout lines are reserved so the overlay keeps its size (and placement) as the text changes. */
+.ks-hud.kp-overlay .kp-overlay__readout { max-width: 220px; min-height: calc(2 * 1.35em + 2px); }
+.ks-hud.kp-overlay #ks-berburu-radar-overlay-readout { max-width: 132px; }
+.ks-hud.kp-overlay .kp-overlay__readout > span { display: block; }
+.ks-hud.kp-overlay .kp-overlay__extra:empty { display: none; }
+.ks-hud.kp-overlay .kp-meter[data-level="ok"] .kp-meter__fill { background: var(--kp-run); }
+
+/* Diving compass follows the shared focus ring. */
+#ks-compass-hud .ks-hud__compass-info:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--kp-focus); }
+/* Compass telemetry: distance, depth and ETA read as separate labelled values (mono numbers). */
+.ks-hud--compass .ks-hud__compass-info > :first-child { font-weight: var(--kp-fw-strong); }
+/* Mancing protection: secondary indicators as plain meta, not badges. */
+#ks-ws-activity-view .ks-protection-status .ks-hud__badge::before { display: none; }
+#ks-ws-activity-view .ks-protection-status .ks-hud__badge { font-weight: var(--kp-fw-regular); }
+#ks-ws-activity-view .ks-protection-status .ks-hud__badge > b { margin-left: 2px; font-weight: var(--kp-fw-strong); color: var(--kp-text); }
+#ks-ws-activity-view .ks-protection-status .ks-hud__badge > b[data-state="active"] { color: var(--kp-run-text); }
+#ks-ws-activity-view .ks-protection-status .ks-hud__badge > b[data-state="failed"] { color: var(--kp-stop-text); }
+#ks-ws-activity-view .ks-protection-status { gap: 2px 14px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-summary__metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-metric { display: grid; gap: 0; min-width: 0; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-metric__label { font-size: 11px; color: var(--kp-text-muted); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-metric__value { font-family: var(--kp-font-mono); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+/* Pearl potential: one tier per tile, value under its label instead of four colours in a row. */
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-wide.ks-hud__primary { font-weight: var(--kp-fw-strong); }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat > .ks-hud__row { flex-wrap: wrap; gap: 0 6px; }
+#ks-ws-activity-view .ks-protection-status > .ks-hud__badge + .ks-hud__badge { margin-left: 12px; }
+:is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg--2 > .ks-diving-stat + .ks-diving-stat { border-left: 1px solid var(--kp-line); padding-left: 10px; }

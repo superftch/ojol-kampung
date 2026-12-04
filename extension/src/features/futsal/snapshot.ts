@@ -14,29 +14,28 @@ export const parseFutsalMode = (raw: unknown): FutsalMode => (isFutsalMode(raw) 
 
 export interface FutsalSettings {
   mode: FutsalMode;
-  perTim: number;
-  tingkat: string;
+  /** Auto-play [F]: autopilot menyala otomatis saat laga dimulai (FUT-X01, D-02). */
   autoStart: boolean;
 }
 
-export const DEFAULT_SETTINGS: Readonly<FutsalSettings> = { mode: "solo", perTim: 4, tingkat: "sulit", autoStart: true };
+export const DEFAULT_SETTINGS: Readonly<FutsalSettings> = { mode: "solo", autoStart: true };
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 const finite = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /**
- * Gabungkan setelan dari storage/popup ke setelan saat ini, per kolom. Kolom bertipe salah diabaikan.
- * perTim dan tingkat dipakai di selektor data-testid, jadi dibatasi ke bilangan bulat kecil dan slug.
+ * Gabungkan setelan dari storage/popup ke setelan saat ini, per kolom. Kolom bertipe salah atau usang
+ * (perTim/tingkat milik Bot Practice yang dihapus di R6.2A) diabaikan.
  */
+/** Kolom ks_futsal_settings milik Bot Practice (dihapus R6.2A). */
+export const OBSOLETE_FUTSAL_FIELDS = ["perTim", "tingkat"] as const;
+export const hasObsoleteFutsalFields = (saved: unknown): boolean =>
+  isObject(saved) && OBSOLETE_FUTSAL_FIELDS.some((k) => k in saved);
+
 export function mergeSyncedSettings(current: FutsalSettings, raw: unknown): FutsalSettings {
   if (!isObject(raw)) return current;
   const next = { ...current };
   if (isFutsalMode(raw.mode)) next.mode = raw.mode;
-  const perTim = Number(raw.perTim);
-  if (raw.perTim !== null && raw.perTim !== "" && raw.perTim !== undefined && Number.isInteger(perTim) && perTim >= 1 && perTim <= 11) {
-    next.perTim = perTim;
-  }
-  if (typeof raw.tingkat === "string" && /^[a-z0-9-]{1,24}$/.test(raw.tingkat)) next.tingkat = raw.tingkat;
   if ("autoStart" in raw) next.autoStart = Boolean(raw.autoStart);
   return next;
 }
@@ -75,9 +74,11 @@ function parseBall(v: unknown): Ball | null {
   const vx = finite(v.vx);
   const vz = finite(v.vz);
   const lindungT = finite(v.lindungT);
+  const sentuh = finite(v.sentuh);
   if (vx !== undefined) ball.vx = vx;
   if (vz !== undefined) ball.vz = vz;
   if (lindungT !== undefined) ball.lindungT = lindungT;
+  if (sentuh !== undefined) ball.sentuh = sentuh;
   return ball;
 }
 

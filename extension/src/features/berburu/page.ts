@@ -5,7 +5,8 @@
 // bentuknya diperiksa di runtime sebelum dibaca atau diubah. Balistik di ballistics.ts, navigasi
 // (grid rintangan berbiaya, label wilayah, jalur berbobot) di nav.ts, medan (sungai/kubangan) di
 // terrain.ts; modul ini menyambungkannya ke instance game dan ke content script.
-import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { watchGameContext } from "../../shared/game-context.ts";
+import { startFeature, type Disposer, type Lifecycle } from "../../shared/lifecycle.ts";
 import { SENAPAN, getZeroOffset, solveBallisticAim, stepBullet, type Vec3 } from "./ballistics.ts";
 import {
   NAV_CELL_SIZE,
@@ -496,8 +497,22 @@ function runInjector(life: Lifecycle): void {
         headPos = getWorldPos(s.m.kepala);
         chestPos = getWorldPos(s.m.dada);
       }
+      const isBesar = s.jenis === "celeng" || s.jenis === "babi-hutan";
       if (!headPos) {
-        headPos = { x: s.x, y: sy + tinggi, z: s.z };
+        if (isBesar && typeof s.hadap === "number") {
+          // Large horizontal animals: head is forward from body root, below back height
+          const fwd = tinggi * 0.5;
+          headPos = {
+            x: s.x + Math.sin(s.hadap) * fwd,
+            y: sy + tinggi * 0.85,
+            z: s.z + Math.cos(s.hadap) * fwd
+          };
+        } else {
+          headPos = { x: s.x, y: sy + tinggi, z: s.z };
+        }
+      } else if (isBesar) {
+        // Bone exists: aim slightly higher on the skull for reliable headshot
+        headPos = { x: headPos.x, y: headPos.y + 0.06, z: headPos.z };
       }
       if (!chestPos) {
         chestPos = { x: s.x, y: sy + tinggi * 0.7, z: s.z };
@@ -830,11 +845,16 @@ function runInjector(life: Lifecycle): void {
       s.obj.updateMatrixWorld(true);
     }
     const targetObj = zona === "dada" ? s.m?.dada : s.m?.kepala;
-    const targetPos = getWorldPos(targetObj) || {
-      x: s.x,
-      y: numOr(s.y, 0) + numOr(s.a?.tinggi, 0.4) * (zona === "dada" ? 0.7 : 1.0),
-      z: s.z
-    };
+    const bonePos = getWorldPos(targetObj);
+    const isBesar = s.jenis === "celeng" || s.jenis === "babi-hutan";
+    const tinggiVal = numOr(s.a?.tinggi, 0.4);
+    const targetPos: Vec3 = bonePos
+      ? (isBesar && zona === "kepala"
+          ? { x: bonePos.x, y: bonePos.y + 0.06, z: bonePos.z }
+          : { x: bonePos.x, y: bonePos.y, z: bonePos.z })
+      : (isBesar && zona === "kepala" && typeof s.hadap === "number"
+          ? { x: s.x + Math.sin(s.hadap) * tinggiVal * 0.5, y: numOr(s.y, 0) + tinggiVal * 0.85, z: s.z + Math.cos(s.hadap) * tinggiVal * 0.5 }
+          : { x: s.x, y: numOr(s.y, 0) + tinggiVal * (zona === "dada" ? 0.7 : 1.0), z: s.z });
 
     // Lead moving target slightly based on bullet travel time
     const dist = Math.hypot(targetPos.x - inst.me.x, targetPos.z - inst.me.z);
@@ -1359,11 +1379,13 @@ function runInjector(life: Lifecycle): void {
 
   // --- Loop per-frame, perintah, dan siaran snapshot ---
 
-  // SPA: setelah pindah dari /berburu, loop per-frame & snapshot berhenti bekerja
-  // (cek ulang tiap 500ms) agar tidak membebani mode lain.
+  // SPA: setelah pindah dari /berburu, loop per-frame & snapshot berhenti. Frame terakhir di luar rute
+  // membersihkan kendali/overlay lalu loop menunggu event konteks game (R6.0; sebelumnya cek ulang
+  // tiap 500 ms) dan menyala lagi saat kembali ke /berburu.
   const onBerburuPage = (): boolean => window.location.pathname.startsWith("/berburu");
   let offPageIdle = false;
   let rafId: number | null = null;
+  let waitingForRoute = false;
 
   life.add(() => {
     if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
@@ -1385,7 +1407,7 @@ function runInjector(life: Lifecycle): void {
         renderEsp2D(null);
         syncChams3D(null);
       }
-      life.timeout(scheduleFrame, 500);
+      waitingForRoute = true;
       return;
     }
     offPageIdle = false;
@@ -1464,14 +1486,28 @@ function runInjector(life: Lifecycle): void {
     }
   });
 
-  // Broadcast live snapshot at 10Hz when on /berburu
-  life.interval(() => {
-    if (!onBerburuPage()) return;
-    const snap = buildSnapshot();
-    lastSnapshot = snap;
-    window.__KS_BERBURU_STATE = snap;
-    window.dispatchEvent(new CustomEvent("ks_berburu_state", { detail: snap }));
-  }, 100);
+  // Broadcast live snapshot at 10Hz when on /berburu (interval hanya hidup selama di rute).
+  let stopSnapshotLoop: Disposer | null = null;
+  function syncBerburuRoute(): void {
+    const on = onBerburuPage();
+    if (on && !stopSnapshotLoop) {
+      stopSnapshotLoop = life.interval(() => {
+        const snap = buildSnapshot();
+        lastSnapshot = snap;
+        window.__KS_BERBURU_STATE = snap;
+        window.dispatchEvent(new CustomEvent("ks_berburu_state", { detail: snap }));
+      }, 100);
+    } else if (!on && stopSnapshotLoop) {
+      stopSnapshotLoop();
+      stopSnapshotLoop = null;
+    }
+    if (on && waitingForRoute && rafId === null) {
+      waitingForRoute = false;
+      scheduleFrame();
+    }
+  }
+  watchGameContext(life, syncBerburuRoute);
+  syncBerburuRoute();
 
   window.__KS_BERBURU_SOLVER = {
     stepBullet,

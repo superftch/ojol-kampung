@@ -4,6 +4,8 @@ import { escapeHtml } from "../../shared/html.ts";
 import { formatKoin, formatKoinDelta, formatMilliKoin } from "../../shared/format.ts";
 import { EXECUTION_LABEL, MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import { startFeature, type Disposer, type Lifecycle } from "../../shared/lifecycle.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { watchGameContext } from "../../shared/game-context.ts";
 import { createGameApi } from "./game-api.ts";
 import { createKulkasStore, getCheapestTasFish, getTasFishId, type TasFish } from "./kulkas.ts";
 import { bindIkanPanel, renderIkanPanel as renderIkanPanelView } from "./kulkas-panel.ts";
@@ -11,12 +13,14 @@ import { makeDraggable, makeResizable } from "../../shared/draggable.ts";
 import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
 import { applyTabSelection, bindTabKeyboard } from "../../shared/tabs.ts";
 import { ensureMancingHudStyles } from "./hud-styles.ts";
-import { MANCING_HUD_TABS, MANCING_TEXT, actionButtonHtml, renderMancingHudMarkup, MANCING_HUD_POS_KEY, crowdLabel, stopRuleOptionLabel, templateLabel } from "./hud.ts";
+import { registerDeferredActivity, type DeferredActivity } from "../../shared/workspace/deferred.ts";
+import { workspaceHost, type WorkspaceHost } from "../../shared/workspace/host.ts";
+import { MANCING_HUD_TABS, MANCING_TEXT, actionButtonHtml, renderMancingHudMarkup, renderMancingOffRouteMarkup, renderMancingViewMarkup, MANCING_HUD_POS_KEY, crowdLabel, stopRuleOptionLabel, templateLabel } from "./hud.ts";
 import { renderPlanHtml, renderPlanPendingHtml } from "./plan.ts";
 import { createProtectionSync } from "./protection.ts";
 import { buildCrewPanel, parseKruView, type KruView } from "./crew-panel.ts";
 import { createBoatToolsGuard, isNightFromJamText } from "./boat-tools.ts";
-import { GAME_SEL, formatSonarText, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
+import { GAME_SEL, formatSonarText, isMancingUiElement, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
 import { BAIT_LABELS, IKAN_KECIL_NOT_SOLD, runAutoUpgrade, runBaitShop, switchRod, type SheetActionDeps } from "./sheet-actions.ts";
 import {
   LAUT_LEPAS_KAPAL_LABEL, LAUT_LEPAS_MIN_LEPAS_M, LAUT_LEPAS_TARGET_DEPTH, NON_KARANG_ROD_PRIORITY, castRodCount,
@@ -66,8 +70,33 @@ import {
   usesIkanCumiBait as usesIkanCumiBaitFor, isTernakAgresifMode as isTernakAgresifModeFor, type PlanChange
 } from "./settings.ts";
 
-export function start(): () => void {
-  return startFeature(boot);
+export interface MancingStartOptions {
+  /** "workspace" (bawaan) atau "legacy" (panel lama; hanya dipakai tes perilaku mesin). */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+/**
+ * Jendela mini Mancing (jendela pop-up bernama: klik berikutnya memakai jendela yang sama). Hanya dari klik pengguna.
+ * Mengembalikan false bila pop-up diblokir.
+ */
+function openMancingMiniWindow(url: string): boolean {
+  return Boolean(window.open(url, "ks-mancing-mini", "popup=yes,width=460,height=680,left=40,top=40"));
+}
+
+export function start(options: MancingStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
+  return startFeature((life) => {
+    // Workspace (R6.2D): aktivitas terdaftar di semua rute; kontrol dipasang hanya selama di /mancing (sama
+    // dengan panel lama), di luar itu pemberitahuan. Mesin tetap boot di semua rute seperti sebelumnya.
+    const ws = presentation === "workspace"
+      ? registerDeferredActivity(options.host ?? workspaceHost, life, {
+          id: "mancing", label: MANCING_TEXT.title, icon: "mancing", followsContext: true, notice: MANCING_TEXT.unavailable,
+          noticeAction: { label: MANCING_TEXT.openMancingMiniWindow, icon: "miniWindow", run: () => { openMancingMiniWindow(`${window.location.origin}/mancing`); } }
+        })
+      : null;
+    boot(life, ws);
+  });
 }
 
 // ---- State runtime content script (data server sudah diurai oleh modul murni) ----
@@ -207,7 +236,7 @@ function closestFrom<T extends HTMLElement = HTMLElement>(e: Event, selector: st
 // Semua listener global, loop utama, heartbeat & socket lobby didaftarkan ke `life`; stop() yang
 // dikembalikan start() melepas semuanya (juga bila boot melempar di tengah jalan). Listener elemen
 // HUD ikut hilang bersama elemen HUD.
-function boot(life: Lifecycle): void {
+function boot(life: Lifecycle, ws: DeferredActivity | null = null): void {
   console.log(`[AutoMancing] Content script v${__EXTENSION_VERSION__} loaded - Natural Human Mode & Zero-Loss Engine ready`);
 
   /** localStorage bisa diblokir/penuh: jangan gagalkan alur, tapi tetap tercatat untuk debug. */
@@ -217,6 +246,13 @@ function boot(life: Lifecycle): void {
 
   function isMancingPage() {
     return window.location.pathname.startsWith("/mancing");
+  }
+
+  // Status eksekusi untuk popup (R6.0, XC-01/MAN-X06): Auto-Mancing menyala dan loop berjalan di
+  // /mancing = running; menyala tetapi di luar /mancing (loop berhenti, mesin tidak dimatikan) = waiting.
+  const reportRun = trackRunState(life, "mancing");
+  function reportMancingRun() {
+    reportRun(!mancingConfig.autoMancing ? "ready" : isMancingPage() ? "running" : "waiting");
   }
 
   // Proteksi tab (anti-sleep/anti-reload): state & sinkronisasi dimiliki ./protection.ts.
@@ -972,13 +1008,13 @@ function boot(life: Lifecycle): void {
     for (const root of roots) {
       for (const sel of testIds) {
         const el = root.querySelector<HTMLButtonElement>(sel);
-        if (el && !el.closest("#ks-mancing-hud")) return el;
+        if (el && !isMancingUiElement(el)) return el;
       }
     }
     for (const root of roots) {
       const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("button"));
       const match = buttons.find((b) => {
-        if (b.closest("#ks-mancing-hud")) return false;
+        if (isMancingUiElement(b)) return false;
         return textRegex.test((b.textContent || "").trim());
       });
       if (match) return match;
@@ -2159,12 +2195,32 @@ function boot(life: Lifecycle): void {
       autoUpgradePending = false;
     }
     mancingConfig.autoMancing = nextState;
+    reportMancingRun();
     protection.sync(nextState && isMancingPage());
     updateMancingUI();
+    syncOffRouteView();
+  }
+
+  // Sumber daya milik tampilan (drag/dock, keyboard tab, auto-scan lobby, timer tombol) hidup di lingkup
+  // per-pasang ini, bukan di `life` fitur: melepas HUD saat meninggalkan /mancing melepas semuanya, sehingga
+  // kunjungan berulang tidak menahan pohon HUD lama atau menumpuk interval (MAN-X04). Mesin tidak disentuh.
+  let hudView: Lifecycle | null = null;
+  /** Akar presentasi kontrol yang sedang terpasang (panel lama atau tampilan workspace); null = tidak ada. */
+  let hudRoot: HTMLElement | null = null;
+  function unmountMancingHUD() {
+    const view = hudView;
+    hudView = null;
+    view?.dispose();
+    document.getElementById("ks-mancing-hud")?.remove();
   }
 
   function createMancingHUD() {
-    if (document.getElementById("ks-mancing-hud")) return;
+    const existing = document.getElementById("ks-mancing-hud");
+    if (existing && hudView && !hudView.disposed) return;
+    // HUD dilepas pihak lain atau lingkup yatim: bersihkan dulu agar pemasangan tetap idempoten.
+    if (existing || hudView) unmountMancingHUD();
+    const view = life.child();
+    hudView = view;
     ensureMancingHudStyles();
 
     const hud = document.createElement("div");
@@ -2177,9 +2233,11 @@ function boot(life: Lifecycle): void {
     hud.innerHTML = renderMancingHudMarkup(lobbyState.serverUrl);
 
     document.body.appendChild(hud);
+    hudRoot = hud;
     protection.render();
 
-    life.add(makeDraggable(hud, {
+    view.add(() => { hud.remove(); if (hudRoot === hud) hudRoot = null; });
+    view.add(makeDraggable(hud, {
       handle: byId("ks-mancing-header") ?? undefined,
       storageKey: MANCING_HUD_POS_KEY
     }));
@@ -2189,45 +2247,6 @@ function boot(life: Lifecycle): void {
       minWidth: 320,
       minHeight: 280
     });
-
-    const hudTabs = MANCING_HUD_TABS;
-
-    function setActiveHudTab(tabKey: string, persist = true) {
-      const nextTab = VALID_TABS.has(tabKey) ? tabKey : "main";
-      mancingConfig.activeTab = nextTab;
-      applyTabSelection(hudTabs, nextTab as MancingTab, (key) => document.getElementById(`ks-tab-${key}`));
-      hudTabs.forEach((key) => {
-        const panel = document.getElementById(`ks-panel-${key}`);
-        if (panel) panel.style.display = key === nextTab ? (key === "history" ? "flex" : "block") : "none";
-      });
-      if (nextTab === "lobby") {
-        scanServerLobbies();
-      } else if (nextTab === "ikan") {
-        if (typeof renderIkanPanel === "function") renderIkanPanel();
-        fetchKulkasData(false, true);
-      }
-      if (persist) saveMancingSettings();
-    }
-
-    hudTabs.forEach((key) => {
-      const tabBtn = document.getElementById(`ks-tab-${key}`);
-      if (tabBtn) tabBtn.onclick = () => setActiveHudTab(key);
-    });
-    // Navigasi ←/→/Home/End bersama (ARIA penuh); listener ikut hilang bersama elemen HUD.
-    life.add(bindTabKeyboard({
-      ids: hudTabs,
-      tab: (key) => document.getElementById(`ks-tab-${key}`),
-      panelId: (key) => `ks-panel-${key}`,
-      select: (key) => setActiveHudTab(key)
-    }));
-
-    const mainProfitRow = document.getElementById("ks-main-profit-row");
-    if (mainProfitRow) {
-      mainProfitRow.onclick = () => {
-        setActiveHudTab("history");
-        document.getElementById("ks-tab-history")?.focus();
-      };
-    }
 
     const applyHudHeight = (minimized: boolean): void => {
       if (minimized) {
@@ -2245,16 +2264,141 @@ function boot(life: Lifecycle): void {
     });
     applyHudHeight(minimize.isMinimized());
 
+    bindMancingControls(view, true);
+  }
+
+  // ---- Workspace (R6.2D) ----
+  // Presentasi workspace dipasang (`ws.attach`) hanya selama di /mancing, sama dengan panel lama, sehingga
+  // perbaikan R6.0 (MAN-X04: tanpa interval tampilan di luar rute) tetap berlaku. Pemuatan data per kunjungan
+  // (status kru, sesi lobby, profil harian) adalah bagian mesin: berjalan saat masuk /mancing walau pengguna
+  // sedang membuka aktivitas lain, dan tidak diulang setiap kali tampilan dibuka ulang.
+  let detachWorkspaceView: Disposer | null = null;
+  /** Tampilan sudah pernah terpasang pada kunjungan /mancing ini (pemasangan ulang tidak mengulang efek tab). */
+  let viewMountedThisVisit = false;
+
+  function mountWorkspaceView(container: HTMLElement, viewLife: Lifecycle): void {
+    ensureMancingHudStyles();
+    container.innerHTML = renderMancingViewMarkup(lobbyState.serverUrl);
+    const root = container.querySelector<HTMLElement>("#ks-mancing-view");
+    if (!root) return;
+    hudRoot = root;
+    hudView = viewLife;
+    viewLife.add(() => {
+      if (hudRoot === root) hudRoot = null;
+      if (hudView === viewLife) hudView = null;
+      container.innerHTML = "";
+    });
+    protection.render();
+    const firstThisVisit = !viewMountedThisVisit;
+    viewMountedThisVisit = true;
+    bindMancingControls(viewLife, false, firstThisVisit);
+    updateMancingUI();
+  }
+
+  /**
+   * R6.3D: di luar /mancing selama Auto-Mancing menyala, tampilan workspace menampilkan status Waiting + Stop
+   * (jalur Stop yang sama dengan tombol di /mancing). Tidak ada pemuatan per kunjungan, loop, atau perilaku baru.
+   */
+  let detachOffRouteView: Disposer | null = null;
+  function mountOffRouteView(container: HTMLElement, viewLife: Lifecycle): void {
+    container.innerHTML = renderMancingOffRouteMarkup();
+    const stop = container.querySelector<HTMLElement>("#ks-mancing-offroute-stop");
+    if (stop) viewLife.listen(stop, "click", () => { if (mancingConfig.autoMancing) void toggleAutoMancing(false); });
+    viewLife.add(() => { container.innerHTML = ""; });
+  }
+  function syncOffRouteView(): void {
+    if (!ws) return;
+    const want = !detachWorkspaceView && !isMancingPage() && mancingConfig.autoMancing;
+    if (want && !detachOffRouteView) detachOffRouteView = ws.attach(mountOffRouteView);
+    else if (!want && detachOffRouteView) {
+      const detach = detachOffRouteView;
+      detachOffRouteView = null;
+      detach();
+    }
+  }
+
+  function attachWorkspacePresentation(target: DeferredActivity): void {
+    if (detachWorkspaceView) return;
+    // Tampilan penuh menggantikan tampilan di luar rute (attach mengganti presentasi; pelepas lama jadi no-op).
+    detachOffRouteView = null;
+    viewMountedThisVisit = false;
+    fetchCrewState(true);
+    restoreLobbySession();
+    fetchPancingData(false);
+    detachWorkspaceView = target.attach(mountWorkspaceView);
+  }
+
+  function detachWorkspacePresentation(): void {
+    const detach = detachWorkspaceView;
+    detachWorkspaceView = null;
+    detach?.();
+  }
+
+  /** Pasang presentasi kontrol aktif (idempoten; dipanggil setiap tick di /mancing). */
+  function ensureMancingPresentation(): void {
+    if (ws) attachWorkspacePresentation(ws);
+    else createMancingHUD();
+  }
+
+  function removeMancingPresentation(): void {
+    if (ws) detachWorkspacePresentation();
+    else unmountMancingHUD();
+  }
+
+  /**
+   * Ikat kontrol Mancing di presentasi yang sedang terpasang (panel lama atau tampilan workspace). Semua
+   * sumber daya tampilan didaftarkan ke `view`. `bootstrap` = panel lama: pemuatan data per kunjungan ikut
+   * pemasangan HUD seperti sebelumnya. `tabEffects` = efek pembukaan tab tersimpan (pindai lobby, muat Kulkas).
+   */
+  function bindMancingControls(view: Lifecycle, bootstrap: boolean, tabEffects = true): void {
+    const hudTabs = MANCING_HUD_TABS;
+
+    let quietTabSync = !tabEffects;
+    function setActiveHudTab(tabKey: string, persist = true) {
+      const nextTab = VALID_TABS.has(tabKey) ? tabKey : "main";
+      const effects = !quietTabSync;
+      mancingConfig.activeTab = nextTab;
+      applyTabSelection(hudTabs, nextTab as MancingTab, (key) => document.getElementById(`ks-tab-${key}`));
+      hudTabs.forEach((key) => {
+        const panel = document.getElementById(`ks-panel-${key}`);
+        if (panel) panel.style.display = key === nextTab ? (key === "history" ? "flex" : "block") : "none";
+      });
+      if (!effects) {
+        // Pemasangan ulang tampilan workspace: tab tersimpan dipulihkan tanpa memuat ulang data.
+      } else if (nextTab === "lobby") {
+        scanServerLobbies();
+      } else if (nextTab === "ikan") {
+        if (typeof renderIkanPanel === "function") renderIkanPanel();
+        fetchKulkasData(false, true);
+      }
+      if (persist) saveMancingSettings();
+    }
+
+    hudTabs.forEach((key) => {
+      const tabBtn = document.getElementById(`ks-tab-${key}`);
+      if (tabBtn) tabBtn.onclick = () => setActiveHudTab(key);
+    });
+    // Navigasi ←/→/Home/End bersama (ARIA penuh); listener ikut hilang bersama elemen HUD.
+    view.add(bindTabKeyboard({
+      ids: hudTabs,
+      tab: (key) => document.getElementById(`ks-tab-${key}`),
+      panelId: (key) => `ks-panel-${key}`,
+      select: (key) => setActiveHudTab(key)
+    }));
+
+    const mainProfitRow = document.getElementById("ks-main-profit-row");
+    if (mainProfitRow) {
+      mainProfitRow.onclick = () => {
+        setActiveHudTab("history");
+        document.getElementById("ks-tab-history")?.focus();
+      };
+    }
+
     const btnMiniWin = document.getElementById("ks-mancing-mini-win");
     if (btnMiniWin) {
       btnMiniWin.onclick = () => {
-        const popupWin = window.open(
-          window.location.href,
-          "ks-mancing-mini",
-          "popup=yes,width=460,height=680,left=40,top=40"
-        );
-        if (!popupWin) {
-          updateStatusMsg("Pop-up blocked", "Allow pop-ups for this site, or open the Mancing mini window from the extension popup.", "warn");
+        if (!openMancingMiniWindow(window.location.href)) {
+          updateStatusMsg("Pop-up blocked", "Allow pop-ups for this site to open the Mancing mini window.", "warn");
         }
       };
     }
@@ -2415,6 +2559,7 @@ function boot(life: Lifecycle): void {
     }
 
     syncHudControlsFromConfig();
+    quietTabSync = false;
 
     hudEl("ks-tpl-just-go").onclick = () => {
       if (!pancingProfile.loaded) return;
@@ -2439,15 +2584,15 @@ function boot(life: Lifecycle): void {
         const all = [...pageEntries.map((e): JsonRecord => ({ src: "game", ...e })), ...extKruLog]
           .sort((a, b) => String(a.t).localeCompare(String(b.t)));
         const text = `KS Kru log | ${new Date().toISOString()} | mode ${mancingConfig.crewMode}\n` + all.map(e => JSON.stringify(e)).join("\n");
-        const done = (ok: boolean) => { if (btnLog) { btnLog.innerHTML = actionButtonHtml(ok ? MESSAGE.copiedLines(all.length) : MESSAGE.copyFailed, ok ? "success" : "failure"); life.timeout(() => { btnLog.innerHTML = actionButtonHtml(MANCING_TEXT.crewLogCopy, "copy"); }, 2500); } };
+        const done = (ok: boolean) => { if (btnLog) { btnLog.innerHTML = actionButtonHtml(ok ? MESSAGE.copiedLines(all.length) : MESSAGE.copyFailed, ok ? "success" : "failure"); view.timeout(() => { btnLog.innerHTML = actionButtonHtml(MANCING_TEXT.crewLogCopy, "copy"); }, 2500); } };
         try {
           navigator.clipboard.writeText(text).then(() => done(true), () => { console.log(text); done(false); });
         } catch (_) { console.log(text); done(false); }
       };
       let answered = false;
-      const releaseResult = life.listen<CustomEvent<unknown>>(window, "ks_kru_log_dump_result", (e) => { answered = true; releaseResult(); finish(parseKruLogEntries(e.detail)); });
+      const releaseResult = view.listen<CustomEvent<unknown>>(window, "ks_kru_log_dump_result", (e) => { answered = true; releaseResult(); finish(parseKruLogEntries(e.detail)); });
       window.dispatchEvent(new CustomEvent("ks_kru_log_dump"));
-      life.timeout(() => { if (!answered) { releaseResult(); finish([]); } }, 800);
+      view.timeout(() => { if (!answered) { releaseResult(); finish([]); } }, 800);
     };
     hudEl("ks-crew-card").addEventListener("click", (e) => {
       const btn = closestFrom<HTMLButtonElement>(e, "[data-crew-action]");
@@ -2463,7 +2608,7 @@ function boot(life: Lifecycle): void {
       }
       else if (action === "turun-self") crewAction("turun-self", { aksi: "turun" });
     });
-    fetchCrewState(true);
+    if (bootstrap) fetchCrewState(true);
 
     const lobbyUrlInput = byId<HTMLInputElement>("ks-lobby-server-url");
     if (lobbyUrlInput) {
@@ -2538,9 +2683,9 @@ function boot(life: Lifecycle): void {
     const lobbyGuestInfo = document.getElementById("ks-lobby-guest-info");
     if (lobbyGuestInfo) lobbyGuestInfo.addEventListener("click", handleGuestLobbyClick);
     renderLobbyPanel();
-    restoreLobbySession();
+    if (bootstrap) restoreLobbySession();
     // Daftar lobby & undangan segar otomatis selama tab Lobby terbuka, terlihat, dan belum bergabung
-    life.interval(() => {
+    view.interval(() => {
       if (mancingConfig.activeTab !== "lobby" || document.hidden || lobbyState.active) return;
       void scanServerLobbies(true);
     }, LOBBY_AUTO_SCAN_MS);
@@ -2700,7 +2845,11 @@ function boot(life: Lifecycle): void {
 
     const ikanPanelRoot = { getElementById: (id: string) => document.getElementById(id) };
     const ikanPanelView = { state: kulkasState, profile: pancingProfile, inventory: getInventoryTasIkan };
-    renderIkanPanel = () => renderIkanPanelView(ikanPanelRoot, ikanPanelView);
+    const renderThisIkanPanel = () => renderIkanPanelView(ikanPanelRoot, ikanPanelView);
+    renderIkanPanel = renderThisIkanPanel;
+    // Penutup ini memegang konteks createMancingHUD (termasuk `hud`): lepas saat HUD dilepas agar pohon lama
+    // tidak tertahan sampai pemasangan berikutnya.
+    view.add(() => { if (renderIkanPanel === renderThisIkanPanel) renderIkanPanel = null; });
     bindIkanPanel(ikanPanelRoot, {
       ...ikanPanelView,
       render: () => renderIkanPanel?.(),
@@ -2712,7 +2861,7 @@ function boot(life: Lifecycle): void {
       moveTasToKulkas,
       runKulkasAction,
       sellDailyBagIkan,
-      schedule: (fn, ms) => { life.timeout(fn, ms); }
+      schedule: (fn, ms) => { view.timeout(fn, ms); }
     });
     hudEl("ks-opt-auto-navigasi").onchange = (e) => {
       mancingConfig.autoNavigasi = formField(e).checked;
@@ -2740,8 +2889,8 @@ function boot(life: Lifecycle): void {
       markSettingsCustomized();
     };
 
-    // Ambil data profil harian awal begitu HUD terpasang
-    fetchPancingData(false);
+    // Ambil data profil harian awal begitu HUD terpasang (workspace: saat masuk /mancing)
+    if (bootstrap) fetchPancingData(false);
   }
 
   function updateMancingUI() {
@@ -2817,16 +2966,19 @@ function boot(life: Lifecycle): void {
     renderMancingPlan();
     renderCrewPanel();
 
-    const hud = document.getElementById("ks-mancing-hud");
+    const hud = hudRoot;
     if (hud) {
       const jaringWrap = document.getElementById("ks-opt-jaring-lampu-wrap");
       const noBoatExtras = pancingProfile.loaded && !pancingProfile.hasJaring && !pancingProfile.hasLampu;
       if (jaringWrap) {
-        jaringWrap.style.display = noBoatExtras ? "none" : "flex";
+        // "" keeps the .kp-row grid (label left, switch right); "flex" put the switch beside the label.
+        jaringWrap.style.display = noBoatExtras ? "none" : "";
       }
 
       const featureInputs = hud.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="number"], select');
       featureInputs.forEach((input) => {
+        // Urutan Tas hanya tampilan; tetap bisa dipakai walau profil pancing belum termuat.
+        if (input.id === "ks-tas-sort") return;
         const noBoatSupport = input.id === "ks-opt-jaring-lampu" && noBoatExtras;
         const lockAutoUmpan = input.id === "ks-opt-auto-umpan" && isTernakAgresifMode();
         const locked = !pancingProfile.loaded || noBoatSupport || lockAutoUmpan;
@@ -2961,8 +3113,10 @@ function boot(life: Lifecycle): void {
             : `Missing: ${[!ready.kapalOk ? LAUT_LEPAS_KAPAL_LABEL : "", !ready.joranOk ? "Joran samudra" : ""].filter(Boolean).join(" + ")}`;
           tplDesc.textContent = `Fish Umpan → falls back to Cumi · Laut Lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/sailfish/tuna) · ${syarat}.`;
         } else {
-          tplDesc.textContent = "Choose a template above to fill in Setup.";
+          // Tanpa template: lencana "Required" dan judul status sudah memintanya.
+          tplDesc.textContent = "";
         }
+        tplDesc.hidden = !tplDesc.textContent;
       }
 
       const stopRuleSel = document.getElementById("ks-opt-stop-rule");
@@ -3021,8 +3175,9 @@ function boot(life: Lifecycle): void {
         }
       } else if (!mancingConfig.strategiUmpan && !mancingConfig.autoMancing) {
         btn.disabled = true;
-        setStartButton(btn, MANCING_TEXT.chooseTemplate);
-        updateStatusMsg(MANCING_TEXT.chooseTemplate, "Choose Just go, Cumi, Bait farm or Laut Lepas before starting.", "warn");
+        // R6.3C: satu pengingat saja. Judul status menyebut langkahnya; kartu Template di bawah memberi pilihannya.
+        setStartButton(btn, MANCING_TEXT.start, "start");
+        updateStatusMsg(MANCING_TEXT.chooseTemplate, "", "warn", null, true);
       } else if (mancingConfig.autoMancing) {
         btn.disabled = false;
         setStartButton(btn, MANCING_TEXT.stop, "stop");
@@ -3223,6 +3378,7 @@ function boot(life: Lifecycle): void {
     const planEl = document.getElementById("ks-mancing-plan");
     if (!planEl) return;
     const pendingPlan = renderPlanPendingHtml(pancingProfile.loaded, mancingConfig.strategiUmpan);
+    planEl.hidden = pendingPlan === "";
     if (pendingPlan !== null) {
       planEl.innerHTML = pendingPlan;
       return;
@@ -3313,25 +3469,27 @@ function boot(life: Lifecycle): void {
     stopLobbyHeartbeat();
     lobbySocket.dispose();
     protection.sync(false);
-    document.getElementById("ks-mancing-hud")?.remove();
+    removeMancingPresentation();
   });
 
-  // Loop Eksekusi Auto-Mancing (40ms) hanya hidup di /mancing. Di halaman lain cukup penjaga
-  // ringan (1 dtk + popstate) yang menyalakan loop saat kembali ke /mancing.
+  // Loop Eksekusi Auto-Mancing (40ms) hanya hidup di /mancing. Di halaman lain tidak ada timer: konteks game
+  // bersama (Navigation API: push/replace/Back/Forward) menyalakan loop saat kembali ke /mancing.
   let stopFastLoop: Disposer | null = null;
   function syncLoopToPage() {
+    reportMancingRun();
     const onMancingPage = isMancingPage();
+    ws?.setAvailable(onMancingPage);
     if (onMancingPage && !stopFastLoop) {
       stopFastLoop = life.interval(mancingTick, 40);
     } else if (!onMancingPage && stopFastLoop) {
       stopFastLoop();
       stopFastLoop = null;
       protection.sync(false);
-      document.getElementById("ks-mancing-hud")?.remove();
+      removeMancingPresentation();
     }
+    syncOffRouteView();
   }
-  life.interval(syncLoopToPage, 1000);
-  life.listen(window, "popstate", syncLoopToPage);
+  watchGameContext(life, syncLoopToPage);
   syncLoopToPage();
 
   function mancingTick() {
@@ -3341,7 +3499,7 @@ function boot(life: Lifecycle): void {
     }
     protection.sync(mancingConfig.autoMancing);
 
-    createMancingHUD();
+    ensureMancingPresentation();
 
     const layar = document.querySelector<HTMLElement>(GAME_SEL.root);
     if (!layar) return;
@@ -3481,7 +3639,7 @@ function boot(life: Lifecycle): void {
       stopAutopilot();
       // Lepas fokus dari checkbox/select HUD agar focusin tidak memicu a5.current = false di game
       const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl && activeEl.closest && activeEl.closest("#ks-mancing-hud") && typeof activeEl.blur === "function") {
+      if (activeEl && activeEl.closest && (activeEl.closest("#ks-mancing-hud") || activeEl.closest("#ks-workspace")) && typeof activeEl.blur === "function") {
         activeEl.blur();
       }
       if (mancingConfig.autoGulung) {

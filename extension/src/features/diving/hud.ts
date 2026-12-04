@@ -3,14 +3,16 @@
 import { escapeHtml } from "../../shared/html.ts";
 import type { FishSpawn, HudShell, PotensiStats, RouteMode } from "./hud-model.ts";
 import { ROUTE_MODE_LABELS } from "./hud-model.ts";
-import { EXECUTION_LABEL, MESSAGE, UI_TEXT, configLabel } from "../../shared/ui-text.ts";
+import { EXECUTION_LABEL, MESSAGE, UI_TEXT } from "../../shared/ui-text.ts";
 import { formatMilliKoin, formatRatio } from "../../shared/format.ts";
 import { icon } from "../../shared/icons/icon.ts";
-import type { Tone } from "../../shared/hud-shell.ts";
+import { switchButton, type Tone } from "../../shared/hud-shell.ts";
 
 /** Teks UI Diving milik fitur (CONTENT-GUIDELINES; Kerang/Mutiara/Tas/koin = istilah game). */
 export const DIVING_TEXT = {
   compassLabel: "Diving compass",
+  unavailable: "Open Diving in the game to use this activity. The compass stays on the game screen.",
+  goToPage: "Go to Diving page",
   pickTarget: "Select a Kerang in the Diving panel",
   allPearlKerangDone: "All pearl Kerang done",
   idleStatus: MESSAGE.readyPressStart,
@@ -30,6 +32,7 @@ export const DIVING_TEXT = {
   retry: "Retry",
   retryLabel: (i: number): string => `Retry Kerang #${i}`,
   noHistoryToday: "No history for today yet. Open a Kerang to start.",
+  historyLoadFailed: "Couldn't load today's history. Try Refresh.",
   noPearlsToday: "No Mutiara found yet today.",
   noOpeningsToday: "No Kerang opened yet today.",
   anonymous: "Anonymous",
@@ -90,9 +93,6 @@ export const liveBadge = (running: boolean, chainPending: boolean): LiveBadge =>
   running ? "running" : chainPending ? "waiting" : "ready";
 export const liveBadgeText = (state: LiveBadge): string => EXECUTION_LABEL[state];
 
-/** Label tombol ESP/Chams: label tetap + state konfigurasi terpisah. */
-export const toggleButtonText = (label: string, on: boolean): string => `${label} · ${configLabel(on)}`;
-
 /** Umpan balik salin log diagnostik. */
 export const copiedLogText = (text: string): string => MESSAGE.copiedLines(text ? text.split("\n").length : 0);
 
@@ -128,6 +128,9 @@ export const COMPASS_HUD_HTML = `
 
 /** Status awal kontrol radar (dari setelan tersimpan). */
 export interface RadarHudInitial {
+  /** Auto-open & Auto-continue: state sesi milik mesin (bukan dibaca dari checkbox). */
+  autoOpen: boolean;
+  autoChain: boolean;
   fishHunt: boolean;
   fishMode: "near_route" | "all";
   fishForce: boolean;
@@ -144,10 +147,11 @@ const checked = (on: boolean): string => (on ? "checked" : "");
 type ToggleTone = "warn" | "safe";
 
 function toggleRow(id: string, on: boolean, title: string, hint: string, tone?: ToggleTone): string {
+  // R6.3C: preferensi biner = switch (`role="switch"`); id, `checked` dan event `change` tetap.
   return `
-            <label class="ks-diving-toggle"${tone ? ` data-tone="${tone}"` : ""}>
-              <input type="checkbox" id="${id}" ${checked(on)}>
-              <span class="ks-diving-toggle__text"><b>${title}</b><small>${hint}</small></span>
+            <label class="kp-row ks-diving-toggle"${tone ? ` data-tone="${tone}"` : ""}>
+              <span class="kp-row__text"><span class="kp-t-label">${title}</span><span class="kp-t-desc">${hint}</span></span>
+              <input type="checkbox" role="switch" class="kp-switch" id="${id}" ${checked(on)}>
             </label>`;
 }
 
@@ -172,9 +176,16 @@ export function radarHudHtml(s: RadarHudInitial): string {
           <button id="ks-radar-toggle" class="ks-hud__icon" type="button" aria-label="${COLLAPSE_LABEL}" aria-controls="ks-radar-content" aria-expanded="true"></button>
         </div>
       </header>
-      <div id="ks-radar-content" class="ks-hud__body">
+      <div id="ks-radar-content" class="ks-hud__body">${radarBodyHtml(s)}
+      </div>
+    `;
+}
+
+/** Isi kontrol Diving (panel radar lama dan tampilan workspace R6.2C). */
+function radarBodyHtml(s: RadarHudInitial): string {
+  return `
         <div class="ks-hud__status ks-diving-live">
-          <div id="ks-diving-live-action" class="ks-diving-live__text" role="status">${DIVING_TEXT.idleStatus}</div>
+          <div id="ks-diving-live-action" class="ks-diving-live__text" role="status" data-idle="true">${DIVING_TEXT.idleStatus}</div>
           <span id="ks-diving-live-pill" class="ks-hud__badge" data-live="false">${liveBadgeText("ready")}</span>
         </div>
 
@@ -196,8 +207,8 @@ export function radarHudHtml(s: RadarHudInitial): string {
               <button type="button" id="ks-filter-all">${ROUTE_MODE_LABELS.all}</button>
             </div>
             <div id="ks-route-summary" class="ks-diving-summary">
-              <span>Route: –</span>
-              <span id="ks-route-dist">–</span>
+              <span class="ks-diving-summary__head">Route: –</span>
+              <span id="ks-route-dist" class="ks-diving-summary__metrics">–</span>
             </div>
             <button type="button" id="ks-pick-nearest" class="ks-diving-wide">Point arrow to nearest Kerang</button>`)}
 
@@ -289,12 +300,12 @@ export function radarHudHtml(s: RadarHudInitial): string {
         <!-- TAB SETUP (id settings): autopilot → gerak → advanced → diagnostics -->
         <div id="ks-diving-panel-settings" class="ks-diving-panel" role="tabpanel" aria-labelledby="ks-diving-tab-settings" style="display: none;">
           ${group("Autopilot", `
-            ${toggleRow("ks-auto-open-check", true, "Auto-open", "Open the Kerang on arrival")}
-            ${toggleRow("ks-auto-chain-check", true, "Auto-continue", "Move on to the next Kerang (loop)")}
+            ${toggleRow("ks-auto-open-check", s.autoOpen, "Auto-open", "Open the Kerang on arrival")}
+            ${toggleRow("ks-auto-chain-check", s.autoChain, "Auto-continue", "Move on to the next Kerang (loop)")}
             ${toggleRow("ks-random-targets-check", s.randomTargets, "Random order", "Shuffle the Kerang order when auto-continuing")}`)}
           ${group("Movement", `
             <div class="ks-diving-label">Swim speed</div>
-            <div class="ks-diving-seg ks-diving-seg--4">
+            <div class="ks-diving-seg ks-diving-seg--4" role="group" aria-label="Fish ESP filter">
               <button type="button" id="ks-swim-speed-1" data-ks-swim-speed="1">1x<small>Normal</small></button>
               <button type="button" id="ks-swim-speed-1_5" data-ks-swim-speed="1.5">1.5x<small>Safe</small></button>
               <button type="button" id="ks-swim-speed-2" data-ks-swim-speed="2">2x<small>Fast</small></button>
@@ -306,13 +317,13 @@ export function radarHudHtml(s: RadarHudInitial): string {
             <summary>Advanced</summary>
             <h3 class="ks-diving-group__title">Visual</h3>
             ${toggleRow("ks-route-3d-check", s.route3D, "3D route line", "Draws the red A* path in the sea")}
-            <div class="ks-diving-seg ks-diving-seg--3">
-              <button type="button" id="ks-shell-esp2d" aria-pressed="false">${toggleButtonText(DIVING_TOGGLE_LABELS.shellEsp, false)}</button>
-              <button type="button" id="ks-fish-esp2d" aria-pressed="false">${toggleButtonText(DIVING_TOGGLE_LABELS.fishEsp, false)}</button>
-              <button type="button" id="ks-fish-chams3d" aria-pressed="false">${toggleButtonText(DIVING_TOGGLE_LABELS.fishChams, false)}</button>
+            <div class="kp-group">
+              ${switchButton("ks-shell-esp2d", DIVING_TOGGLE_LABELS.shellEsp, false)}
+              ${switchButton("ks-fish-esp2d", DIVING_TOGGLE_LABELS.fishEsp, false)}
+              ${switchButton("ks-fish-chams3d", DIVING_TOGGLE_LABELS.fishChams, false)}
             </div>
             <div class="ks-diving-label">Fish ESP filter</div>
-            <div class="ks-diving-seg ks-diving-seg--4">
+            <div class="ks-diving-seg ks-diving-seg--4" role="group" aria-label="Fish ESP filter">
               <button type="button" id="ks-fish-wh-flt-all" data-fish-flt="all" aria-pressed="true">All</button>
               <button type="button" id="ks-fish-wh-flt-tombak" data-fish-flt="tombak" aria-pressed="false">Spear</button>
               <button type="button" id="ks-fish-wh-flt-tangan" data-fish-flt="tangan" aria-pressed="false">Hand</button>
@@ -324,9 +335,19 @@ export function radarHudHtml(s: RadarHudInitial): string {
             <summary>Diagnostics</summary>
             <button type="button" id="ks-copy-log-btn" class="ks-diving-wide">${DIVING_TEXT.copyLog}</button>
           </details>
+        </div>`;
+}
+
+/** Tampilan workspace Diving (R6.2C): kontrol panel radar tanpa header/lipat; kompas tetap di layar game. */
+export function divingViewHtml(s: RadarHudInitial): string {
+  return `
+      <div class="ks-hud__stack" data-activity="diving" id="ks-diving-view">
+        <div class="ks-hud__row">
+          <h3 id="ks-diving-radar-hud-title" class="ks-hud__title kp-with-icon">${icon("diving", { size: "lg" })}Diving</h3>
         </div>
-      </div>
-    `;
+        <div id="ks-radar-content">${radarBodyHtml(s)}
+        </div>
+      </div>`;
 }
 
 /** Daftar spawn ikan (data dunia halaman, di-escape). */
@@ -368,10 +389,15 @@ export interface RouteSummaryInput {
 
 export function routeSummaryHtml(r: RouteSummaryInput): string {
   const distStr = Math.round(r.totalDist || 0);
-  const etaHtml = r.eta && r.activeCount > 0
-    ? `<b class="ks-hud__tone-ok">~${escapeHtml(r.eta.text)}${r.teleport ? "" : ` (${escapeHtml(r.eta.effectiveSpeedMps)}m/s)`}</b>`
-    : `<span>~${distStr} m</span>`;
-  return `<span>${ROUTE_MODE_LABELS[r.mode]}: <b>${r.activeCount}</b> Kerang (~${distStr} m)</span>${etaHtml}`;
+  const cell = (label: string, value: string): string =>
+    `<span class="ks-diving-metric"><span class="ks-diving-metric__label">${label}</span><span class="ks-diving-metric__value">${value}</span></span>`;
+  const cells = [cell("Distance", `~${distStr} m`)];
+  if (r.eta && r.activeCount > 0) {
+    cells.push(cell("ETA", `~${escapeHtml(r.eta.text)}`));
+    if (!r.teleport) cells.push(cell("Speed", `${escapeHtml(r.eta.effectiveSpeedMps)} m/s`));
+  }
+  return `<span class="ks-diving-summary__head">${ROUTE_MODE_LABELS[r.mode]}: <b>${r.activeCount}</b> Kerang</span>`
+    + `<span class="ks-diving-summary__metrics">${cells.join("")}</span>`;
 }
 
 export const compassIdleDistHtml = (stats: PotensiStats): string => `Pearl Kerang left: <b>${stats.availablePotensi}</b>`;

@@ -17,7 +17,7 @@ export const MAX_EVENTS = 18000;
 export const MIN_FRAMES_TO_UPLOAD = 50;
 
 export const FRAME_FIELDS = ["dtMs", "sisa", "skor0", "skor1", "bx", "bz", "bvx", "bvz", "pemilik", "pemain"] as const;
-export const PLAYER_FIELDS = ["id", "tim", "kiper", "x", "z", "vx", "vz", "stamina", "huyungT", "jedaRebut"] as const;
+export const PLAYER_FIELDS = ["id", "tim", "kiper", "x", "z", "vx", "vz", "stamina", "huyungT", "rebutT"] as const;
 
 type PlayerRow = [number, number, 0 | 1, number, number, number, number, number, number, number];
 export type MatchFrame = [number, number | null, number, number, number, number, number, number, number, PlayerRow[]];
@@ -88,7 +88,7 @@ export function recordFrame(rec: MatchRecording, state: FutsalLiveState, nowMs: 
     r2(b?.x), r2(b?.z), r2(b?.vx), r2(b?.vz),
     b ? b.pemilik : -1,
     state.pemain.map((p): PlayerRow => [
-      p.id, p.tim, p.kiper ? 1 : 0, r2(p.x), r2(p.z), r2(p.vx), r2(p.vz), r2(p.stamina), r2(p.huyungT), r2(p.jedaRebut)
+      p.id, p.tim, p.kiper ? 1 : 0, r2(p.x), r2(p.z), r2(p.vx), r2(p.vz), r2(p.stamina), r2(p.huyungT), r2(p.rebutT)
     ])
   ]);
 }
@@ -102,8 +102,9 @@ function thinFrames(rec: MatchRecording): void {
 
 export interface MatchLogMeta {
   extensionVersion: string;
-  tingkat: string;
-  perTim: number;
+  /** Selalu null sejak Bot Practice dihapus (R6.2A); kolom dipertahankan agar skema log tetap sama. */
+  tingkat: string | null;
+  perTim: number | null;
   myId: number | null;
 }
 

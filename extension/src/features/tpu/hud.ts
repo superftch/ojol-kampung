@@ -2,12 +2,12 @@
 // memakai textContent/dataset. Log memuat teks dari halaman: di-escape sebelum masuk innerHTML.
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, toneHtml, type LogItem, type Tone } from "../../shared/hud-shell.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, switchButton, toneHtml, type LogItem, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import { formatRatio, UNKNOWN } from "../../shared/format.ts";
-import { ACTION, MESSAGE, UI_TEXT, configLabel } from "../../shared/ui-text.ts";
+import { ACTION, MESSAGE, UI_TEXT } from "../../shared/ui-text.ts";
 import { BENDA_TPU, type BendaTpu, type JamAngker, type TpuStatus, type TpuStatusKode } from "./engine.ts";
 
 const TOTAL_BENDA = BENDA_TPU.length;
@@ -35,9 +35,10 @@ export const TPU_TEXT = {
   modeHint: "Instant: teleport to each item. Walk: walk there naturally.",
   refresh: ACTION.refresh,
   refreshHint: "Re-sync the checklist from the game. It's saved per session and can't be cleared.",
-  lines: (on: boolean): string => `Lines · ${configLabel(on)}`,
+  lines: "Lines",
   linesHint: "Draw lines from you to every item you can still search",
   checklistLabel: "Item checklist",
+  unavailable: "Open TPU in the game to use this activity. Auto-search only runs inside the TPU area.",
   logLabel: "Activity log",
   emptyLog: MESSAGE.noActivityYet,
   // Log (tanpa stempel waktu; content menambah [HH:MM:SS]).
@@ -126,18 +127,13 @@ export interface TpuHud {
   setVisible(visible: boolean): void;
   render(view: TpuHudView): void;
   renderLogs(logs: readonly LogItem[]): void;
+  /** Presentasi lama dari view model (R6.1): tampil hanya saat area TPU terbuka. */
+  renderModel(model: TpuViewModel): void;
 }
 
-function hudMarkup(): string {
+/** Isi kontrol TPU (dipakai HUD lama dan tampilan workspace; id sama, hanya satu presentasi yang aktif). */
+function bodyMarkup(): string {
   return `
-      <header id="ks-tpu-drag-handle" class="ks-hud__header">
-        <div class="ks-hud__heading">
-          <h2 id="ks-tpu-title" class="ks-hud__title kp-with-icon">${icon("tpu", { size: "lg" })}${TPU_TEXT.title}</h2>
-          <span id="ks-tpu-jam-badge" class="ks-hud__badge">${TPU_TEXT.waitingServerClock}</span>
-        </div>
-        <button id="ks-tpu-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-tpu-body" aria-expanded="true"></button>
-      </header>
-      <div id="ks-tpu-body" class="ks-hud__body ks-hud__stack">
         <div class="ks-hud__stats">
           <div class="ks-hud__stat">
             <span class="ks-hud__stat-label">${TPU_TEXT.serverTime}</span>
@@ -163,8 +159,8 @@ function hudMarkup(): string {
           <button type="button" id="ks-btn-auto-geledah" class="ks-hud__primary" title="${TPU_TEXT.startHint}">${TPU_TEXT.start}</button>
           <button type="button" id="ks-btn-mode-tpu" title="${TPU_TEXT.modeHint}">${TPU_TEXT.modeKilat}</button>
           <button type="button" id="ks-btn-refresh-tpu" title="${escapeHtml(TPU_TEXT.refreshHint)}">${TPU_TEXT.refresh}</button>
-          <button type="button" id="ks-btn-garis-tpu" aria-pressed="false" title="${TPU_TEXT.linesHint}">${TPU_TEXT.lines(false)}</button>
         </div>
+        ${switchButton("ks-btn-garis-tpu", TPU_TEXT.lines, false, TPU_TEXT.linesHint)}
 
         <div id="ks-tpu-grid-benda" class="ks-tpu-grid" aria-label="${TPU_TEXT.checklistLabel}">
           ${BENDA_TPU.map((b) => `
@@ -175,25 +171,58 @@ function hudMarkup(): string {
           `).join("")}
         </div>
 
-        <div id="ks-tpu-log-list" class="ks-hud__log" aria-label="${TPU_TEXT.logLabel}" aria-live="polite">
+        <details class="ks-hud__section ks-hud__logs">
+          <summary>${TPU_TEXT.logLabel}</summary>
+          <div id="ks-tpu-log-list" class="ks-hud__log" aria-label="${TPU_TEXT.logLabel}" aria-live="polite">
           <span>${TPU_TEXT.emptyLog}</span>
         </div>
+        </details>`;
+}
+
+function hudMarkup(): string {
+  return `
+      <header id="ks-tpu-drag-handle" class="ks-hud__header">
+        <div class="ks-hud__heading">
+          <h2 id="ks-tpu-title" class="ks-hud__title kp-with-icon">${icon("tpu", { size: "lg" })}${TPU_TEXT.title}</h2>
+          <span id="ks-tpu-jam-badge" class="ks-hud__badge">${TPU_TEXT.waitingServerClock}</span>
+        </div>
+        <button id="ks-tpu-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-tpu-body" aria-expanded="true"></button>
+      </header>
+      <div id="ks-tpu-body" class="ks-hud__body ks-hud__stack">${bodyMarkup()}
       </div>
     `;
 }
 
-/** Bangun HUD (tersembunyi) dan pasang ke body. Dibongkar oleh lifecycle. */
-export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud {
-  const root = document.createElement("div");
-  root.id = TPU_HUD_ID;
-  root.className = "ks-hud";
-  root.dataset.activity = "tpu";
-  root.setAttribute("role", "region");
-  root.setAttribute("aria-labelledby", "ks-tpu-title");
-  Object.assign(root.style, { position: "fixed", top: "var(--hud-top,76px)", left: "var(--hud-gutter,16px)", width: "350px", display: "none" });
-  root.innerHTML = hudMarkup();
+/** Markup tampilan TPU di dalam workspace: judul + lencana jam, pemberitahuan di luar area, lalu kontrol yang sama. */
+function workspaceMarkup(): string {
+  return `
+      <div class="ks-hud__stack" data-activity="tpu">
+        <div class="ks-hud__row">
+          <h3 id="ks-tpu-title" class="ks-hud__title kp-with-icon">${icon("tpu", { size: "lg" })}${TPU_TEXT.title}</h3>
+          <span id="ks-tpu-jam-badge" class="ks-hud__badge">${TPU_TEXT.waitingServerClock}</span>
+        </div>
+        <div id="ks-tpu-unavailable" class="ks-hud__status" role="status" hidden>${escapeHtml(TPU_TEXT.unavailable)}</div>
+        <div id="ks-tpu-body" class="ks-hud__stack">${bodyMarkup()}
+        </div>
+      </div>`;
+}
 
-  const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => root.querySelector<T>(sel);
+/** View model presentasi TPU (R6.1): ditulis mesin, dibaca HUD lama atau tampilan workspace. */
+export interface TpuViewModel {
+  /** Area TPU terbuka di game (bukti DOM game). */
+  available: boolean;
+  view: TpuHudView;
+  logs: readonly LogItem[];
+}
+
+interface TpuControls {
+  render(view: TpuHudView): void;
+  renderLogs(logs: readonly LogItem[]): void;
+}
+
+/** Ikat tombol & renderer ke kontrol TPU di dalam `scope`. */
+function bindTpuControls(scope: HTMLElement, handlers: TpuHudHandlers): TpuControls {
+  const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => scope.querySelector<T>(sel);
   const onClick = (sel: string, fn: () => void): void => {
     const btn = q(sel);
     if (!btn) return;
@@ -207,35 +236,21 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
   onClick("#ks-btn-mode-tpu", handlers.onToggleMode);
   onClick("#ks-btn-refresh-tpu", handlers.onRefresh);
   onClick("#ks-btn-garis-tpu", handlers.onToggleGaris);
-
-  bindMinimize({ button: q("#ks-tpu-min"), body: q("#ks-tpu-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY), mode: "hidden" });
   // Log memuat teks dari halaman: renderer selalu meng-escape.
   const renderLogs = createLogRenderer(q("#ks-tpu-log-list"), { emptyText: TPU_TEXT.emptyLog });
 
-  document.body.appendChild(root);
-  life.add(() => root.remove());
-  // Geser & simpan posisi (kunci & format {left, top} sama), jarak 10 px dari tepi seperti versi lama.
-  life.add(makeDraggable(root, { handle: q("#ks-tpu-drag-handle") ?? root, storageKey: HUD_POS_STORAGE_KEY, margin: 10, dock: { side: "left", order: 10 } }));
-
   const setText = (sel: string, text: string): void => {
     const el = q(sel);
-    if (el) el.textContent = text;
+    if (el && el.textContent !== text) el.textContent = text;
   };
 
   return {
-    root,
-    setVisible(visible) {
-      const display = visible ? "block" : "none";
-      if (root.style.display !== display) {
-        root.style.display = display;
-        refreshDock();
-      }
-    },
     render(view) {
       const jamBadge = q("#ks-tpu-jam-badge");
       if (jamBadge) {
         jamBadge.dataset.live = String(view.jam?.isAngker ?? false);
-        jamBadge.textContent = view.jam ? (view.jam.isAngker ? TPU_TEXT.jamAngker : TPU_TEXT.outsideJamAngker) : TPU_TEXT.waitingServerClock;
+        const jamText = view.jam ? (view.jam.isAngker ? TPU_TEXT.jamAngker : TPU_TEXT.outsideJamAngker) : TPU_TEXT.waitingServerClock;
+        if (jamBadge.textContent !== jamText) jamBadge.textContent = jamText;
       }
       setText("#ks-tpu-waktu-server", view.jam?.timeStr ?? "--:-- WIB");
       setText("#ks-tpu-sisa-benda", TPU_TEXT.itemsLeftValue(view.sisaCount));
@@ -249,13 +264,12 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
       const btnAuto = q("#ks-btn-auto-geledah");
       if (btnAuto) {
         btnAuto.dataset.action = view.autoGeledah ? "stop" : "";
-        btnAuto.textContent = view.autoGeledah ? TPU_TEXT.stop : TPU_TEXT.start;
+        setText("#ks-btn-auto-geledah", view.autoGeledah ? TPU_TEXT.stop : TPU_TEXT.start);
       }
       setText("#ks-btn-mode-tpu", view.mode === "kilat" ? TPU_TEXT.modeKilat : TPU_TEXT.modeJalan);
       const garis = q("#ks-btn-garis-tpu");
       if (garis) {
         garis.setAttribute("aria-pressed", String(view.garis));
-        garis.textContent = TPU_TEXT.lines(view.garis);
       }
 
       const t = view.terdekat;
@@ -284,5 +298,75 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
       }
     },
     renderLogs
+  };
+}
+
+/** Render view model ke kontrol: hanya merender detail saat area TPU terbuka (sama seperti HUD lama). */
+function renderModel(controls: TpuControls, model: TpuViewModel): void {
+  if (model.available) controls.render(model.view);
+  controls.renderLogs(model.logs);
+}
+
+/**
+ * Tampilan TPU di dalam Unified Workspace. Semua langganan didaftarkan ke `life` per-mount; melepas tampilan
+ * (pindah tampilan, melipat workspace tidak melepasnya) tidak menyentuh mesin.
+ */
+export function mountTpuWorkspaceView(
+  container: HTMLElement,
+  handlers: TpuHudHandlers,
+  store: { get(): TpuViewModel; subscribe(fn: (m: TpuViewModel) => void): () => void },
+  life: Lifecycle
+): void {
+  container.innerHTML = workspaceMarkup();
+  const controls = bindTpuControls(container, handlers);
+  const notice = container.querySelector<HTMLElement>("#ks-tpu-unavailable");
+  const body = container.querySelector<HTMLElement>("#ks-tpu-body");
+  const render = (m: TpuViewModel): void => {
+    if (notice && notice.hidden !== m.available) notice.hidden = m.available;
+    if (body && body.hidden === m.available) body.hidden = !m.available;
+    renderModel(controls, m);
+  };
+  render(store.get());
+  life.add(store.subscribe(render));
+  life.add(() => { container.innerHTML = ""; });
+}
+
+/** Bangun HUD (tersembunyi) dan pasang ke body. Dibongkar oleh lifecycle. */
+export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud {
+  const root = document.createElement("div");
+  root.id = TPU_HUD_ID;
+  root.className = "ks-hud";
+  root.dataset.activity = "tpu";
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-labelledby", "ks-tpu-title");
+  Object.assign(root.style, { position: "fixed", top: "var(--hud-top,76px)", left: "var(--hud-gutter,16px)", width: "350px", display: "none" });
+  root.innerHTML = hudMarkup();
+
+  const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => root.querySelector<T>(sel);
+  const controls = bindTpuControls(root, handlers);
+  bindMinimize({ button: q("#ks-tpu-min"), body: q("#ks-tpu-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY), mode: "hidden" });
+
+  document.body.appendChild(root);
+  life.add(() => root.remove());
+  // Geser & simpan posisi (kunci & format {left, top} sama), jarak 10 px dari tepi seperti versi lama.
+  life.add(makeDraggable(root, { handle: q("#ks-tpu-drag-handle") ?? root, storageKey: HUD_POS_STORAGE_KEY, margin: 10, dock: { side: "left", order: 10 } }));
+
+  const setVisible = (visible: boolean): void => {
+    const display = visible ? "block" : "none";
+    if (root.style.display !== display) {
+      root.style.display = display;
+      refreshDock();
+    }
+  };
+
+  return {
+    root,
+    setVisible,
+    render: controls.render,
+    renderLogs: controls.renderLogs,
+    renderModel(model) {
+      setVisible(model.available);
+      renderModel(controls, model);
+    }
   };
 }

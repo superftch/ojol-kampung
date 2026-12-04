@@ -1,6 +1,6 @@
 // Auto-pilot Ojol mode kendarai di peta desa 3D: mengemudi WASD murni mengikuti rute jalan game
 // (nav.route.pts). Langkah navigasi murni ada di `ojolNavStep`; runtime menulis hasilnya ke walker game.
-import type { Lifecycle } from "../../shared/lifecycle.ts";
+import type { Disposer, Lifecycle } from "../../shared/lifecycle.ts";
 import { getInstance } from "./globals.ts";
 import { callMethod, isKeySet, isNum, isObj, type Obj } from "./guards.ts";
 
@@ -142,6 +142,7 @@ export function installOjolAutopilot(life: Lifecycle): void {
   function stopOjol(reason = "stopped"): void {
     if (!state.active) return;
     state.active = false;
+    stopNavLoopNow();
     const inst = village();
     if (inst) {
       try {
@@ -159,15 +160,25 @@ export function installOjolAutopilot(life: Lifecycle): void {
     if (action === "start") {
       state.active = true;
       state.stuck = { lastX: null, lastY: null, stuckTicks: 0 };
+      ensureNavLoop();
       console.log("[AutoOjol] Autopilot started!");
     } else if (action === "stop") {
       stopOjol("manual_stop");
     }
   });
 
-  // Loop navigasi auto-pilot Ojol (50 ms)
-  life.interval(() => {
-    if (!state.active) return;
+  // Loop navigasi auto-pilot Ojol (50 ms). R6.0: interval hanya hidup selama autopilot aktif (dulu
+  // selalu berjalan dan langsung kembali saat tidak aktif); periode 50 ms dan isi tick tidak berubah.
+  let stopNavLoop: Disposer | null = null;
+  function ensureNavLoop(): void {
+    if (!stopNavLoop && !life.disposed) stopNavLoop = life.interval(navTick, 50);
+  }
+  function stopNavLoopNow(): void {
+    stopNavLoop?.();
+    stopNavLoop = null;
+  }
+  function navTick(): void {
+    if (!state.active) { stopNavLoopNow(); return; }
     try {
       const inst = village();
       const walk = inst && isObj(inst.walk) ? inst.walk : null;
@@ -228,7 +239,7 @@ export function installOjolAutopilot(life: Lifecycle): void {
     } catch (err) {
       console.warn("[AutoOjol] Error in navigation tick:", err);
     }
-  }, 50);
+  }
 
   life.add(() => stopOjol("stopped"));
 }

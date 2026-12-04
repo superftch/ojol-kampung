@@ -176,39 +176,21 @@ test("content script applies the theme for every HUD (current and future) from o
   assert.deepEqual(started, ["hud"]);
 });
 
-test("popup Appearance: instant apply, automatic save, revert + honest error when saving fails", async () => {
-  const radios = {};
-  const radio = (t) => (radios[t] ??= { checked: false, fns: [], addEventListener(type, fn) { this.fns.push(fn); }, fire() { for (const fn of this.fns) fn(); } });
-  const status = { textContent: "", attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+test("popup theme: follows the stored theme (owned by workspace Settings) and refreshes the mirror", async () => {
   const mirror = new Map();
   const mirrorStore = { getItem: (k) => mirror.get(k) ?? null, setItem: (k, v) => mirror.set(k, v) };
-
-  // Failing storage: choice reverts to the previous theme and says it was not saved.
   const root = fakeRoot();
   theme.applyTheme(root, popup.applyMirroredTheme(root, mirrorStore));
-  const failing = fakeStorage({ ks_ui_theme: "light" }, { failSet: true });
-  await popup.bindAppearance({ target: root, storage: failing.area, mirror: mirrorStore, lastError: failing.lastError, timers: fakeTimers(), radio, status });
-  assert.equal(radio("light").checked, true);
-  radio("dark").checked = true; radio("dark").fire();
-  assert.equal(root.attrs["data-kp-theme"], "dark", "applied immediately");
-  await tick(); await tick();
-  assert.equal(root.attrs["data-kp-theme"], "light", "reverted");
-  assert.equal(radio("light").checked, true);
-  assert.equal(status.textContent, "Couldn't save the theme. Try again.");
-  assert.equal(status.attrs["data-tone"], "fail");
-  assert.equal(mirror.has(popup.THEME_MIRROR_KEY), true, "mirror keeps the last *saved* theme");
-  assert.equal(mirror.get(popup.THEME_MIRROR_KEY), "light");
-
-  // Working storage + rapid toggling: last choice wins and is what is stored.
-  const root2 = fakeRoot();
-  const ok = fakeStorage({ ks_ui_theme: "light" });
-  for (const k of Object.keys(radios)) delete radios[k];
-  await popup.bindAppearance({ target: root2, storage: ok.area, mirror: mirrorStore, lastError: ok.lastError, timers: fakeTimers(), radio, status });
-  for (const t of ["dark", "light", "dark"]) { radio(t).checked = true; radio(t === "dark" ? "light" : "dark").checked = false; radio(t).fire(); }
-  await tick(); await tick();
-  assert.equal(ok.area.data.ks_ui_theme, "dark");
-  assert.equal(root2.attrs["data-kp-theme"], "dark");
-  assert.equal(mirror.get(popup.THEME_MIRROR_KEY), "dark");
+  assert.equal(root.attrs["data-kp-theme"], "light", "no mirror yet = Light before paint");
+  const ok = fakeStorage({ ks_ui_theme: "dark" });
+  assert.equal(await popup.syncPopupTheme({ target: root, storage: ok.area, mirror: mirrorStore }), "dark");
+  assert.equal(root.attrs["data-kp-theme"], "dark");
+  assert.equal(mirror.get(popup.THEME_MIRROR_KEY), "dark", "next popup opens dark without a flash");
+  // Corrupt or missing stored value = Light; the popup never writes ks_ui_theme.
+  const bad = fakeStorage({ ks_ui_theme: "purple" });
+  assert.equal(await popup.syncPopupTheme({ target: fakeRoot(), storage: bad.area, mirror: mirrorStore }), "light");
+  assert.equal(bad.area.data.ks_ui_theme, "purple");
+  assert.equal(await popup.syncPopupTheme({ target: fakeRoot(), storage: null, mirror: null }), "light");
 });
 
 test("popup mirror: applied synchronously before paint; corrupt mirror values are Light", () => {
@@ -218,34 +200,6 @@ test("popup mirror: applied synchronously before paint; corrupt mirror values ar
   assert.equal(popup.applyMirroredTheme(fakeRoot(), { getItem: () => "purple" }), "light");
   assert.equal(popup.applyMirroredTheme(fakeRoot(), { getItem: () => { throw new Error("blocked"); } }), "light");
   assert.equal(popup.applyMirroredTheme(fakeRoot(), null), "light");
-});
-
-test("popup tabs: rapid switching ends on the last tab; indicator, ARIA and storage agree", () => {
-  const nodes = new Map();
-  const byId = (id) => {
-    if (!nodes.has(id)) nodes.set(id, { id, attrs: {}, hidden: false, tabIndex: 0, onclick: null, keys: [], setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { this.keys.push(fn); }, removeEventListener() {}, focus() { focused = this.id; } });
-    return nodes.get(id);
-  };
-  let focused = null;
-  const tablist = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
-  const ls = new Map();
-  const selected = [];
-  popup.bindPopupTabs({ byId, storage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) }, tablist, onSelect: (t) => selected.push(t) });
-  for (const id of ["panels", "settings", "quick", "settings", "panels"]) byId(`popup-tab-${id}`).onclick();
-  assert.equal(tablist.attrs["data-active"], "panels");
-  assert.equal(byId("popup-tab-panels").attrs["aria-selected"], "true");
-  assert.equal(byId("popup-panel-panels").hidden, false, "content shown immediately (no waiting for animation)");
-  assert.equal(byId("popup-panel-settings").hidden, true);
-  assert.equal(ls.get("ks_popup_active_tab"), "panels");
-  assert.deepEqual(selected.at(-1), "panels");
-  // Keyboard still works: End → Settings, Home → Home.
-  const key = (id, k) => byId(`popup-tab-${id}`).keys[0]({ key: k, preventDefault() {}, stopPropagation() {} });
-  key("panels", "End");
-  assert.equal(tablist.attrs["data-active"], "settings");
-  assert.equal(focused, "popup-tab-settings");
-  key("settings", "Home");
-  assert.equal(tablist.attrs["data-active"], "quick");
-  assert.equal(byId("popup-tab-quick").tabIndex, 0);
 });
 
 // --- Stylesheet: tema & gerak -----------------------------------------------------------------

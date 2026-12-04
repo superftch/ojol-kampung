@@ -1631,8 +1631,8 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.equal(settings.SETTINGS_KEY, "ks_mancing_settings_v1", "HUD settings persistence key must exist");
 
     // Spending checkboxes must exist in HUD without `checked` attribute
-    assert.match(hudMarkup, /<input type="checkbox" id="ks-opt-auto-umpan"(?![^>]*\bchecked\b)/);
-    assert.match(hudMarkup, /<input type="checkbox" id="ks-opt-auto-upgrade"(?![^>]*\bchecked\b)/);
+    assert.match(hudMarkup, /<input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-umpan"(?![^>]*\bchecked\b)/);
+    assert.match(hudMarkup, /<input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-upgrade"(?![^>]*\bchecked\b)/);
 
     // Hasil dropdowns and Zero-Loss checkbox must be removed from UI
     assert.doesNotMatch(hudMarkup, /id="ks-opt-loot-mode"/, "Hasil dropdown must be removed");

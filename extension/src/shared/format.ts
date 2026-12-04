@@ -116,6 +116,14 @@ export function formatClockWib(ms: unknown, options: { seconds?: boolean } = {})
   return isNum(ms) ? `${clockParts(ms, WIB_TIME_ZONE, Boolean(options.seconds))} WIB` : UNKNOWN;
 }
 
+let wibDayFormat: Intl.DateTimeFormat | null = null;
+/** Tanggal kalender WIB "Tue, Dec 15" (selalu Asia/Jakarta). Tidak valid → "–". */
+export function formatDayDateWib(ms: unknown): string {
+  if (!isNum(ms)) return UNKNOWN;
+  wibDayFormat ??= new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: WIB_TIME_ZONE });
+  return wibDayFormat.format(ms);
+}
+
 /** Stempel log "HH:MM:SS" (24 jam, zona perangkat — kapan pengguna melihat kejadian). */
 export function formatLogTime(ms: number = Date.now()): string {
   return isNum(ms) ? clockParts(ms, undefined, true) : "--:--:--";

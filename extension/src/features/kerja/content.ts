@@ -8,10 +8,11 @@
 // Logika murni di engine.ts, HUD di hud.ts; modul ini orkestrasi runtime & adapter DOM game.
 import { refreshDock } from "../../shared/hud-dock.ts";
 import { startFeature } from "../../shared/lifecycle.ts";
+import { watchGameContext } from "../../shared/game-context.ts";
 import { formatMilliKoinDelta } from "../../shared/format.ts";
 import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
 import { trackRunState } from "../../shared/run-state.ts";
-import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
+import { isAuthStatus, MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import {
   bonusText,
   computeUiClickDelayMs,
@@ -37,7 +38,12 @@ import {
   type KantorUiSnapshot,
   type UnknownRecord
 } from "./engine.ts";
-import { createKerjaHud, type JobMode, type KerjaHudController, type SessionStats } from "./hud.ts";
+import {
+  KERJA_TEXT, createKerjaHud, mountKerjaWorkspaceView,
+  type JobMode, type KerjaHudController, type KerjaHudHandlers, type KerjaHudState, type KerjaViewModel, type SessionStats
+} from "./hud.ts";
+import { createViewStore } from "../../shared/view-store.ts";
+import { workspaceHost, type WorkspaceActivityHandle, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const STORAGE_KEY_SETTINGS = "ks_auto_kerja_settings_v1";
 const STORAGE_KEY_VISIBLE = "ks_kerja_hud_visible";
@@ -70,16 +76,19 @@ type RefreshResult = { mode: "kantor" | "malam" | "none" | "error" };
 export const KERJA_STATUS = {
   checking: "Checking Kantor status…",
   readyAt: (facility: string): string => `Ready to work at ${facility}. Press Start.`,
-  closedFor: (reason: string, waitSec: number): string => `${reason}. Waiting for office hours (opens in ~${formatDurationShort(waitSec)}).`,
-  closedIdle: (reason: string, waitSec: number): string => `${reason} (opens in ~${formatDurationShort(waitSec)}).`,
-  closedStopped: (reason: string, waitSec: number): string =>
-    `${reason} (opens in ~${formatDurationShort(waitSec)}). Kerja stopped.`,
+  // R6.3D: the Kantor's availability (closed + opening time) is its own line in the view (describeJob); these
+  // status lines only say what Kerja itself is doing, or what Start will do, so the closure isn't repeated.
+  closedFor: "Waiting for office hours. Kerja continues when the Kantor opens.",
+  closedIdle: (autoWait: boolean): string => autoWait
+    ? "Start waits for office hours, then works."
+    : "Start stops right away while the Kantor is closed. Turn on Wait for office hours in Advanced to wait instead.",
+  closedStopped: "Kerja stopped because the Kantor is closed.",
   doneToday: "Today's Kerja targets are met.",
   doneTodayLog: "Today's Kantor targets are met (packages, points and sessions).",
   doneTodayRecheck: (waitSec: number): string => `Done for today · checking again in ${formatDurationShort(waitSec)}`,
   malamOpen: (lampsOff: number): string => `Kerja Malam is open · ${lampsOff} ${lampsOff === 1 ? "lamp" : "lamps"} off`,
   malamNotOpen: "Kerja Malam isn't open yet.",
-  noJob: "No active Kantor or Kerja Malam job.",
+  noJob: "Nothing to do yet. Press Refresh to check again.",
   noJobLog: "No active Kantor or Kerja Malam job.",
   checkFailed: "Couldn't check Kerja status. Try Refresh.",
   checkFailedLog: "Couldn't check Kerja status. Try Refresh.",
@@ -273,9 +282,20 @@ function readKantorUiDom(): KantorUiRead {
   };
 }
 
+export interface KerjaStartOptions {
+  /** Presentasi: workspace (bawaan) atau panel lama (hanya dipakai tes perilaku mesin). Tidak pernah keduanya. */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+/** Penyegaran status saat tampilan workspace dipasang paling sering sekali per 15 detik (C-01, sama dengan TPU/Minigame). */
+export const SHOW_REFRESH_MIN_MS = 15000;
+
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: KerjaStartOptions = {}): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return () => { };
+  const presentation = options.presentation ?? "workspace";
+  const host = options.host ?? workspaceHost;
   console.log("[AutoKerja] Content script v1.0.0 loaded");
 
   let stopRequested = false;
@@ -296,10 +316,15 @@ export function start(): () => void {
     let currentStatusText: string = MESSAGE.readyPressStart;
     let currentStatusTone: Tone | undefined;
     let currentRunState: ExecutionState = "ready";
+    /** R7A.2: pemeriksaan status terakhir ditolak (401/403). Hanya presentasi; tidak mengubah eligibilitas Start. */
+    let signedOut = false;
     const sessionStats: SessionStats = { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 };
     const logs: LogEntry[] = [];
     let hudAutoShown = false;
     let hud: KerjaHudController | null = null;
+    /** Rute Kerja (KRJ-X04): ketersediaan kontrol workspace; panel lama memakai aturan yang sama di createHUD. */
+    let routeEligible = isKerjaPage(window.location?.pathname);
+    let lastRefreshAt = 0;
 
     const halted = (): boolean => stopRequested || life.disposed;
     const delay = (ms: number): Promise<void> => new Promise<void>((resolve) => { life.timeout(resolve, ms); });
@@ -310,26 +335,42 @@ export function start(): () => void {
       } catch { /* storage penuh/diblokir */ }
     }
 
-    function updateHUDView(): void {
-      reportRun(currentRunState);
-      hud?.update({
+    let syncRouteVisibility: () => void = () => {};
+    const available = (): boolean => routeEligible || isRunning;
+    const hudState = (): KerjaHudState => ({
         config: kerjaConfig,
         isRunning,
         pausedForVerify,
         runState: currentRunState,
+        signedOut,
         statusText: currentStatusText,
         statusTone: currentStatusTone,
         activeJobMode,
         lastKantor,
         lastMalam,
         stats: sessionStats
-      });
+    });
+    /** View model (R6.2B): hanya dibuat untuk presentasi workspace. */
+    const viewStore = presentation === "workspace"
+      ? createViewStore<KerjaViewModel>({ available: available(), state: hudState(), logs: [] })
+      : null;
+    let activity: WorkspaceActivityHandle | null = null;
+    function updateHUDView(): void {
+      reportRun(currentRunState);
+      syncRouteVisibility();
+      const state = hudState();
+      hud?.update(state);
+      if (viewStore && activity) {
+        activity.setAvailable(available());
+        viewStore.set({ available: available(), state, logs: [...logs] });
+      }
     }
 
     function addLog(msg: string, tone?: Tone): void {
       logs.unshift(logEntry(msg, tone));
       if (logs.length > 35) logs.pop();
       hud?.renderLogs(logs);
+      if (viewStore) viewStore.set({ ...viewStore.get(), logs: [...logs] });
     }
 
     function setStatus(text: string, tone?: Tone): void {
@@ -410,17 +451,19 @@ export function start(): () => void {
     });
 
     async function refreshStatus(silent = false): Promise<RefreshResult> {
+      lastRefreshAt = Date.now();
       try {
         const res = await apiJson("/api/kantor", { action: "detak" });
         if (life.disposed) return { mode: "error" };
         if (res.ok && isRecord(res.data?.kantor)) {
+          signedOut = false;
           const kantor = res.data.kantor;
           setKantor(kantor);
           if (!isRunning && !pausedForVerify) {
             const plan = planNextKantorAction(kantor, kerjaConfig);
             if (plan.type === "closed") {
               currentRunState = "ready";
-              setStatus(KERJA_STATUS.closedIdle(plan.reason, plan.waitSec), "info");
+              setStatus(KERJA_STATUS.closedIdle(kerjaConfig.autoWaitSchedule), "info");
             } else if (plan.type === "done_today") {
               currentRunState = "completed";
               setStatus(KERJA_STATUS.doneToday, "ok");
@@ -437,6 +480,7 @@ export function start(): () => void {
         const mRes = await apiJson("/api/kerja-malam");
         if (life.disposed) return { mode: "error" };
         if (mRes.ok && isKerjaMalamActive(mRes.data)) {
+          signedOut = false;
           lastMalam = mRes.data;
           lastKantor = null;
           activeJobMode = "malam";
@@ -451,11 +495,16 @@ export function start(): () => void {
         lastKantor = null;
         lastMalam = null;
         activeJobMode = "none";
+        // R7A.2: sesi berakhir (401/403) → teks sign-in, bukan kode server mentah (mis. UNAUTHENTICATED).
+        signedOut = isAuthStatus(res.status) || isAuthStatus(mRes.status);
         // Pesan server (mis. alasan tidak punya pekerjaan) apa adanya; tanpa pesan → teks bawaan.
-        if (!silent) setStatus((res.message && res.message !== NO_SERVER_MESSAGE && res.message) || KERJA_STATUS.noJob);
+        if (signedOut) setStatus(MESSAGE.signedOut, "warn");
+        else if (!silent) setStatus((res.message && res.message !== NO_SERVER_MESSAGE && res.message) || KERJA_STATUS.noJob);
         updateHUDView();
         return { mode: "none" };
       } catch (err) {
+        // Cooldown tampilan (C-01) hanya berlaku setelah pemeriksaan berhasil: yang gagal dicoba lagi saat dibuka.
+        lastRefreshAt = 0;
         if (!silent) {
           console.warn("[AutoKerja] status check failed:", err);
           setStatus(KERJA_STATUS.checkFailed, "fail");
@@ -563,9 +612,7 @@ export function start(): () => void {
           }
           case "closed": {
             currentRunState = kerjaConfig.autoWaitSchedule ? "waiting" : "stopped";
-            setStatus(kerjaConfig.autoWaitSchedule
-              ? KERJA_STATUS.closedFor(dec.reason, dec.waitSec)
-              : KERJA_STATUS.closedStopped(dec.reason, dec.waitSec), kerjaConfig.autoWaitSchedule ? "wait" : "info");
+            setStatus(kerjaConfig.autoWaitSchedule ? KERJA_STATUS.closedFor : KERJA_STATUS.closedStopped, kerjaConfig.autoWaitSchedule ? "wait" : "info");
             updateHUDView();
             if (!kerjaConfig.autoWaitSchedule) return "stop";
             await sleepInterruptible(Math.min(Math.max(30000, dec.waitSec * 1000), 5 * 60 * 1000));
@@ -712,9 +759,7 @@ export function start(): () => void {
 
       if (plan.type === "closed") {
         currentRunState = kerjaConfig.autoWaitSchedule ? "waiting" : "stopped";
-        setStatus(kerjaConfig.autoWaitSchedule
-          ? KERJA_STATUS.closedFor(plan.reason, plan.waitSec)
-          : KERJA_STATUS.closedStopped(plan.reason, plan.waitSec), kerjaConfig.autoWaitSchedule ? "wait" : "info");
+        setStatus(kerjaConfig.autoWaitSchedule ? KERJA_STATUS.closedFor : KERJA_STATUS.closedStopped, kerjaConfig.autoWaitSchedule ? "wait" : "info");
         updateHUDView();
         if (!kerjaConfig.autoWaitSchedule) {
           addLog(KERJA_STATUS.stoppedClosed(plan.reason), "info");
@@ -955,11 +1000,9 @@ export function start(): () => void {
       }
     }
 
-    function createHUD(): void {
-      if (life.disposed) return;
-      const created = createKerjaHud(
-        kerjaConfig,
-        {
+    /** Kontrol bersama kedua presentasi; `onClose` hanya bermakna di panel lama. */
+    function makeHandlers(onClose: () => void): KerjaHudHandlers {
+      return {
           onToggle(key, enabled) {
             kerjaConfig[key] = enabled;
             saveSettings();
@@ -989,14 +1032,50 @@ export function start(): () => void {
             window.dispatchEvent(new Event("ks:kantor-buka"));
             addLog(KERJA_STATUS.openingRoomLog);
           },
-          onClose() {
-            explicitVisibility = false;
-            applyVisibility(false);
-            if (typeof chrome !== "undefined" && chrome.storage?.local) {
-              chrome.storage.local.set({ [STORAGE_KEY_VISIBLE]: false });
-            }
+          onClose
+      };
+    }
+
+    /**
+     * Presentasi workspace (R6.2B): satu tampilan aktivitas, tanpa panel lama, tanpa MutationObserver "muncul otomatis"
+     * (aktivitas persisten tidak pernah mengganti tampilan sendiri). Status diperiksa saat tampilan dipasang, sama dengan
+     * panel lama yang menjadi tampil, dibatasi sekali per SHOW_REFRESH_MIN_MS.
+     */
+    function mountWorkspace(): void {
+      if (life.disposed || !viewStore || activity) return;
+      const store = viewStore;
+      const handlers = makeHandlers(() => {});
+      const registered = host.register({
+        id: "kerja",
+        label: KERJA_TEXT.title,
+        icon: "kerja",
+        followsContext: false,
+        mount(container, viewLife) {
+          mountKerjaWorkspaceView(container, handlers, store, viewLife);
+          if (available() && Date.now() - lastRefreshAt >= SHOW_REFRESH_MIN_MS) void refreshStatus(false);
+        }
+      });
+      activity = registered;
+      life.add(() => { registered.dispose(); activity = null; });
+      watchGameContext(life, (next) => {
+        if (!next.known) return;
+        routeEligible = isKerjaPage(next.path);
+        updateHUDView();
+      });
+      updateHUDView();
+    }
+
+    function createHUD(): void {
+      if (life.disposed) return;
+      const created = createKerjaHud(
+        kerjaConfig,
+        makeHandlers(() => {
+          explicitVisibility = false;
+          applyVisibility(false);
+          if (typeof chrome !== "undefined" && chrome.storage?.local) {
+            chrome.storage.local.set({ [STORAGE_KEY_VISIBLE]: false });
           }
-        },
+        }),
         life
       );
       if (!created) return;
@@ -1032,7 +1111,9 @@ export function start(): () => void {
             const change = changes[STORAGE_KEY_VISIBLE];
             if (area === "local" && change) {
               explicitVisibility = Boolean(change.newValue);
-              applyVisibility(explicitVisibility);
+              // Aturan rute yang sama dengan pemuatan penuh: tidak tampil di rute pengecualian (KRJ-X04),
+              // kecuali Kerja sedang berjalan (status & Stop tetap terlihat).
+              applyVisibility(explicitVisibility && (onKerjaPage() || isRunning));
             }
           };
           chrome.storage.onChanged.addListener(onStorageChanged);
@@ -1063,16 +1144,43 @@ export function start(): () => void {
           surfaceHud();
         }, 200);
       });
-      observer.observe(document.body, { childList: true, subtree: true });
-      life.add(() => observer.disconnect());
+      // Pengamat body hanya perlu di rute Kerja: di halaman aktivitas (mancing/diving/…) DOM game berubah ratusan
+      // kali per detik dan panel tidak pernah muncul di sana (KRJ-X05).
+      let observing = false;
+      const setObserving = (on: boolean): void => {
+        if (on === observing || (on && life.disposed)) return;
+        observing = on;
+        if (on) observer.observe(document.body, { childList: true, subtree: true });
+        else observer.disconnect();
+      };
+      life.add(() => setObserving(false));
+      setObserving(onKerjaPage());
+
+      // Keluar dari rute Kerja: sembunyikan panel (sama dengan pemuatan penuh di rute itu) kecuali sedang berjalan.
+      syncRouteVisibility = (): void => {
+        if (onKerjaPage() || isRunning || hudEl.style.display === "none") return;
+        applyVisibility(false);
+      };
+      watchGameContext(life, (next) => {
+        if (!next.known) return;
+        if (onKerjaPage()) {
+          setObserving(true);
+          surfaceHud();
+        } else {
+          setObserving(false);
+          hudAutoShown = false; // kembali ke Kantor = muncul otomatis lagi, seperti pemuatan penuh
+          syncRouteVisibility();
+        }
+      });
 
       updateHUDView();
     }
 
+    const mount = viewStore ? mountWorkspace : createHUD;
     if (document.readyState === "loading") {
-      life.listen(document, "DOMContentLoaded", createHUD);
+      life.listen(document, "DOMContentLoaded", mount);
     } else {
-      createHUD();
+      mount();
     }
   });
 

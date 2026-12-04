@@ -290,14 +290,14 @@ test("Auto-Kerja Pro Engine - Unit Tests", async (t) => {
 
 test("Auto-Kerja wiring - entrypoint, popup", async (t) => {
   // Boot entrypoint dicek lewat graf import di test-architecture ("setiap fitur di-boot ...").
-  await t.test("popup includes Auto-Kerja HUD toggle matching storage key", async () => {
-    const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    const { POPUP_SWITCHES } = await import("../src/entrypoints/popup/popup.ts");
-    // Baris switch dibangun dari registri panel (tab HUD popup): panel persisten → id btn-toggle-kerja-hud.
+  await t.test("Auto-Kerja lives in the workspace registry without its own visibility switch", async () => {
     const { HUD_PANELS } = await import("../src/shared/hud-registry.ts");
-    assert.equal(HUD_PANELS.find((p) => p.id === "kerja")?.kind, "persistent");
-    assert.equal(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-kerja-hud")?.key, "ks_kerja_hud_visible");
-    // Kunci yang sama dibaca runtime: lihat tes runtime (chrome.storage.local.get) di bawah.
+    const kerjaPanel = HUD_PANELS.find((p) => p.id === "kerja");
+    assert.equal(kerjaPanel?.kind, "persistent");
+    // R6.2B: Kerja tinggal di workspace (dilipat bersama workspace), tanpa switch visibilitas sendiri.
+    assert.equal(kerjaPanel?.inWorkspace, true);
+    assert.equal(kerjaPanel?.visibilityKey, undefined);
+    // Kunci yang sama dibaca runtime panel lama (rollback): lihat tes runtime (chrome.storage.local.get) di bawah.
   });
 });
 
@@ -353,7 +353,10 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
     assert.match(view.progressHtml, /Points: <b>5\/30<\/b>/);
     assert.equal(view.sessionText, "This session: 1 Urusan · +5 points · +2.50 koin");
     const closed = describeJob({ activeJobMode: "kantor", lastKantor: { libur: true }, lastMalam: null, config: kerja.DEFAULT_KERJA_CONFIG, stats: { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 } });
-    assert.equal(closed.progressText, "Kantor holiday");
+    // R6.3D: availability line (label + opening time), separate from the execution status.
+    assert.equal(closed.progressText, null);
+    assert.match(closed.progressHtml, /data-state="closed"/);
+    assert.match(closed.progressHtml, /Kantor holiday<\/span> · opens in ~/);
   });
 
 });
@@ -445,7 +448,7 @@ test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas se
     }
   };
   const ns = runModule("features/kerja/content.ts", sandbox);
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
 
   assert.equal(appended.length, 1);
   const hud = appended[0];
@@ -454,7 +457,8 @@ test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas se
   assert.equal(storageListeners.size, 1);
   assert.equal(observers.length, 1);
   assert.equal(observers[0].active, true);
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["ks_kantor_api_event", "resize"]);
+  // "popstate" = langganan konteks game bersama (R6.0; cadangan di vm tanpa Navigation API).
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["ks_kantor_api_event", "popstate", "resize"]);
 
   // Event halaman palsu diabaikan tanpa melempar.
   win.dispatchEvent({ type: "ks_kantor_api_event", detail: "rusak" });
@@ -620,7 +624,7 @@ test("Auto-Kerja Bank Angka: solver polyline & OTA handler dari server", async (
     };
 
     const ns = runModule("features/kerja/content.ts", sandbox);
-    const stop = ns.start();
+    const stop = ns.start({ presentation: "legacy" });
     appended[0].querySelector("#ks-kerja-btn-start").onclick();
     await flush();
 

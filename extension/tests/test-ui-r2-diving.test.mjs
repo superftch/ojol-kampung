@@ -56,7 +56,14 @@ test("filter rute: label pendek sesuai perilaku filter", () => {
 
 test("ringkasan rute & ETA memakai satuan durasi Inggris", () => {
   const html = hud.routeSummaryHtml({ mode: "all", activeCount: 3, totalDist: 120.4, eta: { text: "2m 05s", effectiveSpeedMps: 1.5 }, teleport: false });
-  assert.equal(html, "<span>All Kerang: <b>3</b> Kerang (~120 m)</span><b class=\"ks-hud__tone-ok\">~2m 05s (1.5m/s)</b>");
+  // Jarak, ETA, dan kecepatan diberi label terpisah agar "2m" (menit) tidak terbaca sebagai meter.
+  assert.match(html, /All Kerang: <b>3<\/b> Kerang/);
+  assert.match(html, /metric__label">Distance<\/span><span class="ks-diving-metric__value">~120 m</);
+  assert.match(html, /metric__label">ETA<\/span><span class="ks-diving-metric__value">~2m 05s</);
+  assert.match(html, /metric__label">Speed<\/span><span class="ks-diving-metric__value">1.5 m\/s</);
+  const tp = hud.routeSummaryHtml({ mode: "all", activeCount: 3, totalDist: 120.4, eta: { text: "2m 05s", effectiveSpeedMps: 1.5 }, teleport: true });
+  assert.doesNotMatch(tp, /Speed/);
+  assert.doesNotMatch(hud.routeSummaryHtml({ mode: "all", activeCount: 0, totalDist: 0, eta: null, teleport: false }), /ETA/);
   assert.equal(route.estimateRouteEtaSeconds({ totalDist: 0, shellCount: 0 }).text, "0s");
   const eta = route.estimateRouteEtaSeconds({ totalDist: 0, shellCount: 30, teleport: true });
   assert.equal(eta.seconds, 159);
@@ -78,11 +85,11 @@ test("lencana eksekusi radar: Ready / Running / Waiting", () => {
   assert.match(hud.autopilotButtonHtml("run", "compass"), /<span>Stop<\/span>$/);
 });
 
-test("tombol ESP/Chams: label tetap dengan state Enabled/Disabled terpisah", () => {
-  assert.equal(hud.toggleButtonText(hud.DIVING_TOGGLE_LABELS.shellEsp, false), "Kerang ESP · Disabled");
-  assert.equal(hud.toggleButtonText(hud.DIVING_TOGGLE_LABELS.fishEsp, true), "Fish ESP · Enabled");
-  assert.match(radar, /id="ks-shell-esp2d" aria-pressed="false">Kerang ESP · Disabled</);
-  assert.match(radar, /id="ks-fish-chams3d" aria-pressed="false">Fish Chams · Disabled</);
+test("tombol ESP/Chams (R6.3C): baris switch dengan label tetap, state di aria-pressed", () => {
+  assert.match(radar, /id="ks-shell-esp2d" class="kp-row kp-row--switch" aria-pressed="false">.*Kerang ESP<\/span>.*class="kp-switch" aria-hidden="true"/);
+  assert.match(radar, /id="ks-fish-chams3d" class="kp-row kp-row--switch" aria-pressed="false">.*Fish Chams</);
+  assert.doesNotMatch(radar, /· (Enabled|Disabled)</, "tanpa teks Enabled/Disabled ganda");
+  assert.match(radar, /<input type="checkbox" role="switch" class="kp-switch" id="ks-humanize-check"/, "preferensi checkbox menjadi switch");
 });
 
 test("daftar spawn: harga jualMilli adalah milli-koin (÷1000) dengan satuan koin", () => {

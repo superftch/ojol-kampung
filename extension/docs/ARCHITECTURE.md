@@ -66,6 +66,7 @@ memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan 
 | futsal | `content.ts` + `hud.ts` (HUD & radar) | `page.ts` (pelacak Stadion, validasi perintah) | `background.ts` (unggah log laga gzip) | `engine.ts`, `snapshot.ts` (parser), `stats.ts`, `control.ts`, `recorder.ts` (event + frame 10 Hz satu laga) |
 | berburu | `content.ts` + `hud.ts` | `page.ts` | `background.ts` (OTA angka taktik & ekonomi) | `engine.ts` (keputusan auto-buru, tuning OTA, gerbang perintah, jeda WASD), `ballistics.ts`, `nav.ts` |
 | airsoft | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | `page.ts` | - | `engine.ts` |
+| today (R7A.2) | `content.ts` (bagian Overview "Today" lewat `host.registerSection`; GET baca-saja same-origin saat Overview dibuka bila data > 60 s, cooldown 15 s, Refresh manual; tanpa polling latar) | - | - | `status.ts` (dipindah dari popup: parser status harian, `mergeDailyStatus` menjaga data lama & menandai basi, `describeTodayLoad`). Boleh mengimpor `kebutuhan` (`ALLOWED_CROSS_FEATURE`) |
 | game-bridge | - | `page.ts` (boot) + modul per game: `prototype-hooks.ts`, `fetch-observer.ts`, `kru-log.ts`, `diving-autopilot.ts`, `diving-wallhack.ts`, `ojol-autopilot.ts`, `tpu.ts`; `globals.ts` satu-satunya pemilik `window.__KS_*` bridge | - | `guards.ts`, `fiber.ts`, `pancing-fetch.ts`, `diving-scene.ts`, `mancing-engine.ts`, `mancing-boats.ts` |
 
 Modul mancing dipisah menurut tanggung jawab, bukan ukuran:
@@ -128,6 +129,34 @@ didaftarkan ke lifecycle atau hanya di elemen header, jadi tidak ada listener `w
   `onChanged` (allow-list API popup tidak berubah): pemilik pilihan ada di popup itu sendiri.
 - Pesan, service worker, dan dunia halaman tidak terlibat; sinkron lintas tab murni lewat event
   storage.
+- **R7A.2 / R8:** pemilik pilihan tema adalah workspace **Settings › Appearance** (content script,
+  kunci yang sama); popup remote hanya menerapkan mirror + membaca kanonik (`syncPopupTheme`).
+  R8 (v4.0.0) menghapus saklar `WORKSPACE_ENABLED`, `bindAppearance`, dan tab popup lama; pemulihan
+  versi sebelumnya lewat tag `backup/20261205-r8-pre-cleanup` atau ZIP v3.7.0.
+
+### Popup remote & workspace (R7A.2)
+
+- `entrypoints/popup/remote.ts` (murni, API disuntikkan): `collectRemote` (satu `KS_GET_RUN_STATES`
+  per tab game; tab yang tidak menjawab → `states: null`), `describeRemote` (koneksi, grup per tab,
+  aksi utama open/reload/create), `runPrimary`, `renderRemoteGroups` (DOM lewat `textContent`).
+  Popup juga melakukan satu GET auth (`/api/kebutuhan`, satu origin). Tanpa timer.
+- `shared/workspace/open-request.ts`: popup meminta tab game membentangkan workspace lewat
+  `KS_OPEN_WORKSPACE { activity? }` (dijawab `{ opened }`, sender = extension ini), atau — untuk tab
+  baru/di-reload — lewat `chrome.storage.local["ks_workspace_open_request"] = { at, activity? }`
+  yang diambil sekali oleh workspace pertama dalam 60 s lalu dikosongkan. Murni presentasi: tidak
+  memulai/menghentikan mesin.
+- **R7B:** `HudPanel.route` (path rute halaman terbukti: `/mancing`, `/diving`, `/berburu`, `/airsoft`) →
+  `noticeLinkFor(id, origin, pathname)` di `shared/workspace/deferred.ts` membuat tautan biasa "Go to <area>"
+  di pemberitahuan di luar rute (deferred, dan pemberitahuan Airsoft sendiri). Tidak ada pesan atau `chrome.*`.
+  `anchorPanel(..., obstacles)` membatasi tepi bawah lembar di atas kontrol bawaan di bagian bawah kolomnya
+  (navigasi bawah), minimum `PANEL_MIN_HEIGHT`; `measureNativeLayout` tidak menghitung `<header>` di dalam
+  `.ks-hud` sebagai bilah atas game.
+- `WorkspaceHost.registerSection({ id, order, mount })`: fitur menyumbang bagian Overview tanpa
+  shell mengimpor fitur (dipakai `today`). `WorkspaceActivity.runBadge: "shell"` meminta shell
+  menampilkan lencana eksekusi di baris judul (Berburu, Airsoft).
+- Settings workspace memiliki Appearance, Behaviour (Follow game, Stay online
+  `ks_presence_toa_enabled`), Positions (`resetHudPositions` lokal dari `positionEntries()` di
+  `shared/hud-registry.ts`) dan About.
 
 ### Siklus hidup runtime fitur
 
@@ -216,11 +245,12 @@ kembali ke polling REST. Protokol lobby: `LOBBY_PROTOCOL_VERSION` di
 [`features/mancing/lobby-protocol.ts`](../src/features/mancing/lobby-protocol.ts), wajib sama dengan
 server (dicek `tests/unit/test_extension_lobby_protocol.py`).
 
-Popup → futsal: `chrome.tabs.sendMessage({ type: "KS_OPEN_FUTSAL_LATIHAN" })`.
 Popup → semua tab game (dijawab content script, hanya bila `sender.id` = extension ini):
 `KS_GET_RUN_STATES` → snapshot status eksekusi di memori tab (`shared/run-state.ts`), dan
 `KS_RESET_HUD_POSITIONS { keys }` → reset posisi HUD lewat jalur `makeDraggable`; hanya kunci
 posisi di `shared/hud-registry.ts` yang diterima (`shared/hud-reset.ts`).
+R7A.2: `KS_OPEN_WORKSPACE { activity? }` → `{ opened }` (`shared/workspace/open-request.ts`,
+`activity` divalidasi `^[a-z]{1,20}$`).
 
 CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 
@@ -228,7 +258,7 @@ CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 
 | Lokasi | Isi | Catatan |
 | --- | --- | --- |
-| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup, tema `ks_ui_theme` (`"light"`/`"dark"`) | tidak terlihat halaman |
+| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup, tema `ks_ui_theme` (`"light"`/`"dark"`), cache Today `ks_popup_daily_status` (kunci lama, kini ditulis fitur `today`), permintaan buka `ks_workspace_open_request` (`{ at, activity? }`, sekali pakai, ≤ 60 s) | tidak terlihat halaman |
 | `localStorage` origin extension (popup) | `ks_ui_theme_mirror`: salinan tema untuk diterapkan sebelum paint pertama | bukan sumber kebenaran; dikoreksi dari `ks_ui_theme` |
 | `chrome.storage.session` | `ks_mancing_protected_tabs` | dibaca ulang dengan validasi per entri |
 | `localStorage` origin game | setelan fitur (`ks_*_v1`, `ks_ojol_config`, `ks_mancing_settings_v1`, …), posisi HUD, riwayat | terbaca halaman; jangan simpan rahasia |

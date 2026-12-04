@@ -28,7 +28,8 @@ const LEGACY_JS = new Set([]);
 
 // Dependensi lintas fitur yang disengaja. game-bridge adalah satu-satunya pintu ke engine game
 // untuk diving, jadi ia memakai modul navigasi diving.
-const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]) };
+// R7A.2: today (status harian di workspace Overview) memakai label kebutuhan (NEED_META) untuk baris Kebutuhan.
+const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), today: new Set(["kebutuhan"]) };
 
 // API chrome.* yang boleh dipakai tiap konteks (prefiks rantai anggota).
 const CHROME_API = {
@@ -43,8 +44,6 @@ const DOM_GLOBALS = /^(document|window|localStorage|sessionStorage|XMLHttpReques
 const REVIEWED_EVENT_FLOWS = new Map([
   // Data kerang scene diteruskan ke tracker; background memvalidasi lewat parseShellOpenPayload.
   ["features/diving/content.ts ks_real_kerang_loaded chrome.runtime.sendMessage", "divalidasi di contract.ts"],
-  // Hanya menyimpan status tampil HUD milik extension, bukan data dari event.
-  ["features/futsal/content.ts ks_futsal_state chrome.storage.local.set", "status HUD lokal"],
   // Log laga futsal (rekaman state halaman) dikirim ke backend; bentuknya divalidasi parseFutsalMatchLog
   // dan server membatasi ukuran serta memvalidasi ulang.
   ["features/futsal/content.ts ks_futsal_state chrome.runtime.sendMessage", "divalidasi di contract.ts & server"]

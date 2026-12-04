@@ -39,7 +39,7 @@ test("HUD Mancing: status awal Ready, istilah baru, dan tanpa ON/OFF/IDLE/LIVE a
   assert.match(markup, /id="ks-mancing-live-badge"[^>]*>Ready<\/span>/);
   assert.match(markup, /id="ks-mancing-lastone-btn"[^>]*aria-pressed="false"[^>]*>\s*Finish current catch\s*</);
   const text = textOf(markup);
-  for (const phrase of ["Press Start to begin.", "Start", "Keep awake", "No tab discard", "Auto Gulung (with line protection)",
+  for (const phrase of ["Press Start to begin.", "Start", "Keep awake", "Keep tab loaded", "Auto Gulung (with line protection)",
     "Keep 1 Tas slot free", "Stop when", "Selling", "Sell quota used and Tas full (50/50)", "Sell quota used (30/30)", "Out of Umpan",
     "Sell all", "Eat all", "Move all to Kulkas", "Copy crew log", "Just go", "Bait farm", "Laut Lepas"]) {
     assert.ok(text.includes(phrase), phrase);
@@ -50,8 +50,8 @@ test("HUD Mancing: status awal Ready, istilah baru, dan tanpa ON/OFF/IDLE/LIVE a
   assert.deepEqual(lint.checkText(text.replace(/Cacing Laut|Udang Hidup|Potongan Cumi|Ikan Kecil Hidup/g, "")), []);
 });
 
-test("perlindungan tab: label state sentence case (Keep awake / No tab discard)", () => {
-  assert.deepEqual({ ...protection.PROTECTION_LABELS }, { idle: "Inactive", pending: "Checking…", active: "Active", failed: "Failed" });
+test("perlindungan tab: label state sentence case (Keep awake / Keep tab loaded)", () => {
+  assert.deepEqual({ ...protection.PROTECTION_LABELS }, { idle: "Off", pending: "Checking…", active: "On", failed: "Failed" });
 });
 
 test("label turunan: template, aksi riwayat, status lobby, sonar, dan aturan berhenti", () => {
@@ -97,7 +97,7 @@ test("berhenti otomatis: pesan English & state Completed untuk target tercapai",
 
 test("plan & konfirmasi ganti plan: English, koin berformat, nama item game dipertahankan", () => {
   assert.equal(plan.renderPlanPendingHtml(false, ""), "<b>Plan:</b> Loading…");
-  assert.match(plan.renderPlanPendingHtml(true, ""), /Choose a template first \(Just go, Cumi, Bait farm or Laut Lepas\)\./);
+  assert.equal(plan.renderPlanPendingHtml(true, ""), "");
   const html = plan.renderPlanHtml({
     loaded: true, strategi: "cumi", ternakMode: "normal", justGoCastMode: "celup", sellMethod: "above-min", sellMinPrice: 1.5, autoUmpan: false,
     ternakTarget: 0, equipped: "umpan-cumi", stok: 5, sonar: { depth: 10, crowd: "Ramai" }, target: { minDepth: 25, maxDepth: null },

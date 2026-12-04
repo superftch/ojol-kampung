@@ -17,7 +17,7 @@ const read = (f) => fs.readFileSync(path.join(dir, f), "utf-8");
 const shown = (el) => (el.innerHTML ? el.innerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "") : el.textContent);
 const EMOJI = /\p{Extended_Pictographic}/u;
 
-function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3), getConfig, random = Math.random } = {}) {
+function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3), getConfig, random = Math.random, workspace = false } = {}) {
   let clock = initialClock;
   let seq = 0;
   const timers = [];
@@ -102,8 +102,9 @@ function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3)
     requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn); },
-    dispatchEvent(ev) { for (const fn of (listeners[ev.type] || []).slice()) fn(ev); return true; }
+    dispatchEvent(ev) { dispatched.push(ev.type); for (const fn of (listeners[ev.type] || []).slice()) fn(ev); return true; }
   };
+  const dispatched = [];
   win.window = win;
   win.globalThis = win;
   win.document = {
@@ -118,7 +119,9 @@ function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3)
   };
 
   const ctx = vm.createContext(win);
-  const stop = runModule("features/diving/content.ts", ctx).start();
+  // R6.2C: `workspace` = presentasi workspace dengan host workspace asli; bawaan = panel radar lama (rollback).
+  const host = workspace ? runModule("shared/workspace/host.ts", ctx).createWorkspaceHost() : null;
+  const stop = runModule("features/diving/content.ts", ctx).start(workspace ? { presentation: "workspace", host } : { presentation: "legacy" });
 
   function advance(ms) {
     const end = clock + ms;
@@ -143,7 +146,19 @@ function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3)
   advance(900); // initAll dijadwalkan 800 ms setelah muat
   frame();
 
-  return { win, ids, appended, logs, storage, advance, frame, send, commands, stop, timers, listeners, rafs, get: (id) => ids.get(id) };
+  /** Pasang tampilan workspace seperti shell (lifecycle per-mount asli). */
+  const lifecycle = workspace ? runModule("shared/lifecycle.ts", ctx) : null;
+  const container = new El("div");
+  let viewLife = null;
+  const mountView = () => {
+    viewLife?.dispose();
+    viewLife = lifecycle.createLifecycle();
+    host.get("diving").activity.mount(container, viewLife);
+  };
+  const unmountView = () => { viewLife?.dispose(); viewLife = null; };
+  const go = (pathname) => { win.location.pathname = pathname; win.dispatchEvent({ type: "popstate" }); };
+
+  return { win, ids, appended, logs, storage, advance, frame, send, commands, stop, timers, listeners, rafs, get: (id) => ids.get(id), host, container, mountView, unmountView, go, dispatched };
 }
 
 test("HUD diving: kontrol berburu ikan, rute 3D, dan teleport ikut dirender", () => {
@@ -552,7 +567,7 @@ test("HUD: respons OTA yang datang terlambat tidak menimpa scene game", async ()
   assert.match(env.get("ks-stat-total-opened").textContent, /0\/2/);
 });
 
-test("HUD: tombol ESP dan Chams ikan default Disabled dan mengirim ks_fish_wallhack_config saat diklik", () => {
+test("HUD (R6.3C: baris switch, state di aria-pressed): tombol ESP dan Chams ikan default Disabled dan mengirim ks_fish_wallhack_config saat diklik", () => {
   const env = makeEnv({});
   const wallhackEvents = [];
   env.win.addEventListener("ks_fish_wallhack_config", (ev) => wallhackEvents.push(ev.detail));
@@ -563,17 +578,13 @@ test("HUD: tombol ESP dan Chams ikan default Disabled dan mengirim ks_fish_wallh
   assert.ok(btnChams, "tombol Chams 3D harus ada di HUD");
   assert.equal(btnEsp.ariaPressed, "false");
   assert.equal(btnChams.ariaPressed, "false");
-  assert.equal(btnEsp.textContent, "Fish ESP · Disabled");
-  assert.equal(btnChams.textContent, "Fish Chams · Disabled");
 
   btnEsp.onclick();
   assert.equal(btnEsp.ariaPressed, "true");
-  assert.equal(btnEsp.textContent, "Fish ESP · Enabled");
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: false, filter: "all" });
 
   btnChams.onclick();
   assert.equal(btnChams.ariaPressed, "true");
-  assert.equal(btnChams.textContent, "Fish Chams · Enabled");
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "all" });
 
   const btnMahal = env.get("ks-fish-wh-flt-mahal");
@@ -592,10 +603,8 @@ test("HUD: tombol ESP kerang default Disabled dan mengirim ks_shell_wallhack_con
   const btn = env.get("ks-shell-esp2d");
   assert.ok(btn, "tombol #ks-shell-esp2d harus ada di HUD");
   assert.equal(btn.ariaPressed, "false");
-  assert.equal(btn.textContent, "Kerang ESP · Disabled");
   btn.onclick();
   assert.equal(btn.ariaPressed, "true");
-  assert.equal(btn.textContent, "Kerang ESP · Enabled");
   assert.deepEqual({ ...shellEvents.at(-1) }, { esp2d: true });
 });
 
@@ -734,4 +743,111 @@ test("HUD diving: status, daftar kerang, dan riwayat tanpa emoji; warna lewat da
   assert.equal(item.style.cssText, undefined, "tanpa style inline warna");
   assert.doesNotMatch(item.innerHTML, EMOJI);
   assert.doesNotMatch(item.innerHTML, /style=/);
+});
+
+// --- R6.2C: kontrol Diving di Unified Workspace; kompas tetap overlay di layar game ----------------------------
+
+test("R6.2C diving workspace: satu presentasi kontrol, kompas tetap overlay, setelan dikirim mesin tanpa tampilan", () => {
+  const env = makeEnv({}, { workspace: true });
+  // Setelan sesi dikirim ke dunia halaman oleh mesin saat masuk /diving, walau tampilan belum pernah dibuka
+  // (dulu hanya dikirim saat panel radar dibuat).
+  for (const type of ["ks_route_line_config", "ks_swim_speed_config", "ks_teleport_config", "ks_fish_hunt_config", "ks_fish_wallhack_config"]) {
+    assert.ok(env.dispatched.includes(type), `${type} dikirim tanpa tampilan`);
+  }
+  const sentBeforeMount = env.dispatched.filter((t) => t.endsWith("_config")).length;
+  assert.equal(env.get("ks-diving-radar-hud"), undefined, "panel radar lama tidak dibuat");
+  assert.ok(env.get("ks-compass-hud"), "kompas tetap overlay di layar game");
+  const entry = env.host.get("diving");
+  assert.equal(entry.activity.followsContext, true, "aktivitas area: Follow game boleh membuka tampilannya");
+  assert.equal(entry.available, true, "di /diving");
+  assert.equal(env.container.innerHTML, "", "tidak ada yang dipasang sebelum tampilan dibuka");
+
+  // Kontrol dipasang saat tampilan dibuka; Start dari kompas maupun dari tampilan memakai mesin yang sama.
+  env.mountView();
+  env.unmountView();
+  env.mountView();
+  assert.equal(env.dispatched.filter((t) => t.endsWith("_config")).length, sentBeforeMount, "membuka/menutup tampilan tidak mengirim ulang setelan");
+  assert.match(env.container.innerHTML, /id="ks-diving-view"/);
+  assert.doesNotMatch(env.container.innerHTML, /ks-radar-toggle|ks-radar-header/, "tanpa header/lipat sendiri");
+  assert.ok(env.get("ks-auto-open-check"));
+  env.get("ks-filter-all").onclick();
+  env.get("ks-pick-nearest").onclick();
+  env.get("ks-radar-autopilot-btn").onclick();
+  assert.equal(env.commands.at(-1).action, "start");
+  env.stop();
+  assert.equal(env.host.get("diving"), undefined, "stop() melepas pendaftaran");
+});
+
+test("R6.2C diving workspace: Auto-open/Auto-continue milik mesin; ganti tampilan tidak mereset, keluar /diving mereset", () => {
+  const env = makeEnv({}, { workspace: true });
+  env.mountView();
+  const autoOpen = env.get("ks-auto-open-check");
+  autoOpen.checked = false;
+  autoOpen.onchange();
+  const autoChain = env.get("ks-auto-chain-check");
+  autoChain.checked = false;
+  autoChain.onchange();
+  env.unmountView();
+  assert.equal(env.container.innerHTML, "", "tampilan dilepas");
+
+  // Tanpa tampilan: Start dari kompas tetap memakai setelan sesi (dulu dibaca dari checkbox; tanpa panel = bawaan).
+  env.get("ks-filter-all")?.onclick?.();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const cmd = env.commands.filter((c) => c.action === "start").at(-1);
+  assert.ok(cmd, "autopilot dimulai dari kompas");
+  assert.equal(cmd.autoOpen, false, "Auto-open dari state mesin, bukan dari checkbox yang tidak terpasang");
+  assert.equal(cmd.autoChain, false);
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+
+  // Pasang ulang: checkbox memulihkan state mesin (bukan nilai bawaan markup).
+  env.mountView();
+  assert.match(env.container.innerHTML, /id="ks-auto-open-check" >/, "Auto-open tetap mati setelah pasang ulang");
+  assert.match(env.container.innerHTML, /id="ks-auto-chain-check" >/);
+
+  // Keluar dari konteks game (/diving) = reset ke bawaan, sama seperti panel lama yang dibuat ulang saat masuk lagi.
+  env.go("/");
+  env.advance(1100);
+  assert.equal(env.host.get("diving").available, false);
+  assert.match(env.container.innerHTML, /id="ks-ws-notice-diving"/, "di luar /diving: pemberitahuan");
+  env.go("/diving");
+  env.advance(1100);
+  assert.equal(env.host.get("diving").available, true);
+  assert.match(env.container.innerHTML, /id="ks-auto-open-check" checked>/, "masuk lagi: Auto-open kembali ke bawaan");
+  env.stop();
+});
+
+test("R6.2C diving workspace: klik info kompas membuka tampilan Diving lewat host (hanya dari klik pengguna)", () => {
+  const env = makeEnv({}, { workspace: true });
+  const opened = [];
+  env.host.onOpenRequest((id) => opened.push(id));
+  env.send("ks_diving_tick", { position: { x: 1, z: 2, kedalaman: 3 } });
+  assert.deepEqual(opened, [], "state game tidak pernah meminta buka");
+  env.get("ks-compass-info").onclick();
+  assert.deepEqual(opened, ["diving"]);
+  env.stop();
+});
+
+test("R7A diving History (DIV-X07): gagal memuat riwayat menampilkan galat, bukan 'Loading…' atau 'No history'", async () => {
+  const flush = () => new Promise((r) => setImmediate(r));
+  for (const workspace of [false, true]) {
+    let fail = true;
+    const stats = { totalOpened: 3, langkaFound: 1, biasaFound: 0, pearlsFound: [], recentOpenings: [] };
+    const env = makeEnv({}, { workspace, getConfig: async (msg) => (msg?.type === "ks_diving_get_stats" ? (fail ? null : stats) : null) });
+    if (workspace) env.mountView();
+    env.get("ks-diving-tab-tracker").onclick();
+    await flush(); await flush();
+    const summary = () => env.get("ks-tracker-summary").textContent;
+    assert.equal(summary(), "Couldn't load today's history. Try Refresh.", `${workspace ? "workspace" : "legacy"}: galat terlihat`);
+    // Refresh yang berhasil menghapus galat.
+    fail = false;
+    env.get("ks-tracker-refresh-btn").onclick();
+    await flush(); await flush();
+    assert.match(summary(), /^Kerang opened: 3 /, "berhasil: ringkasan server");
+    // Gagal lagi setelah data ada: data terakhir tetap ditampilkan.
+    fail = true;
+    env.get("ks-tracker-refresh-btn").onclick();
+    await flush(); await flush();
+    assert.match(summary(), /^Kerang opened: 3 /, "data terakhir dipertahankan");
+    env.stop();
+  }
 });

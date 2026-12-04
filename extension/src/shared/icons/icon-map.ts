@@ -7,6 +7,9 @@
 export const ICON_MAP = {
   // Navigasi & shell
   home: "house",
+  back: "arrow-left",
+  /** R7A.2: baris navigasi penuh (daftar Activities). */
+  next: "chevron-right",
   hud: "layout-panel-top",
   settings: "settings",
   themeLight: "sun",
@@ -61,7 +64,6 @@ export const ICON_MAP = {
   hidden: "eye-off",
   crew: "users",
   lobby: "users",
-  bot: "bot",
   setup: "sliders-horizontal",
   pearl: "gem",
   food: "utensils",

@@ -5,7 +5,7 @@ import { startFeature } from "../../shared/lifecycle.ts";
 import { formatDuration, formatMilliKoinDelta } from "../../shared/format.ts";
 import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
 import { trackRunState } from "../../shared/run-state.ts";
-import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
+import { isAuthStatus, MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import {
   chooseBadmintonHit,
   choosePenaltiKick,
@@ -25,7 +25,12 @@ import {
   type MinigamePlan,
   type StrokeTap
 } from "./engine.ts";
-import { createMinigameHud, type MinigameHudController } from "./hud.ts";
+import {
+  MINIGAME_TEXT, createMinigameHud, mountMinigameWorkspaceView,
+  type MinigameHudController, type MinigameHudHandlers, type MinigameHudState, type MinigameViewModel
+} from "./hud.ts";
+import { createViewStore } from "../../shared/view-store.ts";
+import { workspaceHost, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const STORAGE_KEY = "ks_minigame_autofarm_v1";
 const HUD_VISIBLE_KEY = "ks_minigame_hud_visible";
@@ -86,8 +91,19 @@ async function apiPost(path: string, body: Record<string, unknown>): Promise<Api
   return { ok: resp.ok, status: resp.status, data };
 }
 
+export interface MinigameStartOptions {
+  /** Presentasi: workspace (bawaan) atau panel lama (hanya dipakai tes perilaku mesin). Tidak pernah keduanya. */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+/** Penyegaran kuota (GET baca-saja) saat tampilan workspace dipasang paling sering sekali per 15 detik. */
+export const SHOW_REFRESH_MIN_MS = 15000;
+
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: MinigameStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
+  const host = options.host ?? workspaceHost;
   if (typeof window === "undefined" || typeof document === "undefined") {
     return () => {};
   }
@@ -113,6 +129,23 @@ export function start(): () => void {
     let lastOutcome: Exclude<ExecutionState, "running" | "ready" | "waiting" | "paused"> | null = null;
     const logs: LogEntry[] = [];
     let hud: MinigameHudController | null = null;
+    let lastRefreshAt = 0;
+    /** R7A.2: pemuatan kuota terakhir ditolak (401/403). Hanya presentasi. */
+    let signedOut = false;
+    const hudState = (): MinigameHudState => ({
+      isRunning,
+      runState: isRunning ? "running" : lastOutcome ?? "ready",
+      signedOut,
+      currentActionText,
+      currentActionTone,
+      sessionPlays,
+      sessionCoinsMilli,
+      lastOverview
+    });
+    /** View model (R6.2A): hanya dibuat untuk presentasi workspace. */
+    const viewStore = presentation === "workspace"
+      ? createViewStore<MinigameViewModel>({ config: mgConfig, state: hudState(), logs: [] })
+      : null;
 
     function saveSettings(): void {
       try {
@@ -128,23 +161,17 @@ export function start(): () => void {
     }
 
     function updateHUDView(): void {
-      const runState: ExecutionState = isRunning ? "running" : lastOutcome ?? "ready";
-      reportRun(runState);
-      hud?.update({
-        isRunning,
-        runState,
-        currentActionText,
-        currentActionTone,
-        sessionPlays,
-        sessionCoinsMilli,
-        lastOverview
-      });
+      const state = hudState();
+      reportRun(state.runState);
+      hud?.update(state);
+      viewStore?.set({ config: mgConfig, state, logs: [...logs] });
     }
 
     function addLog(msg: string, tone?: Tone): void {
       logs.unshift(logEntry(msg, tone));
       if (logs.length > 30) logs.pop();
       hud?.renderLogs(logs);
+      if (viewStore) viewStore.set({ ...viewStore.get(), logs: [...logs] });
     }
 
     function setStatus(text: string, tone?: Tone): void {
@@ -309,12 +336,20 @@ export function start(): () => void {
     }
 
     async function refreshOverview(): Promise<{ ok: boolean; status: number; data: MinigameOverview | null }> {
+      lastRefreshAt = Date.now();
       const res = await apiGet("/api/minigame");
       const parsed = res.ok ? parseMinigameOverview(res.data) : null;
-      if (parsed && !life.disposed) {
+      // Cooldown tampilan (C-01) hanya berlaku setelah pemuatan berhasil: muat awal yang gagal dicoba lagi saat dibuka.
+      if (!parsed) lastRefreshAt = 0;
+      if (life.disposed) return { ok: res.ok, status: res.status, data: parsed };
+      signedOut = !parsed && isAuthStatus(res.status);
+      if (parsed) {
         lastOverview = parsed;
-        updateHUDView();
+      } else if (!isRunning) {
+        // R7A.2: gagal muat tidak lagi diam (tanda hubung tanpa penjelasan). Kuota terakhir tetap tampil.
+        setStatus(signedOut ? MESSAGE.signedOut : MINIGAME_ERROR.loadQuota, signedOut ? "warn" : "fail");
       }
+      updateHUDView();
       return { ok: res.ok, status: res.status, data: parsed };
     }
 
@@ -334,8 +369,8 @@ export function start(): () => void {
           const ovRes = await refreshOverview();
           if (!ovRes.ok || !ovRes.data) {
             console.warn(`[AutoMinigame] overview: HTTP ${ovRes.status}`);
-            addLog(MINIGAME_ERROR.loadQuota, "fail");
-            setStatus(MINIGAME_ERROR.loadQuota, "fail");
+            addLog(signedOut ? MESSAGE.signedOut : MINIGAME_ERROR.loadQuota, signedOut ? "warn" : "fail");
+            setStatus(signedOut ? MESSAGE.signedOut : MINIGAME_ERROR.loadQuota, signedOut ? "warn" : "fail");
             lastOutcome = "failed";
             break;
           }
@@ -412,47 +447,67 @@ export function start(): () => void {
       if (visible) void refreshOverview();
     }
 
+    const handlers: MinigameHudHandlers = {
+      onToggleGame(key, enabled) {
+        mgConfig.enabledGames[key] = enabled;
+        saveSettings();
+      },
+      onToggleStopAtCap(enabled) {
+        mgConfig.stopAtDailyCap = enabled;
+        saveSettings();
+      },
+      onToggleAutoClaim(enabled) {
+        mgConfig.autoClaimPrize = enabled;
+        saveSettings();
+      },
+      onStartStop() {
+        if (isRunning) {
+          stopRequested = true;
+          mgConfig.enabled = false;
+          addLog("Stopping…", "info");
+          updateHUDView();
+        } else {
+          mgConfig.enabled = true;
+          addLog("Started. Playing the selected minigames.", "info");
+          void runAutoFarmLoop();
+        }
+      },
+      onRefresh() {
+        void refreshOverview();
+      },
+      onClose() {
+        applyVisibility(false);
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
+        }
+      }
+    };
+
+    /**
+     * Presentasi workspace (R6.2A): tampilan dipasang/dilepas oleh workspace dengan lifecycle per-mount.
+     * Penyegaran kuota saat dipasang setara dengan "panel ditampilkan" di panel lama, tetapi dibatasi
+     * sekali per SHOW_REFRESH_MIN_MS agar berpindah tampilan tidak memicu GET berulang.
+     */
+    function mountWorkspace(): void {
+      if (life.disposed || !viewStore) return;
+      const activity = host.register({
+        id: "minigame",
+        label: MINIGAME_TEXT.title,
+        icon: "minigame",
+        followsContext: false,
+        mount(container, viewLife) {
+          mountMinigameWorkspaceView(container, handlers, viewStore, viewLife);
+          if (Date.now() - lastRefreshAt >= SHOW_REFRESH_MIN_MS) void refreshOverview();
+        }
+      });
+      activity.setAvailable(true);
+      life.add(() => activity.dispose());
+      updateHUDView();
+    }
+
     function mountHUD(): void {
       if (life.disposed || hud) return;
-      hud = createMinigameHud(
-        mgConfig,
-        {
-          onToggleGame(key, enabled) {
-            mgConfig.enabledGames[key] = enabled;
-            saveSettings();
-          },
-          onToggleStopAtCap(enabled) {
-            mgConfig.stopAtDailyCap = enabled;
-            saveSettings();
-          },
-          onToggleAutoClaim(enabled) {
-            mgConfig.autoClaimPrize = enabled;
-            saveSettings();
-          },
-          onStartStop() {
-            if (isRunning) {
-              stopRequested = true;
-              mgConfig.enabled = false;
-              addLog("Stopping…", "info");
-              updateHUDView();
-            } else {
-              mgConfig.enabled = true;
-              addLog("Started. Playing the selected minigames.", "info");
-              void runAutoFarmLoop();
-            }
-          },
-          onRefresh() {
-            void refreshOverview();
-          },
-          onClose() {
-            applyVisibility(false);
-            if (typeof chrome !== "undefined" && chrome.storage?.local) {
-              chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
-            }
-          }
-        },
-        life
-      );
+      hud = createMinigameHud(mgConfig, handlers, life);
 
       if (typeof chrome !== "undefined" && chrome.storage?.local) {
         chrome.storage.local.get([HUD_VISIBLE_KEY], (res) => {
@@ -476,10 +531,11 @@ export function start(): () => void {
       updateHUDView();
     }
 
+    const mount = presentation === "workspace" ? mountWorkspace : mountHUD;
     if (document.readyState === "loading") {
-      life.listen(document, "DOMContentLoaded", mountHUD);
+      life.listen(document, "DOMContentLoaded", mount);
     } else {
-      mountHUD();
+      mount();
     }
 
     life.add(() => {

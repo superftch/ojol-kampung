@@ -447,8 +447,11 @@ function fakeTarget() {
   };
 }
 
-describe("TPU runtime", () => {
-  it("start() memasang listener/loop/observer; auto-geledah mode kilat; stop() melepas semuanya", () => {
+/**
+ * Skenario TPU yang sama untuk kedua presentasi (R6.1): HUD lama (rollback) dan tampilan di Unified Workspace.
+ * Paritas fitur = asersi mesin & kontrol yang identik; hanya pemasangan presentasi yang berbeda.
+ */
+function tpuScenario(presentation) {
     let seq = 0;
     const live = new Map();
     const win = fakeTarget();
@@ -498,12 +501,27 @@ describe("TPU runtime", () => {
       Date: class extends Date { static now() { return clock; } }
     };
     let clock = 1_000_000;
-    const stop = runModule("features/tpu/content.ts", sandbox).start();
-    assert.deepStrictEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_tpu_data_update", "ks_tpu_game_state", "ks_tpu_garis_status", "resize"], "state game + posisi live + jepit HUD saat resize");
+    const host = runModule("shared/workspace/host.ts", sandbox).createWorkspaceHost();
+    const stop = runModule("features/tpu/content.ts", sandbox).start({ presentation, host });
+    // Tampilan workspace dipasang ke wadah dengan lifecycle per-mount (seperti shell workspace).
+    const viewDisposers = [];
+    const mountView = () => host.get("tpu").activity.mount(root, { add(fn) { viewDisposers.push(fn); return fn; } });
+    const unmountView = () => { for (const fn of viewDisposers.splice(0)) fn(); };
+    if (presentation === "legacy") {
+      assert.deepStrictEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_tpu_data_update", "ks_tpu_game_state", "ks_tpu_garis_status", "resize"], "state game + posisi live + jepit HUD saat resize");
+      assert.deepStrictEqual(appended, [root]);
+      assert.strictEqual(root.style.display, "block", "HUD tampil di halaman TPU");
+      assert.strictEqual(host.get("tpu"), undefined, "rollback: TPU tidak terdaftar di workspace");
+    } else {
+      assert.deepStrictEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["ks_tpu_data_update", "ks_tpu_game_state", "ks_tpu_garis_status"], "tanpa panel TPU terpisah (tanpa listener resize)");
+      assert.deepStrictEqual(appended, [], "tidak ada panel TPU terpisah di halaman");
+      assert.strictEqual(host.get("tpu").available, true, "area TPU terbuka dilaporkan ke workspace");
+      mountView();
+      assert.strictEqual(el("#ks-tpu-unavailable").hidden, true);
+      assert.strictEqual(el("#ks-tpu-body").hidden, false, "kontrol TPU tampil di dalam area TPU");
+    }
     assert.deepStrictEqual([...live.values()].map((t) => t.ms), [100]);
     assert.strictEqual(observers, 1);
-    assert.deepStrictEqual(appended, [root]);
-    assert.strictEqual(root.style.display, "block", "HUD tampil di halaman TPU");
     const click = (sel) => el(sel).onclick({ preventDefault() {}, stopPropagation() {} });
     const state = (o) => win.dispatchEvent({ type: "ks_tpu_game_state", detail: gameDetail(o) });
     const loop = [...live.values()][0].fn;
@@ -538,6 +556,13 @@ describe("TPU runtime", () => {
     assert.strictEqual(el("#ks-tpu-status-cari").dataset.toneText, "ok|Ready to search · 10 items left");
     click("#ks-btn-auto-geledah");
     assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "Stop");
+    if (presentation === "workspace") {
+      // Berganti tampilan (lepas lalu pasang lagi) tidak mengubah mesin: tetap berjalan, kontrol tetap Stop.
+      unmountView();
+      assert.strictEqual(root.innerHTML, "", "tampilan dilepas");
+      mountView();
+      assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "Stop", "mesin tetap berjalan setelah pasang ulang");
+    }
     loop(); // IDLE -> target sumur
     assert.strictEqual(el("#ks-item-sumur").dataset.state, "target");
     clock += 200;
@@ -598,11 +623,26 @@ describe("TPU runtime", () => {
     loop();
     assert.strictEqual(events.filter((e) => e.type === "ks_tpu_garis").at(-1).detail.on, true);
 
+    if (presentation === "workspace") {
+      // Keluar area TPU: workspace diberi tahu; kontrol diganti pemberitahuan (seperti HUD lama yang disembunyikan).
+      dom.delete('[data-testid="jelajah-tpu"]');
+      loop();
+      assert.strictEqual(host.get("tpu").available, false);
+      assert.strictEqual(el("#ks-tpu-unavailable").hidden, false);
+      assert.strictEqual(el("#ks-tpu-body").hidden, true);
+      unmountView();
+    }
+
     stop();
     assert.strictEqual(win.count(), 0, "listener window dilepas");
     assert.strictEqual(live.size, 0, "loop dihentikan");
     assert.strictEqual(observers, 0, "observer diputus");
-    assert.deepStrictEqual(removed, ["ks-tpu-hud-panel"]);
+    assert.deepStrictEqual(removed, presentation === "legacy" ? ["ks-tpu-hud-panel"] : []);
+    if (presentation === "workspace") assert.strictEqual(host.get("tpu"), undefined, "pendaftaran workspace dilepas saat stop()");
     assert.deepStrictEqual(JSON.parse(JSON.stringify(events.at(-1))), { type: "ks_tpu_garis", detail: { on: false, items: [] } }, "garis dihapus");
-  });
+}
+
+describe("TPU runtime", () => {
+  it("start() memasang listener/loop/observer; auto-geledah mode kilat; stop() melepas semuanya", () => tpuScenario("legacy"));
+  it("R6.1 workspace: paritas fitur TPU tanpa panel terpisah; pasang ulang tampilan tidak mengubah mesin", () => tpuScenario("workspace"));
 });

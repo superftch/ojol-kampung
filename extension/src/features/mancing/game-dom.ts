@@ -75,10 +75,19 @@ const BLOCKING_SHEETS = [
   tid("pancing-cara")
 ];
 
+/**
+ * Elemen milik UI Mancing kita (panel lama atau Unified Workspace, R6.2D), bukan kontrol game. Diperiksa per
+ * akar (bukan daftar selektor) agar pencarian tombol/modal game tetap mengabaikan tombol kita di kedua presentasi.
+ */
+export function isMancingUiElement(el: { closest?: (sel: string) => unknown } | null | undefined): boolean {
+  if (!el || typeof el.closest !== "function") return false;
+  return Boolean(el.closest("#ks-mancing-hud") || el.closest("#ks-workspace"));
+}
+
 /** Elemen modal terlihat: bukan bagian HUD kita, tidak aria-hidden/disembunyikan, ukuran > 0. */
 export function isVisibleModalElement(el: Element | null | undefined, styleOf: StyleOf = defaultStyleOf): boolean {
   if (!el) return false;
-  if (typeof el.closest === "function" && el.closest("#ks-mancing-hud")) return false;
+  if (isMancingUiElement(el)) return false;
   if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") return false;
   try {
     const st = styleOf(el);

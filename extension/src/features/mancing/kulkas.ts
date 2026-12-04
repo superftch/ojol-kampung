@@ -19,6 +19,12 @@ export interface KulkasItem {
   sisaHari?: number;
 }
 
+/** Urutan daftar Tas di panel Ikan. */
+export type TasSort = "price" | "newest";
+
+/** Batas qty per POST kulkas bila server tidak mengirim `masukMaks` (klien game: `masukMaks ?? 20`). */
+export const KULKAS_DEFAULT_MAX_PER_REQUEST = 20;
+
 export interface BagItem {
   item: string;
   qty: number;
@@ -46,6 +52,8 @@ export interface KulkasState {
   lastDailySync: number;
   kulkas: unknown;
   awetHari: number;
+  /** Qty maksimum per aksi masuk/ambil kulkas (`masukMaks` server, bawaan 20). */
+  masukMaks: number;
   isi: KulkasItem[];
   sumberLaut: number;
   sumberTasIkan: number;
@@ -57,6 +65,8 @@ export interface KulkasState {
   statusTone: Tone | null;
   selectedTasIds: Set<string>;
   selectedKulkasBahans: Set<string>;
+  /** Urutan daftar Tas yang dipilih pengguna (sesi ini). */
+  tasSort: TasSort;
   /** Server menjawab rumah tanpa kulkas: auto-pindah berhenti sampai diaktifkan ulang. */
   noFridge: boolean;
 }
@@ -73,6 +83,7 @@ export const createKulkasState = (): KulkasState => ({
   lastDailySync: 0,
   kulkas: null,
   awetHari: 7,
+  masukMaks: KULKAS_DEFAULT_MAX_PER_REQUEST,
   isi: [],
   sumberLaut: 0,
   sumberTasIkan: 0,
@@ -83,6 +94,7 @@ export const createKulkasState = (): KulkasState => ({
   statusTone: null,
   selectedTasIds: new Set(),
   selectedKulkasBahans: new Set(),
+  tasSort: "price",
   noFridge: false
 });
 
@@ -132,6 +144,25 @@ export function sortTasIkanByPriceDesc<T extends TasFish>(items: T[] | null | un
     if (nameDiff !== 0) return nameDiff;
     return getTasFishId(a).localeCompare(getTasFishId(b));
   });
+}
+
+/**
+ * Urutan tampilan Tas. `items` dalam urutan server; "newest" membalik urutan itu dengan asumsi server
+ * menambahkan tangkapan baru di akhir daftar (belum terbukti live, lihat docs/http-endpoints.md).
+ */
+export function orderTasIkan<T extends TasFish>(items: T[] | null | undefined, sort: TasSort): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return sort === "newest" ? [...items].reverse() : sortTasIkanByPriceDesc(items);
+}
+
+/** Pecah qty menjadi potongan ≤ `max` (≥ 1) untuk POST kulkas yang dibatasi server. */
+export function chunkQty(qty: number, max: number): number[] {
+  const n = Number(qty);
+  const total = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  const size = Math.max(1, Math.floor(Number(max) || KULKAS_DEFAULT_MAX_PER_REQUEST));
+  const out: number[] = [];
+  for (let left = total; left > 0; left -= size) out.push(Math.min(size, left));
+  return out;
 }
 
 export function getCheapestTasFish<T extends TasFish>(items: T[] | null | undefined): T | null {
@@ -186,6 +217,8 @@ export function createKulkasStore(deps: KulkasDeps) {
     const d = data as { kulkas?: unknown; awetHari?: unknown; isi?: unknown; sumber?: { laut?: unknown; tas?: { ikan?: unknown } } };
     state.kulkas = d.kulkas || null;
     state.awetHari = typeof d.awetHari === "number" ? d.awetHari : 7;
+    const maxPer = Number((d as { masukMaks?: unknown }).masukMaks);
+    state.masukMaks = Number.isFinite(maxPer) && maxPer >= 1 ? Math.floor(maxPer) : KULKAS_DEFAULT_MAX_PER_REQUEST;
     state.isi = Array.isArray(d.isi) ? (d.isi as KulkasItem[]) : [];
     state.sumberLaut = Number(d.sumber?.laut ?? 0) || 0;
     state.sumberTasIkan = Number(d.sumber?.tas?.ikan ?? 0) || 0;
@@ -200,7 +233,7 @@ export function createKulkasStore(deps: KulkasDeps) {
     const profile = deps.profile();
     const pancingList = Array.isArray(profile.tasIsi) ? profile.tasIsi : [];
     const dailyList = Array.isArray(state.ikanLaut) ? state.ikanLaut : [];
-    return sortTasIkanByPriceDesc(state.hasDailyIkanLaut ? dailyList : pancingList);
+    return orderTasIkan(state.hasDailyIkanLaut ? dailyList : pancingList, state.tasSort);
   }
 
   /** Muat kulkas (dan bila diminta, daftar ikan harian); gagal salah satu tidak membatalkan yang lain. */
@@ -282,13 +315,35 @@ export function createKulkasStore(deps: KulkasDeps) {
         return { ok: true, moved: 0 };
       }
       const moveQty = qtyOverride != null ? Math.min(availableLaut, Math.max(1, qtyOverride)) : availableLaut;
-      const body = await readOk(await post("/api/rumah/kulkas", { aksi: "masuk", sumber: "laut", bahan: "ikan", qty: moveQty }));
-      if (body?.kulkas) applyKulkasPayload(body.kulkas);
+      // Server menolak qty > masukMaks (bawaan 20) per permintaan: pindah per potongan.
+      let moved = 0;
+      let failure: string | null = null;
+      for (const qty of chunkQty(moveQty, state.masukMaks)) {
+        if (moved > 0) {
+          state.statusText = `Moving fish to Kulkas… ${moved}/${moveQty}`;
+          deps.render();
+          await deps.sleep(BATCH_GAP_MS);
+        }
+        try {
+          const body = await readOk(await post("/api/rumah/kulkas", { aksi: "masuk", sumber: "laut", bahan: "ikan", qty }));
+          if (body?.kulkas) applyKulkasPayload(body.kulkas);
+          const done = Math.max(0, Math.min(qty, Number(body?.qty ?? qty) || 0));
+          moved += done;
+          if (done < qty) break; // server memindah lebih sedikit: berhenti, laporkan apa adanya
+        } catch (e) {
+          if (moved === 0) throw e;
+          failure = failMessage(e, "Couldn't move fish to Kulkas. Try again.");
+          break;
+        }
+      }
       state.selectedTasIds.clear();
-      state.statusText = `Moved ${moveQty} sea fish to Kulkas (keeps ${state.awetHari} days).`;
-      state.statusTone = "ok";
-      await Promise.all([deps.fetchPancingData(true), fetchKulkasData(true, true)]);
-      return { ok: true, moved: moveQty };
+      // Sebagian berhasil tetap ok (slot Tas sudah lega); sisanya dilaporkan sebagai peringatan.
+      state.statusText = moved >= moveQty
+        ? `Moved ${moved} sea fish to Kulkas (keeps ${state.awetHari} days).`
+        : `Moved ${moved} of ${moveQty} sea fish to Kulkas.${failure ? ` ${failure}` : ""}`;
+      state.statusTone = moved >= moveQty ? "ok" : "warn";
+      await Promise.all([deps.fetchPancingData(true), fetchKulkasData(true, true)]).catch(() => undefined);
+      return failure ? { ok: true, moved, error: failure } : { ok: true, moved };
     } catch (e) {
       const message = state.noFridge ? NO_FRIDGE_MESSAGE : failMessage(e, "Couldn't move fish to Kulkas. Try again.");
       state.statusText = message;
@@ -379,17 +434,40 @@ export function createKulkasStore(deps: KulkasDeps) {
         state.statusText = `Discarded ${body?.dibuang || 0} spoiled items.`;
         state.statusTone = "ok";
       } else if (aksi === "ambil") {
+        // Server menolak qty > masukMaks (bawaan 20) per permintaan: ambil berulang per potongan.
         let totalTaken = 0;
-        for (const entry of bahanList) {
-          if (!entry?.bahan || entry.qty <= 0) continue;
-          const body = await readOk(await post("/api/rumah/kulkas", { aksi: "ambil", bahan: entry.bahan, qty: entry.qty }));
-          if (body?.kulkas) applyKulkasPayload(body.kulkas);
-          totalTaken += Number(body?.qty ?? entry.qty) || 0;
-          state.selectedKulkasBahans.delete(entry.bahan);
+        const valid = bahanList.filter((e) => e?.bahan && Number.isFinite(e.qty) && e.qty > 0);
+        const wanted = valid.reduce((sum, e) => sum + Math.floor(e.qty), 0);
+        let failure: string | null = null;
+        outer: for (const entry of valid) {
+          const want = Math.floor(entry.qty);
+          let takenHere = 0;
+          for (const qty of chunkQty(want, state.masukMaks)) {
+            if (totalTaken > 0) {
+              state.statusText = `Taking fish from Kulkas… ${totalTaken}/${wanted}`;
+              deps.render();
+              await deps.sleep(BATCH_GAP_MS);
+            }
+            try {
+              const body = await readOk(await post("/api/rumah/kulkas", { aksi: "ambil", bahan: entry.bahan, qty }));
+              if (body?.kulkas) applyKulkasPayload(body.kulkas);
+              const taken = Math.max(0, Math.min(qty, Number(body?.qty ?? qty) || 0));
+              takenHere += taken;
+              totalTaken += taken;
+              if (taken < qty) break; // server memberi lebih sedikit (mis. kosong): jangan ulangi
+            } catch (e) {
+              if (totalTaken === 0) throw e;
+              failure = failMessage(e, "Couldn't take items from Kulkas. Try again.");
+              break outer;
+            }
+          }
+          if (takenHere >= want) state.selectedKulkasBahans.delete(entry.bahan);
         }
-        await fetchKulkasData(true, true);
-        state.statusText = `Took ${totalTaken} items to Tas Harian.`;
-        state.statusTone = "ok";
+        await fetchKulkasData(true, true).catch(() => undefined);
+        state.statusText = totalTaken >= wanted
+          ? `Took ${totalTaken} items to Tas Harian.`
+          : `Took ${totalTaken} of ${wanted} items to Tas Harian.${failure ? ` ${failure}` : ""}`;
+        state.statusTone = totalTaken >= wanted ? "ok" : "warn";
       }
     } catch (e) {
       state.statusText = failMessage(e, aksi === "buang" ? "Couldn't discard spoiled items. Try again." : "Couldn't take items from Kulkas. Try again.");

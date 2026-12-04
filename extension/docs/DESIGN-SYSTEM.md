@@ -27,7 +27,7 @@ copied layouts, marks or colours.
 
 **Gimmick rule:** the device identity never adds navigation steps, clicks, wasted space or
 rendering overhead. If a decorative element competes with data or controls, the decoration loses.
-Marks are `aria-hidden`; the accessible name is "Kampung Pocket Lite".
+Marks are `aria-hidden`; the accessible name is "Kampung Pocket" (R6.3D). The `pocket.` wordmark (`.kp-wordmark`) is shared by the popup header and the workspace header.
 
 ### 1.1 Where the identity lives
 
@@ -153,7 +153,7 @@ layers per element. No hard zero-blur offset shadows.
 |---|---|
 | Values | `"light"` \| `"dark"`; missing, invalid or unreadable = Light. No System option. |
 | Canonical store | `chrome.storage.local["ks_ui_theme"]` — the only authority. Game-origin `localStorage` is never used for the preference. |
-| Owner | Popup **Settings › Appearance** (`#theme-picker` radiogroup). One control, one key. |
+| Owner | **R7A.2:** workspace **Settings › Appearance** (segmented Light/Dark in the game tab). One control, one key. The minimal popup only applies the mirror and reads the store. The popup picker was removed in R8 (v4.0.0). |
 | Module | [src/shared/theme.ts](../src/shared/theme.ts) (pure, storage injected): `parseTheme`, `applyTheme`, `readTheme`, `saveTheme`, `startThemeSync`. |
 | Application | One attribute, `data-kp-theme`, on `<html>` (popup and game page). Every selector that reads it is scoped to `.ks-hud` / `.kp-popup`, so game styles are untouched. |
 | Game tabs | `content.ts` `startTheme()` runs first in `startAll`: reads the store, applies without transition, then follows `chrome.storage.onChanged` (event-driven; no polling, reload or HUD rebuild). Background tabs apply instantly (no transition held until shown). |
@@ -190,7 +190,7 @@ helpers in `src/shared/`. Components whose interaction semantics differ are **no
 
 | Component | Class / helper | Contract |
 |---|---|---|
-| Popup shell | `.kp-popup` ✓ (body) + `.device` header ✓ + `.content` screen ✓ | `--kp-shell` body; header with wordmark/marks/version (§1.1); one inset `--kp-screen` with flat `.sec` sections divided by hairlines. 340px wide, max-height 560px (R3 baseline). CSS only, no raster. |
+| Popup shell | `.kp-popup` ✓ (body) + `.device` header ✓ (R7B: wordmark + version only) + `.content` screen ✓ | `--kp-shell` body; header with wordmark/marks/version (§1.1); one inset `--kp-screen` with flat `.sec` sections divided by hairlines. 340px wide, max-height 560px (R3 baseline). CSS only, no raster. |
 | HUD frame | `.ks-hud` ✓ + `data-activity` ✓ | `--kp-screen` body, `--kp-elevation-hud`, 2px `--kp-activity` top rule; no casing. |
 | Header | `.ks-hud__header` ✓ | Activity icon (`lg`) + title (`.kp-with-icon`), execution badge, tools (collapse chevron, close). Drag handle = header; icons have `pointer-events: none`, so targeting and dragging are unchanged. |
 | Collapse | `bindMinimize` ✓ (`shared/hud-shell.ts`) | Renders `collapse`/`expand` chevron SVGs (no CSS glyph); `aria-expanded`, label "Collapse panel"/"Expand panel"; state persisted in `<pos>__min`. Rewrites the icon only when state changes. |
@@ -212,10 +212,14 @@ helpers in `src/shared/`. Components whose interaction semantics differ are **no
 | Log row | `createLogRenderer` + `.kp-log-row` ✓ | §3.2. |
 | Empty / loading / error | `.kp-empty` ✓, tone lines ✓ | One pattern: short sentence (CONTENT-GUIDELINES §3), optional icon. |
 | Alert | `.ks-hud__alert` ✓ | Static `--kp-stop` fill, `role="alert"`; the continuous pulse was removed in R3. |
-| Panel row (popup HUD tab) | `.panel-row` ✓ | Visibility switch or `.panel-info` + reset-position icon button. |
-| Appearance (popup) | `#theme-picker` ✓ | Settings › Appearance: label "Theme", Light/Dark segmented radios (sun/moon icons), note, `role="status"` error line (§2.3). |
-| Today card (popup) | `.status-card` ✓ | One card, flat rows separated by dividers (no nested cards); one row per activity; "warn" rows first, then actionable "ok", then the rest. |
-| Activity launcher (popup) | `.games` matrix + `.game[data-activity]` ✓ | Icon-led cells (Lucide `xl` in `--kp-activity`) + label in a 12-column hairline matrix: 4 cells on the first row, 3 wider cells on the second, so 7 launchers fill both rows. No per-activity card borders. |
+| Panel row (popup HUD tab, removed in R8) | — | Visibility switch or `.panel-info` + reset-position icon button. |
+| Appearance (popup, removed in R8; now workspace Settings) | — | Settings › Appearance: label "Theme", Light/Dark segmented radios (sun/moon icons), note, `role="status"` error line (§2.3). |
+| Navigation row (workspace, R7A.2) | `button.ks-hud__nav-row` ✓ | The whole row is one button: activity icon (`--kp-activity`) + label, optional muted hint (area) and badge, trailing `next` chevron (muted). Min height `--kp-row-h`; hover `--kp-hover`; adjacent rows share a hairline. Used by Activities (grouped "Available here" / "Other areas") and Overview "Running in this tab". Selector carries `button.` to match the base control's (0,2,1) specificity. |
+| Prerequisite unmet (R7B) | `.ks-hud__primary[data-prereq="unmet"]` ✓ + `markPrerequisite()` (`shared/hud-shell.ts`) | The primary action stays enabled (contract unchanged) but is drawn secondary (`--kp-raised`, strong line, bevel) and `aria-describedby` points at the status line that names the missing prerequisite (Kerja/Minigame while signed out). |
+| Notice actions (R7B) | `.ks-ws-notice-actions` ✓, `a.kp-btn.kp-btn--sm` | Off-route notice: "Go to <area> page" link (`location` icon, ordinary `<a href>`) then optional action button (Mancing mini window). Wraps. |
+| Remote (popup, R7A.2) | `.remote` / `.remote-tab` / `.remote-acts` ✓ | Connection line (`role="status"`), one block primary "Open workspace", game-tab rows (`map-pin` + place, `next` chevron, `aria-label` "Go to … tab") with nested Monitor-style activity rows; stale rows show a secondary Reload. |
+| Today card (R7A.2: workspace Overview section `#ks-today`; popup card removed in R8) | `.status-card` ✓ | One card, flat rows separated by dividers (no nested cards); one row per activity; "warn" rows first, then actionable "ok", then the rest. |
+| Activity launcher (popup, removed in R8) | — | Icon-led cells (Lucide `xl` in `--kp-activity`) + label in a 12-column hairline matrix: 4 cells on the first row, 3 wider cells on the second, so 7 launchers fill both rows. No per-activity card borders. |
 
 Every interactive component defines default, hover, `:focus-visible` (2px `--kp-focus` ring),
 pressed/selected, disabled (`opacity .65`, `cursor: not-allowed`) and busy (`aria-busy`).
@@ -226,6 +230,19 @@ Mancing keeps its own stylesheet ([hud-styles.ts](../src/features/mancing/hud-st
 installed once per document) for its 470px resizable layout, but in R3 every colour comes from
 `--kp-*` tokens and shared components (tabs, badges, buttons, tone lines, logs) are reused where
 the interaction semantics match. See the R3 changelog entry for the per-surface migration.
+
+### 3.1a Component layer and gameplay overlays [implemented, R6.3B]
+
+- The R6.3A component layer (`.kp-btn`, `.kp-switch`, `.kp-seg`, `.kp-group`, `.kp-row`, `.kp-meter`,
+  `.kp-t-*`, …; reference in `showcase/`) is part of `public/hud.css`. Legacy base control rules use
+  `:where(...)`, so a component class always wins without `!important`.
+- Focus: `:focus-visible` only (2 px `--kp-focus`); pointer focus leaves no ring.
+- Inside workspace views: no nested cards, badges render as dot + word, in-view tabs are underline tabs,
+  and a status line that only repeats the Ready badge is hidden (`markIdle` → `data-idle`).
+- Gameplay overlays (`src/shared/workspace/overlay.ts`, `.ks-hud.kp-overlay`) are compact screen regions
+  for a functional canvas: bar (grip, title, meta, Hide only), canvas, optional readout. Visibility is
+  owned by the workspace view ("Show on game screen" switch); position by `makeDraggable` with a
+  registered key. Placement is event-driven and avoids native controls, the dock and the sheet column.
 
 ### 3.2 Log rows
 
@@ -312,7 +329,7 @@ the interaction semantics match. See the R3 changelog entry for the per-surface 
 | Close | `close` → x | Pearl / food / alert / list / lock | `pearl` → gem, `food` → utensils, `alert` → bell, `list` → list, `locked` → lock |
 | Drag | `drag` → grip-vertical | Blocked | `blocked` → ban |
 | Collapse / Expand | `collapse` → chevron-up / `expand` → chevron-down | Pin | `pin` → pin |
-| Mini window | `miniWindow` → picture-in-picture-2 | | |
+| Mini window | `miniWindow` → picture-in-picture-2 | Next (row chevron, R7A.2) | `next` → chevron-right |
 
 **Activity icons** (final since R4; no illustrated replacement): `diving` → waves, `mancing`/`fish` → fish, `boat` → sailboat, `ojol` → motorbike,
 `tpu` → ghost, `berburu` → rabbit, `airsoft` → crosshair, `futsal` → football, `kerja` →

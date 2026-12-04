@@ -8,8 +8,13 @@
 import { makeDraggable } from "../../shared/draggable.ts";
 import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { gameContext, watchGameContext } from "../../shared/game-context.ts";
 import { isValidBerburuConfig } from "../../core/messaging/contract.ts";
 import { isExtensionUiKeyTarget } from "../../shared/key-target.ts";
+import { registerDeferredActivity, type DeferredActivity } from "../../shared/workspace/deferred.ts";
+import { workspaceHost, type WorkspaceHost } from "../../shared/workspace/host.ts";
+import { bindOverlayControl, createGameOverlay, type GameOverlay } from "../../shared/workspace/overlay.ts";
 import {
   applyBerburuConfig,
   berburuTuning,
@@ -19,40 +24,68 @@ import {
   createManualOverride,
   decideAutoHuntAction,
   decisionLocksTarget,
+  confirmedQuota,
+  countCarcasses,
+  syncDailyQuota,
+  type QuotaSync,
+  customMax,
+  PLAN_KEYS,
+  emptyCounts,
+  TARGET_KEYS,
+  createTakeTracker,
+  forestKeyOf,
+  huntBudget,
   parseDailyQuota,
+  parseHuntTally,
+  recordTake,
+  wibDayKey,
   isFilterMode,
   parseBerburuSnapshot,
   parseSavedPlan,
   planHunting,
-  planPreset,
   selectBestTarget,
-  toNonNegInt,
+  toPlanCount,
   type BerburuSnapshot,
+  type DailyQuota,
   type FilterMode,
-  type HuntingPlan,
+  type HuntBudget,
+  type HuntProgress,
+  type TargetCounts,
+  type TargetKey,
+  type HuntTally,
   type BerburuAnimal,
   type CommandChannel,
   type PlanDraft
 } from "./engine.ts";
+import { mountForestNotice } from "./notice.ts";
+import { forestById, forestFromSearch, parseForestStatus, permitActive, type ForestId, type ForestStatus } from "./travel.ts";
 import {
   BERBURU_HUD_ID,
+  BERBURU_RADAR_OVERLAY_ID,
+  BERBURU_RADAR_POS_KEY,
+  BERBURU_RADAR_VISIBLE_KEY,
   BERBURU_TEXT,
-  WAITING_STATS_HTML,
+  RADAR_RANGE_M,
   alertHtml,
   alertText,
   animalListHtml,
   displayAnimals,
   drawRadar,
+  berburuViewMarkup,
   hudMarkup,
+  modeLabel,
+  planProgressHtml,
   planSummaryHtml,
   profitBadge,
   profitTone,
   statsHtml,
-  toggleText
+  autoHuntText
 } from "./hud.ts";
 
 export const HUD_POS_KEY = "ks_berburu_hud_pos";
 const PLAN_STORAGE_KEY = "ks_berburu_plan";
+/** Catatan buruan yang diambil hari ini & di hutan ini (game origin localStorage, JSON tak tepercaya). */
+const TALLY_STORAGE_KEY = "ks_berburu_tally";
 
 /** Perintah ke dunia halaman (ks_berburu_cmd); divalidasi lagi oleh parseBerburuCmd di page.ts. */
 export type BerburuCmdOut =
@@ -75,7 +108,6 @@ interface UiState {
   minimized: boolean;
   planOpen: boolean;
   planDraft: PlanDraft;
-  appliedPlan: HuntingPlan;
   lockedId: number | null;
   lastShotAt: number;
   lastAmbilAt: number;
@@ -87,11 +119,13 @@ interface UiState {
   snapshot: BerburuSnapshot | null;
 }
 
-/** State awal UI dari rencana tersimpan. Auto-Bidik/Tembak/Jalan dan ESP/Chams selalu mulai OFF. */
+/**
+ * State awal UI dari rencana tersimpan. Auto-Bidik/Tembak/Jalan dan ESP/Chams selalu mulai OFF. Filter satwa
+ * (radar/daftar/ESP, dan pembatas tambahan Auto-hunt) terpisah dari planner dan mulai di All.
+ */
 export function createInitialUiState(planDraft: PlanDraft): UiState {
-  const plan = planHunting(planDraft);
   return {
-    filter: plan.recommendedFilter || "babi",
+    filter: "all",
     autoHunt: false,
     autoAim: false,
     autoShoot: false,
@@ -102,7 +136,6 @@ export function createInitialUiState(planDraft: PlanDraft): UiState {
     minimized: false,
     planOpen: false,
     planDraft,
-    appliedPlan: plan,
     lockedId: null,
     lastShotAt: 0,
     lastAmbilAt: 0,
@@ -133,7 +166,7 @@ function migrateSavedHudPos(): void {
   } catch { /* JSON rusak / storage diblokir: pakai posisi bawaan */ }
 }
 
-function runRuntime(life: Lifecycle): void {
+function runRuntime(life: Lifecycle, ws: DeferredActivity | null): void {
   console.log("[BerburuRadar] Content script v2.4.0 active on /berburu");
 
   // berburu/page.ts dimuat oleh manifest di dunia halaman.
@@ -141,6 +174,143 @@ function runRuntime(life: Lifecycle): void {
 
   function sendCmd(detail: BerburuCmdOut): void {
     window.dispatchEvent(new CustomEvent("ks_berburu_cmd", { detail }));
+  }
+
+  // Planner: catatan buruan (hari ini & hutan ini) + jatah harian game menentukan sisa satwa yang boleh diburu.
+  let tally: HuntTally = parseHuntTally(readStorage(TALLY_STORAGE_KEY), wibDayKey(Date.now()), "", Date.now());
+  let quota: DailyQuota | null = null;
+  /** Chip kuota game tampil tanpa "x/y" = mode latihan (jatah berizin tidak berlaku). */
+  let practice = false;
+  let lastTallySave = 0;
+  const takeTracker = createTakeTracker();
+
+  // Ambil yang belum tercermin di angka `hariIni` game (HUD/server tertinggal) tetap menahan slot.
+  let quotaSync: QuotaSync = { day: wibDayKey(Date.now()), seen: null, pending: 0 };
+  function noteQuota(newTakes = 0): void {
+    quotaSync = syncDailyQuota(quotaSync, wibDayKey(Date.now()), rawQuota()?.hariIni ?? null, newTakes);
+  }
+
+  function readQuota(): void {
+    const text = document.querySelector('[data-testid="berburu-buku"]')?.textContent;
+    quota = parseDailyQuota(text);
+    practice = quota === null && typeof text === "string" && /\d/.test(text);
+    noteQuota();
+  }
+
+  // Status pondok dari server (GET /api/berburu?hutan=): jatah harian & sisa Celeng/Babi di hutan ini, juga
+  // sebelum masuk hutan (chip HUD game belum ada). Ambil yang tercatat sesudah fetch dimulai dikurangkan sampai
+  // fetch berikutnya, supaya angka server yang tertinggal tidak membuka slot lagi.
+  let forestStatus: ForestStatus | null = null;
+  /** Hutan pemilik `forestStatus`/`takesSinceFetch`; status hutan lain tidak pernah dipakai. */
+  let statusForest: ForestId | null = null;
+  let takesSinceFetch: TargetCounts = emptyCounts();
+  let statusFetching = false;
+  let statusFetchedAt = 0;
+
+  function currentForestId(): ForestId | null {
+    const fromSnap = forestById(uiState.snapshot?.hutan?.id);
+    return fromSnap?.id ?? forestFromSearch(window.location?.search ?? "")?.id ?? null;
+  }
+
+  async function refreshForestStatus(): Promise<void> {
+    syncStatusForest();
+    const id = statusForest;
+    if (!id || statusFetching || life.disposed) return;
+    statusFetching = true;
+    statusFetchedAt = Date.now();
+    const startedTakes = { ...takesSinceFetch };
+    try {
+      const res = await fetch(`/api/berburu?hutan=${encodeURIComponent(id)}`, { credentials: "same-origin", cache: "no-store" });
+      const status = res.ok ? parseForestStatus(await res.json().catch(() => null)) : null;
+      // Respons untuk hutan yang sudah ditinggalkan diabaikan (SPA bisa berpindah hutan saat request berjalan).
+      if (status && !life.disposed && id === statusForest) {
+        forestStatus = status;
+        noteQuota();
+        // Ambil yang terjadi selama request mungkin belum tercakup: pertahankan selisihnya.
+        for (const k of TARGET_KEYS) takesSinceFetch[k] = Math.max(0, takesSinceFetch[k] - startedTakes[k]);
+        renderHud();
+      }
+    } catch { /* jaringan: pakai batas lokal */ } finally {
+      statusFetching = false;
+    }
+  }
+
+  /** Status server mengikuti hutan saat ini: ganti hutan = buang status & hitungan lama, ambil segera. */
+  function syncStatusForest(): void {
+    const id = currentForestId();
+    if (id === statusForest) return;
+    statusForest = id;
+    forestStatus = null;
+    takesSinceFetch = emptyCounts();
+    statusFetchedAt = 0;
+  }
+
+  /** Jatah harian mentah: chip HUD game (di hutan) lebih dulu, lalu status server (di pondok). */
+  function rawQuota(): DailyQuota | null {
+    if (quota || practice) return quota;
+    const s = forestStatus;
+    return s && s.hariIni !== null && s.perHari ? { hariIni: s.hariIni, perHari: s.perHari } : null;
+  }
+
+  /** Jatah harian untuk planner: angka game + ambil yang belum dikonfirmasi game. */
+  function effectiveQuota(): DailyQuota | null {
+    return practice ? null : confirmedQuota(rawQuota(), quotaSync);
+  }
+
+  function serverForestLeft(): Partial<Record<TargetKey, number | null>> | undefined {
+    const s = forestStatus;
+    if (!s || practice) return undefined;
+    const adj = (v: number | null, k: TargetKey): number | null => (v === null ? null : Math.max(0, v - takesSinceFetch[k]));
+    return { celeng: adj(s.sisaCeleng, "celeng"), babi: adj(s.sisaBabi, "babi") };
+  }
+
+  function saveTally(): void {
+    lastTallySave = Date.now();
+    try { localStorage.setItem(TALLY_STORAGE_KEY, JSON.stringify(tally)); } catch { /* storage diblokir */ }
+  }
+
+  /** Perbarui catatan dari snapshot: hari/hutan baru mereset, bangkai yang hilang setelah prompt ambil dicatat. */
+  function updateTally(snap: BerburuSnapshot | null): void {
+    const now = Date.now();
+    const day = wibDayKey(now);
+    const forestKey = snap?.ready ? forestKeyOf(snap) : "";
+    if (day !== tally.day || (forestKey !== "" && forestKey !== tally.forestKey)) {
+      const next = parseHuntTally(JSON.stringify(tally), day, forestKey, now);
+      if (next.forestKey !== tally.forestKey) takeTracker.reset();
+      tally = next;
+      saveTally();
+    }
+    syncStatusForest();
+    if (onBerburuRoute() && now - statusFetchedAt > 30000) void refreshForestStatus();
+    if (!snap?.ready) return;
+    readQuota();
+    // Masih di hutan: perpanjang kunjungan (disimpan paling sering tiap 30 detik).
+    tally = { ...tally, seenAt: now };
+    const taken = takeTracker.observe(snap, now);
+    // Latihan hanya dihitung untuk hutan ini, tidak untuk jatah harian berizin.
+    for (const key of taken) {
+      tally = recordTake(tally, key, !practice);
+      takesSinceFetch[key]++;
+    }
+    if (taken.length > 0 && !practice) noteQuota(taken.length);
+    if (taken.length > 0) window.setTimeout(() => void refreshForestStatus(), 1500);
+    if (taken.length > 0 || now - lastTallySave > 30000) saveTally();
+  }
+
+  function currentProgress(): HuntProgress {
+    return {
+      today: tally.today,
+      forest: tally.forest,
+      quota: effectiveQuota(),
+      practice,
+      forestLeft: serverForestLeft(),
+      filterMode: uiState.filter,
+      pending: countCarcasses(uiState.snapshot?.ready ? uiState.snapshot.animals : [])
+    };
+  }
+
+  function currentBudget(): HuntBudget {
+    return huntBudget(uiState.planDraft, currentProgress());
   }
 
   // Perintah dari loop otomatis (10Hz) disaring: perintah identik di saluran yang sama tidak dikirim
@@ -176,10 +346,20 @@ function runRuntime(life: Lifecycle): void {
     sendCmd(cmd);
   }
 
+  const lastHtml = new WeakMap<HTMLElement, string>();
+  function setHtmlIfChanged(el: HTMLElement | null, html: string): void {
+    if (!el || lastHtml.get(el) === html) return;
+    lastHtml.set(el, html);
+    el.innerHTML = html;
+  }
+
+  /** Render kartu planner presentasi aktif (diisi bindHud). */
+  let renderPlan: () => void = () => {};
+
   function syncHuntButton(): void {
     const btn = getHud()?.querySelector<HTMLElement>("#ks-bb-autohunt");
     if (!btn) return;
-    btn.textContent = toggleText("autoHunt", uiState.autoHunt);
+    btn.textContent = autoHuntText(uiState.autoHunt);
     btn.ariaPressed = String(uiState.autoHunt);
     btn.dataset.action = uiState.autoHunt ? "stop" : "";
   }
@@ -197,7 +377,64 @@ function runRuntime(life: Lifecycle): void {
       sendManual({ action: "stopAim" });
     }
     setStatus(status, tone);
+    syncRouteVisibility();
   }
+
+  /**
+   * Overlay radar (R6.3B, R-OV1–5): hanya pada presentasi workspace. Kanvasnya memakai id lama `ks-berburu-radar`,
+   * jadi renderer dan data yang sama menggambar ke sana (panel lama tetap menggambar ke kanvasnya sendiri).
+   */
+  const overlay: GameOverlay | null = ws
+    ? createGameOverlay(life, {
+        id: BERBURU_RADAR_OVERLAY_ID,
+        activity: "berburu",
+        title: BERBURU_TEXT.radarTitle,
+        icon: "berburu",
+        label: BERBURU_TEXT.radarLabel,
+        posKey: BERBURU_RADAR_POS_KEY,
+        visibleKey: BERBURU_RADAR_VISIBLE_KEY,
+        canvas: { id: "ks-berburu-radar", width: 132, height: 132, round: true, label: BERBURU_TEXT.radarCanvasLabel },
+        corner: "bottom-left",
+        readout: true
+      })
+    : null;
+  // Ditampilkan lagi (Show / masuk rute): gambar ulang dari snapshot terakhir, tanpa menunggu snapshot berikutnya.
+  if (overlay) life.add(overlay.subscribe(() => renderOverlay(uiState.snapshot)));
+
+  // Panel mengikuti rute: di luar /berburu disembunyikan (sama dengan pemuatan penuh di rute lain), kecuali
+  // Auto-hunt masih menyala sehingga status & Stop tetap terlihat (CTX-X01, BRB-X09). Mesin tidak diubah.
+  const onBerburuRoute = (): boolean => Boolean(window.location?.pathname?.startsWith("/berburu"));
+  // Status eksekusi untuk popup (R6.0, XC-01/BRB-X08). Otomasi yang dinyalakan pengguna dan bertindak atas
+  // snapshot: Auto-hunt dan Auto-aim (Auto-shoot saja tidak bertindak tanpa Auto-aim, BRB-X02). Auto-take
+  // menyala bawaan dan hanya bertindak saat ada bangkai; ia tidak dilaporkan sebagai run agar popup tidak
+  // menampilkan Berburu aktif di setiap halaman (dicatat untuk keputusan pemilik). Snapshot hanya dikirim di
+  // /berburu, jadi di luar rute statusnya waiting (mesin tidak dimatikan).
+  const reportRun = trackRunState(life, "berburu");
+  function reportBerburuRun(): void {
+    const active = uiState.autoHunt || uiState.autoAim;
+    reportRun(!active ? "ready" : onBerburuRoute() ? "running" : "waiting");
+  }
+  function syncRouteVisibility(): void {
+    reportBerburuRun();
+    const show = onBerburuRoute() || uiState.autoHunt;
+    if (ws) {
+      // Workspace (R6.2C): ketersediaan = konteks rute saja (Follow game); kontrol tetap tampil selama Auto-hunt menyala.
+      ws.setAvailable(onBerburuRoute());
+      // Overlay radar (R6.3B): hanya di rute Berburu (snapshot hanya dikirim di sana), tidak ikut workspace/Start.
+      overlay?.setEligible(onBerburuRoute());
+      const notice = hudRoot?.querySelector<HTMLElement>("#ks-berburu-unavailable");
+      const body = hudRoot?.querySelector<HTMLElement>("#ks-berburu-body");
+      if (notice && notice.hidden !== show) notice.hidden = show;
+      if (body) body.style.display = show ? "flex" : "none";
+      return;
+    }
+    const hud = getHud();
+    if (!hud) return;
+    hud.style.display = show ? "" : "none";
+  }
+  watchGameContext(life, (next) => {
+    if (next.known) syncRouteVisibility();
+  });
 
   // WASD/panah menjeda Auto-Buru selama ditekan, lalu lanjut sendiri 1,5 dtk setelah dilepas.
   const manual = createManualOverride(1500);
@@ -222,12 +459,14 @@ function runRuntime(life: Lifecycle): void {
     return false;
   }
 
+  /** Akar presentasi kontrol yang sedang terpasang (panel lama atau tampilan workspace); null = tidak ada. */
+  let hudRoot: HTMLElement | null = null;
   function getHud(): HTMLElement | null {
-    return document.getElementById(BERBURU_HUD_ID);
+    return hudRoot;
   }
 
   function createHud(): void {
-    if (getHud()) return;
+    if (getHud() || document.getElementById(BERBURU_HUD_ID)) return;
 
     const hud = document.createElement("div");
     hud.id = BERBURU_HUD_ID;
@@ -245,24 +484,50 @@ function runRuntime(life: Lifecycle): void {
 
     hud.innerHTML = hudMarkup(uiState.planDraft, uiState);
     document.body.appendChild(hud);
-    life.add(() => hud.remove());
+    hudRoot = hud;
+    life.add(() => { hud.remove(); if (hudRoot === hud) hudRoot = null; });
 
-    const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => hud.querySelector<T>(sel);
-    const hdr = q("#ks-berburu-hdr");
+    const hdr = hud.querySelector<HTMLElement>("#ks-berburu-hdr");
     if (hdr) {
       migrateSavedHudPos();
       life.add(makeDraggable(hud, { handle: hdr, storageKey: HUD_POS_KEY, margin: 8 }));
     }
 
-    // Controls
     const minimize = bindMinimize({
-      button: q("#ks-berburu-min"),
-      body: q("#ks-berburu-body"),
+      button: hud.querySelector<HTMLElement>("#ks-berburu-min"),
+      body: hud.querySelector<HTMLElement>("#ks-berburu-body"),
       storageKey: minimizeStorageKey(HUD_POS_KEY),
       shownDisplay: "flex",
       onChange: (minimized) => { uiState.minimized = minimized; }
     });
     uiState.minimized = minimize.isMinimized();
+    bindHud(hud, life);
+    syncRouteVisibility();
+  }
+
+  /** Tampilan workspace (R6.2C): kontrol yang sama, dipasang ulang dari uiState setiap kali dibuka. */
+  function mountView(container: HTMLElement, viewLife: Lifecycle): void {
+    container.innerHTML = berburuViewMarkup(uiState.planDraft, uiState);
+    const root = container.querySelector<HTMLElement>("#ks-berburu-view");
+    if (!root) return;
+    hudRoot = root;
+    uiState.minimized = false;
+    viewLife.add(() => {
+      if (hudRoot === root) hudRoot = null;
+      container.innerHTML = "";
+    });
+    bindHud(root, viewLife);
+    if (overlay) {
+      bindOverlayControl(root, "ks-berburu", overlay, viewLife, (shown, preferred) =>
+        shown ? BERBURU_TEXT.radarHintShown : preferred ? BERBURU_TEXT.radarHintContext : BERBURU_TEXT.radarHintHidden);
+    }
+    syncRouteVisibility();
+    renderHud();
+  }
+
+  /** Ikat kontrol di dalam `hud` (panel lama atau tampilan workspace). Listener ikut elemen; `scope` = lifecycle presentasi. */
+  function bindHud(hud: HTMLElement, scope: Lifecycle): void {
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => hud.querySelector<T>(sel);
 
     function syncFilterButtons(): void {
       hud.querySelectorAll<HTMLElement>(".ks-bb-flt").forEach((b) => {
@@ -271,43 +536,71 @@ function runRuntime(life: Lifecycle): void {
       });
     }
 
-    function readPlanInputs(): void {
-      uiState.planDraft = {
-        celeng: toNonNegInt(q<HTMLInputElement>("#ks-bb-plan-celeng")?.value),
-        babi: toNonNegInt(q<HTMLInputElement>("#ks-bb-plan-babi")?.value),
-        ayam: toNonNegInt(q<HTMLInputElement>("#ks-bb-plan-ayam")?.value),
-        tupai: toNonNegInt(q<HTMLInputElement>("#ks-bb-plan-tupai")?.value),
-        tikus: toNonNegInt(q<HTMLInputElement>("#ks-bb-plan-tikus")?.value),
-        pakaiIzin: Boolean(q<HTMLInputElement>("#ks-bb-plan-izin")?.checked),
-        peluruPerSatwa: Number(q<HTMLSelectElement>("#ks-bb-plan-peluru")?.value) || 1,
+    /**
+     * Baca input Custom. Satwa yang diubah (`edited`) dibatasi aturan buru: batas per hutan (server/config) dan
+     * sisa jatah harian setelah satwa lain di rencana; nilai yang dibatasi ditulis balik ke input.
+     */
+    function readPlanInputs(edited?: TargetKey): void {
+      const draft: PlanDraft = {
+        ...uiState.planDraft,
+        tupai: 0,
+        tikus: 0,
+        pakaiIzin: true,
+        // Auto-hunt menembak titik vital: satu peluru per satwa.
+        peluruPerSatwa: 1,
         beliSenapan: false
       };
+      for (const k of PLAN_KEYS) draft[k] = toPlanCount(q<HTMLInputElement>(`#ks-bb-plan-${k}`)?.value);
+      if (edited) {
+        const max = customMax(draft, currentProgress(), edited);
+        if (draft[edited] > max) {
+          draft[edited] = max;
+          const el = q<HTMLInputElement>(`#ks-bb-plan-${edited}`);
+          if (el) el.value = String(max);
+        }
+      }
+      uiState.planDraft = draft;
     }
 
     function renderPlanPanel(): void {
-      const plan = planHunting(uiState.planDraft);
+      const budget = currentBudget();
+      // Estimasi profit untuk target hutan ini setelah batas & jatah (sama dengan angka progres).
+      const progress = currentProgress();
+      const permitPaid = permitActive(forestStatus, currentForestId(), Date.now());
+      const plan = planHunting({ ...uiState.planDraft, ...budget.plan, pakaiIzin: !permitPaid });
       const badgeEl = q("#ks-bb-plan-badge");
       const summaryEl = q("#ks-bb-plan-summary");
       if (badgeEl) {
         badgeEl.textContent = profitBadge(plan.netProfit);
         badgeEl.className = profitTone(plan.netProfit);
       }
-      if (summaryEl) summaryEl.innerHTML = planSummaryHtml(plan);
+      setHtmlIfChanged(summaryEl, planSummaryHtml(plan, { notice: budget.doneReason, permitActive: permitPaid }));
+      for (const k of PLAN_KEYS) {
+        const max = customMax(uiState.planDraft, progress, k);
+        const maxEl = q(`#ks-bb-plan-max-${k}`);
+        if (maxEl) maxEl.textContent = BERBURU_TEXT.maxCount(max);
+        const input = q<HTMLInputElement>(`#ks-bb-plan-${k}`);
+        if (input) input.max = String(max);
+      }
+      setHtmlIfChanged(q("#ks-bb-progress"), planProgressHtml(progress.forest, tally.today, effectiveQuota(), budget));
+      const mode = uiState.planDraft.mode;
+      const modeLabelEl = q("#ks-bb-plan-mode-label");
+      if (modeLabelEl) modeLabelEl.textContent = modeLabel(mode);
+      hud.querySelectorAll<HTMLElement>(".ks-bb-mode").forEach((b) => { b.ariaPressed = String(b.dataset.mode === mode); });
+      const custom = q("#ks-bb-plan-custom");
+      if (custom) custom.hidden = mode !== "custom";
+      const hint = q("#ks-bb-plan-best-hint");
+      if (hint) hint.hidden = mode !== "best";
     }
+    renderPlan = renderPlanPanel;
+    scope.add(() => { if (renderPlan === renderPlanPanel) renderPlan = () => {}; });
 
-    function writePlanInputs(draft: PlanDraft): void {
-      const setVal = (sel: string, val: number): void => {
-        const el = q<HTMLInputElement | HTMLSelectElement>(sel);
-        if (el) el.value = String(val);
-      };
-      setVal("#ks-bb-plan-celeng", draft.celeng ?? 0);
-      setVal("#ks-bb-plan-babi", draft.babi);
-      setVal("#ks-bb-plan-ayam", draft.ayam);
-      setVal("#ks-bb-plan-tupai", draft.tupai);
-      setVal("#ks-bb-plan-tikus", draft.tikus);
-      const izinEl = q<HTMLInputElement>("#ks-bb-plan-izin");
-      if (izinEl) izinEl.checked = Boolean(draft.pakaiIzin);
-      setVal("#ks-bb-plan-peluru", draft.peluruPerSatwa);
+    /** Planner berlaku langsung (tanpa tombol Apply) dan disimpan. */
+    function commitPlan(): void {
+      try {
+        localStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(uiState.planDraft));
+      } catch { /* storage penuh/diblokir */ }
+      renderPlanPanel();
     }
 
     q("#ks-bb-plan-toggle")?.addEventListener("click", () => {
@@ -318,45 +611,50 @@ function runRuntime(life: Lifecycle): void {
       if (body) body.style.display = uiState.planOpen ? "flex" : "none";
     });
 
-    hud.querySelectorAll<HTMLElement>(".ks-bb-preset").forEach((btn) => {
+    hud.querySelectorAll<HTMLElement>(".ks-bb-mode").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const preset = planPreset(btn.dataset.preset);
-        if (!preset) return;
-        const { id: _id, label: _label, ...draft } = preset;
-        uiState.planDraft = draft;
-        writePlanInputs(uiState.planDraft);
-        renderPlanPanel();
+        const mode = btn.dataset.mode;
+        if (mode !== "best" && mode !== "custom") return;
+        uiState.planDraft = { ...uiState.planDraft, mode };
+        commitPlan();
       });
     });
 
-    ["#ks-bb-plan-celeng", "#ks-bb-plan-babi", "#ks-bb-plan-ayam", "#ks-bb-plan-tupai", "#ks-bb-plan-tikus", "#ks-bb-plan-izin", "#ks-bb-plan-peluru"].forEach((sel) => {
-      q(sel)?.addEventListener("input", () => {
-        readPlanInputs();
-        renderPlanPanel();
-      });
-      q(sel)?.addEventListener("change", () => {
-        readPlanInputs();
-        renderPlanPanel();
-      });
-    });
-
-    q("#ks-bb-plan-apply")?.addEventListener("click", () => {
-      readPlanInputs();
-      const plan = planHunting(uiState.planDraft);
-      uiState.appliedPlan = plan;
-      uiState.filter = plan.recommendedFilter;
-      try {
-        localStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(uiState.planDraft));
-      } catch { /* storage penuh/diblokir */ }
-      syncFilterButtons();
-      sendCmd({ action: "setWallhack", filter: uiState.filter });
-      setStatus(BERBURU_TEXT.planApplied(plan.totalTarget, plan.netProfit), "ok");
-      renderPlanPanel();
-      renderHud();
-    });
+    for (const k of PLAN_KEYS) {
+      const onEdit = (): void => {
+        readPlanInputs(k);
+        commitPlan();
+      };
+      q(`#ks-bb-plan-${k}`)?.addEventListener("input", onEdit);
+      q(`#ks-bb-plan-${k}`)?.addEventListener("change", onEdit);
+    }
 
     syncFilterButtons();
     renderPlanPanel();
+    // Pemasangan ulang (workspace) memulihkan kartu rencana yang sedang terbuka.
+    const planToggle = q("#ks-bb-plan-toggle");
+    if (planToggle) planToggle.ariaExpanded = String(uiState.planOpen);
+    const planBody = q("#ks-bb-plan-body");
+    if (planBody) planBody.style.display = uiState.planOpen ? "flex" : "none";
+
+    // Daftar satwa: satu listener terdelegasi per presentasi (dulu dipasang ulang di setiap snapshot).
+    const listEl = q("#ks-berburu-list");
+    if (listEl) {
+      scope.listen<MouseEvent>(listEl, "click", (e) => {
+        const btn = (e.target as Element | null)?.closest?.<HTMLElement>(".ks-bb-aim-one, .ks-bb-walk-one");
+        if (!btn || !listEl.contains(btn)) return;
+        if (btn.classList.contains("ks-bb-aim-one")) {
+          const id = Number(btn.dataset.id);
+          uiState.lockedId = id;
+          sendManual({ action: "aim", satwaId: id, zona: "kepala", scope: true, breath: true });
+          return;
+        }
+        const x = Number(btn.dataset.x);
+        const z = Number(btn.dataset.z);
+        const isDead = btn.dataset.dead === "true";
+        sendManual({ action: "walk", x, z, stopRadius: isDead ? 1.8 : 22, crouch: !isDead });
+      });
+    }
 
     hud.querySelectorAll<HTMLElement>(".ks-bb-flt").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -387,36 +685,32 @@ function runRuntime(life: Lifecycle): void {
 
     btnAim?.addEventListener("click", () => {
       uiState.autoAim = !uiState.autoAim;
-      btnAim.textContent = toggleText("autoAim", uiState.autoAim);
       btnAim.ariaPressed = String(uiState.autoAim);
       if (!uiState.autoAim) {
         uiState.lockedId = null;
         sendManual({ action: "stopAim" });
       }
+      reportBerburuRun();
     });
 
     btnShoot?.addEventListener("click", () => {
       uiState.autoShoot = !uiState.autoShoot;
-      btnShoot.textContent = toggleText("autoShoot", uiState.autoShoot);
       btnShoot.ariaPressed = String(uiState.autoShoot);
     });
 
     btnAmbil?.addEventListener("click", () => {
       uiState.autoAmbil = !uiState.autoAmbil;
-      btnAmbil.textContent = toggleText("autoAmbil", uiState.autoAmbil);
       btnAmbil.ariaPressed = String(uiState.autoAmbil);
     });
 
     btnEsp2d?.addEventListener("click", () => {
       uiState.esp2d = !uiState.esp2d;
-      btnEsp2d.textContent = toggleText("esp2d", uiState.esp2d);
       btnEsp2d.ariaPressed = String(uiState.esp2d);
       sendCmd({ action: "setWallhack", esp2d: uiState.esp2d, chams3d: uiState.chams3d, filter: uiState.filter });
     });
 
     btnChams3d?.addEventListener("click", () => {
       uiState.chams3d = !uiState.chams3d;
-      btnChams3d.textContent = toggleText("chams3d", uiState.chams3d);
       btnChams3d.ariaPressed = String(uiState.chams3d);
       sendCmd({ action: "setWallhack", esp2d: uiState.esp2d, chams3d: uiState.chams3d, filter: uiState.filter });
     });
@@ -424,16 +718,40 @@ function runRuntime(life: Lifecycle): void {
 
   function drawRadarCanvas(snap: BerburuSnapshot | null): void {
     const canvas = document.getElementById("ks-berburu-radar");
-    if (!(canvas instanceof HTMLCanvasElement)) return;
+    if (typeof HTMLCanvasElement === "undefined" || !(canvas instanceof HTMLCanvasElement)) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     drawRadar(ctx, canvas.width, canvas.height, snap, uiState.filter, uiState.lockedId);
   }
 
+  /** Radar (overlay atau kanvas panel lama): digambar hanya bila terlihat. */
+  function renderOverlay(snap: BerburuSnapshot | null): void {
+    if (overlay && !overlay.isShown()) return;
+    drawRadarCanvas(snap);
+    if (!overlay) return;
+    if (!snap || !snap.ready || !snap.state) {
+      overlay.setMeta("");
+      overlay.setReadout(BERBURU_TEXT.waitingForest);
+      return;
+    }
+    overlay.setMeta(`${RADAR_RANGE_M} m`);
+    const animals = snap.animals || [];
+    const charging = animals.find((a) => a.keadaan === "seruduk");
+    if (charging) {
+      overlay.setReadout(`${charging.nama || "Babi hutan"} ${BERBURU_TEXT.charging.toLowerCase()} · ${charging.dist ?? "?"} m`, computeRelativeDirection(charging.relAngle || 0), "fail");
+      return;
+    }
+    const nearest = selectBestTarget(animals, uiState.filter);
+    if (nearest) overlay.setReadout(BERBURU_TEXT.nearestShort(String(nearest.nama), nearest.dist), computeRelativeDirection(nearest.relAngle || 0));
+    else overlay.setReadout(BERBURU_TEXT.compassNoTarget);
+  }
+
   function renderHud(): void {
+    const snap = uiState.snapshot;
+    renderOverlay(snap);
+    renderPlan();
     const hud = getHud();
     if (!hud) return;
-    const snap = uiState.snapshot;
     const statsEl = hud.querySelector<HTMLElement>("#ks-berburu-stats");
     const compassEl = hud.querySelector<HTMLElement>("#ks-berburu-compass");
     const autoStatusEl = hud.querySelector<HTMLElement>("#ks-berburu-autostatus");
@@ -441,20 +759,21 @@ function runRuntime(life: Lifecycle): void {
     const listEl = hud.querySelector<HTMLElement>("#ks-berburu-list");
     if (!statsEl || !alertEl || !listEl) return;
 
-    drawRadarCanvas(snap);
-
     if (!snap || !snap.ready || !snap.state) {
-      statsEl.innerHTML = WAITING_STATS_HTML;
-      if (compassEl) compassEl.textContent = BERBURU_TEXT.compassWaiting;
+      // Di luar hutan cukup satu pesan (baris status eksekusi); statistik & kompas disembunyikan.
+      statsEl.hidden = true;
+      if (compassEl) compassEl.hidden = true;
       if (uiState.autoStatus) setToneText(autoStatusEl, uiState.autoStatus, uiState.autoTone);
       else setToneText(autoStatusEl, BERBURU_TEXT.statusWaiting, "wait");
-      listEl.innerHTML = "";
+      setHtmlIfChanged(listEl, "");
       alertEl.hidden = true;
       return;
     }
 
     const animals = snap.animals || [];
-    statsEl.innerHTML = statsHtml(snap);
+    statsEl.hidden = false;
+    if (compassEl) compassEl.hidden = false;
+    setHtmlIfChanged(statsEl, statsHtml(snap));
 
     const nearest = selectBestTarget(animals, uiState.filter);
     if (compassEl) {
@@ -478,27 +797,11 @@ function runRuntime(life: Lifecycle): void {
       alertEl.hidden = true;
     }
 
-    const displayList = displayAnimals(animals, uiState.filter);
-    listEl.innerHTML = animalListHtml(displayList);
-    if (displayList.length === 0) return;
-
-    listEl.querySelectorAll<HTMLElement>(".ks-bb-aim-one").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = Number(btn.dataset.id);
-        uiState.lockedId = id;
-        sendManual({ action: "aim", satwaId: id, zona: "kepala", scope: true, breath: true });
-      });
-    });
-
-    listEl.querySelectorAll<HTMLElement>(".ks-bb-walk-one").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const x = Number(btn.dataset.x);
-        const z = Number(btn.dataset.z);
-        const isDead = btn.dataset.dead === "true";
-        sendManual({ action: "walk", x, z, stopRadius: isDead ? 1.8 : 22, crouch: !isDead });
-      });
-    });
+    // Tulis daftar hanya bila isinya berubah (snapshot ~10 Hz): tombol tidak dibuat ulang di bawah kursor.
+    setHtmlIfChanged(listEl, animalListHtml(displayAnimals(animals, uiState.filter)));
   }
+
+
 
   function isTooFastToastVisible(): boolean {
     const kabars = document.querySelectorAll('[data-testid="berburu-kabar"], [role="status"]');
@@ -547,8 +850,7 @@ function runRuntime(life: Lifecycle): void {
         if (!manual.isHeld()) setStatus(BERBURU_TEXT.resumingSoon, "wait");
         return;
       }
-      const quota = parseDailyQuota(document.querySelector('[data-testid="berburu-buku"]')?.textContent);
-      const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId, { quota });
+      const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId, { quota: effectiveQuota(), budget: currentBudget() });
       setStatus(decision.reason, decision.tone);
       // Kunci target hanya berpindah ke target buruan; bangkai/satwa yang dihindari tidak mengganti kunci.
       if (decisionLocksTarget(decision) && decision.target?.i != null) {
@@ -632,6 +934,7 @@ function runRuntime(life: Lifecycle): void {
   life.listen<CustomEvent>(window, "ks_berburu_state", (e) => {
     const snap = parseBerburuSnapshot(e.detail);
     uiState.snapshot = snap;
+    updateTally(snap);
     renderHud();
     runAssistTick(snap);
   });
@@ -652,6 +955,8 @@ function runRuntime(life: Lifecycle): void {
 
   life.listen<KeyboardEvent>(window, "keydown", (e) => {
     if (typeof e.key !== "string" || isTypingTarget(e.target)) return;
+    // Di luar /berburu tanpa Auto-hunt tidak ada yang dikendalikan: jangan kirim perintah ke dunia halaman.
+    if (!onBerburuRoute() && !uiState.autoHunt) return;
     if (e.key === "Escape" && uiState.autoHunt) {
       manual.releaseAll(0);
       setAutoHunt(false, BERBURU_TEXT.stoppedEsc);
@@ -671,8 +976,13 @@ function runRuntime(life: Lifecycle): void {
   life.listen(window, "blur", () => manual.releaseAll(Date.now()));
 
   void loadBerburuConfig();
+  void refreshForestStatus();
 
-  if (document.readyState === "loading") {
+  if (ws) {
+    // Workspace (R6.2C): satu presentasi kontrol. Panel lama tidak dibuat; tampilan dipasang saat dibuka.
+    life.add(ws.attach(mountView));
+    syncRouteVisibility();
+  } else if (document.readyState === "loading") {
     life.listen(document, "DOMContentLoaded", createHud);
   } else {
     createHud();
@@ -683,10 +993,39 @@ function runRuntime(life: Lifecycle): void {
  * Jalankan runtime browser fitur ini (dipanggil entrypoint content script). Hanya aktif bila
  * halaman dimuat di /berburu; stop() melepas listener dan mencabut HUD.
  */
-export function start(): () => void {
+export interface BerburuStartOptions {
+  /** "workspace" (bawaan) atau "legacy" (panel lama; hanya dipakai tes perilaku mesin). */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+export function start(options: BerburuStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
   return startFeature((life) => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    if (!window.location?.pathname?.startsWith("/berburu")) return;
-    runRuntime(life);
+    // Workspace: aktivitas terdaftar di semua rute (pemberitahuan sampai mesin boot di /berburu).
+    const ws = presentation === "workspace"
+      ? registerDeferredActivity(options.host ?? workspaceHost, life, {
+          id: "berburu", label: "Berburu", icon: "berburu", followsContext: true, runBadge: "shell", notice: BERBURU_TEXT.unavailable,
+          noticeMount: mountForestNotice
+        })
+      : null;
+    let booted = false;
+    const boot = (): void => {
+      if (booted || life.disposed) return;
+      booted = true;
+      runRuntime(life, ws);
+    };
+    if (window.location?.pathname?.startsWith("/berburu")) {
+      boot();
+      return;
+    }
+    // Masuk /berburu lewat SPA atau Back/Forward: bangun seperti pemuatan penuh di /berburu (BRB-X09).
+    // Auto-hunt tetap mati sampai pengguna menyalakannya (tidak dipersist).
+    const release = life.add(gameContext().subscribe((next) => {
+      if (next.activity !== "berburu") return;
+      release();
+      boot();
+    }));
   });
 }

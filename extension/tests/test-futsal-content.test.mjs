@@ -67,12 +67,10 @@ test("futsal snapshot: mode & setelan sinkron divalidasi per kolom", () => {
 
   const base = { ...DEFAULT_SETTINGS };
   assert.equal(mergeSyncedSettings(base, null), base);
-  assert.deepEqual(mergeSyncedSettings(base, { mode: "radar", perTim: "3", tingkat: "mudah", autoStart: 0, junk: 1 }),
-    { mode: "radar", perTim: 3, tingkat: "mudah", autoStart: false });
-  // Nilai yang masuk selektor data-testid dibatasi.
-  assert.deepEqual(mergeSyncedSettings(base, { mode: "x", perTim: 99, tingkat: '"] *, [x="' }), base);
-  assert.deepEqual(mergeSyncedSettings(base, { perTim: 2.5 }), base);
-  assert.deepEqual(mergeSyncedSettings(base, { perTim: "" }), base);
+  assert.deepEqual(mergeSyncedSettings(base, { mode: "radar", autoStart: 0, junk: 1 }), { mode: "radar", autoStart: false });
+  assert.deepEqual(mergeSyncedSettings(base, { mode: "x" }), base);
+  // R6.2A: kolom Bot Practice (perTim/tingkat) usang dan tidak pernah masuk setelan lagi.
+  assert.deepEqual(mergeSyncedSettings(base, { perTim: 3, tingkat: "mudah" }), base);
 });
 
 test("futsal snapshot: baris skor & level stamina", () => {
@@ -412,18 +410,19 @@ function bootFutsal({ search = "" } = {}) {
     ...timers
   };
   const ns = runModule("features/futsal/content.ts", sandbox);
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
   const emit = (detail) => win.dispatchEvent({ type: "ks_futsal_state", detail });
   return { stop, ns, win, timers, removed, appended, cmds, syncs, chromeListeners, stored, store, emit };
 }
 
 test("futsal runtime: start() memasang listener, auto main dari state valid, stop() melepas semuanya", () => {
+  // R6.2A: ?futsal_latihan=1 (pembuka Bot Practice yang dihapus) tidak lagi memulai bot apa pun.
   const h = bootFutsal({ search: "?futsal_latihan=1" });
   assert.equal(typeof h.stop, "function");
   assert.deepEqual([...h.win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["keydown", "ks_futsal_state"]);
-  assert.equal(h.chromeListeners.message.size, 1);
+  assert.equal(h.chromeListeners.message.size, 0, "tanpa listener pesan KS_OPEN_FUTSAL_LATIHAN");
   assert.equal(h.chromeListeners.storage.size, 1);
-  assert.deepEqual([...h.timers.live.values()].map((t) => t.ms), [350], "bot latihan dari ?futsal_latihan=1");
+  assert.deepEqual([...h.timers.live.values()].map((t) => t.ms), [], "tanpa loop pembuka Bot Practice");
   assert.equal(typeof h.win.__KS_FUTSAL_DEBUG?.getTelemetry, "function");
   assert.equal(h.store.get("ks_futsal_mode"), "team", "mode dari setelan tersinkron");
 
@@ -438,12 +437,15 @@ test("futsal runtime: start() memasang listener, auto main dari state valid, sto
   assert.ok(input.length >= 1, "auto start mengirim input");
   for (const c of input) assert.ok(Number.isFinite(c.jx) && Number.isFinite(c.jy));
   assert.ok(h.syncs.length >= 1, "log debug disinkronkan ke dunia halaman");
+  // R6.2A: log laga tetap diunggah dengan skema sama; konfigurasi Bot Practice yang dihapus = null (tidak diketahui).
+  const meta = h.win.__KS_FUTSAL_DEBUG.getMatchLog().meta;
+  assert.deepEqual([meta.tingkat, meta.perTim], [null, null]);
 
   // Ganti mode lewat HUD menyimpan setelan (alur ks_futsal_state -> chrome.storage.local.set).
   const select = h.appended[0].children[1].children.find((c) => c.tagName === "SELECT");
   select.value = "radar";
   select.onchange();
-  assert.deepEqual(JSON.parse(JSON.stringify(h.stored.at(-1))), { ks_futsal_settings: { mode: "radar", perTim: 4, tingkat: "sulit", autoStart: true } });
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stored.at(-1))), { ks_futsal_settings: { mode: "radar", autoStart: true } });
   assert.equal(h.cmds.at(-1).action, "release", "mode radar mematikan auto");
 
   h.stop();
@@ -460,7 +462,7 @@ test("futsal runtime: stop() saat auto aktif melepas joystick; start ganda diaba
   const h = bootFutsal();
   h.emit(rawState());
   assert.equal(h.cmds.at(-1).action, "input");
-  assert.equal(typeof h.ns.start(), "function", "start kedua no-op");
+  assert.equal(typeof h.ns.start({ presentation: "legacy" }), "function", "start kedua no-op");
   assert.equal(h.win.listeners.get("ks_futsal_state").size, 1);
   h.stop();
   assert.equal(h.cmds.at(-1).action, "release");

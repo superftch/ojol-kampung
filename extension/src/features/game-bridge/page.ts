@@ -181,7 +181,7 @@ export function start(): () => void {
     const routeChanged = createRouteChangeWatch();
 
     // 3. Loop sinkron data live (50 ms)
-    life.interval(() => {
+    function syncTick(): void {
       const path = location.pathname || "";
       // Pindah rute SPA: lepas instance lama (lihat clearInstances); yang masih hidup tertangkap lagi.
       if (routeChanged(path)) clearInstances();
@@ -216,10 +216,14 @@ export function start(): () => void {
 
       // Hanya HUD diving yang mendengarkan; jangan kloning detail lintas dunia 20x/detik di mode lain.
       if (isObj(sc)) window.dispatchEvent(new CustomEvent("ks_diving_tick", { detail: diving.data }));
-    }, 50);
+    }
 
-    // Loop navigasi auto-pilot diving (50 ms)
-    life.interval(diving.autopilotTick, 50);
+    // Loop sinkron + navigasi auto-pilot diving (50 ms). R6.0: dulu dua interval 50 ms yang didaftarkan
+    // berurutan (sinkron lalu auto-pilot); kini satu callback dengan urutan & periode yang sama, dan
+    // auto-pilot tetap jalan walau sinkron melempar.
+    life.interval(() => {
+      try { syncTick(); } finally { diving.autopilotTick(); }
+    }, 50);
 
     // 3c. Kemudi langsung kapal mancing (analog setInput atau tombol w/a/d), juga scene dengan setInput
     life.listen<CustomEvent<unknown>>(window, "ks_mancing_steer", (e) => {

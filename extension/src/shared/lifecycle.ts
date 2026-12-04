@@ -24,7 +24,7 @@ const defaultTimers: LifecycleTimers = {
 
 export type Disposer = () => void;
 
-export function createLifecycle(timers: LifecycleTimers = defaultTimers) {
+export function createLifecycle(timers: LifecycleTimers = defaultTimers): Lifecycle {
   const disposers = new Set<Disposer>();
   let disposed = false;
 
@@ -73,6 +73,21 @@ export function createLifecycle(timers: LifecycleTimers = defaultTimers) {
     return release;
   }
 
+  /**
+   * Lingkup anak untuk sumber daya berumur pendek (mis. satu kali pasang HUD): dilepas saat anak
+   * di-dispose ATAU saat induk di-dispose, mana yang lebih dulu. Anak yang sudah di-dispose melepas
+   * dirinya dari induk, sehingga pasang/lepas berulang tidak menumpuk penutup di induk.
+   */
+  function child(): Lifecycle {
+    const scope = createLifecycle(timers);
+    if (disposed) {
+      scope.dispose();
+      return scope;
+    }
+    scope.add(add(() => scope.dispose()));
+    return scope;
+  }
+
   /** Lepas semua sumber daya (urutan terbalik dari pendaftaran). Aman dipanggil berulang. */
   function dispose(): void {
     if (disposed) return;
@@ -88,6 +103,7 @@ export function createLifecycle(timers: LifecycleTimers = defaultTimers) {
     listen,
     interval,
     timeout,
+    child,
     dispose,
     get disposed(): boolean { return disposed; },
     /** Jumlah sumber daya yang masih dipegang (untuk pengujian/diagnostik). */
@@ -95,7 +111,17 @@ export function createLifecycle(timers: LifecycleTimers = defaultTimers) {
   };
 }
 
-export type Lifecycle = ReturnType<typeof createLifecycle>;
+export interface Lifecycle {
+  add(dispose: Disposer): Disposer;
+  listen<E extends Event = Event>(target: EventTargetLike, type: string, fn: (ev: E) => void, options?: boolean | AddEventListenerOptions): Disposer;
+  interval(fn: () => void, ms: number): Disposer;
+  timeout(fn: () => void, ms: number): Disposer;
+  child(): Lifecycle;
+  dispose(): void;
+  readonly disposed: boolean;
+  /** Jumlah sumber daya yang masih dipegang (untuk pengujian/diagnostik). */
+  readonly size: number;
+}
 
 /**
  * Jalankan badan start() fitur dengan lifecycle miliknya. Bila badan melempar di tengah jalan,

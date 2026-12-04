@@ -463,6 +463,27 @@ export interface OjolSnapshot {
   readonly narikMaksMenit: number | null;
 }
 
+/** Nilai meter untuk tampilan: null = belum/tidak diketahui (bukan 100). Lihat ojolDisplayBars. */
+export interface OjolDisplayBars {
+  readonly bensin: number | null;
+  readonly kondisi: number | null;
+  readonly kuota: number | null;
+}
+
+export const UNKNOWN_OJOL_BARS: OjolDisplayBars = { bensin: null, kondisi: null, kuota: null };
+
+/**
+ * Meter dari respons GET /api/ojol untuk TAMPILAN saja (OJL-X03): nilai yang tidak dikirim server tetap
+ * null sehingga HUD menampilkan "–", bukan 100% rekaan. Keputusan isi ulang tetap memakai
+ * parseOjolSnapshot (cadangan 100 tidak diubah). null bila tidak ada objek `bars`.
+ */
+export function ojolDisplayBars(data: unknown): OjolDisplayBars | null {
+  if (!isObject(data) || !isObject(data.bars)) return null;
+  const bars = data.bars;
+  const bar = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return { bensin: bar(bars.bensin), kondisi: bar(bars.kendaraan), kuota: bar(bars.kuota) };
+}
+
 /** Respons GET /api/ojol; null bila tidak ada objek `bars`. */
 export function parseOjolSnapshot(data: unknown): OjolSnapshot | null {
   if (!isObject(data) || !isObject(data.bars)) return null;

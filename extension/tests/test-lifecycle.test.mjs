@@ -111,7 +111,7 @@ test("mancing runtime: stop() dari start() melepas semua listener global, loop, 
   };
   sandbox.window.location = sandbox.location;
   const ns = runModule("features/mancing/content.ts", sandbox);
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
   assert.equal(typeof stop, "function", "start() mengembalikan stop()");
 
   const windowEvents = [...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort();

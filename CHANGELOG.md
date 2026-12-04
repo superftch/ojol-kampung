@@ -8,7 +8,156 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Ringkasan untuk pengguna
+- **Workspace di halaman game**: semua aktivitas (Ojol, Kerja, Kebutuhan, Minigame, Airsoft, Mancing, Diving,
+  Berburu, TPU, Futsal) dikendalikan dari satu workspace: Overview (status tab ini + progres harian "Today"),
+  Activities, dan Settings (tema, Follow game, Stay online, posisi, About).
+- **Floating Dock**: workspace dilipat menjadi satu tombol di bawah toolbar kanan game; lembar workspace
+  terbuka di samping toolbar dan tidak menutupi navigasi bawah game.
+- **Popup minimal**: status koneksi/sesi, tab game dengan aktivitas yang berjalan, dan tombol "Open workspace".
+- **Overlay terpisah**: kompas Diving dan radar Berburu/Futsal tampil di layar game, bisa disembunyikan dan
+  posisinya bisa di-reset.
+- **Tema Light & Dark** untuk popup dan workspace.
+- **Kompatibilitas**: preferensi v3.7.0 (tema, Stay online, setelan aktivitas, posisi) tetap dibaca; kunci
+  penyimpanan tidak berubah.
+
+### Changed (R8)
+- **Nama extension**: tampil sebagai **Kampung Pocket Lite** di `chrome://extensions` dan tooltip toolbar (dulu
+  "KampungSebelah Helper"). ID extension, setelan tersimpan, nama berkas ZIP, dan lobby tidak terpengaruh.
+
+### Removed (R8)
+- **Popup lama Home / HUD (Monitor) / Settings** dan saklar build `WORKSPACE_ENABLED`: fungsinya sudah ada di
+  workspace sejak R7A.2. Pemulihan ke versi sebelumnya: ZIP v3.7.0 atau tag lokal
+  `backup/20261205-r8-pre-cleanup`. Kunci lama (`ks_popup_active_tab`, `ks_hud_pos_workspace`, kunci
+  visibilitas panel) dibiarkan di storage dan tidak ditimpa.
+
+### Added
+- **Mancing — tab Fish**: urutan Tas "Most expensive" / "Newest"; Kulkas menampilkan sisa hari dan perkiraan
+  tanggal basi (WIB) per lot. "Take all fish"/"Take selected" dan "Move all to Kulkas" kini mengirim per
+  potongan `masukMaks` (bawaan 20) sehingga tidak lagi ditolak "Ambil 1 sampai 20 sekaligus."; gagal di tengah
+  melaporkan jumlah yang sudah diproses.
+- **Berburu — Hunt planner terpisah dari filter satwa**: "Best value" kini mode planner (bersama "Custom"),
+  bukan tombol filter; filter satwa tinggal All/Celeng/Babi/Ayam. Best value mengisi sisa jatah harian dengan
+  satwa termahal dalam batas per hutan; Custom memakai jumlah per satwa. Auto-hunt hanya menembak satwa yang
+  masih punya sisa (jatah harian game, batas Celeng/Babi per hutan, buruan yang sudah diambil/bangkai), lalu
+  berhenti saat rencana selesai. Buruan yang diambil dicatat per hari WIB & per hutan (`ks_berburu_tally`) dan
+  progresnya tampil di kartu planner. Perubahan planner berlaku langsung (tombol Apply dihapus). Planner bawaan
+  Best value; sisa Celeng/Babi per hutan dan jatah harian dibaca dari server (`GET /api/berburu?hutan=`), juga
+  sebelum masuk hutan; estimasi profit menyebut jumlah per satwa yang direncanakan. Status buruan lintas
+  perangkat memakai data server game: jatah harian akun (`hariIni/perHari`) dan sisa Celeng/Babi hutan hari ini.
+  Sisa hutan dibagi semua warga (config `kuota_hutan`), jadi hanya membatasi buruan dan tidak dihitung sebagai
+  tangkapan akun; tangkapan per satwa tetap dari catatan lokal (`ks_berburu_tally`).
+  Ambil yang belum tercermin di angka game menahan slot sampai angka game menyusul; status hutan lama diabaikan
+  setelah pindah hutan. Batas input Custom mengikuti filter satwa. Setelan "Ammo per animal" dihapus:
+  estimasi selalu satu peluru per satwa (Auto-hunt menembak titik vital).
+- **Berburu — pilih hutan & tiket ke Pulau Seberang**: pemberitahuan workspace di luar `/berburu` menawarkan
+  Hutan Buru Curug dan Hutan Buru Seberang. Bila hutan ada di pulau lain, extension menawarkan tiket kapal
+  (2 koin) atau pesawat (5 koin); setelah pengguna memilih, tiket dibeli lewat API game (`POST /api/kapal` /
+  `/api/pesawat`), extension menunggu server menyatakan tiba, lalu membuka hutan. Paling banyak satu pembelian,
+  juga saat tampilan dipasang ulang atau respons pembelian hilang; hanya klik pengguna asli yang diterima.
+- **Diving — tiket ke Pulau Seberang**: "Go to Diving page" di pemberitahuan workspace kini memeriksa lokasi
+  akun (`diPulau` dari `GET /api/diving`). Sudah di Pulau Seberang → langsung membuka `/diving` tanpa tiket;
+  di daratan → tawaran kapal/pesawat yang sama dengan Berburu. Alur perjalanan dipindah ke
+  `shared/island-travel.ts` dan dipakai bersama Berburu; tiket yang sudah dibeli ke Pulau Seberang berlaku untuk
+  kedua aktivitas (tidak ada tiket kedua).
+- **Workspace — tautan kontekstual (R7B)**: pemberitahuan Mancing, Diving, Berburu dan Airsoft di luar halamannya
+  kini punya tautan "Go to <area> page" (navigasi biasa di tab yang sama). Aksi Mancing mini window tetap ada.
+- **Extension — workspace sebagai antarmuka utama (R7A.2, Arsitektur B)**: Overview workspace kini memuat
+  "Today" (progres harian yang dulu ada di popup) dengan state memuat/basi/kosong/galat dan tombol Refresh;
+  Settings workspace memuat Appearance (tema), Behaviour (Follow game, Stay online), Positions (reset per
+  panel & semua) dan About. Tampilan Futsal punya grup "Match settings" (Mode berlabel, switch Auto-play [F])
+  yang juga tampil sebelum laga. Pemberitahuan Mancing di luar `/mancing` punya aksi "Open Mancing mini window".
+- **Extension — radar overlay Berburu & Futsal (R6.3B)**: radar Berburu dan radar lapangan Futsal tampil
+  sebagai overlay ringkas di layar game, terpisah dari workspace (renderer & data yang sama). Hanya tampil
+  di konteksnya (rute Berburu / laga Futsal); tombol Hide di overlay tersinkron dengan sakelar "Show on game
+  screen" di tampilan workspace. Posisi bisa diseret dan di-reset dari workspace atau tab HUD popup
+  (`ks_hud_pos_berburu_radar`, `ks_hud_pos_futsal_radar`); preferensi `ks_berburu_radar_visible`,
+  `ks_futsal_radar_visible` (bawaan Visible). Penempatan otomatis menghindari kontrol bawaan, dock, dan
+  lembar workspace.
+
+### Changed
+- **Futsal — Auto-Rebut lebih selektif**: dari jarak ≥ 1 m tekel hanya dilakukan bila mendekat cepat
+  (≥ 5 m/s, adu depan); tekel dari samping kini diizinkan, dari belakang tetap ditolak. Dasarnya 49 tekel di
+  log server 3–4 Des: dari ≥ 1 m dengan laju lambat 6 dari 8 berujung terhuyung, dari samping hasilnya setara
+  dari depan.
+- **Popup & Overview lebih ringkas (R7B)**: header popup hanya wordmark `pocket.` dan versi (penanda KP–01 dan
+  "Field utility" serta catatan penjelasan dihapus); popup mengikuti tinggi isinya. Overview tidak lagi
+  mengulang lokasi (sudah di header) dan teks "Running in this tab" dipersingkat.
+- **Kerja & Minigame saat signed out (R7B)**: tombol Start tetap bisa ditekan tetapi tidak tampil sebagai aksi
+  utama selama sesi berakhir, dan dijelaskan oleh baris status; Kerja tidak lagi menyatakan "No active Kantor or
+  Kerja Malam job" saat statusnya tidak bisa diperiksa.
+- **Popup — remote minimal (R7A.2)**: satu halaman berisi status koneksi/sesi, daftar tab game (aktivitas
+  Running/Waiting per tab, klik untuk memfokuskan tab, tab yang tidak menjawab bisa di-reload) dan satu tombol
+  "Open workspace" yang memfokuskan tab game yang ada dan membentangkan workspace (tab baru hanya dibuat bila
+  tidak ada). Tab Home/Monitor/Settings, peluncur aktivitas, Today, Futsal options, tema dan Stay online
+  pindah ke workspace. Popup kini melakukan satu GET (cek sesi) alih-alih tujuh. Build rollback
+  (`WORKSPACE_ENABLED = false`) tetap memakai popup lama.
+- **Workspace — daftar Activities (R7A.2)**: setiap aktivitas adalah satu baris tombol dengan chevron,
+  dikelompokkan "Available here" dan "Other areas" (area ditulis sekali per baris, tanpa "Not on this page"
+  berulang). Fokus keyboard pindah ke judul aktivitas saat dibuka dan kembali ke barisnya saat Back.
+  Berburu dan Airsoft menampilkan lencana eksekusi di baris judul; Refresh Airsoft menjadi tombol sekunder.
+- **Futsal — pengumuman skor**: pembaca layar hanya mengumumkan perubahan skor ("Score 3 to 1"), bukan setiap
+  detik jam laga.
+- **Extension — sistem komponen R6.3A diterapkan (R6.3B)**: popup, workspace, sepuluh tampilan aktivitas,
+  dock, kompas Diving, dan jendela mini Mancing memakai lapisan komponen bersama: judul seksi lebih jelas,
+  segmen/tab terpilih lebih kontras di Light, ring fokus hanya untuk keyboard, tanpa kartu bersarang, dan
+  bobot huruf lebih ringan. Baris "Press Start to begin." yang mengulang lencana Ready disembunyikan.
+- **Diving — ringkasan rute**: jarak, ETA, dan kecepatan kini berlabel terpisah ("~9m 03s" tidak lagi
+  terbaca sebagai meter).
+- **Mancing — perlindungan tab**: "No tab discard · Inactive/Active" menjadi "Keep tab loaded · Off/On"
+  (juga "Checking…"/"Failed"); makna tidak berubah. Tab dan nilai di form sempit tidak lagi terpotong.
+- **Extension — konsistensi kontrol (R6.3C)**: preferensi biner (asisten Berburu, opsi Airsoft &
+  peringatan, Ojol "refill between orders", opsi Minigame, Advanced Kerja, opsi Mancing, ESP/Chams Diving,
+  garis TPU, Follow game di Settings) kini tampil sebagai switch ringkas; daftar pilihan ganda (game
+  Minigame, kebutuhan Kebutuhan, Tas/Kulkas) memakai checkbox; filter hewan Berburu & tema memakai segmen.
+  Id, event, `aria-pressed`, nilai bawaan, dan perilaku eksekusi tidak berubah. Label "· Enabled/Disabled"
+  pada tombol dihapus (status dibaca dari switch).
+- **Popup — tab HUD menjadi Monitor (R6.3C)**: baris "Inside the workspace" per aktivitas diganti Monitor
+  ringkas: hanya tugas yang berjalan/menunggu, dibedakan "This tab" vs tab game lain, plus daftar posisi
+  (Workspace, kompas Diving, radar Berburu & Futsal) dengan tombol reset per item dan "Reset all positions".
+  Tanpa polling baru; data dari permintaan status yang sudah ada. Presentasi rollback tetap baris lama.
+- **Isi & hierarki (R6.3C)**: Mancing tanpa template tidak lagi mengulang instruksi (satu status
+  "Choose a template", tombol Start nonaktif); Kerja tanpa pekerjaan memakai satu pesan; Kebutuhan dibagi
+  "Character needs" lalu "Vehicle needs"; angka Minigame tanpa satuan menempel ("0.50 / 3.00 koin",
+  "+0.96 koin", "3 plays").
+- **Kompas Diving (R6.3C)**: pada lebar 901–1439 px kompas ditempatkan di antara tombol kiri game dan lembar
+  workspace sehingga tidak lagi menimpa sudut lembar (dulu 33–204 × 7 px). Posisi hasil seret tetap dipakai.
+- **`hud.css` (R6.3C)**: aturan R6.3B yang menimpa aturan lama digabung ke aturan asalnya dan kelas lama yang
+  tidak terpakai dihapus (98.672 → 97.571 B termasuk aturan switch baru, tanpa minifikasi); hasil visual identik (pixel diff).
+- **Extension — polesan akhir (R6.3D)**: popup dan workspace memakai wordmark `pocket.` yang sama (nama aksesibel
+  "Kampung Pocket"); tab popup "HUD" menjadi "Monitor" (rollback tetap "HUD"). "All activities" kini tombol
+  navigasi sekunder dengan panah kiri, hover/tekan/fokus keyboard. Kerja memisahkan ketersediaan Kantor
+  (baris "Kantor closed · opens in ~2h") dari status eksekusi, yang kini menjelaskan apa yang dilakukan Start
+  saat Kantor tutup (menunggu bila "Wait for office hours" aktif, berhenti bila tidak). Log aktivitas rutin
+  (Kerja, Ojol, TPU, Kebutuhan, Minigame) terlipat di "Activity log".
+- **Mancing — Stop di luar /mancing (R6.3D)**: selama Auto-Mancing menyala (Waiting) tampilan workspace di
+  rute lain menampilkan status dan "Stop Auto-Mancing", yang memanggil jalur Stop yang sama. Tidak ada
+  perilaku eksekusi baru; setelah Stop kembali ke pemberitahuan biasa.
+
 ### Fixed
+- **Futsal — statistik & telemetri tekel**: tekel dihitung menang hanya dengan bukti kontak dari server
+  (bola lepas dengan `sentuh` = penekel tepat setelah lawan memegangnya, atau langsung pindah ke kaki kita)
+  dalam 1.2 s dan sebelum terhuyung. Sebelumnya bola lepas karena lawan mengoper ikut dihitung (41/62
+  tercatat menang; hasil sebenarnya sekitar 21/49). Frame log mencatat `rebutT` alih-alih `jedaRebut` yang
+  tidak pernah dikirim server; event mencatat `sentuh` dan `lindungEff` (perlindungan bola perkiraan)
+  alih-alih `lindungT` mentah yang macet di 0.8.
+- **Airsoft — tidak lagi tampil aktif di luar `/airsoft`**: Auto-aim yang tersimpan menyala membuat Airsoft
+  berstatus "Waiting" dan masuk grup "Available here" di setiap halaman, padahal Auto-aim hanya bertindak di arena.
+  Di luar `/airsoft` status kini Ready (Airsoft tetap di "Other areas") dan tampilan workspace menampilkan
+  pemberitahuan + tautan "Go to Airsoft page", bukan kontrol tempur.
+- **Workspace di layar kecil (R7B)**: lembar workspace tidak lagi menutupi navigasi bawah game (mis. 900×700 dan
+  768×600); isinya bergulir di dalam. Di bawah ~950 px lembar tidak lagi turun ke bawah header-nya sendiri
+  (header workspace sempat terbaca sebagai bilah atas game), jadi dock kembali ke posisi bawaannya di bawah toolbar.
+- **Sesi berakhir (R7A.2)**: Kerja, Minigame dan Today tidak lagi menampilkan "Ready" atau kode mentah
+  `UNAUTHENTICATED` saat sesi KampungSebelah habis; lencana menjadi "Signed out" dengan pesan "Sign in, then
+  press Refresh.", dan data yang sudah dimuat tetap tampil dengan tanda basi.
+- **Diving — riwayat gagal dimuat (R7A, DIV-X07)**: bila riwayat hari ini tidak bisa dimuat, tab History kini
+  menampilkan "Couldn't load today's history. Try Refresh." alih-alih tertahan di "Loading…" (panel lama) atau
+  mengaku "No history for today yet" (workspace). Data terakhir yang sudah termuat tetap ditampilkan bila
+  penyegaran berikutnya gagal.
+- **Layar sempit ≤ 900 px (R6.3D)**: kompas Diving tidak lagi menutupi navigasi bawah game (duduk di atasnya, dan
+  di samping lembar workspace bila terbuka); radar Berburu/Futsal ditempatkan ulang saat dock berpindah sisi,
+  sehingga tidak menimpa lembar workspace. Posisi hasil seret tetap dihormati.
 - **HUD — "Ready" ganda**: status awal semua HUD (termasuk Diving) kini "Press Start to begin.";
   lencana Ready menjadi satu-satunya penanda state siap.
 - **Mancing Lobby — ikon status yatim**: lencana kru yang kosong tidak lagi menampilkan ikon tanpa
@@ -41,6 +190,43 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   saat penjualan masih berjalan diabaikan.
 
 ### Added
+- **Kampung Pocket workspace (pilot TPU)**: satu panel per tab game yang bisa digeser dan dilipat,
+  dengan Overview (status eksekusi tab ini), Activities, dan Settings (tema, Follow game). Masuk area
+  TPU membuka tampilan TPU otomatis; pilihan manual tetap dihormati. TPU kini tampil di dalam workspace
+  dengan kontrol dan perilaku yang sama; panel lain belum dipindahkan. Tab HUD popup menandai status
+  gabungan bila lebih dari satu tab game menjawab.
+- **Workspace — Kebutuhan dan Minigame** (R6.2A): kedua panel kini tampil di dalam workspace dengan
+  kontrol, setelan, log, aturan rute, dan perilaku eksekusi yang sama; panel terpisahnya tidak lagi
+  muncul. Activities dibagi menjadi "In the workspace" (dengan tombol Open) dan "Other panels".
+  Di tab HUD popup keduanya tercatat "Inside the workspace" tanpa switch Visible/Hidden. Membuka
+  tampilan menyegarkan data paling sering sekali per 15 detik.
+- **Workspace — Ojol dan Kerja** (R6.2B): kedua panel kini tampil di dalam workspace dengan kontrol,
+  setelan, meter, log, aturan rute, dan perilaku eksekusi yang sama (termasuk melanjutkan Ojol yang
+  tersimpan berjalan); panel terpisahnya tidak lagi muncul dan tidak lagi menutupi toolbar kanan game.
+  Keduanya tidak pernah membuka tampilannya sendiri: Kerja tidak lagi "muncul otomatis" saat masuk
+  Kantor, dan pengamat DOM untuk itu tidak dipasang. Di luar rute masing-masing (dan saat tidak
+  berjalan) tampilan menampilkan pemberitahuan. Membuka tampilan Kerja memeriksa status Kantor paling
+  sering sekali per 15 detik (pemeriksaan gagal tidak memulai jeda). Di tab HUD popup keduanya tercatat
+  "Inside the workspace" tanpa switch Visible/Hidden; kunci lama tetap untuk jalur rollback.
+- **Workspace — Mancing** (R6.2D): kontrol Mancing (status, Start/Stop, Finish current catch, tab
+  Overview/Lobby/Fish/History/Setup, konfirmasi ganti plan, log kru, dan tombol jendela mini) kini tampil
+  di dalam workspace; panel terpisahnya tidak lagi muncul. Setelan dan tab aktif tetap memakai kunci yang
+  sama. Kontrol terpasang hanya selama di `/mancing` (di luar itu pemberitahuan), seperti panel lama.
+  Pemuatan status kru, sesi lobby, dan profil harian berjalan saat masuk `/mancing` walau tampilan lain
+  sedang terbuka, dan tidak diulang setiap kali tampilan Mancing dibuka ulang. Tombol di dalam workspace
+  tidak pernah dianggap tombol game. Rollback: `WORKSPACE_ENABLED = false`.
+- **Workspace — Berburu, Airsoft, Diving dan Futsal** (R6.2C): kontrol keempatnya kini tampil di dalam
+  workspace dengan kontrol, setelan, log, dan perilaku eksekusi yang sama; panel terpisahnya tidak lagi
+  muncul. Kompas Diving tetap overlay di halaman Diving (posisinya bisa di-reset dari tab HUD popup),
+  dan tombol info kompas membuka tampilan Diving. Radar mini Berburu dan radar lapangan Futsal ikut
+  tampilan kontrolnya. Follow game membuka tampilan saat masuk rute/pertandingan dan kembali ke tampilan
+  sebelumnya saat keluar; pembaruan state game kecil tidak memindahkan tampilan. Di luar konteksnya
+  tampilan menampilkan pemberitahuan, kecuali Auto-hunt/Auto-aim masih berjalan. Setelan Diving
+  (Auto-open, Auto-chain) tidak lagi dibaca dari checkbox, sehingga berpindah tampilan tidak
+  mengubahnya; keluar dari Diving tetap mengembalikannya ke bawaan. Membuka tampilan Airsoft dan tab
+  History Diving menyegarkan data paling sering sekali per 15 detik (gagal = boleh segera dicoba lagi).
+  Daftar Overview/Activities dan daftar target tidak ditulis ulang bila isinya sama. Tab HUD popup tidak
+  lagi punya switch per panel (Airsoft ikut workspace); kunci lama tetap untuk jalur rollback.
 - **Popup — Home / HUD / Settings**: tab baru menggantikan "Main"/"Panel HUD" (tab terakhir tetap
   dipulihkan). Home: Stay online, 7 peluncur (Futsal masuk grid), aksi langsung "Mancing mini window"
   dan "Futsal bot practice" (setelan terakhir), "Futsal training options" terlipat, dan kartu Today
@@ -56,6 +242,22 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   ke tema lain saat dibuka.
 
 ### Changed
+- **Workspace — Floating Dock (R6.2A.1)**: workspace yang dilipat kini satu tombol ikon yang menyambung
+  toolbar kanan bawaan game (tepat di bawah tombol chat, ukuran/sudut/jarak diukur dari tombol bawaan),
+  dengan lencana jumlah yang berjalan di tab ini. Ikon dan tombol dock bergaya sama dengan tombol bawaan
+  (solid, juga saat terbuka). Workspace yang dibuka berupa lembar seperti panel Profil game (380 px), di
+  samping toolbar, tepi atas tetap dan tinggi mengikuti isi; posisinya tetap saat dock bergeser atau
+  tampilan berganti. Dock bisa digeser dan menempel ke tepi terdekat; posisinya disimpan di kunci baru
+  `ks_hud_pos_workspace_dock` hanya setelah diseret, dan "Reset panel positions" mengembalikan penempatan
+  otomatis. Posisi panel lama `ks_hud_pos_workspace` tidak dibaca atau dihapus (jalur rollback). Dock
+  menghindari bar atas, pengumuman, tombol kiri, minimap, navigasi bawah, dan toolbar; tata letak hanya
+  dihitung ulang saat ada event (resize/zoom, toolbar berubah, rute, buka/lipat), tanpa polling. Enter
+  membuka, Esc di dalam workspace melipat dan mengembalikan fokus ke dock.
+- **Workspace — label lokasi**: halaman peta `/kampung` kini "Kampung map", bukan "Other page".
+- **Workspace — tata letak (R6.2A.1, L-01)**: header dan tab Overview/Activities/Settings selalu terlihat;
+  hanya isi tampilan yang di-scroll, termasuk di viewport pendek dan zoom browser.
+- **Kebutuhan & Minigame — muat ulang gagal (C-01)**: bila penyegaran saat tampilan dibuka gagal, jeda 15
+  detik dibatalkan sehingga membuka tampilan lagi langsung mencoba ulang.
 - **Extension — tampilan Modern Industrial (R4)**: popup kini berbentuk perangkat utilitas
   ringkas (wordmark `pocket.`, tanda `KP–01`, versi dari manifest), navigasi Home/HUD/Settings
   berupa strip segmen dengan indikator geser, isi dalam satu "layar" dengan bagian datar, dan 7
@@ -150,6 +352,13 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   dan `skorAwal`.
 - **Futsal — statistik**: satu tekel paling banyak satu kemenangan (persentase tidak lagi di atas 100%),
   dan drift jam dipatok ulang saat babak baru atau tab di latar.
+
+### Removed
+- **Futsal Bot Practice** (keputusan PO, R6.2A): tombol "Futsal bot practice" di Home, opsi
+  Practice size dan Bot level, pesan `KS_OPEN_FUTSAL_LATIHAN`, parameter `?futsal_latihan=1`, dan
+  pembuka otomatis menu latihan. Kolom `perTim`/`tingkat` dibersihkan dari `ks_futsal_settings`
+  saat popup dibuka; log laga mengirim keduanya sebagai `null`. Radar, Auto-play, Mode, dan
+  unggah log laga tidak berubah. Disclosure Home kini bernama "Futsal options".
 
 ## [Unreleased] — Extension v3.7.0
 

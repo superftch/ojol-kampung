@@ -71,6 +71,9 @@ export interface ShotPlanTelemetry {
 
 export type GkLevel = keyof typeof GK_REACTION_LEVELS;
 const GK_LEVELS = Object.keys(GK_REACTION_LEVELS) as GkLevel[];
+/** Batas waktu tekel dinilai: kontak penekel harus tampak dalam jeda ini. */
+const TACKLE_RESOLVE_MS = 1200;
+
 /** Kandidat peluang rebut bek pengejar (bek yang sudah menempel memakai TACKLE_MODEL.contactProb). */
 const TACKLE_CANDIDATES = [0.05, 0.1, 0.15, 0.2, 0.3, 0.45] as const;
 /** Laju minimum agar bola dianggap benar-benar ditendang (bukan dicolong saat lepas). */
@@ -176,7 +179,7 @@ export interface MatchStats {
   possessionTicks: number;
   totalTicks: number;
   lastTackleAt: number;
-  /** Tekel terakhir sudah dihitung menang (satu tekel paling banyak satu kemenangan). */
+  /** Tekel terakhir sudah selesai dinilai (menang, terhuyung, atau lewat batas waktu). */
   lastTackleCredited: boolean;
   prevHuyung: number;
   prevSkor: number[];
@@ -749,10 +752,23 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
 
   const prevPemilik = s.prevPemilik;
   const prevOwnerObj = prevPemilik >= 0 ? state.pemain.find((p) => p.id === prevPemilik) : undefined;
-  const wasOppOwner = Boolean(prevOwnerObj && prevOwnerObj.tim !== me.tim);
-  if (wasOppOwner && !s.lastTackleCredited && (bola.pemilik === -1 || bola.pemilik === me.id) && nowMs - s.lastTackleAt < 700) {
-    s.tacklesWon++;
-    s.lastTackleCredited = true;
+  // Tekel menang hanya bila server mencatat kontak penekel tepat setelah lawan memegang bola: bola
+  // lepas dengan `sentuh` = kita (rebut sukses), atau langsung pindah ke kaki kita. Bola lepas karena
+  // lawan mengoper, lalu memantul ke kita, tidak dihitung (telemetri 3–4 Des). Bukti dinilai sebelum
+  // fase, agar tekel yang langsung membuat bola keluar tetap terhitung; terhuyung, lewat batas waktu,
+  // atau keluar fase main (restart) menutup percobaan tanpa kemenangan.
+  if (!s.lastTackleCredited) {
+    const fromOpp = Boolean(prevOwnerObj && prevOwnerObj.tim !== me.tim);
+    const dislodged = fromOpp && bola.pemilik === -1 && bola.sentuh === me.id;
+    const tookDirect = fromOpp && bola.pemilik === me.id;
+    if (stunned) {
+      s.lastTackleCredited = true;
+    } else if ((dislodged || tookDirect) && nowMs - s.lastTackleAt <= TACKLE_RESOLVE_MS) {
+      s.tacklesWon++;
+      s.lastTackleCredited = true;
+    } else if (nowMs - s.lastTackleAt > TACKLE_RESOLVE_MS || (typeof state.fase === "string" && state.fase !== "main")) {
+      s.lastTackleCredited = true;
+    }
   }
 
   // Deteksi tembakan rekan setim & resolve outcome shot yang sedang terbang

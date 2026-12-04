@@ -40,7 +40,7 @@ test("tabel teks HUD persisten bebas emoji & glyph ikon", () => {
   // Kedua builder status yang dulu memakai flag boolean.
   for (const on of [true, false]) {
     assert.deepEqual(lint.checkGlyphs(OJOL_STATUS.refillOption(on)), []);
-    assert.deepEqual(lint.checkGlyphs(TPU_TEXT.lines(on)), []);
+    assert.deepEqual(lint.checkGlyphs(TPU_TEXT.lines), []);
   }
   for (const mode of ["kilat", "jalan"]) {
     assert.deepEqual(lint.checkGlyphs(TPU_TEXT.modeSwitched(mode)), []);

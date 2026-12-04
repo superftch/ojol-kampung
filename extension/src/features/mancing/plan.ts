@@ -65,7 +65,8 @@ const markFor = (active: number) => (n: number, done: boolean): string =>
 /** Teks Plan saat profil belum dimuat atau template belum dipilih; null bila plan lengkap bisa dirender. */
 export function renderPlanPendingHtml(loaded: boolean, strategi: string): string | null {
   if (!loaded) return `<b>Plan:</b> ${MESSAGE.loading}`;
-  if (!strategi) return `<b>Plan:</b> Choose a template first (${T["just-go"]}, ${T.cumi}, ${T["ternak-ikan"]} or ${T["laut-lepas"]}).`;
+  // R6.3C: tanpa template, baris Plan kosong (disembunyikan); pengingatnya ada di status dan kartu Template.
+  if (!strategi) return "";
   return null;
 }
 

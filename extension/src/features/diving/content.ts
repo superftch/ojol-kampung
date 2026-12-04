@@ -5,12 +5,18 @@
 // oleh entrypoint main-world.
 import { isValidDivingConfig, type ShellOpenPayload, type SkipShell } from "../../core/messaging/contract.ts";
 import { makeDraggable } from "../../shared/draggable.ts";
-import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
+import { bindMinimize, markIdle, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
 import { createArmedConfirm, ARMED_CONFIRM_WINDOW_MS } from "../../shared/armed-confirm.ts";
 import { UI_TEXT } from "../../shared/ui-text.ts";
 import { applyTabSelection, bindTabKeyboard, type TabElement } from "../../shared/tabs.ts";
-import { startFeature, type Disposer } from "../../shared/lifecycle.ts";
+import { startFeature, type Disposer, type Lifecycle } from "../../shared/lifecycle.ts";
+import { registerDeferredActivity } from "../../shared/workspace/deferred.ts";
+import { mountTravelNotice } from "../../shared/island-travel.ts";
+import { workspaceHost, type WorkspaceHost } from "../../shared/workspace/host.ts";
+import { watchGameContext } from "../../shared/game-context.ts";
+import { trackRunState } from "../../shared/run-state.ts";
 
+import { DIVING_DESTINATION } from "./travel.ts";
 import humanApiModule from "./human.ts";
 import routeApiModule from "./route.ts";
 import { KERANG_CONFIG, LAUT, generateKerangFallback, getTodayWIB } from "./seabed.ts";
@@ -23,7 +29,6 @@ import {
   copiedLogText,
   liveBadge,
   liveBadgeText,
-  toggleButtonText,
   DIVING_COMPASS_POS_KEY,
   DIVING_RADAR_POS_KEY,
   compassDepth,
@@ -34,7 +39,9 @@ import {
   fishSpawnListHtml,
   kerangItemHtml,
   kerangItemState,
+  divingViewHtml,
   radarHudHtml,
+  type RadarHudInitial,
   routeSummaryHtml,
   targetCoordsHtml,
   targetTitleText
@@ -147,12 +154,39 @@ function storageRemove(key: string): void {
 
 const onDivingPage = (): boolean => window.location.pathname.startsWith("/diving");
 
+/** C-01: penyegaran saat tampilan workspace dibuka paling cepat sekali per 15 dtk. */
+export const SHOW_REFRESH_MIN_MS = 15000;
+
+export interface DivingStartOptions {
+  /** "workspace" (bawaan) atau "legacy" (panel radar lama; hanya dipakai tes perilaku mesin). */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
 /** Jalankan HUD diving (dipanggil entrypoint content script). stop() melepas semua & membuang HUD. */
-export function start(): () => void {
+export function start(options: DivingStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
   return startFeature((life) => {
+    // Workspace (R6.2C): kontrol panel radar pindah ke workspace; kompas tetap overlay di layar game.
+    // Ketersediaan = rute /diving (Follow game). Kontrol dipasang hanya saat mesin Diving aktif (initAll).
+    const ws = presentation === "workspace"
+      ? registerDeferredActivity(options.host ?? workspaceHost, life, {
+          id: "diving", label: "Diving", icon: "diving", followsContext: true, notice: DIVING_TEXT.unavailable,
+          // Di luar /diving: cek lokasi akun; di Pulau Seberang langsung buka /diving, di daratan tawarkan kapal/pesawat.
+          noticeMount: (slot, viewLife) => {
+            if (!onDivingPage()) mountTravelNotice(slot, viewLife, { destinations: [DIVING_DESTINATION], label: () => DIVING_TEXT.goToPage });
+          }
+        })
+      : null;
+    let detachView: Disposer | null = null;
     console.log("[DivingCompass] Content script", __EXTENSION_VERSION__, "loaded");
 
     // Listener global, pemantau rute, loop kompas, timer rantai, dan HUD dimiliki `life`.
+
+    // Status eksekusi untuk popup (R6.0, XC-01/DIV-X08): dari status auto-pilot yang dilaporkan dunia
+    // halaman (ks_autopilot_status) dan jeda rantai antar kerang; tidak dari visibilitas panel.
+    const reportRun = trackRunState(life, "diving");
+    const reportDivingRun = (): void => reportRun(isAutopilotRunning ? "running" : chainPending ? "waiting" : "ready");
 
     // State
     let today = getTodayWIB();
@@ -210,6 +244,7 @@ export function start(): () => void {
     let liveMutiara: Record<string, unknown> | null = null;
     let playerUsername = "";
     let liveTrackerStats: TrackerStats | null = null;
+    let trackerLoadFailed = false;
     let lastPearlShellIndex: number | null = null;
     let lastMutiaraFetchAt = 0;
     let measuredSwimSpeedMps: number | null = null;
@@ -224,6 +259,7 @@ export function start(): () => void {
     let divingInitialized = false;
     /** Penutup milik HUD yang sedang terpasang (drag); dilepas saat HUD dibuang. */
     let hudDisposers: Disposer[] = [];
+    let lastTrackerShowAt = 0;
 
     function setNote(text: string, tone: Tone | undefined, ms: number): void {
       statusNote = { text, tone, until: Date.now() + ms };
@@ -257,6 +293,7 @@ export function start(): () => void {
         chainTick = null;
         chainTimer = null;
         chainPending = false;
+        reportDivingRun();
         statusNote = null;
         if (isAutopilotRunning) {
           updateAutopilotUI();
@@ -266,12 +303,16 @@ export function start(): () => void {
       }, delayMs);
     }
 
+    // Auto-open & Auto-continue (R6.2C): state sesi mesin, bukan dibaca dari checkbox presentasi. Nilai bawaan
+    // menyala dan kembali ke bawaan saat keluar dari /diving (sama seperti panel lama yang dibuat ulang).
+    let autoOpenEnabled = true;
+    let autoChainEnabled = true;
     function autoOpenChecked(): boolean {
-      return byId<HTMLInputElement>("ks-auto-open-check")?.checked ?? true;
+      return autoOpenEnabled;
     }
 
     function autoChainChecked(): boolean {
-      return byId<HTMLInputElement>("ks-auto-chain-check")?.checked ?? true;
+      return autoChainEnabled;
     }
 
     // Kuota tangkap harian (game: tangkapan.per_hari = 12) dan kapasitas tas (tas_maks = 12).
@@ -490,6 +531,7 @@ export function start(): () => void {
       }
       if (tick.liveAction !== null) {
         setTextIfChanged(byId("ks-diving-live-action"), tick.liveAction);
+        markIdle(byId("ks-diving-live-action"), tick.liveAction);
         const livePill = byId("ks-diving-live-pill");
         if (livePill) {
           const state = liveBadge(isAutopilotRunning, chainPending);
@@ -802,6 +844,10 @@ export function start(): () => void {
       const info = byId("ks-compass-info");
       if (info) {
         info.onclick = () => {
+          if (ws) {
+            ws.open();
+            return;
+          }
           const toggle = byId("ks-radar-toggle");
           if (toggle?.ariaExpanded === "false") toggle.click();
           toggle?.focus();
@@ -864,6 +910,7 @@ export function start(): () => void {
     }
 
     function updateAutopilotUI(): void {
+      reportDivingRun();
       syncAutopilotUI();
       const markOpened = byId<HTMLButtonElement>("ks-mark-opened");
       if (markOpened) markOpened.disabled = isAutopilotRunning;
@@ -1008,11 +1055,11 @@ export function start(): () => void {
       cb.onchange = () => onChange(Boolean(cb.checked));
     }
 
-    function bindToggleButton(id: string, label: string, get: () => boolean, set: (on: boolean) => void): void {
+    function bindToggleButton(id: string, _label: string, get: () => boolean, set: (on: boolean) => void): void {
       const btn = byId(id);
       if (!btn) return;
+      // R6.3C: label tetap (baris switch); status dibaca dari aria-pressed.
       const render = (): void => {
-        btn.textContent = toggleButtonText(label, get());
         btn.ariaPressed = String(get());
       };
       render();
@@ -1097,6 +1144,21 @@ export function start(): () => void {
       syncResetButton();
     }
 
+    function radarInitial(): RadarHudInitial {
+      return {
+        autoOpen: autoOpenEnabled,
+        autoChain: autoChainEnabled,
+        fishHunt: fishHuntEnabled,
+        fishMode: fishHuntMode,
+        fishForce: fishForceEnabled,
+        antiRugi: antiRugiEnabled,
+        humanize: humanizeEnabled,
+        randomTargets: randomTargetsEnabled,
+        route3D: route3DEnabled,
+        teleport: teleportEnabled
+      };
+    }
+
     // Floating Radar HUD di Pojok Kanan
     function initRadarUI(): void {
       if (byId("ks-diving-radar-hud")) return;
@@ -1108,16 +1170,7 @@ export function start(): () => void {
       // Opsional: DOM tiruan di tes tidak mengimplementasikan setAttribute.
       hud.setAttribute?.("aria-labelledby", "ks-diving-radar-hud-title");
       hud.setAttribute?.("role", "region");
-      hud.innerHTML = radarHudHtml({
-        fishHunt: fishHuntEnabled,
-        fishMode: fishHuntMode,
-        fishForce: fishForceEnabled,
-        antiRugi: antiRugiEnabled,
-        humanize: humanizeEnabled,
-        randomTargets: randomTargetsEnabled,
-        route3D: route3DEnabled,
-        teleport: teleportEnabled
-      });
+      hud.innerHTML = radarHudHtml(radarInitial());
       document.body.appendChild(hud);
 
       hudDisposers.push(life.add(makeDraggable(hud, {
@@ -1131,13 +1184,32 @@ export function start(): () => void {
         storageKey: minimizeStorageKey(DIVING_RADAR_POS_KEY),
         shownDisplay: "block"
       });
+      const scope = life.child();
+      hudDisposers.push(() => scope.dispose());
+      bindRadarControls(scope);
+    }
 
+    /** Tampilan workspace (R6.2C): kontrol panel radar, dipasang ulang dari state mesin setiap kali dibuka. */
+    function mountView(container: HTMLElement, viewLife: Lifecycle): void {
+      container.innerHTML = divingViewHtml(radarInitial());
+      viewLife.add(() => { container.innerHTML = ""; });
+      bindRadarControls(viewLife);
+      renderTargetTracker(selectedKerang);
+      updateAutopilotUI();
+      renderTrackerPanel();
+    }
+
+    /**
+     * Ikat kontrol panel radar (lama atau workspace). Tidak mengirim setelan ke dunia halaman: siaran setelan
+     * milik mesin (initAll), jadi membuka/menutup tampilan tidak mengubah konfigurasi.
+     */
+    function bindRadarControls(scope: Lifecycle): void {
       const savedTab = storageGet(STORAGE_KEYS.activeTab);
       const initialTab: DivingTab = isDivingTab(savedTab) ? savedTab : "main";
 
       const divingTab = (id: DivingTab): TabElement | null => byId(`ks-diving-tab-${id}`);
 
-      function switchDivingTab(tabId: DivingTab): void {
+      function switchDivingTab(tabId: DivingTab, onMount = false): void {
         storageSet(STORAGE_KEYS.activeTab, tabId);
         for (const id of DIVING_TABS) {
           const panel = byId(`ks-diving-panel-${id}`);
@@ -1145,6 +1217,10 @@ export function start(): () => void {
         }
         applyTabSelection(DIVING_TABS, tabId, divingTab);
         if (tabId === "tracker") {
+          // C-01: memasang ulang tampilan pada tab History menyegarkan paling cepat sekali per 15 dtk; klik tab tetap langsung.
+          const now = Date.now();
+          if (onMount && now - lastTrackerShowAt < SHOW_REFRESH_MIN_MS) return;
+          lastTrackerShowAt = now;
           void refreshTrackerStats();
         }
       }
@@ -1153,8 +1229,8 @@ export function start(): () => void {
         const tabBtn = byId(`ks-diving-tab-${id}`);
         if (tabBtn) tabBtn.onclick = () => switchDivingTab(id);
       }
-      hudDisposers.push(life.add(bindTabKeyboard({ ids: DIVING_TABS, tab: divingTab, panelId: (id) => `ks-diving-panel-${id}`, select: switchDivingTab })));
-      switchDivingTab(initialTab);
+      scope.add(bindTabKeyboard({ ids: DIVING_TABS, tab: divingTab, panelId: (id) => `ks-diving-panel-${id}`, select: switchDivingTab }));
+      switchDivingTab(initialTab, true);
 
       function updateFilterButtons(): void {
         for (const [id, mode] of FILTER_BUTTONS) {
@@ -1206,6 +1282,8 @@ export function start(): () => void {
         trackerRefreshBtn.onclick = () => { void refreshTrackerStats(); };
       }
 
+      bindCheckbox("ks-auto-open-check", autoOpenEnabled, (on) => { autoOpenEnabled = on; });
+      bindCheckbox("ks-auto-chain-check", autoChainEnabled, (on) => { autoChainEnabled = on; });
       bindCheckbox("ks-humanize-check", humanizeEnabled, setHumanizeEnabled);
       bindCheckbox("ks-random-targets-check", randomTargetsEnabled, (on) => {
         randomTargetsEnabled = on;
@@ -1213,15 +1291,12 @@ export function start(): () => void {
       });
       bindCheckbox("ks-fish-hunt-check", fishHuntEnabled, setFishHuntEnabled);
       bindCheckbox("ks-route-3d-check", route3DEnabled, setRoute3DEnabled);
-      broadcastRouteLineConfig();
       for (const [val, id] of SWIM_SPEED_BTN_IDS) {
         const btn = byId(id);
         if (btn) btn.onclick = () => setSwimSpeedMult(val);
       }
       updateSwimSpeedButtons();
-      broadcastSwimSpeedConfig();
       bindCheckbox("ks-teleport-check", teleportEnabled, setTeleportEnabled);
-      broadcastTeleportConfig();
       const fishModeNear = byId<HTMLInputElement>("ks-fish-mode-near");
       const fishModeAll = byId<HTMLInputElement>("ks-fish-mode-all");
       if (fishModeNear) {
@@ -1232,7 +1307,6 @@ export function start(): () => void {
       }
       bindCheckbox("ks-fish-force-check", fishForceEnabled, setFishForceEnabled);
       bindCheckbox("ks-anti-rugi-check", antiRugiEnabled, setAntiRugiEnabled);
-      broadcastFishHuntConfig();
 
       bindToggleButton("ks-fish-esp2d", DIVING_TOGGLE_LABELS.fishEsp, () => fishEsp2dEnabled, (on) => {
         fishEsp2dEnabled = on;
@@ -1264,7 +1338,6 @@ export function start(): () => void {
         };
       }
       updateFishWallhackFilterButtons();
-      broadcastFishWallhackConfig();
 
       const radarApBtn = byId("ks-radar-autopilot-btn");
       if (radarApBtn) radarApBtn.onclick = () => toggleAutopilot();
@@ -1308,6 +1381,10 @@ export function start(): () => void {
     function setSelectedKerang(k: HudShell | null): void {
       selectedKerang = k;
       broadcastRouteLineConfig();
+      renderTargetTracker(k);
+    }
+
+    function renderTargetTracker(k: HudShell | null): void {
       const tracker = byId("ks-target-tracker");
       if (tracker) {
         tracker.style.display = k ? "" : "none";
@@ -1344,7 +1421,8 @@ export function start(): () => void {
 
       const st = liveTrackerStats;
       if (!st) {
-        if (sumEl) sumEl.textContent = DIVING_TEXT.noHistoryToday;
+        // DIV-X07 (R7A): galat memuat tidak boleh tampil sebagai "Loading…" abadi atau riwayat kosong.
+        if (sumEl) sumEl.textContent = trackerLoadFailed ? DIVING_TEXT.historyLoadFailed : DIVING_TEXT.noHistoryToday;
         return;
       }
 
@@ -1392,11 +1470,23 @@ export function start(): () => void {
         const response: unknown = await chrome.runtime.sendMessage({ type: "ks_diving_get_stats", hari: today });
         const stats = parseTrackerStats(response);
         if (stats) {
+          trackerLoadFailed = false;
           liveTrackerStats = stats;
           renderTrackerPanel();
           updatePotensiStatsUI();
+        } else {
+          markTrackerLoadFailed();
         }
-      } catch { /* service worker tidak menjawab */ }
+      } catch {
+        markTrackerLoadFailed(); // service worker tidak menjawab
+      }
+    }
+
+    /** Gagal memuat riwayat: tampilkan galat hanya bila belum ada data; data terakhir tetap dipertahankan. */
+    function markTrackerLoadFailed(): void {
+      if (liveTrackerStats) return;
+      trackerLoadFailed = true;
+      renderTrackerPanel();
     }
 
     function reportShellOpenedToTracker(k: HudShell): void {
@@ -1610,6 +1700,8 @@ export function start(): () => void {
     }
 
     function removeHud(): void {
+      detachView?.();
+      detachView = null;
       stopCompassLoop();
       for (const release of hudDisposers) release();
       hudDisposers = [];
@@ -1621,17 +1713,45 @@ export function start(): () => void {
       if (!onDivingPage()) return;
       if (divingInitialized && byId("ks-compass-hud")) return;
       divingInitialized = true;
-      initRadarUI();
+      if (ws) {
+        detachView?.();
+        detachView = ws.attach(mountView);
+      } else {
+        initRadarUI();
+      }
+      // Setelan sesi dikirim ke dunia halaman oleh mesin, bukan oleh presentasi (R6.2C).
+      broadcastRouteLineConfig();
+      broadcastSwimSpeedConfig();
+      broadcastTeleportConfig();
+      broadcastFishHuntConfig();
+      broadcastFishWallhackConfig();
       startCompassLoop();
       void loadDivingConfig();
       void refreshMutiaraStatus(true);
       void refreshTrackerStats();
     }
 
-    // Pantau perpindahan rute SPA (Next.js client-side navigation)
+    // Pantau perpindahan rute SPA (Next.js client-side navigation) lewat konteks game bersama (R6.0;
+    // dulu polling 500 ms di semua rute). Pemeriksaan pergantian hari tetap 500 ms, hanya di /diving.
     let lastRoute = window.location.pathname;
-    life.interval(() => {
-      const cur = window.location.pathname;
+    let stopDayWatch: Disposer | null = null;
+    function syncDayWatch(cur: string): void {
+      const on = cur.startsWith("/diving");
+      if (on && !stopDayWatch) {
+        stopDayWatch = life.interval(() => {
+          if (!hasSceneLayout && getTodayWIB() !== today) {
+            const hari = getTodayWIB();
+            replaceShellLayout(hari, generateKerangFallback(hari, shellCount));
+          }
+        }, 500);
+      } else if (!on && stopDayWatch) {
+        stopDayWatch();
+        stopDayWatch = null;
+      }
+    }
+    watchGameContext(life, (next) => {
+      if (!next.known) return;
+      const cur = next.path;
       if (cur !== lastRoute) {
         lastRoute = cur;
         if (cur.startsWith("/diving")) {
@@ -1643,13 +1763,16 @@ export function start(): () => void {
           clearChainFailures();
           removeHud();
           divingInitialized = false;
+          // Konteks game ditinggalkan: setelan sesi kembali ke bawaan seperti panel lama yang dibuat ulang.
+          autoOpenEnabled = true;
+          autoChainEnabled = true;
         }
       }
-      if (cur.startsWith("/diving") && !hasSceneLayout && getTodayWIB() !== today) {
-        const hari = getTodayWIB();
-        replaceShellLayout(hari, generateKerangFallback(hari, shellCount));
-      }
-    }, 500);
+      ws?.setAvailable(cur.startsWith("/diving"));
+      syncDayWatch(cur);
+    });
+    syncDayWatch(lastRoute);
+    ws?.setAvailable(onDivingPage());
 
     life.add(() => {
       cancelChain();

@@ -8,7 +8,6 @@ import { esbuildOptions } from "../scripts/build.ts";
 import { runModule, src } from "./helpers/bundle.mjs";
 
 const tabs = await import("../src/shared/tabs.ts");
-const popup = await import("../src/entrypoints/popup/popup.ts");
 const divingHud = await import("../src/features/diving/hud.ts");
 const armed = await import("../src/shared/armed-confirm.ts");
 const kulkasPanel = await import("../src/features/mancing/kulkas-panel.ts");
@@ -74,42 +73,6 @@ test("tabs: applyTabSelection = roving tabindex + aria-selected", () => {
   tabs.applyTabSelection(["a", "b"], "b", (id) => els[id]);
   assert.deepEqual([els.a.tabIndex, els.a.attrs["aria-selected"]], [-1, "false"]);
   assert.deepEqual([els.b.tabIndex, els.b.attrs["aria-selected"]], [0, "true"]);
-});
-
-function popupFixture(saved) {
-  const els = Object.fromEntries(["popup-tab-quick", "popup-tab-panels", "popup-panel-quick", "popup-panel-panels"].map((id) => [id, fakeEl(id)]));
-  const store = new Map(saved ? [[popup.POPUP_TAB_STORAGE_KEY, saved]] : []);
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
-  popup.bindPopupTabs({ byId: (id) => els[id] ?? null, storage });
-  return { els, store };
-}
-
-test("popup: tab tak aktif bisa dicapai lewat panah (sebelumnya tabIndex=-1 tanpa handler panah)", () => {
-  const { els, store } = popupFixture(null);
-  // Awal: hanya tab aktif di urutan Tab, panel lain tersembunyi.
-  assert.equal(els["popup-tab-quick"].tabIndex, 0);
-  assert.equal(els["popup-tab-panels"].tabIndex, -1);
-  assert.equal(els["popup-panel-panels"].hidden, true);
-  assert.equal(els["popup-tab-panels"].attrs["aria-controls"], "popup-panel-panels");
-
-  els["popup-tab-quick"].key("ArrowRight");
-  assert.equal(els["popup-tab-panels"].attrs["aria-selected"], "true");
-  assert.equal(els["popup-tab-panels"].tabIndex, 0);
-  assert.equal(els["popup-tab-panels"].focused, 1);
-  assert.equal(els["popup-panel-panels"].hidden, false);
-  assert.equal(els["popup-panel-quick"].hidden, true);
-  assert.equal(store.get(popup.POPUP_TAB_STORAGE_KEY), "panels", "tab terakhir tetap disimpan");
-
-  els["popup-tab-panels"].key("Home");
-  assert.equal(els["popup-tab-quick"].attrs["aria-selected"], "true");
-});
-
-test("popup: tab tersimpan dipulihkan; nilai rusak jatuh ke tab pertama; klik tetap bekerja", () => {
-  assert.equal(popupFixture("panels").els["popup-panel-panels"].hidden, false);
-  const { els } = popupFixture("bogus");
-  assert.equal(els["popup-panel-quick"].hidden, false);
-  els["popup-tab-panels"].onclick();
-  assert.equal(els["popup-panel-panels"].hidden, false);
 });
 
 test("diving: setiap tab menunjuk panelnya (aria-controls) dan panel ber-role tabpanel", () => {
@@ -310,7 +273,8 @@ test("run-state: registri, validasi jawaban tak tepercaya, dan penggabungan anta
   reg.clear("kerja");
   assert.deepEqual(reg.snapshot(), { ojol: "running" }, "fitur dihentikan tidak meninggalkan status");
 
-  assert.deepEqual(runState.parseRunStates({ ojol: "running", kerja: "<b>", mancing: "running", __proto__: { x: 1 } }), { ojol: "running" });
+  // R6.0 (XC-01): mesin panel kontekstual juga melapor; fitur & nilai tak dikenal tetap dibuang.
+  assert.deepEqual(runState.parseRunStates({ ojol: "running", kerja: "<b>", mancing: "running", tetap: "running", diving: "enabled", __proto__: { x: 1 } }), { ojol: "running", mancing: "running" });
   assert.deepEqual(runState.parseRunStates(null), {});
   assert.deepEqual(runState.parseRunStates("running"), {});
 
@@ -341,44 +305,10 @@ test("run-state: responder hanya menjawab permintaan dari extension ini, dan bis
   const ask = (msg, sender) => { let res; listener(msg, sender, (r) => { res = r; }); return res; };
   assert.deepEqual(ask({ type: runState.RUN_STATE_REQUEST }, { id: "ext-1" }), { minigame: "running" });
   assert.equal(ask({ type: runState.RUN_STATE_REQUEST }, { id: "other" }), undefined);
-  assert.equal(ask({ type: "KS_OPEN_FUTSAL_LATIHAN" }, { id: "ext-1" }), undefined, "pesan lain dibiarkan untuk listener lain");
+  assert.equal(ask({ type: "KS_RESET_HUD_POSITIONS" }, { id: "ext-1" }), undefined, "pesan lain dibiarkan untuk listener lain");
   stop();
   assert.equal(listener, null);
   assert.doesNotThrow(() => runState.startRunStateResponder(undefined)());
-});
-
-test("popup: status eksekusi dikumpulkan dari tab game; tab tanpa content script diabaikan", async () => {
-  const sent = [];
-  const states = await popup.collectRunStates({
-    query: async (info) => { assert.deepEqual(info.url, popup.GAME_TAB_URLS); return [{ id: 1 }, { id: 2 }, { id: 3 }, {}]; },
-    sendMessage: async (id, msg) => {
-      sent.push([id, msg.type]);
-      if (id === 1) throw new Error("Receiving end does not exist");
-      if (id === 2) return { ojol: "running", bogus: "x" };
-      return { kerja: "paused", ojol: "ready" };
-    }
-  });
-  assert.deepEqual(states, { states: { ojol: "running", kerja: "paused" }, reachable: 2 });
-  assert.deepEqual(sent.map(([, t]) => t), Array(3).fill(runState.RUN_STATE_REQUEST));
-  assert.deepEqual(await popup.collectRunStates({ query: async () => { throw new Error("no tabs"); }, sendMessage: async () => ({}) }),
-    { states: {}, reachable: 0 });
-  assert.deepEqual(await popup.collectRunStates({ query: async () => [{ id: 9 }], sendMessage: async () => { throw new Error("reload"); } }),
-    { states: {}, reachable: 0 }, "tab yang sedang dimuat ulang = tidak tersedia, bukan Stopped");
-});
-
-test("popup: lencana eksekusi terpisah dari Visible/Hidden; Ready/tidak diketahui disembunyikan", () => {
-  const els = Object.fromEntries(runState.RUN_FEATURES.map((f) => [`run-state-${f}`, { hidden: true, textContent: "", dataset: {} }]));
-  els["run-state-note"] = { hidden: true, textContent: "", dataset: {} };
-  popup.renderRunStates({ states: { ojol: "running", kerja: "paused", minigame: "ready" }, reachable: 1 }, (id) => els[id] ?? null);
-  assert.equal(els["run-state-note"].hidden, true);
-  assert.deepEqual([els["run-state-ojol"].hidden, els["run-state-ojol"].textContent, els["run-state-ojol"].dataset.tone], [false, "Running", "ok"]);
-  assert.deepEqual([els["run-state-kerja"].hidden, els["run-state-kerja"].textContent, els["run-state-kerja"].dataset.tone], [false, "Paused", "warn"]);
-  assert.equal(els["run-state-minigame"].hidden, true);
-  assert.equal(els["run-state-kebutuhan"].hidden, true);
-  popup.renderRunStates({ states: {}, reachable: 1 }, (id) => els[id] ?? null);
-  assert.equal(els["run-state-ojol"].hidden, true, "status berhenti dilaporkan → lencana hilang");
-  popup.renderRunStates({ states: {}, reachable: 0 }, (id) => els[id] ?? null);
-  assert.equal(els["run-state-note"].hidden, false, "tanpa tab game: status tidak tersedia dinyatakan eksplisit");
 });
 
 test("hud-shell: tombol × memberi tahu bahwa otomasi tetap berjalan saat panel disembunyikan", () => {

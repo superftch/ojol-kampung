@@ -19,9 +19,6 @@ export const EXECUTION_LABEL: Readonly<Record<ExecutionState, string>> = {
 export const CONFIG_LABEL = { enabled: "Enabled", disabled: "Disabled" } as const;
 export const configLabel = (enabled: boolean): string => (enabled ? CONFIG_LABEL.enabled : CONFIG_LABEL.disabled);
 
-/** Visibility (panel). */
-export const VISIBILITY_LABEL = { visible: "Visible", hidden: "Hidden" } as const;
-
 /** Connection (server lobby, presence). */
 export type ConnectionState = "online" | "offline" | "connecting";
 export const CONNECTION_LABEL: Readonly<Record<ConnectionState, string>> = {
@@ -31,7 +28,10 @@ export const CONNECTION_LABEL: Readonly<Record<ConnectionState, string>> = {
 };
 
 /** Authentication (sesi game). */
-export const AUTH_LABEL = { signedIn: "Signed in", signInRequired: "Sign-in required" } as const;
+export const AUTH_LABEL = { signedIn: "Signed in", signInRequired: "Sign-in required", signedOut: "Signed out" } as const;
+
+/** R7A.2: HTTP 401/403 dari API game = sesi berakhir (bukan galat umum). Kode server mentah tidak pernah ditampilkan. */
+export const isAuthStatus = (status: unknown): boolean => status === 401 || status === 403;
 
 /** Kata kerja aksi kanonik (§2.3). Gunakan sesuai makna, bukan sekadar mirip. */
 export const ACTION = {
@@ -59,9 +59,12 @@ export const MESSAGE = {
   loading: "Loading…",
   unavailable: "Unavailable",
   signInRequired: "Sign-in required. Open KampungSebelah and sign in.",
+  /** R7A.2: pengganti kode server mentah (mis. UNAUTHENTICATED) saat sesi game berakhir. */
+  signedOut: "You're signed out of KampungSebelah. Sign in, then press Refresh.",
   /** "Couldn't load quota. Try again." — `what` tanpa path API/kode HTTP. */
   couldntLoad: (what: string): string => `Couldn't load ${what}. Try again.`,
-  noActivityYet: "No activity yet. Press Start to begin.",
+  // R6.3B: the Start button and Ready status already say how to begin.
+  noActivityYet: "No activity yet.",
   // Badge header = satu-satunya indikator "Ready" (R4: tanpa "Ready" ganda di baris status).
   readyPressStart: "Press Start to begin.",
   copiedLines: (count: number): string => `${count} ${count === 1 ? "line" : "lines"} copied`,
@@ -77,10 +80,9 @@ export const UI_TEXT = {
   confirmSellAll: (count: number): string => `Confirm: sell ${count} fish`,
   confirmEatAll: (count: number): string => `Confirm: eat ${count} fish`,
   confirmHint: "Press again to confirm",
-  /** Tab HUD popup (R1). */
-  panelSwitch: (panel: string) => `${panel} panel`,
   resetPanelPosition: (panel: string) => `Reset ${panel} panel position`,
-  resetNoGameTab: "Open KampungSebelah to reset panel positions.",
+  /** R6.2C: overlay yang tetap di layar game saat kontrolnya di workspace (mis. "Diving compass"). */
+  resetOverlayPosition: (overlay: string) => `Reset ${overlay} position`,
   resetDone: "Position reset.",
   resetDeferred: "Position reset. It applies the next time the panel appears.",
   /** Settings › Appearance (R4). */

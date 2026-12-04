@@ -257,7 +257,7 @@ test("Auto-Farm Minigame Engine - Unit Tests", async (t) => {
     };
     sandbox.globalThis = sandbox;
     const ns = runModule("features/minigame/content.ts", sandbox);
-    const stop = ns.start();
+    const stop = ns.start({ presentation: "legacy" });
     assert.ok(byId.has("ks-minigame-hud"), "HUD terpasang");
     assert.equal(storageListeners.size, 1, "listener storage terpasang");
     stop();
@@ -310,7 +310,7 @@ function minigameRuntime(respond) {
     }
   };
   sandbox.globalThis = sandbox;
-  const stop = runModule("features/minigame/content.ts", sandbox).start();
+  const stop = runModule("features/minigame/content.ts", sandbox).start({ presentation: "legacy" });
   return { byId, posts, stop };
 }
 

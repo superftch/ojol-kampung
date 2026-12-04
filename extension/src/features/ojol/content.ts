@@ -9,6 +9,7 @@ import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
 import { trackRunState } from "../../shared/run-state.ts";
 import { MESSAGE, configLabel, type ExecutionState } from "../../shared/ui-text.ts";
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { gameContext, watchGameContext } from "../../shared/game-context.ts";
 import {
   describeRemaining,
   determineKemudiAction,
@@ -26,10 +27,18 @@ import {
   type KebutuhanNeed,
   type KebutuhanResource,
   type NavTick,
-  type OjolBars
+  type OjolBars,
+  ojolDisplayBars,
+  UNKNOWN_OJOL_BARS,
+  type OjolDisplayBars
 } from "./engine.ts";
 import { DEFAULT_SHOPS, buyShopItem } from "./shops.ts";
-import { createOjolHud, type OjolHudController } from "./hud.ts";
+import {
+  OJOL_TEXT, createOjolHud, mountOjolWorkspaceView,
+  type OjolHudController, type OjolHudHandlers, type OjolHudState, type OjolViewModel
+} from "./hud.ts";
+import { createViewStore, type ViewStore } from "../../shared/view-store.ts";
+import { workspaceHost, type WorkspaceActivityHandle, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const CONFIG_KEY = "ks_ojol_config";
 const STATS_KEY = "ks_ojol_stats";
@@ -139,20 +148,89 @@ function dispatchHumanClick(element: HTMLElement | null | undefined): void {
   element.dispatchEvent(new MouseEvent("click", opts));
 }
 
+export interface OjolStartOptions {
+  /** Presentasi: workspace (bawaan) atau panel lama (hanya dipakai tes perilaku mesin). Tidak pernah keduanya. */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+/** Pengikat presentasi workspace: mesin mengisi `impl` saat boot; sebelum itu tampilan hanya menampilkan pemberitahuan. */
+interface WorkspaceLink {
+  store: ViewStore<OjolViewModel>;
+  activity: WorkspaceActivityHandle;
+  impl: OjolHudHandlers | null;
+}
+
+function readStoredJson(key: string): unknown {
+  try { return parseJsonSafe(localStorage.getItem(key)); } catch { return null; }
+}
+
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: OjolStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
+  const host = options.host ?? workspaceHost;
   return startFeature((life) => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    if (!isOjolEligiblePath(window.location.pathname)) return;
-    console.log("[AutoOjol] Content script v2.1.0 loaded - Mode Kendarai Engine ready");
-    runOjol(life);
+    let link: WorkspaceLink | null = null;
+    if (presentation === "workspace") {
+      // Ojol tinggal di workspace sebagai tampilan aktivitas; tidak ada panel terpisah. Terdaftar sejak awal (juga di
+      // rute pengecualian) agar daftar Activities lengkap; kontrol tampil setelah mesin boot. Tidak mengikuti konteks:
+      // Ojol tidak pernah membuka tampilannya sendiri.
+      const stats = parseOjolStats(readStoredJson(STATS_KEY));
+      const config = parseOjolConfig(readStoredJson(CONFIG_KEY));
+      const store = createViewStore<OjolViewModel>({
+        available: false,
+        state: {
+          autoOjol: false, runState: "ready", autoKebutuhan: config.autoKebutuhan, statusMessage: MESSAGE.readyPressStart,
+          ordersCompleted: stats.ordersCompleted, totalEarnedKoin: stats.totalEarnedKoin, lastRoute: "–", bars: UNKNOWN_OJOL_BARS,
+          minBensin: config.minBensin, minKondisi: config.minKondisi, minKuota: config.minKuota
+        },
+        logs: []
+      });
+      const proxy: OjolHudHandlers = {
+        onToggleRun: () => link?.impl?.onToggleRun(),
+        onOpenSheet: () => link?.impl?.onOpenSheet(),
+        onToggleAutoKebutuhan: (enabled) => link?.impl?.onToggleAutoKebutuhan(enabled),
+        onClose: () => {}
+      };
+      const devLinks = isDevBuild();
+      const activity = host.register({
+        id: "ojol",
+        label: OJOL_TEXT.title,
+        icon: "ojol",
+        followsContext: false,
+        mount: (container, viewLife) => mountOjolWorkspaceView(container, proxy, store, viewLife, { devLinks })
+      });
+      life.add(() => activity.dispose());
+      link = { store, activity, impl: null };
+    }
+    let booted = false;
+    const boot = (): void => {
+      if (booted || life.disposed) return;
+      booted = true;
+      console.log("[AutoOjol] Content script v2.1.0 loaded - Mode Kendarai Engine ready");
+      runOjol(life, link);
+    };
+    if (isOjolEligiblePath(window.location.pathname)) {
+      boot();
+      return;
+    }
+    // Dimuat di rute pengecualian: bangun saat konteks pertama kali menjadi rute Ojol (SPA, Back/Forward),
+    // sama seperti pemuatan penuh di rute itu (CTX-X01).
+    const release = life.add(gameContext().subscribe((next) => {
+      if (!next.known || !isOjolEligiblePath(next.path)) return;
+      release();
+      boot();
+    }));
   });
 }
 
-function runOjol(life: Lifecycle): void {
+function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   const reportRun = trackRunState(life, "ojol");
   const savedStats = parseOjolStats(readStoredJson(STATS_KEY));
   const ojolConfig = parseOjolConfig(readStoredJson(CONFIG_KEY));
+  /** Meter untuk HUD saja: null sampai terbaca dari server (OJL-X03). ojolStats.bars tetap memberi makan keputusan. */
+  let displayBars: OjolDisplayBars = UNKNOWN_OJOL_BARS;
   const ojolStats: OjolStats = {
     ordersCompleted: savedStats.ordersCompleted,
     totalEarnedKoin: savedStats.totalEarnedKoin,
@@ -191,10 +269,6 @@ function runOjol(life: Lifecycle): void {
     if (!life.disposed) life.timeout(resolve, ms);
   });
 
-  function readStoredJson(key: string): unknown {
-    try { return parseJsonSafe(localStorage.getItem(key)); } catch { return null; }
-  }
-
   function saveSettings(): void {
     try {
       localStorage.setItem(CONFIG_KEY, JSON.stringify(ojolConfig));
@@ -205,10 +279,15 @@ function runOjol(life: Lifecycle): void {
     } catch { /* storage penuh/diblokir */ }
   }
 
+  // Aturan rute Ojol (panel lama: visibilitas; workspace: ketersediaan kontrol). Tetap tersedia selama berjalan agar
+  // status & Stop tidak hilang di rute pengecualian.
+  let routeEligible = isOjolEligiblePath(window.location.pathname);
+  const available = (): boolean => routeEligible || ojolConfig.autoOjol;
+
   function updateHUDView(): void {
     const runState: ExecutionState = !ojolConfig.autoOjol ? "ready" : waiting ? "waiting" : "running";
     reportRun(runState);
-    hud?.update({
+    const state: OjolHudState = {
       autoOjol: ojolConfig.autoOjol,
       runState,
       autoKebutuhan: ojolConfig.autoKebutuhan,
@@ -217,17 +296,23 @@ function runOjol(life: Lifecycle): void {
       ordersCompleted: ojolStats.ordersCompleted,
       totalEarnedKoin: ojolStats.totalEarnedKoin,
       lastRoute: ojolStats.lastRoute,
-      bars: ojolStats.bars,
+      bars: displayBars,
       minBensin: ojolConfig.minBensin,
       minKondisi: ojolConfig.minKondisi,
       minKuota: ojolConfig.minKuota
-    });
+    };
+    hud?.update(state);
+    if (link) {
+      link.activity.setAvailable(available());
+      link.store.set({ available: available(), state, logs: [...ojolStats.logs] });
+    }
   }
 
   function addLog(msg: string, tone?: Tone): void {
     ojolStats.logs.unshift(logEntry(msg, tone));
     if (ojolStats.logs.length > 15) ojolStats.logs.pop();
     hud?.renderLogs(ojolStats.logs);
+    if (link) link.store.set({ ...link.store.get(), logs: [...ojolStats.logs] });
   }
 
   function setStatus(msg: string, tone?: Tone): void {
@@ -245,8 +330,10 @@ function runOjol(life: Lifecycle): void {
     try {
       const res = await fetch("/api/ojol", { credentials: "same-origin" });
       if (!res.ok) return null;
-      const snap = parseOjolSnapshot(await res.json());
+      const data: unknown = await res.json();
+      const snap = parseOjolSnapshot(data);
       if (!snap) return null;
+      displayBars = ojolDisplayBars(data) ?? displayBars;
       ojolStats.bars = snap.bars;
       ojolStats.vehicle = snap.vehicle;
       ojolStats.hasTrip = snap.hasTrip;
@@ -333,6 +420,7 @@ function runOjol(life: Lifecycle): void {
       addLog(OJOL_STATUS.stopped, "info");
       setStatus(MESSAGE.readyPressStart);
     }
+    applyHudVisibility();
     updateHUDView();
   }
 
@@ -658,30 +746,53 @@ function runOjol(life: Lifecycle): void {
     liveNavData = parseNavTick(e.detail);
   });
 
-  function applyHudVisibility(visible: boolean): void {
-    hud?.setVisible(visible);
+  // Visibilitas efektif = pilihan pengguna (ks_ojol_hud_visible) DAN aturan rute Ojol. Di rute pengecualian
+  // panel tetap tampil selama Ojol berjalan, agar status & Stop tidak hilang (pemuatan penuh di rute itu tidak
+  // pernah punya Ojol yang berjalan, jadi saat diam hasilnya sama dengan pemuatan penuh).
+  let userVisible = false;
+  function applyHudVisibility(visible: boolean = userVisible): void {
+    if (link) {
+      // Workspace: tidak ada panel untuk ditampilkan; perbarui ketersediaan kontrol.
+      updateHUDView();
+      return;
+    }
+    userVisible = visible;
+    hud?.setVisible(userVisible && (routeEligible || ojolConfig.autoOjol));
   }
+  watchGameContext(life, (next) => {
+    if (!next.known) return;
+    routeEligible = isOjolEligiblePath(next.path);
+    applyHudVisibility();
+  });
+
+  const handlers: OjolHudHandlers = {
+    onToggleRun: () => toggleAutoOjol(),
+    onOpenSheet: () => openOjolSheet(),
+    onToggleAutoKebutuhan(enabled) {
+      ojolConfig.autoKebutuhan = enabled;
+      saveSettings();
+      addLog(OJOL_STATUS.refillOption(enabled), "info");
+      updateHUDView();
+    },
+    onClose() {
+      applyHudVisibility(false);
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        void chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
+      }
+    }
+  };
 
   function mountHUD(): void {
     if (life.disposed || hud) return;
-    hud = createOjolHud({
-      onToggleRun: () => toggleAutoOjol(),
-      onOpenSheet: () => openOjolSheet(),
-      onToggleAutoKebutuhan(enabled) {
-        ojolConfig.autoKebutuhan = enabled;
-        saveSettings();
-        addLog(OJOL_STATUS.refillOption(enabled), "info");
-        updateHUDView();
-      },
-      onClose() {
-        applyHudVisibility(false);
-        if (typeof chrome !== "undefined" && chrome.storage?.local) {
-          void chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
-        }
-      }
-    }, life, { devLinks: isDevBuild() });
+    if (link) {
+      const wsLink = link;
+      wsLink.impl = handlers;
+      life.add(() => { wsLink.impl = null; });
+    } else {
+      hud = createOjolHud(handlers, life, { devLinks: isDevBuild() });
+    }
 
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    if (hud && typeof chrome !== "undefined" && chrome.storage?.local) {
       chrome.storage.local.get([HUD_VISIBLE_KEY], (res) => {
         if (life.disposed) return;
         applyHudVisibility(Boolean(res?.[HUD_VISIBLE_KEY]));
@@ -696,7 +807,8 @@ function runOjol(life: Lifecycle): void {
       }
     }
 
-    void fetchOjolBars();
+    // Meter tampil "–" sampai terbaca dari server, lalu dirender ulang walau Ojol berhenti (OJL-X03).
+    void fetchOjolBars().then(() => { if (!life.disposed) updateHUDView(); });
     updateHUDView();
   }
 

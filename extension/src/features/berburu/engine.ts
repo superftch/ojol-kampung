@@ -52,6 +52,9 @@ export const DEFAULT_BERBURU_TUNING = {
   hearRangeCover: 58,
   /** Satwa kabur hanya ditembak bila lebih dekat dari ini (m). */
   fleeShootMaxDist: 14,
+  /** Celeng/babi kabur boleh ditembak lebih jauh (target besar). */
+  fleeShootDistCeleng: 24,
+  fleeShootDistBabi: 22,
   /** Laju satwa (m/s) yang dianggap terlalu cepat untuk ditembak dari jauh. */
   fastMoverLaju: 3.2,
   /** Babi menyeruduk lebih dekat dari ini memicu reaksi (m). */
@@ -80,6 +83,8 @@ const TUNING_LIMITS: Readonly<Record<keyof BerburuTuning, readonly [number, numb
   hearRange: [5, 200],
   hearRangeCover: [5, 200],
   fleeShootMaxDist: [0, 80],
+  fleeShootDistCeleng: [0, 80],
+  fleeShootDistBabi: [0, 80],
   fastMoverLaju: [0, 30],
   chargeReactDist: [2, 60],
   chargeShootMinDist: [0, 60],
@@ -166,7 +171,11 @@ export function satwaEconomy(jenis: unknown): SatwaEconomy | undefined {
   return jualKoin === undefined ? base : { ...base, jualKoin };
 }
 
+/** Mode planner: "best" = dihitung otomatis dari sisa jatah, "custom" = jumlah per satwa dari pengguna. */
+export type PlanMode = "best" | "custom";
+
 export interface PlanDraft {
+  mode: PlanMode;
   celeng: number;
   babi: number;
   ayam: number;
@@ -187,6 +196,7 @@ export type PresetId = "max-cuan" | "babi-only" | "ayam-only" | "latihan";
 export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   "max-cuan": {
     id: "max-cuan",
+    mode: "custom",
     label: "Max profit",
     celeng: 2,
     babi: 3,
@@ -199,6 +209,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "babi-only": {
     id: "babi-only",
+    mode: "custom",
     label: "5 Babi",
     celeng: 0,
     babi: 5,
@@ -211,6 +222,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "ayam-only": {
     id: "ayam-only",
+    mode: "custom",
     label: "5 Ayam",
     celeng: 0,
     babi: 0,
@@ -223,6 +235,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "latihan": {
     id: "latihan",
+    mode: "custom",
     label: "Practice",
     celeng: 2,
     babi: 3,
@@ -253,6 +266,10 @@ export function toNonNegInt(val: unknown): number {
   const n = Math.floor(Number(val));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
+
+/** Jumlah satwa rencana (input pengguna / storage): bilangan bulat 0–99. */
+export const MAX_PLAN_COUNT = 99;
+export const toPlanCount = (val: unknown): number => Math.min(MAX_PLAN_COUNT, toNonNegInt(val));
 
 function roundKoin(val: number): number {
   return Math.round(val * 100) / 100;
@@ -340,11 +357,11 @@ export interface HuntingPlan {
 }
 
 export function planHunting(planInput: PlanInput = {}): HuntingPlan {
-  const celeng = toNonNegInt(planInput.celeng);
-  const babi = toNonNegInt(planInput.babi);
-  const ayam = toNonNegInt(planInput.ayam);
-  const tupai = toNonNegInt(planInput.tupai);
-  const tikus = toNonNegInt(planInput.tikus);
+  const celeng = toPlanCount(planInput.celeng);
+  const babi = toPlanCount(planInput.babi);
+  const ayam = toPlanCount(planInput.ayam);
+  const tupai = toPlanCount(planInput.tupai);
+  const tikus = toPlanCount(planInput.tikus);
   const pakaiIzin = planInput.pakaiIzin !== false;
   const beliSenapan = Boolean(planInput.beliSenapan);
   const rawPeluruPerSatwa = Number(planInput.peluruPerSatwa);
@@ -442,19 +459,22 @@ export function parseSavedPlan(raw: string | null): PlanDraft {
     if (parsed && typeof parsed === "object") {
       const r = parsed as Record<string, unknown>;
       return {
-        celeng: toNonNegInt(r.celeng ?? 2),
-        babi: toNonNegInt(r.babi ?? 3),
-        ayam: toNonNegInt(r.ayam ?? 0),
-        tupai: toNonNegInt(r.tupai ?? 0),
-        tikus: toNonNegInt(r.tikus ?? 0),
+        // Planner bawaan Best value; Custom hanya bila dipilih pengguna.
+        mode: r.mode === "custom" ? "custom" : "best",
+        celeng: toPlanCount(r.celeng ?? 2),
+        babi: toPlanCount(r.babi ?? 3),
+        ayam: toPlanCount(r.ayam ?? 0),
+        tupai: toPlanCount(r.tupai ?? 0),
+        tikus: toPlanCount(r.tikus ?? 0),
         pakaiIzin: r.pakaiIzin !== false,
-        peluruPerSatwa: Number(r.peluruPerSatwa) > 0 ? Number(r.peluruPerSatwa) : 1,
+        // Setelan cadangan peluru dihapus: rencana tersimpan lama (1.5×/2×) kembali ke satu peluru per satwa.
+        peluruPerSatwa: 1,
         beliSenapan: Boolean(r.beliSenapan)
       };
     }
   } catch { /* JSON rusak: pakai default */ }
   const { id: _id, label: _label, ...draft } = HUNTING_PLAN_PRESETS["max-cuan"];
-  return draft;
+  return { ...draft, mode: "best" };
 }
 
 export function computeRelativeDirection(relAngleRad: number): string {
@@ -528,7 +548,8 @@ export interface BerburuSnapshot {
   ready?: boolean;
   state?: BerburuPlayerState | null;
   me?: BerburuMe | null;
-  hutan?: { luas_m?: number } | null;
+  /** id + waktu masuk menandai kunjungan hutan (batas satwa berlaku per hutan). */
+  hutan?: { luas_m?: number; id?: string | number; masuk?: string | number } | null;
   wind?: { laju?: number } | null;
   animals?: BerburuAnimal[];
 }
@@ -614,8 +635,14 @@ export function parseBerburuSnapshot(raw: unknown): BerburuSnapshot | null {
       ? raw.animals.map(parseAnimal).filter((a): a is BerburuAnimal => a !== null)
       : []
   };
-  if (isRecord(raw.hutan)) snap.hutan = finite(raw.hutan.luas_m) ? { luas_m: raw.hutan.luas_m } : {};
-  else snap.hutan = null;
+  if (isRecord(raw.hutan)) {
+    const h: NonNullable<BerburuSnapshot["hutan"]> = {};
+    if (finite(raw.hutan.luas_m)) h.luas_m = raw.hutan.luas_m;
+    const idOk = (v: unknown): v is string | number => (typeof v === "string" && v.length <= 80) || finite(v);
+    if (idOk(raw.hutan.id)) h.id = raw.hutan.id;
+    if (idOk(raw.hutan.masuk)) h.masuk = raw.hutan.masuk;
+    snap.hutan = h;
+  } else snap.hutan = null;
   if (isRecord(raw.wind)) snap.wind = finite(raw.wind.laju) ? { laju: raw.wind.laju } : {};
   else snap.wind = null;
   return snap;
@@ -715,11 +742,18 @@ function getMaxShootDist(animal: BerburuAnimal | null | undefined): number {
   return t.shootDistDefault;
 }
 
+function getFleeShootMaxDist(animal: BerburuAnimal | null | undefined): number {
+  const t = activeTuning;
+  if (animal?.jenis === "celeng") return t.fleeShootDistCeleng;
+  if (animal?.jenis === "babi-hutan") return t.fleeShootDistBabi;
+  return t.fleeShootMaxDist;
+}
+
 function isShootableNow(animal: BerburuAnimal | null | undefined): boolean {
   if (!animal || !animal.hidup || animal.sekarat || !animal.los) return false;
   if ((animal.energiSampai || 0) < (animal.energiKepala || 0.3)) return false;
   if ((animal.dist ?? 999) > getMaxShootDist(animal)) return false;
-  if (animal.keadaan === "kabur" && (animal.dist ?? 999) > activeTuning.fleeShootMaxDist) return false;
+  if (animal.keadaan === "kabur" && (animal.dist ?? 999) > getFleeShootMaxDist(animal)) return false;
   return true;
 }
 
@@ -794,9 +828,11 @@ export function selectBestTarget(
     if (a.keadaan === "seruduk" && b.keadaan !== "seruduk") return -1;
     if (b.keadaan === "seruduk" && a.keadaan !== "seruduk") return 1;
 
-    // 2. Prioritize clear line-of-sight, lethal energy, and non-fleeing target
-    const aReady = a.los && (a.energiSampai ?? NaN) >= (a.energiKepala || 0.3) && a.keadaan !== "kabur" ? 1 : 0;
-    const bReady = b.los && (b.energiSampai ?? NaN) >= (b.energiKepala || 0.3) && b.keadaan !== "kabur" ? 1 : 0;
+    // 2. Non-fleeing shootable (2) > Fleeing but within shoot range (1) > Not shootable (0)
+    const aShootable = a.los && (a.energiSampai ?? NaN) >= (a.energiKepala || 0.3);
+    const bShootable = b.los && (b.energiSampai ?? NaN) >= (b.energiKepala || 0.3);
+    const aReady = aShootable ? (a.keadaan !== "kabur" ? 2 : isShootableNow(a) ? 1 : 0) : 0;
+    const bReady = bShootable ? (b.keadaan !== "kabur" ? 2 : isShootableNow(b) ? 1 : 0) : 0;
     if (aReady !== bReady) return bReady - aReady;
 
     // 3. Prefer calmer, slower animals (easier guaranteed hit)
@@ -822,7 +858,7 @@ export function selectBestTarget(
       const lockedEco = satwaEconomy(locked.jenis)?.prioritas ?? 9;
       const bestDist = best.dist ?? 999;
       const lockedDist = locked.dist ?? 999;
-      const lockedFleeing = locked.keadaan === "kabur" && best.keadaan !== "kabur" && best.los;
+      const lockedFleeing = locked.keadaan === "kabur" && best.keadaan !== "kabur" && best.los && !isShootableNow(locked);
       const muchCloserAndEfficient =
         bestEco <= lockedEco &&
         bestDist <= lockedDist * 0.55 &&
@@ -846,11 +882,13 @@ export function canAutoShoot(snapshot: BerburuSnapshot | null | undefined, targe
   const t = activeTuning;
   if (!st.teropong || (st.bidik || 0) < t.minBidik || (snapshot.me?.v || 0) > 0.05) return false;
   if (!target.los) return false;
-  if (target.keadaan === "kabur" && (target.dist || 999) > t.fleeShootMaxDist) return false;
-  if (typeof target.laju === "number" && target.laju > t.fastMoverLaju && (target.dist || 999) > t.fleeShootMaxDist) return false;
+  const fleeMaxDist = getFleeShootMaxDist(target);
+  if (target.keadaan === "kabur" && (target.dist || 999) > fleeMaxDist) return false;
+  const isLargeTarget = target.jenis === "celeng" || target.jenis === "babi-hutan";
+  if (typeof target.laju === "number" && target.laju > (isLargeTarget ? t.fastMoverLaju * 1.4 : t.fastMoverLaju) && (target.dist || 999) > fleeMaxDist) return false;
   if ((target.energiSampai || 0) < (target.energiKepala || 0.3)) return false;
   if (snapshot.me && snapshot.me.aimLockedId !== undefined && snapshot.me.aimLockedId !== target.i) return false;
-  if (typeof target.aimErr === "number" && target.aimErr > t.maxAimErr) return false;
+  if (typeof target.aimErr === "number" && target.aimErr > (isLargeTarget ? t.maxAimErr * 1.5 : t.maxAimErr)) return false;
   return true;
 }
 
@@ -905,9 +943,330 @@ export function parseDailyQuota(text: unknown): DailyQuota | null {
   return perHari > 0 ? { hariIni, perHari } : null;
 }
 
+// --- Planner buru: sisa jatah per satwa ---
+
+/** Kunci jumlah satwa di PlanDraft. */
+export type TargetKey = "celeng" | "babi" | "ayam" | "tupai" | "tikus";
+export type TargetCounts = Record<TargetKey, number>;
+
+export const TARGET_KEYS: readonly TargetKey[] = ["celeng", "babi", "ayam", "tupai", "tikus"];
+
+export const TARGET_JENIS: Readonly<Record<TargetKey, JenisSatwa>> = {
+  celeng: "celeng",
+  babi: "babi-hutan",
+  ayam: "ayam-hutan",
+  tupai: "tupai-kelapa",
+  tikus: "tikus-sawah"
+};
+
+/** Satwa yang direncanakan planner (Best value & Custom); hama tidak sepadan dengan jatah harian. */
+export const PLAN_KEYS: readonly TargetKey[] = ["celeng", "babi", "ayam"];
+
+export function emptyCounts(): TargetCounts {
+  return { celeng: 0, babi: 0, ayam: 0, tupai: 0, tikus: 0 };
+}
+
+export function targetKeyOf(jenis: unknown): TargetKey | null {
+  for (const key of TARGET_KEYS) if (TARGET_JENIS[key] === jenis) return key;
+  return null;
+}
+
+const sumCounts = (c: Readonly<TargetCounts>): number => TARGET_KEYS.reduce((n, k) => n + c[k], 0);
+
+/** Batas per hutan untuk satu satwa (Infinity = tanpa batas khusus, hanya jatah harian). */
+export function speciesCap(key: TargetKey): number {
+  const eco = activeEconomy;
+  if (key === "celeng") return eco.kuotaCelengPerHutan;
+  if (key === "babi") return eco.kuotaBabiPerHutan;
+  return Infinity;
+}
+
+/** Bangkai di snapshot (sudah ditembak, belum diambil): sudah memakai jatah walau belum tercatat. */
+export function countCarcasses(animals: ReadonlyArray<BerburuAnimal | null | undefined> = []): TargetCounts {
+  const counts = emptyCounts();
+  for (const a of animals) {
+    if (!a || a.hidup || isUnreachable(a)) continue;
+    const key = targetKeyOf(a.jenis);
+    if (key) counts[key]++;
+  }
+  return counts;
+}
+
+export interface HuntProgress {
+  /** Buruan yang sudah diambil hari ini (perburuan berizin). */
+  today: TargetCounts;
+  /** Buruan yang sudah diambil di hutan (kunjungan) ini. */
+  forest: TargetCounts;
+  /** Jatah harian dari HUD game; null = tidak terbaca. */
+  quota?: DailyQuota | null;
+  /** Mode latihan terkonfirmasi (chip HUD tanpa kuota): jatah berizin hari ini tidak berlaku. */
+  practice?: boolean;
+  /** Bangkai yang belum diambil. */
+  pending?: TargetCounts;
+  /** Filter satwa aktif: Auto-hunt hanya memburu jenis yang lolos filter, jadi jatah dialokasikan ke sana. */
+  filterMode?: string;
+  /**
+   * Sisa per satwa di hutan ini dari server (GET /api/berburu `kuota`); null/undefined = tidak terbaca, pakai
+   * batas lokal (config − catatan hutan).
+   */
+  forestLeft?: Partial<Record<TargetKey, number | null>>;
+}
+
+export interface HuntBudget {
+  /** Sisa satwa yang boleh ditembak per jenis. */
+  remaining: TargetCounts;
+  /** Total sisa (≤ sisa jatah harian). */
+  total: number;
+  /** Sisa jatah harian (sebelum bangkai yang belum diambil). */
+  dailyLeft: number;
+  /** Target rencana untuk hutan ini (sudah diambil + bangkai + sisa), untuk estimasi profit. */
+  plan: TargetCounts;
+  /** Satwa yang batas hutannya sudah habis (sisa 0, termasuk bangkai yang belum diambil). */
+  capped: Record<TargetKey, boolean>;
+  /** Alasan berhenti bila total 0. */
+  doneReason: string | null;
+}
+
+/** Sisa jatah harian: dari HUD game bila terbaca, selain itu kuota warga dikurangi catatan hari ini. */
+export function dailyLeftOf(progress: Pick<HuntProgress, "today" | "forest" | "quota" | "practice">): number {
+  const q = progress.quota;
+  // Angka HUD bisa tertinggal sesaat setelah ambil: catatan lokal hari ini menahan slot sampai HUD menyusul.
+  if (q) return Math.max(0, q.perHari - Math.max(q.hariIni, sumCounts(progress.today)));
+  // Latihan: batas sesi = kuota warga per kunjungan hutan, terpisah dari jatah berizin.
+  if (progress.practice) return Math.max(0, activeEconomy.kuotaHarianWarga - sumCounts(progress.forest));
+  return Math.max(0, activeEconomy.kuotaHarianWarga - sumCounts(progress.today));
+}
+
+/**
+ * Sisa buruan menurut planner. Custom: jumlah rencana dikurangi yang sudah diambil/ditembak di hutan ini.
+ * Best value: isi sisa jatah harian dengan satwa termahal dulu. Keduanya dibatasi batas per satwa per hutan
+ * dan sisa jatah harian (dipotong mulai satwa termurah).
+ */
+/** Batas bersama planner: sudah dipakai di hutan ini, sisa batas per satwa, dan slot harian yang masih bebas. */
+function limitsOf(progress: HuntProgress): { pending: TargetCounts; dailyLeft: number; slots: number; used(k: TargetKey): number; capLeft(k: TargetKey): number } {
+  const pending = progress.pending ?? emptyCounts();
+  const dailyLeft = dailyLeftOf(progress);
+  const used = (k: TargetKey): number => progress.forest[k] + pending[k];
+  const capLeft = (k: TargetKey): number => {
+    const local = speciesCap(k) - used(k);
+    const server = progress.forestLeft?.[k];
+    // Sisa dari server belum memperhitungkan bangkai yang belum diambil; ambil nilai paling ketat.
+    return Math.max(0, typeof server === "number" ? Math.min(server - pending[k], local) : local);
+  };
+  return { pending, dailyLeft, slots: Math.max(0, dailyLeft - sumCounts(pending)), used, capLeft };
+}
+
+/** Satwa lolos filter Auto-hunt (`all` = semua). */
+export function passesTargetFilter(key: TargetKey, filterMode = "all"): boolean {
+  return filterAnimals([{ jenis: TARGET_JENIS[key] }], filterMode).length > 0;
+}
+
+/**
+ * Jatah harian yang belum tercermin di angka game: `hariIni` dari HUD/server bisa tertinggal setelah ambil.
+ * `seen` = angka game tertinggi hari ini (angka lebih kecil di hari yang sama = respons tertinggal, diabaikan);
+ * `pending` = ambil yang tercatat lokal tapi belum terlihat sebagai kenaikan `seen`. Hari WIB baru mereset.
+ */
+export interface QuotaSync { day: string; seen: number | null; pending: number }
+
+export function syncDailyQuota(sync: Readonly<QuotaSync>, day: string, observed: number | null, newTakes = 0): QuotaSync {
+  let { seen, pending } = sync.day === day ? sync : { seen: null, pending: 0 };
+  if (observed !== null && (seen === null || observed > seen)) {
+    if (seen !== null) pending = Math.max(0, pending - (observed - seen));
+    seen = observed;
+  }
+  return { day, seen, pending: pending + Math.max(0, newTakes) };
+}
+
+/** Kuota dengan angka tertinggi hari ini + ambil yang belum dikonfirmasi game (tidak melebihi jatah). */
+export function confirmedQuota(q: DailyQuota | null, sync: Readonly<QuotaSync>): DailyQuota | null {
+  if (!q) return null;
+  const base = Math.max(q.hariIni, sync.seen ?? 0);
+  return { hariIni: Math.min(q.perHari, base + sync.pending), perHari: q.perHari };
+}
+
+/** Sisa yang diinginkan rencana Custom untuk satu satwa (jumlah rencana dikurangi yang sudah dipakai). */
+const customWant = (draft: Readonly<PlanDraft>, k: TargetKey, used: (k: TargetKey) => number): number =>
+  PLAN_KEYS.includes(k) ? Math.max(0, toPlanCount(draft[k]) - used(k)) : 0;
+
+/**
+ * Nilai maksimum input Custom untuk satu satwa (target hutan ini, termasuk yang sudah diambil): dibatasi batas
+ * per hutan dan slot harian yang belum dipakai satwa lain di rencana.
+ */
+export function customMax(draft: Readonly<PlanDraft>, progress: HuntProgress, key: TargetKey): number {
+  if (!PLAN_KEYS.includes(key)) return 0;
+  const l = limitsOf(progress);
+  // Satwa lain yang tidak lolos filter tidak diburu, jadi tidak memakai slot (sama dengan alokasi huntBudget).
+  const others = PLAN_KEYS.filter((k) => k !== key && passesTargetFilter(k, progress.filterMode)).reduce((n, k) => n + Math.min(customWant(draft, k, l.used), l.capLeft(k)), 0);
+  return l.used(key) + Math.max(0, Math.min(l.capLeft(key), l.slots - others));
+}
+
+export function huntBudget(draft: Readonly<PlanDraft>, progress: HuntProgress): HuntBudget {
+  const { pending, dailyLeft, used, capLeft } = limitsOf(progress);
+  const want = (k: TargetKey): number => draft.mode === "best"
+    ? (PLAN_KEYS.includes(k) ? Infinity : 0)
+    : customWant(draft, k, used);
+  const byValue = [...TARGET_KEYS].sort((a, b) => (satwaEconomy(TARGET_JENIS[b])?.jualKoin ?? 0) - (satwaEconomy(TARGET_JENIS[a])?.jualKoin ?? 0));
+  const passesFilter = (k: TargetKey): boolean => passesTargetFilter(k, progress.filterMode);
+
+  /** Bagi sisa slot harian ke satwa termahal dulu (satwa termurah terpotong bila slot kurang). */
+  const allocate = (include: (k: TargetKey) => boolean): TargetCounts => {
+    let slots = Math.max(0, dailyLeft - sumCounts(pending));
+    const out = emptyCounts();
+    for (const k of byValue) {
+      if (!include(k)) continue;
+      out[k] = Math.min(want(k), capLeft(k), slots);
+      slots -= out[k];
+    }
+    return out;
+  };
+
+  const remaining = allocate(passesFilter);
+  const total = sumCounts(remaining);
+  const plan = emptyCounts();
+  for (const k of TARGET_KEYS) plan[k] = used(k) + remaining[k];
+
+  let doneReason: string | null = null;
+  if (total === 0) {
+    const q = progress.quota;
+    if (dailyLeft === 0) {
+      doneReason = q ? `Daily quota reached (${q.perHari - dailyLeft}/${q.perHari}). Auto-hunt stopped.` : "Daily quota reached. Auto-hunt stopped.";
+    } else if (sumCounts(pending) >= dailyLeft) {
+      doneReason = null; // jatah tersisa terpakai bangkai: ambil dulu, lalu berhenti oleh kuota
+    } else if (sumCounts(allocate(() => true)) > 0) {
+      doneReason = "Nothing left in the plan for this animal filter. Auto-hunt stopped.";
+    } else if (draft.mode === "custom") {
+      doneReason = "Hunt plan complete. Auto-hunt stopped.";
+    } else {
+      doneReason = "Every animal limit is reached. Auto-hunt stopped.";
+    }
+  }
+  const capped = Object.fromEntries(TARGET_KEYS.map((k) => [k, capLeft(k) === 0])) as Record<TargetKey, boolean>;
+  return { remaining, total, dailyLeft, plan, capped, doneReason };
+}
+
+/** Jenis satwa (nilai `jenis` game) yang masih boleh ditembak. */
+export function allowedJenis(budget: Pick<HuntBudget, "remaining">): Set<string> {
+  const out = new Set<string>();
+  for (const k of TARGET_KEYS) if (budget.remaining[k] > 0) out.add(TARGET_JENIS[k]);
+  return out;
+}
+
+// --- Catatan buruan (ks_berburu_tally) ---
+
+/** Tanggal WIB (reset harian game) "YYYY-MM-DD". */
+export function wibDayKey(now: number): string {
+  return new Date(now + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Kunci hutan dari snapshot; "" bila tidak diketahui. Sengaja hanya id (bersama reset harian): arti `masuk`
+ * di game belum terverifikasi, dan kunci yang berubah-ubah akan mereset batas per hutan (berburu melebihi batas).
+ * Masuk lagi ke hutan yang sama di hari yang sama tetap memakai catatan yang sama (konservatif).
+ */
+export function forestKeyOf(snap: BerburuSnapshot | null | undefined): string {
+  const id = snap?.hutan?.id;
+  return id === undefined ? "" : String(id);
+}
+
+export interface HuntTally {
+  day: string;
+  forestKey: string;
+  /** Terakhir berada di hutan ini (ms); kunjungan dianggap berakhir setelah masa izin lewat. */
+  seenAt: number;
+  today: TargetCounts;
+  forest: TargetCounts;
+}
+
+function parseCounts(raw: unknown): TargetCounts {
+  const out = emptyCounts();
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    for (const k of TARGET_KEYS) out[k] = Math.min(1000, toNonNegInt(r[k]));
+  }
+  return out;
+}
+
+/**
+ * Catatan tersimpan (JSON tak tepercaya). Jatah hari ini reset per hari WIB; catatan hutan reset saat pindah
+ * hutan atau setelah tidak berada di hutan selama masa izin (bukan saat tengah malam: masih di hutan yang sama
+ * berarti batas per hutan tetap berlaku).
+ */
+export function parseHuntTally(raw: string | null, day: string, forestKey: string, now = 0): HuntTally {
+  let parsed: Record<string, unknown> = {};
+  try {
+    const v: unknown = JSON.parse(raw || "null");
+    if (v && typeof v === "object") parsed = v as Record<string, unknown>;
+  } catch { /* JSON rusak: mulai dari nol */ }
+  const sameDay = parsed.day === day;
+  const savedForest = typeof parsed.forestKey === "string" ? parsed.forestKey.slice(0, 80) : "";
+  const seenAt = finite(parsed.seenAt) ? parsed.seenAt : 0;
+  const fresh = now - seenAt <= activeEconomy.izinMenit * 60000;
+  // Kunci hutan belum terbaca (snapshot belum siap): pertahankan catatan hutan terakhir.
+  const sameForest = fresh && (forestKey === "" || savedForest === forestKey);
+  return {
+    day,
+    forestKey: forestKey || (sameForest ? savedForest : ""),
+    seenAt: sameForest ? seenAt : now,
+    today: sameDay ? parseCounts(parsed.today) : emptyCounts(),
+    forest: sameForest ? parseCounts(parsed.forest) : emptyCounts()
+  };
+}
+
+/** Tambah satu buruan yang diambil. `countsToday` = perburuan berizin (bukan latihan). */
+export function recordTake(tally: HuntTally, key: TargetKey, countsToday: boolean): HuntTally {
+  const forest = { ...tally.forest, [key]: tally.forest[key] + 1 };
+  const today = countsToday ? { ...tally.today, [key]: tally.today[key] + 1 } : tally.today;
+  return { ...tally, forest, today };
+}
+
+/**
+ * Mendeteksi buruan yang diambil (manual atau otomatis): bangkai yang ditawarkan prompt "ambil" lalu
+ * hilang dari snapshot dalam `windowMs` dihitung sebagai diambil.
+ */
+export function createTakeTracker(windowMs = 20000): {
+  observe(snap: BerburuSnapshot | null | undefined, now: number): TargetKey[];
+  reset(): void;
+} {
+  const watch = new Map<number, { key: TargetKey; at: number }>();
+  const counted = new Set<number>();
+  return {
+    observe(snap, now) {
+      if (!snap?.ready || !snap.state) return [];
+      const animals = snap.animals || [];
+      const ambil = snap.state.ambil;
+      if (ambil) {
+        const dead = animals.filter((a) => !a.hidup && a.i !== undefined);
+        const byId = ambil.i !== undefined ? dead.find((a) => a.i === ambil.i) : undefined;
+        const nearest = byId ?? dead.filter((a) => (a.dist ?? Infinity) <= 4).sort((a, b) => distOf(a) - distOf(b))[0];
+        const key = targetKeyOf(nearest?.jenis);
+        if (nearest?.i !== undefined && key && !counted.has(nearest.i)) watch.set(nearest.i, { key, at: now });
+        // Prompt masih tampil: bangkai belum diambil (daftar satwa yang kosong sesaat bukan pengambilan).
+        return [];
+      }
+      const taken: TargetKey[] = [];
+      for (const [i, w] of watch) {
+        if (now - w.at > windowMs) {
+          watch.delete(i);
+        } else if (!animals.some((a) => a.i === i)) {
+          taken.push(w.key);
+          counted.add(i);
+          watch.delete(i);
+        }
+      }
+      return taken;
+    },
+    reset() {
+      watch.clear();
+      counted.clear();
+    }
+  };
+}
+
 export interface HuntContext {
   /** Jatah harian dari HUD game; null/undefined = tidak diketahui (tidak membatasi). */
   quota?: DailyQuota | null;
+  /** Sisa jatah planner; undefined = tidak membatasi jenis (perilaku lama). */
+  budget?: HuntBudget | null;
 }
 
 export function decideAutoHuntAction(
@@ -917,7 +1276,7 @@ export function decideAutoHuntAction(
   ctx: HuntContext = {}
 ): HuntDecision {
   if (!snap?.ready || !snap.state) {
-    return { type: "idle", reason: "Waiting for the 3D forest…", tone: "wait" };
+    return { type: "idle", reason: "Waiting for the forest…", tone: "wait" };
   }
   const st = snap.state;
   if (st.jatuh) {
@@ -935,7 +1294,12 @@ export function decideAutoHuntAction(
   const animals = snap.animals || [];
   const peluru = st.peluru;
   const hasAmmo = (peluru || 0) > 0;
-  const living = filterAnimals(animals, filterMode).filter((a) => a.hidup);
+  // Planner: hanya satwa yang masih punya sisa jatah (rencana, batas per hutan, kuota harian) yang diburu.
+  const budget = ctx.budget;
+  const allowed = budget ? allowedJenis(budget) : null;
+  const isAllowed = (a: BerburuAnimal): boolean => !allowed || allowed.has(a.jenis ?? "");
+  const huntable = allowed ? animals.filter((a) => !a.hidup || isAllowed(a)) : animals;
+  const living = filterAnimals(huntable, filterMode).filter((a) => a.hidup);
   const hearRange = (st.diSemak || st.diAir) ? t.hearRangeCover : t.hearRange;
   const anyTargetCanHearSprint = living.some((a) => (a.dist ?? 999) <= hearRange);
 
@@ -943,7 +1307,7 @@ export function decideAutoHuntAction(
   // Satwa di seberang sungai tidak bisa menyeruduk sampai ke warga (tidak bisa menyeberang).
   const charging = animals.find((a) => a.hidup && !isUnreachable(a) && a.keadaan === "seruduk" && distOf(a) < t.chargeReactDist);
   if (charging) {
-    if (hasAmmo && isShootableNow(charging) && distOf(charging) >= t.chargeShootMinDist) {
+    if (hasAmmo && isAllowed(charging) && isShootableNow(charging) && distOf(charging) >= t.chargeShootMinDist) {
       return { type: "aim_shoot", target: charging, reason: `Headshot on charging ${charging.nama} (${charging.dist}m)` };
     }
     return { type: "dodge", target: charging, reason: `Dodging a charge (${charging.dist}m)`, tone: "warn" };
@@ -956,7 +1320,7 @@ export function decideAutoHuntAction(
 
   // 3. Select best living target; shoot immediately if within lethal range & clear LOS (flick across multiple targets)
   const shootableCount = living.filter(isShootableNow).length;
-  const target = selectBestTarget(animals, filterMode, lockedId);
+  const target = selectBestTarget(huntable, filterMode, lockedId);
   if (target && hasAmmo && isShootableNow(target)) {
     const aligning = typeof target.aimErr === "number" && target.aimErr > t.maxAimErr;
     const flickPrefix = shootableCount > 1 ? `Flick (${shootableCount} targets) · ` : "";
@@ -1011,8 +1375,13 @@ export function decideAutoHuntAction(
     return { type: "stop", reason: "Out of ammo. Restock at the lodge, then turn Auto-hunt back on.", tone: "warn" };
   }
 
+  // 5c. Rencana selesai / semua batas satwa tercapai (bangkai sudah diambil di langkah 5).
+  if (budget && budget.total === 0 && budget.doneReason) {
+    return { type: "stop", reason: budget.doneReason, tone: "ok" };
+  }
+
   if (!target) {
-    return { type: "idle", reason: "No animals match this filter" };
+    return { type: "idle", reason: allowed ? "No animals left in the plan match this filter" : "No animals match this filter" };
   }
 
   // 6. Position at safe shooting distance with clear LOS (crouch only when validly needed for noise/waspada)
@@ -1045,7 +1414,9 @@ export function decideAutoHuntAction(
     };
   }
 
-  const canRun = !needCrouch && !anyTargetCanHearSprint && distOf(target) > t.runApproachMinDist;
+  const allFleeing = living.length > 0 && living.every((a) => a.keadaan === "kabur");
+  const canRun = (!needCrouch && !anyTargetCanHearSprint && distOf(target) > t.runApproachMinDist)
+    || (allFleeing && distOf(target) > t.approachDefault);
   return {
     type: "walk",
     target,

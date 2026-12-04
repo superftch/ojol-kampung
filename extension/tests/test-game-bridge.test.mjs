@@ -320,7 +320,9 @@ test("game-bridge runtime: stop() dari start() melepas listener, interval, fetch
   const ns = runModule("features/game-bridge/page.ts", h.ctx);
   const stop = ns.start();
   assert.ok(h.count() >= 20, `listener terpasang: ${h.count()}`);
-  assert.equal([...h.timers.values()].filter((t) => t.ms === 50).length, 3, "loop sinkron, auto-pilot diving, auto-pilot ojol");
+  // R6.0: loop sinkron dan auto-pilot diving satu callback 50 ms (urutan sama); interval auto-pilot Ojol
+  // hanya hidup selama autopilot aktif.
+  assert.equal([...h.timers.values()].filter((t) => t.ms === 50).length, 1, "loop sinkron + auto-pilot diving");
   assert.notEqual(h.win.fetch, h.origFetch);
   assert.equal(typeof h.win.__KS_DIVING_DUMP, "function");
 
@@ -486,4 +488,21 @@ test("diving-wallhack: proyektor ESP menghitung arah kamera sekali dan memakai u
   assert.equal(constructed, 2, "satu vektor kerja + satu vektor arah, berapa pun entitasnya");
 
   assert.equal(createProjector(cam, { x: 0, y: 0, z: 0 }, 200, 100), null, "posisi kamera tanpa konstruktor Vector3");
+});
+
+test("game-bridge: interval auto-pilot Ojol 50 ms hanya hidup selama autopilot aktif (R6.0)", () => {
+  const h = makeHarness();
+  const stop = runModule("features/game-bridge/page.ts", h.ctx).start();
+  const fifty = () => [...h.timers.values()].filter((t) => t.ms === 50).length;
+  assert.equal(fifty(), 1, "diam: hanya loop sinkron");
+  const cmd = (action) => h.win.dispatchEvent(new h.win.CustomEvent("ks_ojol_autopilot_command", { detail: { action } }));
+  cmd("start");
+  assert.equal(fifty(), 2, "Start: tick navigasi 50 ms menyala");
+  cmd("start");
+  assert.equal(fifty(), 2, "Start ulang tidak menggandakan interval");
+  cmd("stop");
+  assert.equal(fifty(), 1, "Stop: interval dilepas");
+  cmd("start");
+  stop();
+  assert.equal(h.timers.size, 0);
 });

@@ -180,13 +180,12 @@ test("TPU status: ready, waiting (cooldown), completed, outside Jam Angker", () 
 
 test("TPU HUD text: fixed toggle label with Enabled/Disabled, counts, logs", () => {
   const T = tpuHud.TPU_TEXT;
-  assert.equal(T.lines(true), "Lines · Enabled");
-  assert.equal(T.lines(false), "Lines · Disabled");
+  assert.equal(T.lines, "Lines", "R6.3C: fixed label; state lives in the switch (aria-pressed)");
   assert.equal(T.itemsLeftValue(10), "10/12");
   assert.equal(T.itemsLeftValue(null), "–/12");
   assert.equal(T.start, "Start");
   assert.equal(T.stop, "Stop");
-  assert.equal(T.emptyLog, "No activity yet. Press Start to begin.");
+  assert.equal(T.emptyLog, "No activity yet.");
   assert.equal(T.autoStopped(T.reasonLeftTpu), "Auto-search stopped: you left TPU");
   assert.equal(T.cantStart(T.reasonUnreadable("no data")), "Can't start: couldn't read the game state (no data)");
   assert.equal(T.linesDrawn(1, ""), "1 line drawn to unsearched items");
@@ -198,17 +197,21 @@ test("TPU HUD text: fixed toggle label with Enabled/Disabled, counts, logs", () 
 
 // --- Berburu --------------------------------------------------------------------------------------
 
-test("Berburu toggles: fixed label plus Enabled/Disabled state", () => {
-  assert.equal(berburuHud.toggleText("autoHunt", true), "Auto-hunt · Enabled");
-  assert.equal(berburuHud.toggleText("autoAmbil", false), "Auto-take · Disabled");
+test("Berburu controls (R6.3C): Auto-hunt is a Start/Stop action, assists are switch rows", () => {
+  assert.equal(berburuHud.autoHuntText(false), "Start Auto-hunt");
+  assert.equal(berburuHud.autoHuntText(true), "Stop Auto-hunt");
   const html = berburuHud.hudMarkup(berburuEngine.parseSavedPlan(null), {
     autoHunt: false, autoAim: true, autoShoot: false, autoAmbil: false, esp2d: false, chams3d: false
   });
-  assert.match(html, /id="ks-bb-autoaim" aria-pressed="true">Auto-aim · Enabled</);
+  assert.match(html, /id="ks-bb-autohunt" class="ks-hud__primary" aria-pressed="false">Start Auto-hunt</);
+  assert.match(html, /id="ks-bb-autoaim" class="kp-row kp-row--switch" aria-pressed="true">.*>Auto-aim<\/span>.*class="kp-switch"/);
+  assert.doesNotMatch(html, /· (Enabled|Disabled)/, "no doubled Enabled/Disabled text");
   assert.match(html, />Berburu</);
-  assert.match(html, />Celeng \(13 koin, max 2\)</, "price from game data in koin, Celeng kept");
+  assert.match(html, />Celeng \(13 koin\) <small id="ks-bb-plan-max-celeng"/, "price from game data in koin, Celeng kept; live max filled at render");
   assert.match(html, /data-icon="berburu"/, "activity icon in header");
-  assert.match(html, /Forest permit \(5 koin\)/);
+  assert.doesNotMatch(html, /ks-bb-plan-izin|Forest permit/, "permit cost is automatic, no checkbox");
+  assert.doesNotMatch(html, /ks-bb-plan-tupai|ks-bb-preset/, "Custom only plans Celeng, Babi and Ayam; no presets");
+  assert.doesNotMatch(html, /ks-bb-plan-peluru|Ammo per animal/, "one bullet per animal: no ammo multiplier setting");
   assert.doesNotMatch(html, /\d+k\)/, "no ambiguous 'k' suffix");
   assertEnglish(html.replace(/Celeng|Babi hutan|Ayam hutan|Tupai kelapa|Tikus sawah|Babi|Ayam/g, ""), "Berburu markup");
 });
@@ -219,12 +222,12 @@ test("Berburu currency: prices are koin (jual_milli ÷ 1000), not thousands", ()
   assert.equal(berburuHud.profitBadge(0), "0 koin");
   const plan = berburuEngine.planHunting(berburuEngine.HUNTING_PLAN_PRESETS["max-cuan"]);
   const html = berburuHud.planSummaryHtml(plan);
-  assert.match(html, /Revenue: <b>50 koin<\/b>/);
-  assert.match(html, /Costs: <b>5.5 koin<\/b> \(permit 5 koin \+ ammo 0.5 koin\)/);
-  assert.match(html, /\+44.5 koin \(809% ROI · profit\)/);
+  assert.match(html, /<dt>Sell value · 5 animals<\/dt><dd>50 koin<\/dd>/);
+  assert.match(html, /<dt>Permit<\/dt><dd>5 koin<\/dd>/);
+  assert.match(html, /<dt>Ammo · 5 bullets<\/dt><dd>0.5 koin<\/dd>/);
+  assert.match(html, /Estimated profit<\/dt><dd[^>]*>\+44.5 koin<\/dd>/);
   const loss = berburuHud.planSummaryHtml(berburuEngine.planHunting({ babi: 0, ayam: 0, tupai: 2, tikus: 3, pakaiIzin: true }));
-  assert.match(loss, /· loss\)/);
-  assert.match(loss, /Estimated loss/);
+  assert.match(loss, /Estimated loss<\/dt><dd class="[^"]*ks-hud__tone-danger">−/);
 });
 
 test("Berburu rows, stats, alerts, and auto-hunt reasons are English with accessible icon buttons", () => {
@@ -252,9 +255,29 @@ test("Berburu rows, stats, alerts, and auto-hunt reasons are English with access
   assert.equal(T.statusRunning, "Running");
   assert.equal(T.stoppedEsc, "Stopped manually (Esc)");
   assert.equal(T.takeCooldown(45), "Take cooldown (45s)…");
-  assert.equal(T.planApplied(5, 44.5), "Plan: 5 animals (+44.5 koin)");
 
   const waiting = berburuEngine.decideAutoHuntAction({ ready: false }, "all", null, {});
-  assert.equal(waiting.reason, "Waiting for the 3D forest…");
+  assert.equal(waiting.reason, "Waiting for the forest…");
   assert.equal(berburuEngine.computeRelativeDirection(0), "Ahead");
+});
+
+test("Berburu workspace view: Radar overlay sits right above the assist switches", () => {
+  const html = berburuHud.berburuViewMarkup(berburuEngine.parseSavedPlan(null), {
+    autoHunt: false, autoAim: true, autoShoot: false, autoAmbil: false, esp2d: false, chams3d: false
+  });
+  const radar = html.indexOf('id="ks-berburu-ov-title"');
+  assert.ok(radar > html.indexOf('id="ks-bb-autohunt"'), "after Start Auto-hunt");
+  assert.ok(radar < html.indexOf('id="ks-bb-autoaim"'), "before Auto-aim");
+  assert.ok(radar > html.indexOf('class="ks-bb-card"'), "below the hunt planner");
+});
+
+test("Berburu outside the forest shows one waiting message, not four", () => {
+  const html = berburuHud.berburuViewMarkup(berburuEngine.parseSavedPlan(null), {
+    autoHunt: false, autoAim: true, autoShoot: false, autoAmbil: false, esp2d: false, chams3d: false
+  });
+  assert.match(html, /id="ks-berburu-stats" hidden>/);
+  assert.match(html, /id="ks-berburu-compass" class="[^"]*" hidden>/);
+  assert.equal(html.match(/[Ww]aiting for the/g)?.length, 1, "single waiting line");
+  assert.match(html, /Waiting for the forest · enter it or start practice/);
+  assert.equal("enterForest" in berburuHud.BERBURU_TEXT || "compassWaiting" in berburuHud.BERBURU_TEXT, false);
 });

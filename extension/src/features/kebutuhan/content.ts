@@ -3,6 +3,7 @@
 // dan Kebutuhan Ojol (Bensin/SPBU, Kondisi Mesin/Bengkel, Kuota HP/Konter).
 // Logika murni di engine.ts, eksekutor API di actions.ts, HUD di hud.ts; modul ini orkestrasi runtime.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { gameContext, watchGameContext } from "../../shared/game-context.ts";
 import { formatDuration } from "../../shared/format.ts";
 import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
 import { trackRunState } from "../../shared/run-state.ts";
@@ -20,7 +21,12 @@ import {
   type ParsedCharacter,
   type ParsedOjol
 } from "./engine.ts";
-import { createKebutuhanHud, type KebutuhanHudController } from "./hud.ts";
+import {
+  KEBUTUHAN_TEXT, createKebutuhanHud, mountKebutuhanWorkspaceView,
+  type KebutuhanHudController, type KebutuhanHudHandlers, type KebutuhanViewModel
+} from "./hud.ts";
+import { createViewStore, type ViewStore } from "../../shared/view-store.ts";
+import { workspaceHost, type WorkspaceActivityHandle, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const CONFIG_STORAGE_KEY = "ks_kebutuhan_config";
 const HUD_VISIBLE_KEY = "ks_kebutuhan_hud_visible";
@@ -85,21 +91,97 @@ function createDeps(life: Lifecycle): KebutuhanDeps {
   };
 }
 
+export interface KebutuhanStartOptions {
+  /** Presentasi: workspace (bawaan) atau panel lama (hanya dipakai tes perilaku mesin). Tidak pernah keduanya. */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+/** Penyegaran status (GET baca-saja) saat tampilan workspace dipasang paling sering sekali per interval poll. */
+export const SHOW_REFRESH_MIN_MS = POLL_INTERVAL_MS;
+
+/** Pengikat presentasi workspace: mesin mengisi `impl` saat boot; sebelum itu tampilan hanya menampilkan pemberitahuan. */
+interface WorkspaceLink {
+  store: ViewStore<KebutuhanViewModel>;
+  activity: WorkspaceActivityHandle;
+  impl: (KebutuhanHudHandlers & { onShown(): void }) | null;
+  /** Tampilan workspace sedang terpasang. */
+  shown: boolean;
+}
+
+function readStoredConfig(): ReturnType<typeof parseKebutuhanConfig> {
+  let savedRaw: unknown = null;
+  try {
+    savedRaw = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || "null");
+  } catch { /* storage rusak: pakai default */ }
+  return parseKebutuhanConfig(savedRaw);
+}
+
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: KebutuhanStartOptions = {}): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return () => {};
   console.log("[AutoKebutuhan] Content script v1.0.0 loaded");
-  if (!isKebutuhanPage(window.location.pathname)) return () => {};
-
+  const presentation = options.presentation ?? "workspace";
+  const host = options.host ?? workspaceHost;
   return startFeature((life) => {
+    let link: WorkspaceLink | null = null;
+    if (presentation === "workspace") {
+      // Kebutuhan tinggal di workspace sebagai tampilan aktivitas; tidak ada panel terpisah. Terdaftar sejak awal
+      // (juga di rute pengecualian) agar daftar Activities lengkap; kontrol tampil setelah mesin boot.
+      const store = createViewStore<KebutuhanViewModel>({
+        available: false,
+        state: { config: readStoredConfig(), runState: "ready", statusMessage: MESSAGE.readyPressStart, needs: {}, ojolBars: { bensin: null, kendaraan: null, kuota: null } },
+        logs: []
+      });
+      const proxy: KebutuhanHudHandlers = {
+        onToggleNeed: (key, enabled) => link?.impl?.onToggleNeed(key, enabled),
+        onThresholdInput: (raw) => (link?.impl ? link.impl.onThresholdInput(raw) : clampCharThreshold(raw)),
+        onStartStop: () => link?.impl?.onStartStop(),
+        onRunNow: () => link?.impl?.onRunNow(),
+        onClose: () => {}
+      };
+      const activity = host.register({
+        id: "kebutuhan",
+        label: KEBUTUHAN_TEXT.title,
+        icon: "kebutuhan",
+        followsContext: false,
+        mount: (container, viewLife) => {
+          mountKebutuhanWorkspaceView(container, proxy, store, viewLife);
+          const current = link;
+          if (!current) return;
+          current.shown = true;
+          viewLife.add(() => { current.shown = false; });
+          current.impl?.onShown();
+        }
+      });
+      life.add(() => activity.dispose());
+      link = { store, activity, impl: null, shown: false };
+    }
+    let booted = false;
+    const boot = (): void => {
+      if (booted || life.disposed) return;
+      booted = true;
+      runKebutuhan(life, link);
+    };
+    if (isKebutuhanPage(window.location.pathname)) {
+      boot();
+      return;
+    }
+    // Dimuat di rute pengecualian: bangun saat konteks pertama kali menjadi rute Kebutuhan (CTX-X01).
+    const release = life.add(gameContext().subscribe((next) => {
+      if (!next.known || !isKebutuhanPage(next.path)) return;
+      release();
+      boot();
+    }));
+  });
+}
+
+function runKebutuhan(life: Lifecycle, link: WorkspaceLink | null): void {
+  {
     const reportRun = trackRunState(life, "kebutuhan");
     const deps = createDeps(life);
-
-    let savedRaw: unknown = null;
-    try {
-      savedRaw = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || "null");
-    } catch { /* storage rusak: pakai default */ }
-    const kebConfig = parseKebutuhanConfig(savedRaw);
+    const kebConfig = readStoredConfig();
+    let lastRefreshAt = 0;
 
     let needs: NeedValues = {};
     let ojolBars: OjolBars = { bensin: null, kendaraan: null, kuota: null };
@@ -117,16 +199,25 @@ export function start(): () => void {
       } catch { /* storage penuh/diblokir */ }
     }
 
+    /** Ketersediaan kontrol = aturan lama panel: rute Kebutuhan, atau di mana pun selama berjalan. */
+    const available = (): boolean => routeEligible || kebConfig.enabled;
+
     function updateHUDView(): void {
       const runState = kebutuhanRunState(kebConfig.enabled, asleep);
       reportRun(runState);
-      hud?.update({ config: kebConfig, runState, statusMessage, statusTone, needs, ojolBars });
+      const state = { config: kebConfig, runState, statusMessage, statusTone, needs, ojolBars };
+      hud?.update(state);
+      if (link) {
+        link.activity.setAvailable(available());
+        link.store.set({ available: available(), state, logs: [...logs] });
+      }
     }
 
     function addLog(msg: string, tone?: Tone): void {
       logs.unshift(logEntry(msg, tone));
       if (logs.length > 20) logs.pop();
       hud?.renderLogs(logs);
+      if (link) link.store.set({ ...link.store.get(), logs: [...logs] });
     }
 
     function setStatus(msg: string, tone?: Tone): void {
@@ -135,9 +226,12 @@ export function start(): () => void {
     }
 
     async function refreshStatus(): Promise<{ charData: ParsedCharacter | null; ojolData: ParsedOjol | null }> {
+      lastRefreshAt = Date.now();
       const [kebRes, ojolRes] = await Promise.all([deps.get("/api/kebutuhan"), deps.get("/api/ojol")]);
       const charData = kebRes.ok ? parseKebutuhanResponse(kebRes.data) : null;
       const ojolData = ojolRes.ok ? parseOjolBarsResponse(ojolRes.data) : null;
+      // Cooldown tampilan (C-01) hanya berlaku setelah pemuatan berhasil: muat awal yang gagal dicoba lagi saat dibuka.
+      if (!charData && !ojolData) lastRefreshAt = 0;
       if (life.disposed) return { charData, ojolData };
       if (charData) {
         needs = charData.needs;
@@ -198,47 +292,78 @@ export function start(): () => void {
       }
     }
 
-    function applyVisibility(visible: boolean): void {
-      hud?.setVisible(visible);
-      if (visible) void refreshStatus().catch(() => {});
+    // Visibilitas efektif = pilihan pengguna DAN aturan rute Kebutuhan; tetap tampil selama berjalan agar status
+    // & Stop tidak hilang. Penyegaran (GET baca-saja) hanya saat panel benar-benar berubah menjadi tampil.
+    let userVisible = false;
+    let routeEligible = isKebutuhanPage(window.location.pathname);
+    let shown = false;
+    function applyVisibility(visible: boolean = userVisible): void {
+      if (link) {
+        // Workspace: tidak ada panel untuk ditampilkan; perbarui ketersediaan. Penyegaran terjadi saat tampilan dipasang.
+        updateHUDView();
+        return;
+      }
+      userVisible = visible;
+      const next = userVisible && (routeEligible || kebConfig.enabled);
+      hud?.setVisible(next);
+      if (next && !shown) void refreshStatus().catch(() => {});
+      shown = next;
     }
+    watchGameContext(life, (next) => {
+      if (!next.known) return;
+      routeEligible = isKebutuhanPage(next.path);
+      applyVisibility();
+    });
+
+    const handlers: KebutuhanHudHandlers = {
+      onToggleNeed(key, enabled) {
+        kebConfig.enabledNeeds[key] = enabled;
+        saveSettings();
+      },
+      onThresholdInput(raw) {
+        const v = clampCharThreshold(raw);
+        kebConfig.defaultCharThreshold = v;
+        saveSettings();
+        updateHUDView();
+        return v;
+      },
+      onStartStop() {
+        kebConfig.enabled = !kebConfig.enabled;
+        saveSettings();
+        addLog(kebConfig.enabled ? KEBUTUHAN_STATUS.started : KEBUTUHAN_STATUS.stopped, "info");
+        if (!kebConfig.enabled) setStatus(MESSAGE.readyPressStart);
+        updateHUDView();
+        applyVisibility();
+        if (kebConfig.enabled) void runNeedCycle(true);
+      },
+      onRunNow() {
+        void runNeedCycle(true);
+      },
+      onClose() {
+        applyVisibility(false);
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
+        }
+      }
+    };
 
     function init(): void {
       if (life.disposed) return;
-      hud = createKebutuhanHud(
-        kebConfig,
-        {
-          onToggleNeed(key, enabled) {
-            kebConfig.enabledNeeds[key] = enabled;
-            saveSettings();
-          },
-          onThresholdInput(raw) {
-            const v = clampCharThreshold(raw);
-            kebConfig.defaultCharThreshold = v;
-            saveSettings();
-            updateHUDView();
-            return v;
-          },
-          onStartStop() {
-            kebConfig.enabled = !kebConfig.enabled;
-            saveSettings();
-            addLog(kebConfig.enabled ? KEBUTUHAN_STATUS.started : KEBUTUHAN_STATUS.stopped, "info");
-            if (!kebConfig.enabled) setStatus(MESSAGE.readyPressStart);
-            updateHUDView();
-            if (kebConfig.enabled) void runNeedCycle(true);
-          },
-          onRunNow() {
-            void runNeedCycle(true);
-          },
-          onClose() {
-            applyVisibility(false);
-            if (typeof chrome !== "undefined" && chrome.storage?.local) {
-              chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
-            }
+      if (link) {
+        const wsLink = link;
+        wsLink.impl = {
+          ...handlers,
+          onShown() {
+            // Sama seperti panel lama yang berubah menjadi tampil: satu GET baca-saja, dibatasi saat tampilan sering berganti.
+            if (Date.now() - lastRefreshAt >= SHOW_REFRESH_MIN_MS) void refreshStatus().catch(() => {});
           }
-        },
-        life
-      );
+        };
+        life.add(() => { wsLink.impl = null; });
+        if (wsLink.shown) wsLink.impl.onShown();
+      } else {
+        hud = createKebutuhanHud(kebConfig, handlers, life);
+      }
+
 
       if (hud && typeof chrome !== "undefined" && chrome.storage?.local) {
         chrome.storage.local.get([HUD_VISIBLE_KEY], (res) => {
@@ -266,5 +391,5 @@ export function start(): () => void {
     } else {
       init();
     }
-  });
+  }
 }

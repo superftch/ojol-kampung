@@ -341,6 +341,7 @@ test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everythi
   const sandbox = {
     console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
     window: win,
+    navigation: fakeTarget(), // Navigation API seperti di Chrome
     document: doc,
     Element: class {},
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
@@ -357,7 +358,7 @@ test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everythi
     fetch: async () => ({ ok: false, status: 0, json: async () => null })
   };
   const ns = runModule("features/kebutuhan/content.ts", sandbox);
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
 
   assert.equal(appended.length, 1);
   const hud = appended[0];
@@ -387,7 +388,7 @@ test("Auto-Kebutuhan runtime: tidak aktif di halaman minigame berat", () => {
     window: { location: { pathname: "/mancing" } },
     document: { body: { appendChild: (el) => appended.push(el) } }
   });
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
   assert.equal(typeof stop, "function");
   assert.equal(appended.length, 0);
 });

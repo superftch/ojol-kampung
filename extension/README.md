@@ -1,4 +1,4 @@
-# Chrome Extension: KampungSebelah Helper (Diving, Mancing, Ojol, TPU, Berburu, Futsal & Airsoft)
+# Chrome Extension: Kampung Pocket Lite (dulu KampungSebelah Helper; Diving, Mancing, Ojol, TPU, Berburu, Futsal & Airsoft)
 
 Ekstensi Chrome multi-fitur untuk minigame dan aktivitas di KampungSebelah:
 1. **🎯 Berburu Radar & Sniper (`/berburu`)**: Radar satwa 3D + deteksi halangan pohon (LOS), auto-bidik balistik (kompensasi gravitasi + angin), auto-tembak aman, auto-ambil, proteksi seruduk babi, dan kalkulasi cuan.

@@ -30,8 +30,17 @@ export const MANCING_TEXT = {
   /** Label saat "Finish current catch" aktif (aria-pressed=true): tekan lagi untuk membatalkan. */
   finishCatchArmed: "Stopping after this catch",
   openMiniWindow: "Open mini window",
+  /** R7A.2: aksi di pemberitahuan Mancing (di luar /mancing), dulu tombol popup "Mancing mini window". */
+  openMancingMiniWindow: "Open Mancing mini window",
   pressStart: "Press Start to begin.",
   crewLogCopy: "Copy crew log",
+  /** Workspace (R6.2D): pemberitahuan di luar /mancing (panel lama juga hanya ada di /mancing). */
+  unavailable: "Open Mancing in the game to use this activity.",
+  /** R6.3D: di luar /mancing selama Auto-Mancing menyala (menunggu); Stop memakai jalur Stop yang sama. */
+  offRouteWaiting: "Auto-Mancing is on and resumes when you open Mancing in the game. Stop it here to keep it from resuming.",
+  offRouteStop: "Stop Auto-Mancing",
+  footerLegacy: "Press <b>Esc</b> to stop · Drag the panel edges or corners to resize",
+  footerWorkspace: "Press <b>Esc</b> to stop",
   /** Template (nilai strategiUmpan). "Cumi" & "Laut Lepas" = nama game; sisanya mode buatan extension. */
   templates: { "just-go": "Just go", cumi: "Cumi", "ternak-ikan": "Bait farm", "laut-lepas": "Laut Lepas", numpang: "Ride along" } as Record<string, string>,
   ternakModes: { normal: "Normal", agresif: "Aggressive" } as Record<string, string>,
@@ -102,6 +111,9 @@ export function templateLabel(strategi: string, ternakMode = "normal"): string {
 // ui-text-allow: game item names
 const BAIT_OPTION_NAMES = { cacing: "Cacing Laut", udang: "Udang Hidup", cumi: "Potongan Cumi", ikan: "Ikan Kecil Hidup" } as const;
 
+const MINI_WINDOW_BUTTON = `<button type="button" id="ks-mancing-mini-win" class="ks-hud__icon" aria-label="${MANCING_TEXT.openMiniWindow}" title="${MANCING_TEXT.openMiniWindow}">${icon("miniWindow")}</button>`;
+
+/** Panel lama (hanya dipakai tes perilaku mesin): header seret + lipat, isi kontrol, dan tepi ubah ukuran. */
 export function renderMancingHudMarkup(lobbyServerUrl: string): string {
   return `
     <header id="ks-mancing-header" class="ks-hud__header">
@@ -110,11 +122,40 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
         <span id="ks-mode-pill" class="ks-hud__badge">Natural</span>
       </div>
       <div class="ks-hud__tools">
-        <button type="button" id="ks-mancing-mini-win" class="ks-hud__icon" aria-label="${MANCING_TEXT.openMiniWindow}" title="${MANCING_TEXT.openMiniWindow}">${icon("miniWindow")}</button>
+        ${MINI_WINDOW_BUTTON}
         <button type="button" id="ks-mancing-toggle" class="ks-hud__icon" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-mancing-content" aria-expanded="true"></button>
       </div>
     </header>
+${mancingContentMarkup(lobbyServerUrl, MANCING_TEXT.footerLegacy)}
+    <div class="ks-resize-edge ks-resize-w" data-ks-resize="w" title="Drag to resize width"></div>
+    <div class="ks-resize-edge ks-resize-e" data-ks-resize="e" title="Drag to resize width"></div>
+    <div class="ks-resize-edge ks-resize-s" data-ks-resize="s" title="Drag to resize height"></div>
+    <div class="ks-resize-edge ks-resize-sw" data-ks-resize="sw" title="Drag to resize"></div>
+    <div class="ks-resize-edge ks-resize-se" data-ks-resize="se" title="Drag to resize"></div>
+  `;
+}
 
+/**
+ * Tampilan workspace (R6.2D): judul, mode, jendela mini, dan isi kontrol yang sama dengan panel lama. Tanpa
+ * header seret/lipat dan tanpa tepi ubah ukuran: workspace memiliki bingkai, lipat, dan satu wadah gulir (L-01).
+ */
+export function renderMancingViewMarkup(lobbyServerUrl: string): string {
+  return `
+    <div id="ks-mancing-view" class="ks-hud__stack" data-activity="mancing">
+      <div class="ks-hud__row">
+        <div class="ks-hud__heading">
+          <h3 id="ks-mancing-title" class="ks-hud__title kp-with-icon">${icon("mancing", { size: "lg" })}${MANCING_TEXT.title}</h3>
+          <span id="ks-mode-pill" class="ks-hud__badge">Natural</span>
+        </div>
+        ${MINI_WINDOW_BUTTON}
+      </div>
+${mancingContentMarkup(lobbyServerUrl, MANCING_TEXT.footerWorkspace)}
+    </div>`;
+}
+
+/** Isi kontrol Mancing (bersama panel lama dan tampilan workspace): status, tab, dan semua setelan. */
+function mancingContentMarkup(lobbyServerUrl: string, footerHint: string): string {
+  return `
     <div id="ks-mancing-content" class="ks-content">
       <!-- Pinned Hero: Compact Live Status + Inline Start/Stop -->
       <div class="ks-hero">
@@ -136,7 +177,7 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
           </div>
           <div class="ks-protection-status" role="status">
             <span class="ks-hud__badge ks-live-pill" title="While running, asks Chrome to keep the computer and screen awake.">Keep awake <b id="ks-mancing-anti-sleep" data-state="idle">${PROTECTION_LABELS.idle}</b></span>
-            <span class="ks-hud__badge ks-live-pill" title="While running, stops Chrome from discarding (and reloading) this tab to save memory.">No tab discard <b id="ks-mancing-anti-reload" data-state="idle">${PROTECTION_LABELS.idle}</b></span>
+            <span class="ks-hud__badge ks-live-pill" title="While running, stops Chrome from discarding (and reloading) this tab to save memory.">Keep tab loaded <b id="ks-mancing-anti-reload" data-state="idle">${PROTECTION_LABELS.idle}</b></span>
           </div>
           <div id="ks-mancing-reel-bars" class="ks-hud__divider" style="display: none;">
             <div class="ks-reel-grid">
@@ -259,9 +300,7 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
                 <button type="button" id="ks-ternak-mode-agresif" data-ternak-mode="agresif" class="ks-tpl-btn ks-btn-seg" title="Aggressive: keep farming with Cacing in shallow water until the target; other fish follow the Selling setting.">${MANCING_TEXT.ternakModes.agresif}</button>
               </div>
             </div>
-            <div id="ks-tpl-desc" class="ks-note ks-mt-5">
-              Choose a template above to fill in Setup.
-            </div>
+            <div id="ks-tpl-desc" class="ks-note ks-mt-5" hidden></div>
             <div id="ks-mancing-plan" class="ks-note ks-plan-line">
               <b>Plan:</b> ${MESSAGE.loading}
             </div>
@@ -341,7 +380,13 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
           <div class="ks-card">
             <div class="ks-head">
               <span id="ks-tas-title" class="ks-sec-title">Tas</span>
-              <button type="button" id="ks-tas-select-all" class="ks-ikan-btn ks-btn-compact">Select all</button>
+              <span class="ks-field-inline">
+                <select id="ks-tas-sort" class="ks-select ks-select-compact" aria-label="Sort Tas fish" title="Order of fish in Tas.">
+                  <option value="price" selected>Most expensive</option>
+                  <option value="newest">Newest</option>
+                </select>
+                <button type="button" id="ks-tas-select-all" class="ks-ikan-btn ks-btn-compact">Select all</button>
+              </span>
             </div>
             <div id="ks-tas-list" class="ks-ikan-list ks-scroll">
               <div class="ks-empty">No fish in Tas yet.</div>
@@ -443,76 +488,50 @@ export function renderMancingHudMarkup(lobbyServerUrl: string): string {
             <!-- 7 Core Checkboxes (Line protection selalu aktif & digabung ke deskripsi Auto Gulung) -->
             <div class="ks-card">
               <div class="ks-sec-hd"><span>Core automation</span></div>
-              <div class="ks-chk-grid">
-                <label class="ks-chk" title="Adds human-like timing to every action (Celup, Lempar, Sentak, Gulung, catch handling) and varies click positions.">
-                  <input type="checkbox" id="ks-opt-natural" checked>
-                  <span>Natural</span>
-                </label>
-                <label class="ks-chk" title="Keeps fish in Tas when they aren't sold right away (for example after the sell quota is used).">
-                  <input type="checkbox" id="ks-opt-simpan" checked>
-                  <span>Keep unsold fish</span>
-                </label>
-                <label class="ks-chk" title="Casts automatically: Celup in deep water, or Lempar when Just go or Bait farm uses it.">
-                  <input type="checkbox" id="ks-opt-celup" checked>
-                  <span>Auto Celup</span>
-                </label>
-                <label class="ks-chk" title="Steers the boat to a busy spot (5/5 bars) at the best depth and keeps clear of area limits.">
-                  <input type="checkbox" id="ks-opt-auto-navigasi" checked>
-                  <span>Autopilot</span>
-                </label>
-                <label class="ks-chk" title="Uses Sentak as soon as a fish bites, well within the 10-second limit.">
-                  <input type="checkbox" id="ks-opt-sentak" checked>
-                  <span>Auto Sentak</span>
-                </label>
-                <label class="ks-chk" title="Discards sea trash (like flip-flops) and sells fish when Tas is full and sell quota is left.">
-                  <input type="checkbox" id="ks-opt-jual-penuh" checked>
-                  <span>Trash &amp; full Tas</span>
-                </label>
-                <label class="ks-chk ks-span-all" title="Reels automatically. Line protection is always on: releases at ≥82% or in the red zone so the line won't snap, and reels again below 15% so it won't go slack.">
-                  <input type="checkbox" id="ks-opt-gulung" checked>
-                  <span>Auto Gulung <span class="ks-chk-hint">(with line protection)</span></span>
-                </label>
+              <div class="ks-chk-grid kp-group">
+                <label class="kp-row ks-chk" title="Adds human-like timing to every action (Celup, Lempar, Sentak, Gulung, catch handling) and varies click positions."><span class="kp-row__text"><span class="kp-t-label">Natural</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-natural" checked></label>
+                <label class="kp-row ks-chk" title="Keeps fish in Tas when they aren't sold right away (for example after the sell quota is used)."><span class="kp-row__text"><span class="kp-t-label">Keep unsold fish</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-simpan" checked></label>
+                <label class="kp-row ks-chk" title="Casts automatically: Celup in deep water, or Lempar when Just go or Bait farm uses it."><span class="kp-row__text"><span class="kp-t-label">Auto Celup</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-celup" checked></label>
+                <label class="kp-row ks-chk" title="Steers the boat to a busy spot (5/5 bars) at the best depth and keeps clear of area limits."><span class="kp-row__text"><span class="kp-t-label">Autopilot</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-navigasi" checked></label>
+                <label class="kp-row ks-chk" title="Uses Sentak as soon as a fish bites, well within the 10-second limit."><span class="kp-row__text"><span class="kp-t-label">Auto Sentak</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-sentak" checked></label>
+                <label class="kp-row ks-chk" title="Discards sea trash (like flip-flops) and sells fish when Tas is full and sell quota is left."><span class="kp-row__text"><span class="kp-t-label">Trash &amp; full Tas</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-jual-penuh" checked></label>
+                <label class="kp-row ks-chk" title="Reels automatically. Line protection is always on: releases at ≥82% or in the red zone so the line won't snap, and reels again below 15% so it won't go slack."><span class="kp-row__text"><span class="kp-t-label">Auto Gulung <span class="ks-chk-hint">(with line protection)</span></span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-gulung" checked></label>
               </div>
             </div>
 
             <!-- Opt-in shopping & boat extras -->
             <div class="ks-card">
               <div class="ks-sec-hd"><span>Shopping &amp; boat (optional)</span></div>
-              <div class="ks-chk-grid">
-                <label id="ks-opt-auto-umpan-wrap" class="ks-chk" title="Off by default. Buys the selected Umpan when you run out (Bait farm always buys Cacing Laut).">
-                  <input type="checkbox" id="ks-opt-auto-umpan">
-                  <span>Auto Umpan</span>
-                </label>
-                <label class="ks-chk" title="Off by default. Buys the best Joran upgrade (Samudra → Tonda → Karang) and a cooler box (+Tas slots) when you have enough koin.">
-                  <input type="checkbox" id="ks-opt-auto-upgrade">
-                  <span>Auto upgrade</span>
-                </label>
-                <label id="ks-opt-jaring-lampu-wrap" class="ks-chk ks-span-all" title="Casts the Jaring for free daily Umpan and turns on the boat light at night (18:30–04:30).">
-                  <input type="checkbox" id="ks-opt-jaring-lampu" checked>
-                  <span>Auto Jaring &amp; night light</span>
-                </label>
-                <label class="ks-chk ks-span-all" title="Off by default. Moves sea fish from Tas to your home Kulkas whenever Tas has fish.">
-                  <input type="checkbox" id="ks-opt-auto-kulkas">
-                  <span>Auto move to Kulkas</span>
-                </label>
-                <label class="ks-chk ks-span-all" title="When Tas is full, moves fish to Kulkas if it fits; otherwise eats the cheapest fish (doesn't use sell quota).">
-                  <input type="checkbox" id="ks-opt-smart-tas">
-                  <span>Keep 1 Tas slot free</span>
-                </label>
+              <div class="ks-chk-grid kp-group">
+                <label id="ks-opt-auto-umpan-wrap" class="kp-row ks-chk" title="Off by default. Buys the selected Umpan when you run out (Bait farm always buys Cacing Laut)."><span class="kp-row__text"><span class="kp-t-label">Auto Umpan</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-umpan"></label>
+                <label class="kp-row ks-chk" title="Off by default. Buys the best Joran upgrade (Samudra → Tonda → Karang) and a cooler box (+Tas slots) when you have enough koin."><span class="kp-row__text"><span class="kp-t-label">Auto upgrade</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-upgrade"></label>
+                <label id="ks-opt-jaring-lampu-wrap" class="kp-row ks-chk" title="Casts the Jaring for free daily Umpan and turns on the boat light at night (18:30–04:30)."><span class="kp-row__text"><span class="kp-t-label">Auto Jaring &amp; night light</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-jaring-lampu" checked></label>
+                <label class="kp-row ks-chk" title="Off by default. Moves sea fish from Tas to your home Kulkas whenever Tas has fish."><span class="kp-row__text"><span class="kp-t-label">Auto move to Kulkas</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-auto-kulkas"></label>
+                <label class="kp-row ks-chk" title="When Tas is full, moves fish to Kulkas if it fits; otherwise eats the cheapest fish (doesn't use sell quota)."><span class="kp-row__text"><span class="kp-t-label">Keep 1 Tas slot free</span></span><input type="checkbox" role="switch" class="kp-switch" id="ks-opt-smart-tas"></label>
               </div>
             </div>
           </details>
 
-          <div class="ks-footer-hint">
-            Press <b>Esc</b> to stop · Drag the panel edges or corners to resize
-          </div>
+          <div class="ks-footer-hint">${footerHint}</div>
         </div>
       </div>
-    </div>
-    <div class="ks-resize-edge ks-resize-w" data-ks-resize="w" title="Drag to resize width"></div>
-    <div class="ks-resize-edge ks-resize-e" data-ks-resize="e" title="Drag to resize width"></div>
-    <div class="ks-resize-edge ks-resize-s" data-ks-resize="s" title="Drag to resize height"></div>
-    <div class="ks-resize-edge ks-resize-sw" data-ks-resize="sw" title="Drag to resize"></div>
-    <div class="ks-resize-edge ks-resize-se" data-ks-resize="se" title="Drag to resize"></div>
-  `;
+    </div>`;
+}
+
+/**
+ * R6.3D: tampilan workspace di luar /mancing selama Auto-Mancing menyala (state Waiting). Hanya status + Stop;
+ * kontrol lain tetap di /mancing. Stop memanggil jalur Stop yang sudah ada (toggleAutoMancing(false)).
+ */
+export function renderMancingOffRouteMarkup(): string {
+  return `
+      <div class="ks-hud__stack" data-activity="mancing" id="ks-mancing-offroute">
+        <div class="ks-hud__row">
+          <h3 class="ks-hud__title kp-with-icon">${icon("mancing", { size: "lg" })}${MANCING_TEXT.title}</h3>
+          <span class="ks-hud__badge" data-state="waiting">${EXECUTION_LABEL.waiting}</span>
+        </div>
+        <div class="ks-hud__status" role="status">${MANCING_TEXT.offRouteWaiting}</div>
+        <div class="ks-hud__actions">
+          <button type="button" id="ks-mancing-offroute-stop" class="kp-btn kp-btn--stop kp-with-icon">${icon("stop", { size: "sm" })}${MANCING_TEXT.offRouteStop}</button>
+        </div>
+      </div>`;
 }

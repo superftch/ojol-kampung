@@ -209,8 +209,10 @@ test("markup HUD: data dunia halaman di-escape", () => {
   assert.match(hud.kerangItemHtml({ k, opened: false, skipped: false, available: true, selected: false, rank: 2, dist: "3.0" }), /#2<\/span>Kerang #4/);
 
   const summary = hud.routeSummaryHtml({ mode: "prioritas_300", activeCount: 1, totalDist: 10.4, eta: { text: "<1m>", effectiveSpeedMps: 2 }, teleport: false });
-  assert.match(summary, /300 first: <b>1<\/b> Kerang \(~10 m\)/);
-  assert.match(summary, /~&lt;1m&gt; \(2m\/s\)/);
+  assert.match(summary, /300 first: <b>1<\/b> Kerang/);
+  assert.match(summary, />~10 m</);
+  assert.match(summary, />~&lt;1m&gt;</);
+  assert.match(summary, />2 m\/s</);
 
   const radar = hud.radarHudHtml({ fishHunt: true, fishMode: "all", fishForce: false, antiRugi: false, humanize: true,
     randomTargets: false, route3D: true, teleport: false });

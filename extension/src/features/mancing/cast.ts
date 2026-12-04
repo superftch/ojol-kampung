@@ -4,7 +4,7 @@
 // lemparan terakhir. Content script tidak lagi menyimpan castPending/lastCelupTime sendiri; ia
 // membaca lewat isPending()/lastCastAt() dan membatalkan lewat cancel().
 
-import { GAME_SEL } from "./game-dom.ts";
+import { GAME_SEL, isMancingUiElement } from "./game-dom.ts";
 
 export type Jitter = (min: number, max: number) => number;
 type Schedule = (fn: () => void, ms: number) => unknown;
@@ -78,7 +78,7 @@ export function findCastButton(kind: CastKind, root: QueryRoot = document): HTML
   const scope = root.querySelector(GAME_SEL.root) ?? root;
   const pattern = kind === "celup" ? /\bcelup\b/i : /\blempar\b/i;
   const buttons = Array.from((scope as ParentNode).querySelectorAll?.("button") ?? []);
-  return buttons.find((b) => !b.closest("#ks-mancing-hud") && pattern.test((b.textContent || "").trim())) ?? null;
+  return buttons.find((b) => !isMancingUiElement(b) && pattern.test((b.textContent || "").trim())) ?? null;
 }
 
 interface ReadyCheckable {

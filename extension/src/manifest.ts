@@ -18,7 +18,8 @@ const ICONS = { "16": "icons/icon16.png", "48": "icons/icon48.png", "128": "icon
 export function createManifest(version: string): chrome.runtime.ManifestV3 {
   return {
     manifest_version: 3,
-    name: "KampungSebelah Helper",
+    // R8 (v4.0.0): nama publik. ID extension tidak bergantung pada nama (unpacked = path folder; tanpa `key`).
+    name: "Kampung Pocket Lite",
     version,
     description: "Asisten lengkap Kampung Sebelah: Diving, Mancing, Ojol, Kerja, TPU, Berburu, Futsal & Airsoft.",
     icons: ICONS,
@@ -35,7 +36,7 @@ export function createManifest(version: string): chrome.runtime.ManifestV3 {
       "http://localhost:*/*",
       "http://127.0.0.1:*/*"
     ],
-    action: { default_popup: OUTPUT.popupHtml, default_title: "KampungSebelah Helper", default_icon: ICONS },
+    action: { default_popup: OUTPUT.popupHtml, default_title: "Kampung Pocket Lite", default_icon: ICONS },
     content_scripts: [
       {
         // Dunia terisolasi: HUD, keputusan otomasi, chrome.storage/runtime.

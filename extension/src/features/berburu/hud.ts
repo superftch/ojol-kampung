@@ -3,12 +3,13 @@
 // state dan pengikatan event ada di content.ts. Teks yang berasal dari dunia halaman di-escape.
 import { escapeHtml } from "../../shared/html.ts";
 import { icon } from "../../shared/icons/icon.ts";
-import { formatDuration, formatKoinCompact, formatPercent } from "../../shared/format.ts";
-import { EXECUTION_LABEL, UI_TEXT, configLabel } from "../../shared/ui-text.ts";
+import { formatDuration, formatKoinCompact } from "../../shared/format.ts";
+import { EXECUTION_LABEL, UI_TEXT } from "../../shared/ui-text.ts";
+import { switchButton } from "../../shared/hud-shell.ts";
+import { overlayControlMarkup } from "../../shared/workspace/overlay.ts";
 import {
   SOUND_LEVEL_LABEL,
   berburuEconomy,
-  HUNTING_PLAN_PRESETS,
   computeRelativeDirection,
   filterAnimals,
   getSoundLevel,
@@ -17,13 +18,30 @@ import {
   summarizeAnimalStatuses,
   type BerburuAnimal,
   type BerburuSnapshot,
+  PLAN_KEYS,
+  TARGET_JENIS,
+  TARGET_KEYS,
+  speciesCap,
+  type DailyQuota,
+  type HuntBudget,
   type HuntingPlan,
-  type PlanDraft
+  type PlanDraft,
+  type PlanMode,
+  type TargetCounts
 } from "./engine.ts";
 
 export const BERBURU_HUD_ID = "ks-berburu-hud";
+/** Jangkauan radar mini (m); juga ditampilkan di bilah overlay. */
+export const RADAR_RANGE_M = 110;
+/** Overlay radar (R6.3B): id DOM, kunci posisi (terdaftar di hud-registry) dan kunci preferensi visibilitas. */
+export const BERBURU_RADAR_OVERLAY_ID = "ks-berburu-radar-overlay";
+export const BERBURU_RADAR_POS_KEY = "ks_hud_pos_berburu_radar";
+export const BERBURU_RADAR_VISIBLE_KEY = "ks_berburu_radar_visible";
 
-/** Label tetap tombol toggle; state tampil terpisah sebagai Enabled/Disabled (aria-pressed tetap). */
+/**
+ * Label tetap kontrol biner. R6.3C: Auto-hunt adalah aksi eksekusi (tombol Start/Stop); sisanya preferensi biner
+ * yang tampil sebagai baris switch. Semuanya tetap tombol `aria-pressed` dengan id dan pengikat yang sama.
+ */
 export const TOGGLE_LABELS = {
   autoHunt: "Auto-hunt",
   autoAim: "Auto-aim",
@@ -35,26 +53,22 @@ export const TOGGLE_LABELS = {
 
 export type ToggleKey = keyof typeof TOGGLE_LABELS;
 
-export const toggleText = (key: ToggleKey, on: boolean): string => `${TOGGLE_LABELS[key]} · ${configLabel(on)}`;
-
-/** Status rencana (enum engine) → label tampilan. */
-const PLAN_STATUS_LABEL: Readonly<Record<HuntingPlan["statusLabel"], string>> = {
-  UNTUNG: "profit",
-  RUGI: "loss",
-  IMPAS: "break-even"
-};
+/** Label tombol aksi Auto-hunt: menyebut aksi berikutnya, status eksekusi tetap di lencana dan baris status. */
+export const autoHuntText = (on: boolean): string => `${on ? BERBURU_TEXT.stopHunt : BERBURU_TEXT.startHunt}`;
 
 /** Teks HUD Berburu (English, docs/CONTENT-GUIDELINES.md). Harga Berburu sudah dalam koin (jual_milli ÷ 1000). */
 export const BERBURU_TEXT = {
   title: "Berburu",
-  waitingForest: "Waiting for the 3D forest…",
-  enterForest: "Enter a hunting forest (or practice mode) to start the radar.",
+  startHunt: "Start Auto-hunt",
+  stopHunt: "Stop Auto-hunt",
+  assists: "Assists",
+  unavailable: "Open Berburu in the game to use this activity. Its controls stay here while Auto-hunt is on.",
+  waitingForest: "Waiting for the forest…",
   noAnimalsInFilter: "No animals match this filter.",
   compassReady: "Radar ready",
-  compassWaiting: "Radar waiting for the forest",
   compassNoTarget: "No target animals",
   statusReady: `${EXECUTION_LABEL.ready} · manual control`,
-  statusWaiting: `${EXECUTION_LABEL.waiting} for the forest`,
+  statusWaiting: `${EXECUTION_LABEL.waiting} for the forest · enter it or start practice`,
   statusRunning: EXECUTION_LABEL.running,
   statusStopped: `${EXECUTION_LABEL.stopped} · manual control`,
   stoppedEsc: `${EXECUTION_LABEL.stopped} manually (Esc)`,
@@ -62,17 +76,28 @@ export const BERBURU_TEXT = {
   resumingSoon: "Resuming shortly…",
   takeCooldown: (seconds: number): string => `Take cooldown (${formatDuration(seconds * 1000)})…`,
   tooFast: "Too fast. Waiting 8s…",
-  planApplied: (targets: number, netProfit: number): string =>
-    `Plan: ${targets} ${targets === 1 ? "animal" : "animals"} (${profitBadge(netProfit)})`,
-  planToggle: "Plan & profit estimate",
-  permit: (koin: number): string => `Forest permit (${formatKoinCompact(koin)})`,
-  ammoPerAnimal: "Ammo per animal",
-  ammoExact: "1× (exact)",
-  ammoSafe: "1.5× (safe)",
-  ammoSpare: "2× (spare)",
-  applyPlan: "Apply plan & filter",
-  filterHighRoi: "Best value",
+  planToggle: "Hunt planner",
+  plannerLabel: "Planner",
+  modeBest: "Best value",
+  modeCustom: "Custom",
+  modeBestHint: "Fills today's remaining quota with the most valuable animals, within each animal's forest limit.",
+  todayQuota: (left: number): string => `Daily quota · ${left} left to hunt`,
+  noneLeft: "None left in forest",
+  caughtNoneLeft: (n: number): string => `${n} caught · none left`,
+  notPlanned: "Not planned",
+  caughtOf: (caught: number, target: number): string => `${caught} of ${target} caught`,
+  caughtDone: (caught: number, target: number): string => `${caught} of ${target} · done`,
+  progressLabel: "Hunt progress",
+  sellValue: (n: number): string => `Sell value · ${n} ${n === 1 ? "animal" : "animals"}`,
+  permit: "Permit",
+  permitPaid: "Paid",
+  ammoCost: (n: number): string => `Ammo · ${n} ${n === 1 ? "bullet" : "bullets"}`,
+  estProfit: "Estimated profit",
+  estLoss: "Estimated loss",
+  maxCount: (n: number): string => `max ${n}`,
+  planNone: "Nothing left to hunt today.",
   filterAll: "All",
+  filterLabel: "Animal filter",
   cocking: "Cocking",
   loaded: "Ready",
   empty: "Empty",
@@ -103,7 +128,14 @@ export const BERBURU_TEXT = {
   chargingCount: (n: number): string => `${n} charging`,
   calmCount: (n: number): string => `${n} calm`,
   carcassReady: "Ready to take",
-  noLineOfSight: "No line of sight"
+  noLineOfSight: "No line of sight",
+  radarTitle: "Radar",
+  radarLabel: "Berburu radar",
+  radarCanvasLabel: "Berburu radar: animals around you, facing up. The animal list in the workspace shows the same targets.",
+  radarHintShown: "Visible · drag to move",
+  radarHintContext: "Shows in the hunting forest",
+  radarHintHidden: "Hidden",
+  nearestShort: (name: string, dist: number | undefined): string => `${name} · ${dist ?? "?"} m`
 } as const;
 
 export interface HudToggles {
@@ -115,20 +147,12 @@ export interface HudToggles {
   chams3d: boolean;
 }
 
-function toggleButton(id: string, key: ToggleKey, on: boolean, extraClass = ""): string {
-  const cls = extraClass ? ` class="${extraClass}"` : "";
-  return `<button type="button" id="${id}"${cls} aria-pressed="${on}">${toggleText(key, on)}</button>`;
+function toggleButton(id: string, key: ToggleKey, on: boolean): string {
+  return switchButton(id, TOGGLE_LABELS[key], on);
 }
 
 /** Markup awal HUD (isi #ks-berburu-hud). Angka rencana sudah dinormalisasi parseSavedPlan. */
 export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
-  const num = (v: number): string => escapeHtml(String(v));
-  const eco = berburuEconomy();
-  // Nama satwa = nama game (SATWA_ECONOMY); harga jual sudah dalam koin.
-  const satwaLabel = (jenis: string, extra = ""): string => {
-    const s = satwaEconomy(jenis);
-    return s ? `${s.nama} (${formatKoinCompact(s.jualKoin)}${extra})` : jenis;
-  };
   return `
         <header id="ks-berburu-hdr" class="ks-hud__header">
           <div class="ks-hud__heading">
@@ -137,86 +161,103 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
           <div class="ks-hud__tools">
             <button id="ks-berburu-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-berburu-body" aria-expanded="true"></button>
           </div>
-        </header>
-        <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;">
+        </header>${hudBodyMarkup(planDraft, toggles, { bodyClass: "ks-hud__body", listClass: "ks-hud__scroll" })}`;
+}
+
+/**
+ * Isi kontrol Berburu (bersama panel lama dan tampilan workspace R6.2C). Di workspace daftar satwa tidak
+ * menggulir sendiri: tampilan aktivitas sudah satu wadah gulir (L-01).
+ */
+export function hudBodyMarkup(planDraft: PlanDraft, toggles: HudToggles, opts: { bodyClass: string; listClass: string; overlay?: boolean }): string {
+  const num = (v: number): string => escapeHtml(String(v));
+  const eco = berburuEconomy();
+  // Nama satwa = nama game (SATWA_ECONOMY); harga jual sudah dalam koin.
+  const satwaLabel = (jenis: string, extra = ""): string => {
+    const s = satwaEconomy(jenis);
+    return s ? `${s.nama} (${formatKoinCompact(s.jualKoin)}${extra})` : jenis;
+  };
+  return `
+        <div id="ks-berburu-body" class="${opts.bodyClass}" style="display:flex;">
           <div id="ks-berburu-alert" class="ks-hud__alert" role="alert" hidden></div>
-          <div class="ks-bb-radar-wrap">
-            <canvas id="ks-berburu-radar" width="116" height="116"></canvas>
+          <div class="ks-bb-radar-wrap"${opts.overlay ? ' data-overlay="true"' : ""}>
+            ${opts.overlay ? "" : `<canvas id="ks-berburu-radar" width="116" height="116"></canvas>`}
             <div class="ks-bb-readout">
-              <div id="ks-berburu-stats">
-                <span class="ks-bb-span2">${BERBURU_TEXT.waitingForest}</span>
-              </div>
-              <div id="ks-berburu-compass" class="ks-hud__ellipsis ks-hud__tone-accent">${BERBURU_TEXT.compassReady}</div>
-              <div id="ks-berburu-autostatus" class="ks-hud__ellipsis" aria-live="polite">${BERBURU_TEXT.statusReady}</div>
+              <div id="ks-berburu-stats" hidden></div>
+              <div id="ks-berburu-compass" class="ks-hud__ellipsis ks-hud__tone-accent" hidden>${BERBURU_TEXT.compassReady}</div>
+              <div id="ks-berburu-autostatus" class="ks-hud__ellipsis" aria-live="polite">${BERBURU_TEXT.statusWaiting}</div>
             </div>
           </div>
           <div class="ks-bb-card">
             <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false">
-              <span>${escapeHtml(BERBURU_TEXT.planToggle)}</span>
+              <span>${escapeHtml(BERBURU_TEXT.planToggle)} · <span id="ks-bb-plan-mode-label">${escapeHtml(modeLabel(planDraft.mode))}</span></span>
               <span id="ks-bb-plan-badge" class="ks-hud__tone-ok"></span>
             </button>
+            <div id="ks-bb-progress" class="ks-hud__small" role="status" aria-label="${BERBURU_TEXT.progressLabel}"></div>
             <div id="ks-bb-plan-body" style="display:none;">
-              <div class="ks-bb-presets">
-                ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button type="button" class="ks-bb-preset ks-hud__ellipsis" data-preset="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`).join("")}
+              <div class="kp-seg kp-seg--buttons" role="group" aria-label="${BERBURU_TEXT.plannerLabel}">
+                ${(["best", "custom"] as const).map((m) => `<button type="button" class="ks-bb-mode" data-mode="${m}" aria-pressed="${planDraft.mode === m}">${escapeHtml(modeLabel(m))}</button>`).join("")}
               </div>
-              <div class="ks-bb-plan-grid">
-                <label class="ks-hud__field ks-bb-span2">
-                  <span>${escapeHtml(satwaLabel("celeng", `, max ${eco.kuotaCelengPerHutan}`))}</span>
-                  <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${num(planDraft.celeng)}" class="ks-bb-num">
-                </label>
-                <label class="ks-hud__field">
-                  <span>${escapeHtml(satwaLabel("babi-hutan"))}</span>
-                  <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${num(planDraft.babi)}" class="ks-bb-num">
-                </label>
-                <label class="ks-hud__field">
-                  <span>${escapeHtml(satwaLabel("ayam-hutan"))}</span>
-                  <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${num(planDraft.ayam)}" class="ks-bb-num">
-                </label>
-                <label class="ks-hud__field">
-                  <span>${escapeHtml(satwaLabel("tupai-kelapa"))}</span>
-                  <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${num(planDraft.tupai)}" class="ks-bb-num">
-                </label>
-                <label class="ks-hud__field">
-                  <span>${escapeHtml(satwaLabel("tikus-sawah"))}</span>
-                  <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${num(planDraft.tikus)}" class="ks-bb-num">
-                </label>
-              </div>
-              <div class="ks-bb-plan-opts">
-                <label>
-                  <input id="ks-bb-plan-izin" type="checkbox" ${planDraft.pakaiIzin ? "checked" : ""}>
-                  <span>${escapeHtml(BERBURU_TEXT.permit(eco.izinKoin))}</span>
-                </label>
-                <label>
-                  <span>${BERBURU_TEXT.ammoPerAnimal}</span>
-                  <select id="ks-bb-plan-peluru">
-                    <option value="1" ${planDraft.peluruPerSatwa === 1 ? "selected" : ""}>${BERBURU_TEXT.ammoExact}</option>
-                    <option value="1.5" ${planDraft.peluruPerSatwa === 1.5 ? "selected" : ""}>${BERBURU_TEXT.ammoSafe}</option>
-                    <option value="2" ${planDraft.peluruPerSatwa === 2 ? "selected" : ""}>${BERBURU_TEXT.ammoSpare}</option>
-                  </select>
-                </label>
+              <div id="ks-bb-plan-best-hint" class="ks-hud__small ks-hud__tone-muted"${planDraft.mode === "best" ? "" : " hidden"}>${escapeHtml(BERBURU_TEXT.modeBestHint)}</div>
+              <div id="ks-bb-plan-custom" class="ks-bb-plan-custom"${planDraft.mode === "custom" ? "" : " hidden"}>
+                <div class="ks-bb-plan-grid">
+                  ${PLAN_KEYS.map((k) => `<label class="ks-hud__field">
+                    <span>${escapeHtml(satwaLabel(TARGET_JENIS[k]))} <small id="ks-bb-plan-max-${k}" class="ks-hud__tone-muted"></small></span>
+                    <input id="ks-bb-plan-${k}" type="number" min="0" max="${eco.kuotaHarianWarga}" value="${num(planDraft[k])}" class="ks-bb-num" inputmode="numeric">
+                  </label>`).join("")}
+                </div>
               </div>
               <div id="ks-bb-plan-summary" class="ks-hud__panel"></div>
-              <button type="button" id="ks-bb-plan-apply">${escapeHtml(BERBURU_TEXT.applyPlan)}</button>
             </div>
           </div>
-          <div class="ks-bb-filters">
+          <div class="ks-bb-filters kp-seg kp-seg--buttons" role="group" aria-label="${BERBURU_TEXT.filterLabel}">
+            <button type="button" class="ks-bb-flt" data-flt="all">${BERBURU_TEXT.filterAll}</button>
             <button type="button" class="ks-bb-flt" data-flt="celeng">Celeng</button>
             <button type="button" class="ks-bb-flt" data-flt="babi">Babi</button>
-            <button type="button" class="ks-bb-flt" data-flt="high-roi">${BERBURU_TEXT.filterHighRoi}</button>
             <button type="button" class="ks-bb-flt" data-flt="ayam">Ayam</button>
-            <button type="button" class="ks-bb-flt" data-flt="all">${BERBURU_TEXT.filterAll}</button>
           </div>
-          ${toggleButton("ks-bb-autohunt", "autoHunt", toggles.autoHunt, "ks-hud__primary")}
-          <div class="ks-bb-toggles">
+          <button type="button" id="ks-bb-autohunt" class="ks-hud__primary" aria-pressed="${toggles.autoHunt}"${toggles.autoHunt ? ' data-action="stop"' : ""}>${autoHuntText(toggles.autoHunt)}</button>
+          ${opts.overlay ? overlayControlMarkup("ks-berburu") : ""}
+          <div class="ks-bb-toggles kp-group" role="group" aria-label="${BERBURU_TEXT.assists}">
             ${toggleButton("ks-bb-autoaim", "autoAim", toggles.autoAim)}
             ${toggleButton("ks-bb-autoshoot", "autoShoot", toggles.autoShoot)}
             ${toggleButton("ks-bb-autoambil", "autoAmbil", toggles.autoAmbil)}
             ${toggleButton("ks-bb-esp2d", "esp2d", toggles.esp2d)}
             ${toggleButton("ks-bb-chams3d", "chams3d", toggles.chams3d)}
           </div>
-          <div id="ks-berburu-list" class="ks-hud__scroll"></div>
+          <div id="ks-berburu-list"${opts.listClass ? ` class="${opts.listClass}"` : ""}></div>
         </div>
       `;
+}
+
+export const modeLabel = (mode: PlanMode): string => mode === "best" ? BERBURU_TEXT.modeBest : BERBURU_TEXT.modeCustom;
+
+/**
+ * Progres buruan (isi #ks-bb-progress): meter jatah harian, lalu satu baris per satwa dengan status teks
+ * (tertangkap/target, selesai, stok hutan habis); tidak hanya warna.
+ */
+export function planProgressHtml(forest: Readonly<TargetCounts>, today: Readonly<TargetCounts>, quota: DailyQuota | null | undefined, budget: HuntBudget): string {
+  const perDay = quota?.perHari ?? berburuEconomy().kuotaHarianWarga;
+  const doneToday = Math.min(perDay, quota ? quota.hariIni : TARGET_KEYS.reduce((n, k) => n + today[k], 0));
+  const ratio = perDay > 0 ? doneToday / perDay : 1;
+  const meter = `<div class="kp-meter" data-level="${doneToday >= perDay ? "warn" : "ok"}">
+      <span class="kp-t-desc">${escapeHtml(BERBURU_TEXT.todayQuota(budget.total))}</span>
+      <span class="kp-meter__value">${doneToday}/${perDay}</span>
+      <span class="kp-meter__track"><span class="kp-meter__fill" style="--value:${ratio.toFixed(3)}"></span></span>
+    </div>`;
+  const rows = TARGET_KEYS.filter((k) => PLAN_KEYS.includes(k) || forest[k] > 0).map((k) => {
+    const name = satwaEconomy(TARGET_JENIS[k])?.nama ?? k;
+    const caught = forest[k];
+    const target = budget.plan[k];
+    const capped = budget.capped[k] && speciesCap(k) !== Infinity && budget.remaining[k] === 0 && caught < speciesCap(k);
+    let text: string;
+    let tone = "";
+    if (capped) { text = caught > 0 ? BERBURU_TEXT.caughtNoneLeft(caught) : BERBURU_TEXT.noneLeft; tone = "ks-hud__tone-warn"; }
+    else if (target === 0) { text = BERBURU_TEXT.notPlanned; tone = "ks-hud__tone-muted"; }
+    else if (budget.remaining[k] === 0) { text = BERBURU_TEXT.caughtDone(caught, target); tone = "ks-hud__tone-ok"; }
+    else text = BERBURU_TEXT.caughtOf(caught, target);
+    return `<dt>${escapeHtml(name)}</dt><dd${tone ? ` class="${tone}"` : ""}>${escapeHtml(text)}</dd>`;
+  }).join("");
+  return `${meter}<dl class="kp-kv ks-bb-animals">${rows}</dl>`;
 }
 
 /** Kelas warna (token) untuk nilai profit. */
@@ -226,31 +267,22 @@ export const profitTone = (netProfit: number): string =>
 /** Nilai sudah dalam koin: "+44.5 koin" / "−2.1 koin" / "0 koin". */
 export const profitBadge = (netProfit: number): string => `${netProfit > 0 ? "+" : ""}${formatKoinCompact(netProfit)}`;
 
-/** Ringkasan rencana (isi #ks-bb-plan-summary). */
-export function planSummaryHtml(plan: HuntingPlan): string {
+/** Ringkasan biaya & hasil (isi #ks-bb-plan-summary); jumlah per satwa ada di baris progres. */
+export function planSummaryHtml(plan: HuntingPlan, extra: { notice?: string | null; permitActive?: boolean } = {}): string {
+  const warn = (text: string): string =>
+    `<div class="ks-hud__small ks-hud__tone-warn ks-bb-sum-warn kp-with-icon">${icon("warning", { size: "sm" })}<span>${escapeHtml(text)}</span></div>`;
+  // Tidak ada yang bisa diburu (jatah harian habis, batas tercapai): tampilkan alasannya saja.
+  if (plan.totalTarget === 0) return warn(extra.notice ?? BERBURU_TEXT.planNone);
   const tone = profitTone(plan.netProfit);
   const firstWarning = plan.warnings[0];
-  const warnHtml = firstWarning !== undefined
-    ? `<div class="ks-hud__small ks-hud__tone-warn ks-bb-sum-warn kp-with-icon">${icon("warning", { size: "sm" })}<span>${escapeHtml(firstWarning)}</span></div>`
-    : "";
-  return `
-            <div class="ks-bb-sum-row">
-              <span>Targets: <b>${plan.totalTarget}/${berburuEconomy().kuotaHarianWarga}</b> (${plan.totalPorsi} portions)</span>
-              <span>Ammo: <b>${plan.estimasiPeluru}</b> (${plan.packPeluru} ${plan.packPeluru === 1 ? "pack" : "packs"})</span>
-            </div>
-            <div class="ks-bb-sum-row">
-              <span>Revenue: <b>${formatKoinCompact(plan.omzetKoin)}</b></span>
-              <span>Costs: <b>${formatKoinCompact(plan.totalBiaya)}</b> (permit ${formatKoinCompact(plan.biayaIzin)} + ammo ${formatKoinCompact(plan.biayaPeluru)})</span>
-            </div>
-            <div class="ks-bb-sum-row ks-bb-sum-total">
-              <span>Estimated profit:</span>
-              <span class="ks-bb-profit ${tone}">${profitBadge(plan.netProfit)} (${formatPercent(plan.roiPersen)} ROI · ${PLAN_STATUS_LABEL[plan.statusLabel]})</span>
-            </div>
-            ${warnHtml}
-          `;
+  return `<dl class="kp-kv ks-bb-plan-kv">
+      <dt>${BERBURU_TEXT.sellValue(plan.totalTarget)}</dt><dd>${formatKoinCompact(plan.omzetKoin)}</dd>
+      <dt>${BERBURU_TEXT.permit}</dt><dd>${extra.permitActive ? BERBURU_TEXT.permitPaid : formatKoinCompact(plan.biayaIzin)}</dd>
+      <dt>${BERBURU_TEXT.ammoCost(plan.estimasiPeluru)}</dt><dd>${formatKoinCompact(plan.biayaPeluru)}</dd>
+      <dt class="ks-bb-sum-total">${plan.netProfit < 0 ? BERBURU_TEXT.estLoss : BERBURU_TEXT.estProfit}</dt><dd class="ks-bb-sum-total ks-bb-profit ${tone}">${profitBadge(plan.netProfit)}</dd>
+    </dl>${firstWarning !== undefined ? warn(firstWarning) : ""}`;
 }
 
-export const WAITING_STATS_HTML = `<span class="ks-bb-span2">${BERBURU_TEXT.enterForest}</span>`;
 export const EMPTY_LIST_HTML = `<div class="ks-hud__meta ks-bb-empty">${BERBURU_TEXT.noAnimalsInFilter}</div>`;
 
 /** Statistik pemain (isi #ks-berburu-stats) untuk snapshot siap. */
@@ -381,7 +413,7 @@ export function drawRadar(
 ): void {
   const cx = w / 2;
   const cy = h / 2;
-  const maxRange = 110;
+  const maxRange = RADAR_RANGE_M;
   const rMax = w / 2 - 4;
 
   ctx.clearRect(0, 0, w, h);
@@ -443,4 +475,15 @@ export function drawRadar(
       ctx.stroke();
     }
   }
+}
+
+/** Tampilan workspace (R6.2C): judul, pemberitahuan di luar rute, dan kontrol yang sama dengan panel lama. */
+export function berburuViewMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
+  return `
+      <div class="ks-hud__stack" data-activity="berburu" id="ks-berburu-view">
+        <div class="ks-hud__row">
+          <h3 id="ks-berburu-hud-title" class="ks-hud__title kp-with-icon">${icon("berburu", { size: "lg" })}${BERBURU_TEXT.title}</h3>
+        </div>
+        <div id="ks-berburu-unavailable" class="ks-hud__status" role="status" hidden>${escapeHtml(BERBURU_TEXT.unavailable)}</div>${hudBodyMarkup(planDraft, toggles, { bodyClass: "ks-hud__stack", listClass: "", overlay: true })}
+      </div>`;
 }

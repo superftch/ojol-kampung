@@ -171,19 +171,6 @@ test("Popup daily status helpers", async (t) => {
     assert.deepEqual(malam, { enabled: true, buka: true, lampuMati: 2 });
   });
 
-  await t.test("popup.html punya elemen kartu status & setiap switch", () => {
-    const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    assert.match(html, /id="daily-status-card"/, "popup.html missing #daily-status-card");
-    for (const id of [
-      "status-reset-time", "btn-refresh-daily-status", "status-berburu-jatah", "status-berburu-curug",
-      "status-berburu-seberang", "status-mutiara-count", "status-mutiara-sub", "status-mancing-jual",
-      "status-mancing-sub", "status-tpu-angker", "status-tpu-sub", "status-ojol", "status-ojol-sub", "status-kebutuhan", "status-kebutuhan-sub", "status-kerja", "status-kerja-sub",
-      // Switch panel dibangun dari registri (tab HUD); hanya Stay online yang statis.
-      "btn-toggle-presence", "hud-persistent-list", "hud-contextual-list", "btn-reset-all-positions", "about-version", "about-build"
-    ]) {
-      assert.match(html, new RegExp(`id="${id}"`), `popup.html missing #${id}`);
-    }
-  });
 });
 
 test("popup: teks kartu status dari hasil fetch (login gagal, kosong, server clock)", async () => {
@@ -225,97 +212,72 @@ test("popup: teks kartu status dari hasil fetch (login gagal, kosong, server clo
   assert.equal(shouldCacheDailyStatus({ mancingRes: ok({ jual: {} }) }), true);
 });
 
-test("popup: setelan futsal tersimpan divalidasi per kolom", async () => {
-  const { mergeFutsalSettings, DEFAULT_FUTSAL_SETTINGS } = await import("../src/entrypoints/popup/popup.ts");
-  assert.deepEqual(mergeFutsalSettings(undefined), DEFAULT_FUTSAL_SETTINGS);
-  assert.deepEqual(mergeFutsalSettings({ mode: "tim", perTim: "3", tingkat: 9, autoStart: 0 }),
-    { mode: "tim", perTim: 3, tingkat: "sulit", autoStart: false });
-  assert.equal(mergeFutsalSettings({ perTim: "x" }).perTim, 4);
-});
-
-test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async () => {
+test("R7A.2 popup minimal: boot = satu halaman remote; tanpa Home/Monitor/Settings, opsi Futsal, atau status harian", async () => {
   const { runModule } = await import("./helpers/bundle.mjs");
   const els = new Map();
   const el = (id) => {
     if (!els.has(id)) {
       const node = {
-        id, attrs: {}, textContent: "", innerHTML: "", className: "", hidden: false, disabled: false, tabIndex: 0, value: "", checked: false,
-        listeners: {}, children: [],
-        state: { textContent: "" },
+        id, attrs: {}, dataset: {}, textContent: "", innerHTML: "", className: "", hidden: true, disabled: false, tabIndex: 0, value: "", checked: false,
+        listeners: {}, children: [], onclick: null,
         setAttribute(k, v) { this.attrs[k] = v; },
         getAttribute(k) { return this.attrs[k] ?? null; },
         removeAttribute(k) { delete this.attrs[k]; },
         closest() { return null; },
-        querySelector(sel) { return sel === ".state" ? this.state : null; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
         addEventListener(t, fn) { this.listeners[t] = fn; },
         appendChild(c) { this.children.push(c); },
-        append(...c) { this.children.push(...c); }
+        append(...c) { this.children.push(...c); },
+        replaceChildren(...c) { this.children = c; }
       };
       els.set(id, node);
     }
     return els.get(id);
   };
-  const store = { ks_kerja_hud_visible: true };
-  const created = [];
-  const intervals = [];
-  const ls = new Map([["ks_popup_active_tab", "panels"]]);
+  const store = { ks_ui_theme: "dark", ks_futsal_settings: { mode: "team", autoStart: false, perTim: 3 } };
+  const fetched = [];
+  const sent = [];
   const chrome = {
     storage: { local: {
-      get: (keys, cb) => cb(Object.fromEntries(keys.filter((k) => k in store).map((k) => [k, store[k]]))),
+      get: (keys, cb) => { const r = Object.fromEntries([keys].flat().filter((k) => k in store).map((k) => [k, store[k]])); return cb ? cb(r) : Promise.resolve(r); },
       set: (items, cb) => { Object.assign(store, items); cb?.(); return Promise.resolve(); }
     } },
     runtime: { getManifest: () => ({ version: "9.9.9" }) },
-    tabs: { create: (o) => { created.push(o.url); return Promise.resolve(); } }
+    tabs: {
+      query: async (info) => (info.active ? [{ id: 7 }] : [{ id: 7, windowId: 1, url: "https://www.kampungsebelah.com/mancing", status: "complete" }]),
+      sendMessage: async (id, msg) => { sent.push([id, msg.type]); return { mancing: "running" }; },
+      create: async () => { throw new Error("tidak boleh membuka tab baru saat tab game ada"); }
+    }
   };
+  const created = [];
   runModule("entrypoints/popup/popup.ts", {
     chrome,
     document: {
-      getElementById: el, createElement: () => ({ textContent: "", setAttribute() {}, append() {} }), querySelectorAll: () => [],
-      querySelector: () => null, documentElement: el("__html"), body: { classList: { add() {} } }
+      getElementById: el,
+      createElement: () => ({ textContent: "", dataset: {}, setAttribute() {}, append() {}, addEventListener() {} }),
+      createTextNode: (t) => ({ textContent: t }),
+      querySelectorAll: () => [], querySelector: () => null, documentElement: el("__html"), body: { classList: { add() {} } }
     },
-    localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
-    fetch: async () => ({ ok: false, status: 401, json: async () => null }),
-    setInterval: (fn, ms) => intervals.push(ms),
+    window: { close() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async (url) => { fetched.push(url); return { ok: false, status: 401, json: async () => null }; },
+    setInterval: (fn, ms) => created.push(ms),
     setTimeout, clearTimeout, requestAnimationFrame: () => 0,
-    Date, Promise, Object, Array, Number, String, Math, Boolean, JSON
+    Date, Promise, Object, Array, Number, String, Math, Boolean, JSON, URL
   });
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
 
+  assert.equal(el("popup-remote").hidden, false, "remote tampil");
   assert.equal(el("popup-version").textContent, "v9.9.9");
-  assert.equal(el("btn-toggle-presence").attrs["aria-checked"], "true", "presence aktif bawaan");
-  assert.equal(el("btn-toggle-presence").state.textContent, "Enabled");
-  assert.equal(el("btn-toggle-kerja-hud").attrs["aria-checked"], "true");
-  assert.equal(el("btn-toggle-ojol-hud").state.textContent, "Hidden");
-  el("btn-toggle-presence").onclick();
-  assert.equal(store.ks_presence_toa_enabled, false);
-  assert.equal(el("btn-toggle-presence").state.textContent, "Disabled");
-  assert.equal(el("about-version").textContent, "9.9.9");
-  assert.equal(el("about-build").textContent, "Release");
-
-  assert.equal(el("popup-panel-quick").hidden, true, "tab tersimpan dipulihkan");
-  assert.equal(el("popup-tabs").attrs["data-active"], "panels", "indikator geser mengikuti tab tersimpan");
-  el("popup-tab-quick").onclick();
-  assert.equal(el("popup-panel-quick").hidden, false);
-  assert.equal(el("popup-tabs").attrs["data-active"], "quick");
-  assert.equal(ls.get("ks_popup_active_tab"), "quick");
-
-  // Appearance: tanpa preferensi tersimpan = Light; memilih Dark menyimpan & menerapkan seketika.
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(el("__html").attrs["data-kp-theme"], "light");
-  assert.equal(el("theme-light").checked, true);
-  el("theme-dark").checked = true;
-  el("theme-dark").listeners.change();
-  assert.equal(el("__html").attrs["data-kp-theme"], "dark", "tema diterapkan tanpa menunggu storage");
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(store.ks_ui_theme, "dark");
-  assert.equal(ls.get("ks_ui_theme_mirror"), "dark");
-  assert.equal(el("theme-status").textContent, "", "tidak ada pesan galat bila tersimpan");
-
-  el("btn-open-ojol").onclick();
-  el("btn-open-airsoft").onclick();
-  assert.equal(store.ks_ojol_hud_visible, true);
-  assert.deepEqual(created, ["https://www.kampungsebelah.com/?narik=1", "https://www.kampungsebelah.com/airsoft"]);
-  assert.deepEqual(intervals, [30000], "label jam diperbarui tiap 30 dtk");
-  assert.match(el("status-reset-time").textContent, /^Resets 00:00 WIB/);
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(el("btn-refresh-daily-status").attrs["aria-busy"], undefined, "Refresh tidak tertinggal busy setelah selesai");
+  assert.equal(el("__html").attrs["data-kp-theme"], "dark", "tema dibaca dari chrome.storage");
+  assert.deepEqual(sent, [[7, "KS_GET_RUN_STATES"]], "satu permintaan status per tab game");
+  assert.equal(fetched.length, 1, "satu GET status sesi, bukan tujuh GET status harian");
+  assert.match(el("remote-conn").textContent, /signed out/, "sesi berakhir dinyatakan jelas");
+  assert.equal(el("btn-open-workspace-label").textContent, "Open workspace");
+  assert.equal(el("remote-tabs-section").hidden, false);
+  assert.deepEqual(created, [], "tanpa timer/polling di popup");
+  // Setelan Futsal tidak lagi disentuh popup (pembersihan kolom usang pindah ke fitur Futsal).
+  assert.deepEqual(store.ks_futsal_settings, { mode: "team", autoStart: false, perTim: 3 });
 });

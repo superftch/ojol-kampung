@@ -4,7 +4,8 @@
 //
 // Objek game (instance Airsoft, kamera, mesh) dan detail event ks_airsoft_cmd tidak tepercaya:
 // bentuknya diperiksa di runtime sebelum dibaca atau diubah.
-import { startFeature } from "../../shared/lifecycle.ts";
+import { watchGameContext } from "../../shared/game-context.ts";
+import { startFeature, type Disposer } from "../../shared/lifecycle.ts";
 
 export interface ObstacleBox {
   readonly j: string;
@@ -862,21 +863,18 @@ export function start(): () => void {
       }
     }
 
-    // SPA: setelah pindah dari /airsoft, loop per-frame & snapshot berhenti bekerja
-    // (cek ulang tiap 500ms) agar tidak membebani mode lain.
+    // SPA: setelah pindah dari /airsoft, loop per-frame & snapshot berhenti. Frame terakhir di luar rute
+    // membersihkan state/overlay lalu loop menunggu event konteks game (R6.0; sebelumnya cek ulang
+    // tiap 500 ms) dan menyala lagi saat kembali ke /airsoft.
     const onAirsoftPage = (): boolean => window.location.pathname.startsWith("/airsoft");
     let offPageIdle = false;
     let rafId: number | null = null;
-    let cancelIdleWait: (() => void) | null = null;
+    let waitingForRoute = false;
 
     life.add(() => {
       if (rafId !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(rafId);
         rafId = null;
-      }
-      if (cancelIdleWait) {
-        cancelIdleWait();
-        cancelIdleWait = null;
       }
     });
 
@@ -891,12 +889,7 @@ export function start(): () => void {
           renderEsp2D(null);
           syncChams3D(null);
         }
-        cancelIdleWait = life.timeout(() => {
-          cancelIdleWait = null;
-          if (!life.disposed) {
-            rafId = requestAnimationFrame(renderFrameLoop);
-          }
-        }, 500);
+        waitingForRoute = true;
         return;
       }
       offPageIdle = false;
@@ -952,13 +945,27 @@ export function start(): () => void {
       }
     });
 
-    // Broadcast live snapshot at 10Hz when on /airsoft
-    life.interval(() => {
-      if (!onAirsoftPage()) return;
-      const snap = buildSnapshot();
-      window.__KS_AIRSOFT_STATE = snap;
-      window.dispatchEvent(new CustomEvent("ks_airsoft_state", { detail: snap }));
-    }, 100);
+    // Broadcast live snapshot at 10Hz when on /airsoft (interval hanya hidup selama di rute).
+    let stopSnapshotLoop: Disposer | null = null;
+    function syncAirsoftRoute(): void {
+      const on = onAirsoftPage();
+      if (on && !stopSnapshotLoop) {
+        stopSnapshotLoop = life.interval(() => {
+          const snap = buildSnapshot();
+          window.__KS_AIRSOFT_STATE = snap;
+          window.dispatchEvent(new CustomEvent("ks_airsoft_state", { detail: snap }));
+        }, 100);
+      } else if (!on && stopSnapshotLoop) {
+        stopSnapshotLoop();
+        stopSnapshotLoop = null;
+      }
+      if (on && waitingForRoute && rafId === null && !life.disposed) {
+        waitingForRoute = false;
+        rafId = requestAnimationFrame(renderFrameLoop);
+      }
+    }
+    watchGameContext(life, syncAirsoftRoute);
+    syncAirsoftRoute();
 
     window.__KS_AIRSOFT_SOLVER = {
       AIRSOFT_CONST,

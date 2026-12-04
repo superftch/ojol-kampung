@@ -30,7 +30,7 @@ test("label tombol, toggle, dan banner hiu tanpa emoji", () => {
       clean(`${mode}.${v} html`, visible(hud.autopilotButtonHtml(mode, v)));
     }
   }
-  for (const label of Object.values(hud.DIVING_TOGGLE_LABELS)) clean("toggle", hud.toggleButtonText(label, true));
+  for (const label of Object.values(hud.DIVING_TOGGLE_LABELS)) clean("toggle", label);
   for (const mode of ["flee", "hide"]) clean(mode, model.sharkBanner({ mode, dist: 10, depth: 5 }).text);
   assert.equal(model.sharkBanner({ mode: "flee", dist: null, depth: null }).tone, "fail");
   assert.equal(model.sharkBanner({ mode: "hide", dist: null, depth: null }).tone, "warn");

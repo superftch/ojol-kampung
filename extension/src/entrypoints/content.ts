@@ -19,6 +19,8 @@ import { start as startTpu } from "../features/tpu/content.ts";
 import { start as startBerburu } from "../features/berburu/content.ts";
 import { start as startFutsal } from "../features/futsal/content.ts";
 import { start as startAirsoft } from "../features/airsoft/content.ts";
+import { start as startToday } from "../features/today/content.ts";
+import { startWorkspace } from "../shared/workspace/shell.ts";
 
 /**
  * Tema extension (chrome.storage.local, DESIGN-SYSTEM §2.3) → atribut `data-kp-theme` di
@@ -40,6 +42,10 @@ startAll([
   ["theme", startTheme],
   ["run-state", () => startRunStateResponder()],
   ["hud-reset", () => startHudResetResponder()],
+  // R6.1: satu Unified Workspace per tab.
+  ["workspace", () => startWorkspace()],
+  // R7A.2: status harian di workspace Overview (dulu kartu Today di popup).
+  ["today", startToday],
   ["presence", startPresence],
   ["diving", startDivingHud],
   ["mancing", startMancing],

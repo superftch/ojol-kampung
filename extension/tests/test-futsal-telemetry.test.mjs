@@ -109,17 +109,93 @@ test("futsal control: tendangan baru ditahan sampai bola tembakan sebelumnya tam
   assert.equal(shotInFlight(tackle, 1, 1, 200), false, "hanya tembakan yang dikunci");
 });
 
-test("futsal stats: satu tekel paling banyak satu kemenangan", () => {
-  const s = createMatchStats(0);
-  const oppBall = at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 7 });
-  const loose = at({ x: 5, z: 4, vx: 1, vz: 0, pemilik: -1 });
-  tick(s, oppBall, 1000);
-  recordKick(s, oppBall, findMe(oppBall), { role: "tackle", chargeMs: 120, targetZ: 0, jx: 0, jy: 0 }, 1000);
-  tick(s, loose, 1100);
-  tick(s, oppBall, 1200);
-  tick(s, loose, 1300);
-  const sum = formatDebugSummary(s);
+test("futsal stats: tekel menang hanya dengan bukti kontak server, satu tekel satu kemenangan", () => {
+  const oppBall = at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 7, sentuh: 7 });
+  const tackle = (s, nowMs) => recordKick(s, oppBall, findMe(oppBall), { role: "tackle", chargeMs: 120, targetZ: 0, jx: 0, jy: 0 }, nowMs);
+
+  // Rebut sukses: server melepas bola dengan sentuh = penekel.
+  const won = createMatchStats(0);
+  tick(won, oppBall, 1000);
+  tackle(won, 1000);
+  tick(won, at({ x: 5, z: 4, vx: 2.6, vz: 0, pemilik: -1, sentuh: 1 }), 1100);
+  tick(won, oppBall, 1200);
+  tick(won, at({ x: 5, z: 4, vx: 2.6, vz: 0, pemilik: -1, sentuh: 1 }), 1300);
+  const sum = formatDebugSummary(won);
   assert.deepEqual([sum.tackles, sum.tacklesWon, sum.tackleWinPct], [1, 1, 100]);
+
+  // Snapshot melewatkan fase lepas: bola langsung dari lawan ke kaki kita.
+  const direct = createMatchStats(0);
+  tick(direct, oppBall, 1000);
+  tackle(direct, 1000);
+  tick(direct, at({ x: 5, z: 4, vx: 1, vz: 0, pemilik: 1, sentuh: 1 }), 1150);
+  assert.equal(formatDebugSummary(direct).tacklesWon, 1);
+
+  // Tekel sukses yang langsung membuat bola keluar: snapshot pertama sudah berfase keluar.
+  const out = createMatchStats(0);
+  tick(out, oppBall, 1000);
+  tackle(out, 1000);
+  tick(out, at({ x: 5, z: 10.2, vx: 2.6, vz: 0, pemilik: -1, sentuh: 1 }, { fase: "keluar" }), 1150);
+  assert.equal(formatDebugSummary(out).tacklesWon, 1);
+});
+
+test("futsal stats: operan lawan, terhuyung, restart, atau lewat batas waktu bukan tekel menang", () => {
+  const oppBall = at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 7, sentuh: 7 });
+  const tackle = (s, nowMs) => recordKick(s, oppBall, findMe(oppBall), { role: "tackle", chargeMs: 120, targetZ: 0, jx: 0, jy: 0 }, nowMs);
+
+  // Lawan mengoper tepat sebelum kontak, lalu rekan memotong operan itu.
+  const passed = createMatchStats(0);
+  tick(passed, oppBall, 1000);
+  tackle(passed, 1000);
+  tick(passed, at({ x: 5, z: 4, vx: 9, vz: 0, pemilik: -1, sentuh: 7 }), 1100);
+  tick(passed, at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 2, sentuh: 2 }), 1400);
+  tick(passed, at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 1, sentuh: 1 }), 1600);
+  assert.equal(formatDebugSummary(passed).tacklesWon, 0);
+
+  // Operan lawan memantul dari kita (sentuh berganti tanpa ada yang menguasai bola).
+  const bounced = createMatchStats(0);
+  tick(bounced, oppBall, 1000);
+  tackle(bounced, 1000);
+  tick(bounced, at({ x: 5, z: 4, vx: 9, vz: 0, pemilik: -1, sentuh: 7 }), 1100);
+  tick(bounced, at({ x: 5, z: 4, vx: -4, vz: 0, pemilik: -1, sentuh: 1 }), 1200);
+  assert.equal(formatDebugSummary(bounced).tacklesWon, 0);
+
+  // Terhuyung pada snapshot yang sama dengan bukti kontak: terhuyung didahulukan.
+  const stunned = createMatchStats(0);
+  tick(stunned, oppBall, 1000);
+  tackle(stunned, 1000);
+  const dizzy = at({ x: 5, z: 4, vx: 2.6, vz: 0, pemilik: -1, sentuh: 1 });
+  dizzy.pemain[0].huyungT = 0.6;
+  tick(stunned, dizzy, 1200);
+  assert.equal(formatDebugSummary(stunned).tacklesWon, 0);
+
+  // Bola keluar lalu restart: percobaan ditutup saat meninggalkan fase main.
+  const restart = createMatchStats(0);
+  tick(restart, oppBall, 1000);
+  tackle(restart, 1000);
+  // Snapshot keluar masih menampilkan lawan sebagai pemilik; restart memberi bola ke kita.
+  tick(restart, at({ x: 5, z: 10.2, vx: 0, vz: 0, pemilik: 7, sentuh: 7 }, { fase: "keluar" }), 1050);
+  tick(restart, at({ x: 5, z: 10, vx: 0, vz: 0, pemilik: 1, sentuh: 1 }), 1130);
+  assert.equal(formatDebugSummary(restart).tacklesWon, 0);
+
+  // Lewat batas waktu.
+  const late = createMatchStats(0);
+  tick(late, oppBall, 1000);
+  tackle(late, 1000);
+  tick(late, at({ x: 5, z: 4, vx: 2.6, vz: 0, pemilik: -1, sentuh: 1 }), 2500);
+  assert.equal(formatDebugSummary(late).tacklesWon, 0);
+});
+
+test("futsal rekaman: kolom pemain mencatat rebutT, bukan jedaRebut yang tidak dikirim server", () => {
+  const rec = createMatchRecording(0);
+  const charging = at({ x: 5, z: 4, vx: 0, vz: 0, pemilik: 7 });
+  charging.pemain[0].rebutT = 0.18;
+  recordFrame(rec, charging, 100);
+  const payload = buildMatchLogPayload("solo", createMatchStats(0), rec, charging, { extensionVersion: "9.9.9", tingkat: null, perTim: null, myId: 1 }, 100);
+  const col = payload.meta.playerFields.indexOf("rebutT");
+  assert.ok(col >= 0);
+  assert.equal(payload.meta.playerFields.includes("jedaRebut"), false);
+  const row = payload.frames.at(-1)[payload.frameFields.indexOf("pemain")].find((p) => p[0] === 1);
+  assert.equal(row[col], 0.18);
 });
 
 test("futsal stats: drift jam dipatok ulang saat babak baru dan tick terputus", () => {

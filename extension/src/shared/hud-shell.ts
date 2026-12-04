@@ -6,7 +6,7 @@ import { refreshDock } from "./hud-dock.ts";
 import { formatLogTime } from "./format.ts";
 import { escapeHtml } from "./html.ts";
 import { icon, type IconName } from "./icons/icon.ts";
-import { UI_TEXT } from "./ui-text.ts";
+import { MESSAGE, UI_TEXT } from "./ui-text.ts";
 
 // --- Lipat / buka -------------------------------------------------------------------------------
 
@@ -92,6 +92,38 @@ export function syncHideButton(button: Pick<HTMLElement, "title" | "setAttribute
   button.title = label;
 }
 
+// --- Kontrol biner (R6.3C) -----------------------------------------------------------------------
+
+export interface SwitchRowOptions {
+  /** Keterangan singkat di bawah label (opsional, sudah teks polos). */
+  desc?: string;
+  /** Tooltip baris (teks polos). */
+  title?: string;
+  /** Kelas tambahan untuk baris (mis. `ks-hud__wide`). */
+  className?: string;
+}
+
+/**
+ * Preferensi biner persisten yang langsung berlaku: checkbox native `role="switch"` bergaya `.kp-switch` di
+ * baris `.kp-row`. Id dan event `change`/`checked` sama dengan checkbox lama, jadi pengikatnya tidak berubah.
+ */
+export function switchRow(id: string, label: string, checked: boolean, opts: SwitchRowOptions = {}): string {
+  const cls = opts.className ? ` ${opts.className}` : "";
+  const title = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+  const desc = opts.desc ? `<span class="kp-t-desc">${escapeHtml(opts.desc)}</span>` : "";
+  return `<label class="kp-row${cls}"${title}><span class="kp-row__text"><span class="kp-t-label">${escapeHtml(label)}</span>${desc}</span>` +
+    `<input type="checkbox" role="switch" class="kp-switch" id="${id}"${checked ? " checked" : ""}></label>`;
+}
+
+/**
+ * Preferensi biner yang sudah diikat sebagai tombol `aria-pressed` (Berburu): tampil sebagai baris switch tanpa
+ * mengubah elemen, id, `onclick`, atau `aria-pressed`. Label tetap; status dibaca dari `aria-pressed`.
+ */
+export function switchButton(id: string, label: string, on: boolean, title?: string): string {
+  const tip = title ? ` title="${escapeHtml(title)}"` : "";
+  return `<button type="button" id="${id}" class="kp-row kp-row--switch" aria-pressed="${on}"${tip}><span class="kp-row__text"><span class="kp-t-label">${escapeHtml(label)}</span></span><span class="kp-switch" aria-hidden="true"></span></button>`;
+}
+
 // --- Log ----------------------------------------------------------------------------------------
 
 /** Tone baris log/status. Ikon dipilih di presentasi dari tone, tidak pernah dari isi teks. */
@@ -132,8 +164,37 @@ export const toneHtml = (text: string, tone?: Tone): string =>
  * Tulis baris status bertone ke elemen: `data-tone` untuk warna, ikon untuk makna non-warna.
  * Tidak menyentuh DOM bila teks & tone sama (dipanggil dari loop update).
  */
+/**
+ * R6.3B: tandai baris status "Press Start to begin." sebagai idle. Badge status dan tombol Start sudah menjelaskan
+ * keadaan Ready, jadi CSS menyembunyikan baris ini (`[data-idle="true"]`); teks tetap ada untuk pembaca layar/tes.
+ */
+export function markIdle(el: HTMLElement | null, text: string): void {
+  if (!el) return;
+  const idle = text === MESSAGE.readyPressStart;
+  if ((el.dataset.idle === "true") === idle) return;
+  if (idle) el.dataset.idle = "true";
+  else delete el.dataset.idle;
+}
+
+/**
+ * R7B: tombol aksi primer yang prasyaratnya belum terpenuhi (mis. sesi berakhir) tetap bisa ditekan — kontrak
+ * eksekusi tidak berubah — tetapi tidak tampil sebagai aksi utama (`data-prereq="unmet"` → gaya sekunder) dan
+ * dijelaskan oleh baris status (`aria-describedby`).
+ */
+export function markPrerequisite(btn: HTMLElement | null, unmet: boolean, statusId: string): void {
+  if (!btn) return;
+  if (unmet) {
+    btn.dataset.prereq = "unmet";
+    btn.setAttribute("aria-describedby", statusId);
+  } else if (btn.dataset.prereq) {
+    delete btn.dataset.prereq;
+    btn.removeAttribute("aria-describedby");
+  }
+}
+
 export function setToneText(el: HTMLElement | null, text: string, tone?: Tone): void {
   if (!el) return;
+  markIdle(el, text);
   const key = `${tone ?? ""}|${text}`;
   if (el.dataset.toneText === key) return;
   el.dataset.toneText = key;

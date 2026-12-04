@@ -3,11 +3,11 @@
 // (./kulkas.ts). Akar dokumen disuntikkan sehingga modul ini tanpa global DOM.
 import { createArmedConfirm, ARMED_CONFIRM_WINDOW_MS } from "../../shared/armed-confirm.ts";
 import { escapeHtml } from "../../shared/html.ts";
-import { formatMilliKoin, formatNumber } from "../../shared/format.ts";
+import { formatDayDateWib, formatMilliKoin, formatNumber } from "../../shared/format.ts";
 import { setToneText, TONE_ICON, type Tone } from "../../shared/hud-shell.ts";
 import { icon } from "../../shared/icons/icon.ts";
 import { MESSAGE, UI_TEXT } from "../../shared/ui-text.ts";
-import { getTasFishId, type KulkasState, type TasFish, type TasProfile } from "./kulkas.ts";
+import { getTasFishId, type KulkasState, type TasFish, type TasProfile, type TasSort } from "./kulkas.ts";
 
 interface PanelElement {
   textContent: string | null;
@@ -31,6 +31,21 @@ export interface IkanPanelView {
   state: KulkasState;
   profile: TasProfile;
   inventory(): TasFish[];
+  /** Jam untuk perkiraan tanggal basi (bawaan Date.now). */
+  now?(): number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Teks sisa awet satu lot: "Spoils tomorrow" / "10 days left". */
+const daysLeftText = (sisaHari: number): string => (sisaHari <= 1 ? "Spoils tomorrow" : `${sisaHari} days left`);
+
+/**
+ * Perkiraan tanggal basi (WIB) dari `sisaHari`: server hanya mengirim sisa hari, bukan stempel waktu,
+ * jadi tanggal = hari ini + sisaHari (game: sisaHari ≤ 1 = "basi besok").
+ */
+export function spoilDateText(sisaHari: number, nowMs: number): string {
+  return formatDayDateWib(nowMs + Math.max(1, sisaHari) * DAY_MS);
 }
 
 const selectable = (items: TasFish[]) => items.filter((i) => getTasFishId(i) !== "");
@@ -60,6 +75,7 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   const summaryEl = el(root, "ks-ikan-summary");
   const statusEl = el(root, "ks-ikan-action-status");
   const tasTitleEl = el(root, "ks-tas-title");
+  const tasSortEl = el(root, "ks-tas-sort") as (PanelElement & { value?: string }) | null;
   const selAllBtn = el(root, "ks-tas-select-all");
   const btnSellSel = el(root, "ks-tas-sell-sel");
   const btnSellAll = el(root, "ks-tas-sell-all");
@@ -99,6 +115,7 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   }
 
   if (tasTitleEl) tasTitleEl.textContent = `Tas (${tasIsi.length}/${profile.tasMaks})`;
+  if (tasSortEl && tasSortEl.value !== state.tasSort) tasSortEl.value = state.tasSort;
   if (selAllBtn) {
     selAllBtn.textContent = allSelected(state, selectableItems) ? "Clear selection" : "Select all";
     selAllBtn.disabled = selectableItems.length === 0 || state.busy;
@@ -116,7 +133,7 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
       const gramStr = `${item.gram || 0}g`;
       return `<label class="ks-ikan-row">` +
         `<span class="ks-hud__inline">` +
-          `<input type="checkbox" class="ks-tas-chk" data-lempar-id="${escapeHtml(fishId)}" ${checked} ${disabledAttr}>` +
+          `<input type="checkbox" class="kp-check ks-tas-chk" data-lempar-id="${escapeHtml(fishId)}" ${checked} ${disabledAttr}>` +
           `<span class="ks-hud__ellipsis ks-hud__strong">${escapeHtml(item.nama)} <span class="ks-hud__tone-muted">(${escapeHtml(gramStr)})</span></span>` +
         `</span>` +
         `<b class="ks-hud__tone-ok" style="flex:none">${escapeHtml(koinStr)}</b>` +
@@ -165,16 +182,23 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   } else if (groupedKulkas.size === 0 && basiCount === 0) {
     kulkasListEl.innerHTML = emptyHtml("Kulkas is empty.");
   } else {
+    const nowMs = (view.now ?? Date.now)();
     const rows = Array.from(groupedKulkas.values()).map((g) => {
       const checked = state.selectedKulkasBahans.has(g.bahan) ? "checked" : "";
       const label = g.bahan === "ikan" ? "Fish" : escapeHtml(g.bahan);
-      const awetText = g.sisaHari <= 1 ? "Spoils tomorrow" : `${g.sisaHari} days left`;
-      return `<label class="ks-ikan-row">` +
+      // Satu baris per lot (sisa hari sama), paling cepat basi dulu, dengan perkiraan tanggal basi.
+      const lots = Array.from(g.lots.entries()).sort((a, b) => a[0] - b[0]).map(([sisaHari, qty]) =>
+        `<span class="ks-kulkas-lot">` +
+          `<span>${formatNumber(qty)} × ${escapeHtml(daysLeftText(sisaHari))}</span>` +
+          `<span class="${sisaHari <= 1 ? "ks-hud__tone-warn" : "ks-hud__tone-muted"}">Spoils ${escapeHtml(spoilDateText(sisaHari, nowMs))}</span>` +
+        `</span>`).join("");
+      return `<label class="ks-ikan-row ks-kulkas-row" title="Spoil dates are estimated from the days left reported by the game (WIB).">` +
         `<span class="ks-hud__inline">` +
-          `<input type="checkbox" class="ks-kulkas-chk" data-bahan="${escapeHtml(g.bahan)}" ${checked} ${state.busy ? "disabled" : ""}>` +
-          `<b class="ks-hud__strong">${label} × ${g.qty}</b>` +
+          `<input type="checkbox" class="kp-check ks-kulkas-chk" data-bahan="${escapeHtml(g.bahan)}" ${checked} ${state.busy ? "disabled" : ""}>` +
+          `<b class="ks-hud__strong">${label} × ${formatNumber(g.qty)}</b>` +
         `</span>` +
-        `<span class="${g.sisaHari <= 1 ? "ks-hud__tone-warn" : "ks-hud__tone-muted"}">${awetText}</span>` +
+        `<span class="${g.sisaHari <= 1 ? "ks-hud__tone-warn" : "ks-hud__tone-muted"}">${escapeHtml(daysLeftText(g.sisaHari))} · ${escapeHtml(spoilDateText(g.sisaHari, nowMs))}</span>` +
+        (g.lots.size > 1 ? `<span class="ks-kulkas-lots">${lots}</span>` : "") +
       `</label>`;
     });
     if (basiCount > 0) rows.push(emptyHtml(`${basiCount} spoiled ${basiCount === 1 ? "item" : "items"} in Kulkas`, "warn"));
@@ -200,14 +224,17 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   }
 }
 
-/** Bahan kulkas yang belum basi, dikelompokkan per bahan dengan sisa hari terpendek. */
+/** Bahan kulkas yang belum basi, dikelompokkan per bahan: sisa hari terpendek dan qty per lot (sisa hari). */
 function groupFreshKulkas(state: KulkasState) {
-  const grouped = new Map<string, { bahan: string; qty: number; sisaHari: number }>();
+  const grouped = new Map<string, { bahan: string; qty: number; sisaHari: number; lots: Map<number, number> }>();
   for (const item of state.isi) {
     if (!item || item.basi || !(item.qty > 0)) continue;
-    const cur = grouped.get(item.bahan) || { bahan: item.bahan, qty: 0, sisaHari: 99 };
-    cur.qty += Number(item.qty || 0);
-    cur.sisaHari = Math.min(cur.sisaHari, Number(item.sisaHari ?? 99));
+    const cur = grouped.get(item.bahan) || { bahan: item.bahan, qty: 0, sisaHari: 99, lots: new Map<number, number>() };
+    const qty = Number(item.qty || 0);
+    const sisaHari = Number(item.sisaHari ?? 99);
+    cur.qty += qty;
+    cur.sisaHari = Math.min(cur.sisaHari, sisaHari);
+    cur.lots.set(sisaHari, (cur.lots.get(sisaHari) ?? 0) + qty);
     grouped.set(item.bahan, cur);
   }
   return grouped;
@@ -249,6 +276,15 @@ export function bindIkanPanel(root: PanelRoot, a: IkanPanelActions): void {
     a.render();
   });
   el(root, "ks-panel-ikan")?.addEventListener("change", (e) => {
+    const sortSel = e.target as { id?: string; value?: string };
+    if (sortSel?.id === "ks-tas-sort") {
+      const next: TasSort = sortSel.value === "newest" ? "newest" : "price";
+      if (state.tasSort !== next) {
+        state.tasSort = next;
+        a.render();
+      }
+      return;
+    }
     const target = e.target as Closest;
     const tasChk = target.closest?.(".ks-tas-chk");
     if (tasChk) {

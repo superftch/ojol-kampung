@@ -655,8 +655,14 @@ function ojolSandbox({ pathname = "/", saved = {} } = {}) {
     return el;
   };
   const store = new Map(Object.entries(saved));
+  const navListeners = new Map();
   const sandbox = {
     console: { log() {}, warn() {}, info() {}, error() {} },
+    // Navigation API seperti di Chrome (konteks rute berbasis event).
+    navigation: {
+      addEventListener(type, fn) { listenerSet(navListeners, type).add(fn); },
+      removeEventListener(type, fn) { navListeners.get(type)?.delete(fn); }
+    },
     window: {
       innerWidth: 1280, innerHeight: 720, location: { pathname },
       addEventListener(type, fn) { listenerSet(winListeners, type).add(fn); },
@@ -689,13 +695,13 @@ function ojolSandbox({ pathname = "/", saved = {} } = {}) {
     fetch: async () => ({ ok: false, status: 0, json: async () => null })
   };
   const count = (map) => [...map.values()].reduce((n, s) => n + s.size, 0);
-  return { sandbox, byId, timers, store, storageListeners, dispatched, winListeners, docListeners, count, hudRemoved: () => hudRemoved };
+  return { sandbox, byId, timers, store, storageListeners, dispatched, winListeners, docListeners, navListeners, count, hudRemoved: () => hudRemoved };
 }
 
 test("ojol/content.ts lifecycle: start() memasang HUD, loop 550ms, listener; stop() melepas semuanya", () => {
   const env = ojolSandbox({ saved: { ks_hud_pos_ojol: JSON.stringify({ left: 5000, top: -40 }) } });
   const ns = runModule("features/ojol/content.ts", env.sandbox);
-  const stop = ns.start();
+  const stop = ns.start({ presentation: "legacy" });
   assert.equal(typeof stop, "function");
 
   const hud = env.byId.get("ks-ojol-hud");
@@ -726,7 +732,7 @@ test("ojol/content.ts lifecycle: start() memasang HUD, loop 550ms, listener; sto
 
 test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak memasang apa pun", () => {
   const env = ojolSandbox({ saved: { ks_ojol_config: JSON.stringify({ autoKebutuhan: false, minBensin: "x" }) } });
-  const stop = runModule("features/ojol/content.ts", env.sandbox).start();
+  const stop = runModule("features/ojol/content.ts", env.sandbox).start({ presentation: "legacy" });
   const btn = env.byId.get("ks-ojol-btn-start");
   btn.onclick();
   const saved = JSON.parse(env.store.get("ks_ojol_config"));
@@ -739,11 +745,14 @@ test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak mema
   stop();
 
   const off = ojolSandbox({ pathname: "/diving/laut" });
-  const stopOff = runModule("features/ojol/content.ts", off.sandbox).start();
+  const stopOff = runModule("features/ojol/content.ts", off.sandbox).start({ presentation: "legacy" });
   assert.equal(off.byId.size, 0);
   assert.equal(off.timers.size, 0);
   assert.equal(off.count(off.winListeners), 0);
+  // R6.0 (CTX-X01): satu langganan konteks agar navigasi SPA ke rute Ojol membangunkan fitur.
+  assert.equal(off.count(off.navListeners), 1);
   stopOff();
+  assert.equal(off.count(off.navListeners), 0);
 });
 
 test("ojol/content.ts: kode cek pengemudi tidak dibaca, diisi, maupun dikirim; Auto-Ojol menunggu pemain", async () => {
@@ -758,7 +767,7 @@ test("ojol/content.ts: kode cek pengemudi tidak dibaca, diisi, maupun dikirim; A
     return null;
   };
   env.sandbox.fetch = async (url) => { fetches.push(String(url)); return { ok: false, status: 0, json: async () => null, text: async () => "" }; };
-  const stop = runModule("features/ojol/content.ts", env.sandbox).start();
+  const stop = runModule("features/ojol/content.ts", env.sandbox).start({ presentation: "legacy" });
   const loop = [...env.timers.values()].find((t) => t.kind === "interval" && t.ms === 550);
   assert.ok(loop, "loop Auto-Ojol aktif");
   for (let i = 0; i < 3; i++) {

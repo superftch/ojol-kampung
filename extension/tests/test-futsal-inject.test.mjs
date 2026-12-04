@@ -45,6 +45,8 @@ function makeFiberElement(stadiumRef, inputRef) {
 
 function createHarness() {
   let intervalFn = null;
+  let intervalMs = 0;
+  let elapsedInPeriod = 0;
   const listeners = {};
   const snapshots = [];
   let activeSelectors = new Map();
@@ -58,8 +60,10 @@ function createHarness() {
         this.detail = init && init.detail;
       }
     },
-    setInterval(fn) {
+    setInterval(fn, ms) {
       intervalFn = fn;
+      intervalMs = ms;
+      elapsedInPeriod = 0;
       return 1;
     },
     clearInterval() {
@@ -111,6 +115,7 @@ function createHarness() {
     stop,
     listeners,
     get running() { return intervalFn !== null; },
+    get intervalMs() { return intervalMs; },
     get queries() { return win.document.queries; },
     makeInput: () => makeInput(ctx.Set),
     snapshots,
@@ -120,6 +125,13 @@ function createHarness() {
     },
     tick() {
       intervalFn();
+    },
+    /** Majukan jam tiruan: interval yang terpasang saat itu berbunyi sesuai periodenya. */
+    elapse(ms) {
+      for (let t = 0; t < ms; t++) {
+        if (!intervalFn) return;
+        if (++elapsedInPeriod >= intervalMs) { elapsedInPeriod = 0; intervalFn(); }
+      }
     },
     sendCmd(detail) {
       win.dispatchEvent(new win.CustomEvent("ks_futsal_cmd", { detail }));
@@ -236,18 +248,29 @@ test("futsal-inject: stop() melepas listener, loop 16 ms, dan global debug", () 
 });
 
 test("futsal-inject: tanpa elemen futsal hanya memindai DOM tiap 30 tick; saat elemen ada, tiap tick", () => {
+  // R6.0: laju pemindaian sama dengan sebelumnya (diam: 1 per 30 x 16 ms; ada elemen/laga: tiap 16 ms),
+  // tetapi saat diam timer sendiri berjalan tiap 480 ms, bukan 16 ms yang 29 dari 30 tick-nya kosong.
   const h = createHarness();
-  for (let i = 0; i < 90; i++) h.tick();
+  assert.equal(h.intervalMs, 16 * 30, "diam: satu callback per periode pindai");
+  h.elapse(90 * 16);
   assert.equal(h.queries, 3, "90 tick di halaman lain = 3 pemindaian (bukan 90)");
   assert.equal(h.snapshots.length, 0);
 
   const stadium = makeStadium(1);
   h.setDom('[data-testid="futsal-layar"]', makeFiberElement({ current: stadium }, { current: h.makeInput() }));
-  for (let i = 0; i < 30; i++) h.tick();
+  h.elapse(30 * 16);
+  assert.equal(h.intervalMs, 16, "elemen futsal ditemukan dalam <= 30 tick: kembali ke 16 ms");
   const found = h.queries;
   stadium.render(h.sampleState(1), 0.016);
-  h.tick();
+  h.elapse(16);
   assert.equal(h.snapshots.at(-1).active, true, "Stadion ditemukan dalam <= 30 tick");
-  for (let i = 0; i < 5; i++) h.tick();
+  h.elapse(5 * 16);
   assert.ok(h.queries - found >= 6, "selama elemen futsal ada, setiap tick memindai");
+
+  // Elemen hilang dan laga selesai: snapshot nonaktif dikirim sekali, lalu kembali ke laju diam.
+  h.setDom(null, null);
+  h.elapse(16);
+  assert.equal(h.snapshots.at(-1).active, false);
+  h.elapse(16);
+  assert.equal(h.intervalMs, 16 * 30);
 });

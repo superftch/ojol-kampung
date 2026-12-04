@@ -3,8 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const popup = await import("../src/entrypoints/popup/popup.ts");
+const today = await import("../src/features/today/status.ts");
 const registry = await import("../src/shared/hud-registry.ts");
+const { RUN_FEATURES: runStateFeatures } = await import("../src/shared/run-state.ts");
 const hudReset = await import("../src/shared/hud-reset.ts");
 const draggable = await import("../src/shared/draggable.ts");
 const divingHud = await import("../src/features/diving/hud.ts");
@@ -28,48 +29,15 @@ function fakeEl(id) {
   };
 }
 
-function popupFixture(saved) {
-  const els = new Map();
-  const byId = (id) => {
-    if (!els.has(id)) els.set(id, fakeEl(id));
-    return els.get(id);
-  };
-  const store = new Map(saved === undefined ? [] : [[popup.POPUP_TAB_STORAGE_KEY, saved]]);
-  const selected = [];
-  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  const switchTab = popup.bindPopupTabs({ byId, storage, onSelect: (t) => selected.push(t) });
-  const visible = () => popup.POPUP_TABS.filter((t) => byId(`popup-panel-${t}`).hidden === false);
-  return { byId, store, selected, switchTab, visible };
-}
-
 // --- 1. Navigasi popup: Home / HUD / Settings -------------------------------------------------------
-
-test("popup: tiga tab Home/HUD/Settings; nilai tersimpan lama (quick, panels) tetap dipulihkan", () => {
-  assert.deepEqual([...popup.POPUP_TABS], ["quick", "panels", "settings"]);
-  assert.deepEqual(popupFixture("quick").visible(), ["quick"], "quick = Home");
-  assert.deepEqual(popupFixture("panels").visible(), ["panels"], "panels = HUD");
-  assert.deepEqual(popupFixture("settings").visible(), ["settings"]);
-  assert.deepEqual(popupFixture("rusak").visible(), ["quick"], "nilai tidak dikenal jatuh ke Home");
-  assert.deepEqual(popupFixture(undefined).visible(), ["quick"]);
-});
-
-test("popup: Settings dapat dicapai lewat keyboard, disimpan, dan memicu onSelect", () => {
-  const f = popupFixture("panels");
-  f.byId("popup-tab-panels").key("ArrowRight");
-  assert.deepEqual(f.visible(), ["settings"]);
-  assert.equal(f.store.get(popup.POPUP_TAB_STORAGE_KEY), "settings");
-  assert.equal(f.byId("popup-tab-settings").tabIndex, 0);
-  assert.equal(f.byId("popup-tab-panels").tabIndex, -1);
-  f.byId("popup-tab-settings").key("ArrowRight");
-  assert.deepEqual(f.visible(), ["quick"], "wrap ke Home");
-  assert.deepEqual(f.selected, ["panels", "settings", "quick"], "tab HUD yang dipilih bisa menyegarkan status");
-});
 
 // --- 2. Registri panel HUD ---------------------------------------------------------------------------
 
 test("registri HUD: kunci posisi sama dengan kunci makeDraggable fitur; persisten vs kontekstual", async () => {
   const keyOf = async (path, name) => (await import(path))[name];
   const expected = {
+    // R6.1: Unified Workspace (TPU pilot) punya satu kunci posisi sendiri.
+    workspace: [(await import("../src/shared/workspace/flags.ts")).WORKSPACE_DOCK_POS_KEY], // R6.2A.1: makeDraggable dock,
     ojol: [await keyOf("../src/features/ojol/hud.ts", "OJOL_HUD_POS_KEY")],
     kerja: [kerjaHud.HUD_POS_STORAGE_KEY],
     kebutuhan: [await keyOf("../src/features/kebutuhan/hud.ts", "HUD_POS_STORAGE_KEY")],
@@ -77,34 +45,44 @@ test("registri HUD: kunci posisi sama dengan kunci makeDraggable fitur; persiste
     airsoft: [await keyOf("../src/features/airsoft/hud.ts", "HUD_POS_STORAGE_KEY")],
     mancing: [mancingHud.MANCING_HUD_POS_KEY],
     diving: [divingHud.DIVING_RADAR_POS_KEY, divingHud.DIVING_COMPASS_POS_KEY],
-    berburu: [await keyOf("../src/features/berburu/content.ts", "HUD_POS_KEY")],
+    // R6.3B: radar Berburu dan radar lapangan Futsal = overlay sendiri dengan kunci posisi sendiri.
+    berburu: [await keyOf("../src/features/berburu/content.ts", "HUD_POS_KEY"), await keyOf("../src/features/berburu/hud.ts", "BERBURU_RADAR_POS_KEY")],
     tpu: [await keyOf("../src/features/tpu/hud.ts", "HUD_POS_STORAGE_KEY")],
-    futsal: [await keyOf("../src/features/futsal/hud.ts", "HUD_POS_STORAGE_KEY")]
+    futsal: [await keyOf("../src/features/futsal/hud.ts", "HUD_POS_STORAGE_KEY"), await keyOf("../src/features/futsal/hud.ts", "FUTSAL_RADAR_POS_KEY")]
   };
   assert.deepEqual(Object.fromEntries(registry.HUD_PANELS.map((p) => [p.id, [...p.posKeys]])), expected);
 
   const persistent = registry.HUD_PANELS.filter((p) => p.kind === "persistent").map((p) => p.id);
   assert.deepEqual(persistent, ["ojol", "kerja", "kebutuhan", "minigame", "airsoft"]);
   for (const p of registry.HUD_PANELS) {
-    if (p.kind === "contextual") {
+    if (p.inWorkspace) {
+      // R6.1/R6.2A: aktivitas di dalam workspace punya tepat satu presentasi; tanpa toggle visibilitas sendiri.
+      assert.equal(p.visibilityKey, undefined, `${p.id}: di workspace tanpa toggle visibilitas`);
+      assert.equal(p.defaultVisible, undefined);
+      assert.ok(p.where.startsWith("Inside the workspace"), p.id);
+      assert.equal(p.runFeature, p.id, `${p.id}: status eksekusi dari mesinnya`);
+      // R6.2C: hanya overlay fungsional di layar game (kompas Diving) yang tetap punya kunci posisi sendiri.
+      for (const k of p.overlayPosKeys ?? []) assert.ok(p.posKeys.includes(k), `${p.id}: overlay ${k} terdaftar`);
+    } else if (p.kind === "workspace") {
+      // Workspace selalu ada (bisa dilipat): tanpa toggle visibilitas karena memuat Stop aktivitas yang dipindahkan.
+      assert.equal(p.visibilityKey, undefined, "workspace tanpa toggle visibilitas");
+      assert.equal(p.runFeature, undefined, "workspace bukan mesin; status datang dari aktivitasnya");
+    } else if (p.kind === "contextual") {
       assert.equal(p.visibilityKey, undefined, `${p.id}: panel kontekstual tanpa toggle visibilitas`);
-      assert.equal(p.runFeature, undefined, `${p.id}: tanpa status eksekusi rekaan`);
+      // R6.0 (XC-01): status eksekusi dilaporkan mesin panel itu sendiri (shared/run-state), bukan rekaan.
+      assert.equal(p.runFeature, p.id, `${p.id}: status eksekusi dari mesinnya`);
     } else {
       assert.ok(p.visibilityKey, `${p.id}: panel persisten punya kunci visibilitas`);
     }
   }
-  assert.equal(registry.HUD_PANELS.find((p) => p.id === "airsoft").runFeature, undefined, "Airsoft tidak punya run otomasi");
-});
-
-test("popup: switch visibilitas memakai kunci storage lama; Airsoft tetap tampil bawaan", () => {
-  const byId = Object.fromEntries(popup.POPUP_SWITCHES.map((s) => [s.id, s]));
-  assert.deepEqual(byId["btn-toggle-presence"], { id: "btn-toggle-presence", key: "ks_presence_toa_enabled", defaultOn: true, on: "Enabled", off: "Disabled" });
-  assert.equal(byId["btn-toggle-ojol-hud"].key, "ks_ojol_hud_visible");
-  assert.equal(byId["btn-toggle-kerja-hud"].key, "ks_kerja_hud_visible");
-  assert.equal(byId["btn-toggle-kebutuhan-hud"].key, "ks_kebutuhan_hud_visible");
-  assert.equal(byId["btn-toggle-minigame-hud"].key, "ks_minigame_hud_visible");
-  assert.deepEqual(byId["btn-toggle-airsoft-hud"], { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true });
-  assert.equal(popup.POPUP_SWITCHES.length, 6);
+  // R6.0 (AIR-X01): otomasi tempur Airsoft melapor statusnya, juga saat panel disembunyikan.
+  assert.equal(registry.HUD_PANELS.find((p) => p.id === "airsoft").runFeature, "airsoft");
+  // R6.2A (P-16): Kebutuhan & Minigame pindah ke workspace bersama TPU; R6.2B: Ojol & Kerja; R6.2C: Airsoft, Diving,
+  // Berburu & Futsal (kontrolnya; kompas Diving tetap overlay); R6.2D: Mancing.
+  assert.deepEqual(registry.HUD_PANELS.filter((p) => p.inWorkspace).map((p) => p.id),
+    ["ojol", "kerja", "kebutuhan", "minigame", "airsoft", "mancing", "diving", "berburu", "tpu", "futsal"]);
+  assert.deepEqual(registry.HUD_PANELS.find((p) => p.id === "diving").overlayPosKeys, [divingHud.DIVING_COMPASS_POS_KEY]);
+  assert.deepEqual(registry.HUD_PANELS.map((p) => p.runFeature).filter(Boolean).sort(), [...runStateFeatures].sort(), "setiap pelapor punya baris di tab HUD");
 });
 
 function fakeDoc() {
@@ -116,29 +94,6 @@ function fakeDoc() {
   return { createElement: make };
 }
 const walk = (node, out = []) => { out.push(node); for (const c of node.children) walk(c, out); return out; };
-
-test("tab HUD: baris persisten = switch + status eksekusi + reset; kontekstual = tanpa switch/status, tetap bisa reset", () => {
-  const panel = (id) => registry.HUD_PANELS.find((p) => p.id === id);
-  const kerja = walk(popup.buildHudPanelRow(fakeDoc(), panel("kerja")));
-  const sw = kerja.find((n) => n.attrs.role === "switch");
-  assert.equal(sw.id, "btn-toggle-kerja-hud");
-  assert.equal(sw.attrs["aria-label"], "Kerja panel");
-  assert.equal(sw.attrs["aria-describedby"], "run-state-kerja");
-  const run = kerja.find((n) => n.id === "run-state-kerja");
-  assert.equal(run.hidden, true, "status tidak diketahui sampai tab game menjawab");
-  assert.equal(kerja.find((n) => n.className === "state").textContent, "Hidden");
-  const reset = kerja.find((n) => n.attrs["data-reset-panel"]);
-  assert.deepEqual([reset.attrs["data-reset-panel"], reset.attrs["aria-label"], reset.attrs.type], ["kerja", "Reset Kerja panel position", "button"]);
-
-  const airsoft = walk(popup.buildHudPanelRow(fakeDoc(), panel("airsoft")));
-  assert.equal(airsoft.find((n) => n.attrs.role === "switch").attrs["aria-checked"], "true");
-  assert.equal(airsoft.find((n) => n.className === "run"), undefined, "Airsoft: tanpa status eksekusi");
-
-  const diving = walk(popup.buildHudPanelRow(fakeDoc(), panel("diving")));
-  assert.equal(diving.find((n) => n.attrs.role === "switch"), undefined, "Diving: tanpa toggle visibilitas");
-  assert.equal(diving.find((n) => n.className === "run"), undefined);
-  assert.equal(diving.find((n) => n.attrs["data-reset-panel"]).attrs["aria-label"], "Reset Diving panel position");
-});
 
 // --- 3. Reset posisi HUD ------------------------------------------------------------------------------
 
@@ -196,30 +151,11 @@ test("reset posisi: memakai jalur reset makeDraggable (sama dengan dobel-klik), 
   }
 });
 
-test("popup: reset dikirim ke semua tab game; tanpa tab game dinyatakan eksplisit", async () => {
-  const sent = [];
-  const report = await popup.resetPanelPositions({
-    query: async (info) => { assert.deepEqual(info.url, popup.GAME_TAB_URLS); return [{ id: 1 }, { id: 2 }, { id: 3 }]; },
-    sendMessage: async (id, msg) => {
-      sent.push([id, msg]);
-      if (id === 1) throw new Error("Receiving end does not exist");
-      return id === 2 ? { moved: 2 } : { moved: 0 };
-    }
-  }, ["ks_hud_pos_diving_radar", "ks_hud_pos_compass"]);
-  assert.deepEqual(report, { reached: 2, moved: 2 });
-  assert.deepEqual(sent[0][1], { type: registry.RESET_HUD_POSITIONS, keys: ["ks_hud_pos_diving_radar", "ks_hud_pos_compass"] });
-  assert.equal(popup.resetStatusText(report), "Position reset.");
-  assert.equal(popup.resetStatusText({ reached: 1, moved: 0 }), "Position reset. It applies the next time the panel appears.");
-  const none = await popup.resetPanelPositions({ query: async () => [], sendMessage: async () => ({}) }, ["ks_hud_pos_ojol"]);
-  assert.deepEqual(none, { reached: 0, moved: 0 });
-  assert.equal(popup.resetStatusText(none), "Open KampungSebelah to reset panel positions.");
-});
-
 // --- 4. Home: status harian yang bisa ditindaklanjuti -------------------------------------------------
 
 test("home: yang perlu perhatian di atas, lalu yang masih bisa dikerjakan; urutan lain stabil", () => {
-  assert.deepEqual(popup.orderStatusItems({}), ["berburu", "mutiara", "mancing", "tpu", "ojol", "kebutuhan", "kerja"]);
-  assert.deepEqual(popup.orderStatusItems({ berburu: "empty", mutiara: "ok", mancing: "empty", tpu: "ok", ojol: "warn", kebutuhan: "ok", kerja: "empty" }),
+  assert.deepEqual(today.orderStatusItems({}), ["berburu", "mutiara", "mancing", "tpu", "ojol", "kebutuhan", "kerja"]);
+  assert.deepEqual(today.orderStatusItems({ berburu: "empty", mutiara: "ok", mancing: "empty", tpu: "ok", ojol: "warn", kebutuhan: "ok", kerja: "empty" }),
     ["ojol", "mutiara", "tpu", "kebutuhan", "berburu", "mancing", "kerja"]);
 });
 

@@ -6,10 +6,11 @@
 
 export type ProtectionState = "idle" | "pending" | "active" | "failed";
 
+/** R6.3B: On/Off reads plainer than Active/Inactive next to "Keep awake" / "Keep tab loaded" (same meaning). */
 export const PROTECTION_LABELS: Readonly<Record<ProtectionState, string>> = {
-  idle: "Inactive",
+  idle: "Off",
   pending: "Checking…",
-  active: "Active",
+  active: "On",
   failed: "Failed"
 };
 

@@ -287,7 +287,7 @@ const steps = (html) => [...html.matchAll(/data-step="(done|active|todo)">.*?<\/
 
 test("plan: status memuat & template belum dipilih", () => {
   assert.equal(plan.renderPlanHtml(planInput({ loaded: false })), "<b>Plan:</b> Loading…");
-  assert.match(plan.renderPlanHtml(planInput({ strategi: "" })), /Choose a template first/);
+  assert.equal(plan.renderPlanHtml(planInput({ strategi: "" })), "", "R6.3C: tanpa template baris Plan kosong (pengingat ada di status)");
 });
 
 test("plan: langkah aktif mengikuti stok umpan, kedalaman, dan keramaian sonar", () => {

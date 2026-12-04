@@ -291,7 +291,9 @@ test("Airsoft engine - unit tests", async (t) => {
       clearInterval(id) { intervals.delete(id); },
       setTimeout() { return ++seq; },
       clearTimeout() {},
-      CustomEvent: class CustomEvent {}
+      CustomEvent: class CustomEvent {},
+      // Navigation API seperti di Chrome: konteks rute berbasis event, tanpa polling cadangan.
+      navigation: { addEventListener() {}, removeEventListener() {} }
     };
     injSandbox.globalThis = injSandbox;
     const ns = runModule("features/airsoft/page.ts", injSandbox);
@@ -316,16 +318,13 @@ test("Airsoft wiring - manifest, CRX, popup", async (t) => {
     assert.ok(manifest.name.length <= 75, "nama manifest maksimal 75 karakter");
   });
 
-  await t.test("popup punya toggle HUD, tombol buka /airsoft, dan runtime airsoft/content.ts bersih saat stop()", async () => {
-    const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
-    const { POPUP_SWITCHES, POPUP_LINKS } = await import("../src/entrypoints/popup/popup.ts");
-    // Baris switch dibangun dari registri panel (tab HUD popup): panel persisten → id btn-toggle-airsoft-hud.
+  await t.test("registri Airsoft di workspace (rute /airsoft), dan runtime airsoft/content.ts bersih saat stop()", async () => {
     const { HUD_PANELS } = await import("../src/shared/hud-registry.ts");
-    assert.equal(HUD_PANELS.find((p) => p.id === "airsoft")?.kind, "persistent");
-    assert.ok(html.includes('id="btn-open-airsoft"'));
-    assert.deepEqual(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-airsoft-hud"),
-      { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true });
-    assert.equal(POPUP_LINKS["btn-open-airsoft"], "https://www.kampungsebelah.com/airsoft");
+    const airsoftPanel = HUD_PANELS.find((p) => p.id === "airsoft");
+    assert.equal(airsoftPanel?.kind, "persistent");
+    // R6.2C: di workspace Airsoft tanpa switch visibilitas; R7B: rute "Go to Airsoft page".
+    assert.equal(airsoftPanel?.visibilityKey, undefined);
+    assert.equal(airsoftPanel?.route, "/airsoft");
 
     const storageKeys = [];
     const storageListeners = new Set();
@@ -404,7 +403,7 @@ test("Airsoft wiring - manifest, CRX, popup", async (t) => {
     };
     rtSandbox.globalThis = rtSandbox;
     const ns = runModule("features/airsoft/content.ts", rtSandbox);
-    const stop = ns.start();
+    const stop = ns.start({ presentation: "legacy" });
     assert.ok(storageKeys.includes("ks_airsoft_hud_visible"), "content script memakai kunci storage yang sama");
     assert.ok(byId.has("ks-airsoft-hud"), "HUD terpasang");
     assert.equal(intervals.size, 1);

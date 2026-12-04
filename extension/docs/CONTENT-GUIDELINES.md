@@ -31,7 +31,12 @@ Supporting audit findings: UX-GUIDELINES §2.6–2.7.
 
 | Label | Where | Replaces |
 |---|---|---|
-| **Home** | Popup tab 1 | "Main" |
+| **Open workspace** | The minimal popup's one primary action (R7A.2); "Reload game tab" / "Open KampungSebelah" when no game tab answers or none is open | — |
+| **Game tabs** | Popup list of open game tabs (R7A.2) | Monitor |
+| **Overview / Activities / Settings** | Workspace views (R7A.2: Settings = Appearance, Behaviour, Positions, About) | popup Home/HUD/Settings |
+| **Available here / Other areas** | Activities list groups (R7A.2); each row in "Other areas" shows its area ("Mancing page", "During a match") once | repeated "Not on this page" |
+| **Go to <area>** | Contextual same-tab link in an off-route notice (R7B): "Go to Mancing page" | popup launcher tiles |
+| **Home** | Popup tab 1 (removed in R8, v4.0.0) | "Main" |
 | **HUD** | Popup tab 2 | "Panel HUD" |
 | **Settings** | Popup tab 3; never per-activity | "Setelan", "Pengaturan", "Opsi" as a global surface |
 | **Overview** | First tab of a tabbed HUD | "Ringkasan", "Utama" |
@@ -53,7 +58,7 @@ otherwise translate ("Ikan" → "Fish"). HUD titles are the activity name only.
 | **Execution** | Ready / Running / Waiting / Paused / Stopped / Completed / Failed | Automation runs (badges, status lines) | Settings, visibility |
 | **Visibility** | Visible / Hidden | HUD panels | Execution |
 | **Connection** | Online / Offline / Connecting | Lobby server, presence connection | Enabled settings |
-| **Authentication** | Signed in / Sign-in required | Game session | — |
+| **Authentication** | Signed in / Signed out (R7A.2 badge) / Sign-in required | Game session; the "Signed out" badge replaces a misleading "Ready" when the session is gone (`AUTH_LABEL.signedOut`) | Execution |
 
 Execution value meanings:
 
@@ -128,7 +133,7 @@ Adding to this list requires showing the term is used by the game UI itself.
 | Zero-Loss | Line protection |
 | Dashboard (dev) | Dev dashboard (dev builds only) |
 | Anti Sleep | Keep awake (`chrome.power.requestKeepAwake("display")`) |
-| Anti Reload | No tab discard (`autoDiscardable: false`) |
+| Anti Reload | Keep tab loaded (`autoDiscardable: false`) |
 | Anti Rugi (Diving) | No-loss mode |
 | Gas Aja / Ternak / Numpang (extension plan names) | Just go / Bait farm / Ride along. *Cumi*, *Laut Lepas* stay (game names) |
 | Pengaturan / Setelan (per-activity tab) | **Setup** — "Settings" is reserved for the popup tab |
@@ -148,8 +153,10 @@ Rejected: expanding §2.5 to avoid translation. "Merah/Biru" → Red/Blue, "pusa
 
 | Text | Where | Rule |
 |---|---|---|
-| **Kampung Pocket Lite** | Popup `<title>`, accessible name of the header (`<h1>`, sr-only) | Full product name; the only name screen readers hear. |
-| `pocket.` | Popup wordmark | Lowercase, with the dot; `aria-hidden`. Never used in sentences. |
+| **Kampung Pocket Lite** | Popup `<title>` | Full product name. |
+| **Kampung Pocket** | Accessible name of the popup header (`<h1>`, sr-only) and the workspace header (`#ks-ws-title`, `.kp-sr-only`) (R6.3D) | The name screen readers hear. |
+| `pocket.` | Wordmark in the popup header and the workspace header (`.kp-wordmark`, R6.3D) | Lowercase, with the dot; `aria-hidden`. Never used in sentences. |
+| **Monitor** | Popup tab (removed in R8, v4.0.0) | Section heading inside it: "Running or waiting". |
 | `KP–01` | Model mark beside the wordmark | En dash; mono; `aria-hidden`. Decorative. |
 | `KS — FIELD UTILITY / 01` | Header ident | Written as "KS — Field utility / 01" in markup, uppercased only by CSS; mono, `aria-hidden`. The only uppercase-tracked text in the UI. |
 | `v3.x.x` | Header version | From `chrome.runtime.getManifest().version`; never hard-coded. |
@@ -165,7 +172,7 @@ serial-number text unless it reflects real state.
 | Type | Pattern | Example |
 |---|---|---|
 | Error | `<What failed>. <What to do>.` No API paths; HTTP codes only in Diagnostics. | "Couldn't load Minigame quota. Try Refresh." (not "Gagal memuat /api/minigame (403)") |
-| Auth | "Sign-in required. Open KampungSebelah and sign in." | |
+| Auth | "You're signed out of KampungSebelah. Sign in, then press Refresh." (R7A.2, `MESSAGE.signedOut`; popup: "… Sign in on the game page.") Never the raw server code (`UNAUTHENTICATED`). Don't state facts the app couldn't check while signed out: "Job status is unavailable while signed out", not "No active … job" (R7B). Data already loaded stays visible and is marked stale: "Showing data from HH:MM." | |
 | Confirmation (armed button) | Button text becomes the consequence; second click confirms. | "Confirm: sell 12 fish" |
 | Transient success | `<result>` for ~2.5 s, then restore label | "240 lines copied" |
 | Tooltip | One sentence, ≤ 90 chars, no internal numbers | "Casts automatically using the selected mode." |

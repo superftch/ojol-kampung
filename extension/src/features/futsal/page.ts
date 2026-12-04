@@ -260,19 +260,29 @@ export function start(): () => void {
       getLogs: () => (Array.isArray(latestDebug.recentLogs) ? latestDebug.recentLogs.slice() : [])
     };
 
-    // 60 Hz selama elemen futsal ada di DOM; di halaman lain cari elemen itu ~2x per detik
-    // (tiap 30 tick) agar tidak menjalankan querySelector 60 kali per detik.
-    let idleTicks = 0;
-    life.interval(() => {
-      if (!wasActive && !tracker.present() && idleTicks++ % IDLE_SCAN_EVERY !== 0) return;
-      idleTicks = 1;
+    // 60 Hz selama elemen futsal ada di DOM atau laga aktif; di halaman lain cari elemen itu tiap
+    // IDLE_SCAN_EVERY tick (~480 ms). R6.0: saat diam timer sendiri berjalan dengan periode pindai itu,
+    // bukan 16 ms yang 29 dari 30 tick-nya langsung kembali; pemindaian, laju aktif, dan event sama.
+    const FAST_MS = 16;
+    const IDLE_MS = FAST_MS * IDLE_SCAN_EVERY;
+    let stopLoop: (() => void) | null = null;
+    let loopMs = 0;
+    function futsalTick(): void {
       const snap = tracker.snapshot();
       if (snap.active || wasActive) {
         wasActive = snap.active;
         window.__KS_FUTSAL_STATE = snap;
         window.dispatchEvent(new CustomEvent("ks_futsal_state", { detail: snap }));
       }
-    }, 16);
+      const wanted = wasActive || tracker.present() ? FAST_MS : IDLE_MS;
+      if (wanted !== loopMs) runLoopAt(wanted);
+    }
+    function runLoopAt(ms: number): void {
+      stopLoop?.();
+      loopMs = ms;
+      stopLoop = life.interval(futsalTick, ms);
+    }
+    runLoopAt(IDLE_MS);
 
     life.add(() => {
       delete window.__KS_FUTSAL_DEBUG;

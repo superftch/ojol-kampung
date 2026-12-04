@@ -33,6 +33,8 @@ export interface Ball {
   vx?: number;
   vz?: number;
   pemilik: number;
+  /** Pemain terakhir yang menyentuh bola (dari server; tekel sukses mengisinya dengan id penekel). */
+  sentuh?: number;
   lindungT?: number;
 }
 
@@ -1266,6 +1268,26 @@ export function choosePassCutPosition(state: FutsalState, me: Player, owner: Pla
   };
 }
 
+/** Gerbang tekel dari telemetri (lihat `computeFutsalDecision`). */
+export const TACKLE_GATE = {
+  /** cos sudut minimum dari arah hadap pemilik bola; di bawah -0.5 game memotong peluang ×0.6. */
+  minCos: -0.4,
+  /** Dari jarak ini ke atas, tekel hanya bila mendekat cepat (adu depan). */
+  farDist: 1.0,
+  farMinClosing: 5
+} as const;
+
+/** Laju mendekat (m/s) pemain ke bola relatif terhadap pemilik bola, positif = jarak menyusut. */
+export function tackleClosingSpeed(me: Player, owner: Player, ball: PointXZ): number {
+  const dx = ball.x - me.x;
+  const dz = ball.z - me.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-6) return 0;
+  const relVx = (me.vx || 0) - (owner.vx || 0);
+  const relVz = (me.vz || 0) - (owner.vz || 0);
+  return (relVx * dx + relVz * dz) / dist;
+}
+
 export function angleCosToFacing(owner: { x: number; z: number; arah?: number } | null | undefined, me: PointXZ): number {
   if (!owner || typeof owner.arah !== "number") return 1;
   const angleFromOwnerToMe = Math.atan2(me.z - owner.z, me.x - owner.x);
@@ -1692,11 +1714,18 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     typeof options.effectiveLindungT === "number" ? options.effectiveLindungT : bola.lindungT || 0;
   const effectiveJedaRebut = Math.max(me.jedaRebut || 0, options.tackleCooldownSec || 0);
 
+  // Telemetri 3–4 Des (49 tekel): dari samping hasilnya setara dari depan (game hanya menghukum
+  // dari belakang, cos < -0.5), tetapi dari ≥ 1 m dengan laju mendekat < 5 m/s terjangan 0.26 s
+  // jarang sampai (6 dari 8 berujung terhuyung).
+  const tackleAngleOk = cosToOwner >= TACKLE_GATE.minCos;
+  const tackleReachOk = distToBall < TACKLE_GATE.farDist ||
+    (oppOwner ? tackleClosingSpeed(me, oppOwner, bola) >= TACKLE_GATE.farMinClosing : false);
   const canTackle =
     oppOwner &&
     !oppOwner.kiper &&
     distToBall <= 1.15 &&
-    isInFrontOrDiagonal &&
+    tackleAngleOk &&
+    tackleReachOk &&
     effectiveLindungT <= 0 &&
     effectiveJedaRebut <= 0 &&
     (me.rebutT || 0) <= 0 &&

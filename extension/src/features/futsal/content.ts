@@ -4,6 +4,7 @@
 // penghalusan/tendangan di control.ts; HUD di hud.ts. File ini hanya orkestrasi runtime.
 // futsal/page.ts (dunia halaman) mengirim ks_futsal_state dan menerima ks_futsal_cmd.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { trackRunState } from "../../shared/run-state.ts";
 import {
   clamp, computeFutsalDecision, createBallProtectionTracker, evaluateShotAt, GK_REACTION_LEVELS, reaimShot, updateBallProtectionTracker,
   worldDirToJoystick
@@ -13,14 +14,29 @@ import {
   smoothDecisionMove, stepActiveKick, tackleCooldownSec, type FutsalCommand
 } from "./control.ts";
 import { MESSAGE } from "../../shared/ui-text.ts";
-import { FUTSAL_TEXT, createFutsalHud, type FutsalHud } from "./hud.ts";
+import { escapeHtml } from "../../shared/html.ts";
+import {
+  FUTSAL_RADAR_OVERLAY_ID,
+  FUTSAL_RADAR_POS_KEY,
+  FUTSAL_RADAR_VISIBLE_KEY,
+  FUTSAL_TEXT,
+  createFutsalHud,
+  drawPitchRadar,
+  mountFutsalWorkspaceView,
+  type FutsalHud,
+  type FutsalHudHandlers
+} from "./hud.ts";
+import { bindOverlayControl, createGameOverlay } from "../../shared/workspace/overlay.ts";
+import type { Tone } from "../../shared/hud-shell.ts";
+import { registerDeferredActivity } from "../../shared/workspace/deferred.ts";
+import { workspaceHost, type WorkspaceHost } from "../../shared/workspace/host.ts";
 import {
   buildMatchLogPayload, createMatchRecording, recordEvent, recordFrame, shouldUploadMatch, uploadRetryDelayMs, type MatchLogPayload,
   type MatchRecording
 } from "./recorder.ts";
 import {
-  DEFAULT_SETTINGS, findMe, isFutsalMode, mergeSyncedSettings, parseFutsalMode, parseFutsalState, type FutsalEventState, type FutsalMode,
-  type FutsalSettings
+  DEFAULT_SETTINGS, findMe, formatScoreLine, hasObsoleteFutsalFields, isFutsalMode, mergeSyncedSettings, parseFutsalMode, parseFutsalState, staminaLevel,
+  type FutsalEventState, type FutsalLiveState, type FutsalMode, type FutsalSettings
 } from "./snapshot.ts";
 import {
   buildTelemetryPayload, createMatchStats, debugSummaryLines, formatDebugSummary, noteChargeAbort, noteKickSkipped, noteShotReaim,
@@ -62,73 +78,17 @@ function exposeGlobal(life: Lifecycle, name: string, value: unknown): void {
   life.add(() => { Reflect.deleteProperty(window, name); });
 }
 
-/**
- * Bot pembuka Latihan: buka menu klub, pilih ukuran tim & tingkat, tekan main; bila layar aturan
- * muncul dan autoStart aktif, tekan "mulai". Paling lama 30 percobaan tiap 350 ms.
- */
-function createLatihanOpener(life: Lifecycle, getSettings: () => FutsalSettings) {
-  let stopTimer: (() => void) | null = null;
-  return function open(): void {
-    stopTimer?.();
-    let tries = 0;
-    let launched = false;
-    const done = (): void => {
-      stopTimer?.();
-      stopTimer = null;
-    };
-    stopTimer = life.interval(() => {
-      tries++;
-      if (tries > 30) {
-        done();
-        return;
-      }
-      const settings = getSettings();
-      const cara = document.querySelector('[data-testid="futsal-cara"]');
-      if (cara) {
-        if (settings.autoStart) {
-          // ui-text-allow: game DOM text
-          const startBtn = [...cara.querySelectorAll("button")].find((b) => (b.textContent || "").toLowerCase().includes("mulai"));
-          startBtn?.click();
-        }
-        done();
-        return;
-      }
-      if (document.querySelector('[data-testid="futsal-layar"]')) {
-        done();
-        return;
-      }
-      const kartu = document.querySelector('[data-testid="futsal-latihan-kartu"]');
-      if (kartu) {
-        const sizeBtn = kartu.querySelector<HTMLElement>(`[data-testid="futsal-ukuran-${settings.perTim}"]`);
-        if (sizeBtn && sizeBtn.getAttribute("aria-checked") !== "true") {
-          sizeBtn.click();
-          return;
-        }
-        const diffBtn = kartu.querySelector<HTMLElement>(`[data-testid="futsal-tingkat-${settings.tingkat}"]`);
-        if (diffBtn && diffBtn.getAttribute("aria-checked") !== "true") {
-          diffBtn.click();
-          return;
-        }
-        const mainBtn = kartu.querySelector<HTMLButtonElement>('[data-testid="futsal-main"]');
-        if (mainBtn && !mainBtn.disabled && !launched) {
-          launched = true;
-          mainBtn.click();
-        }
-        return;
-      }
-      const menuKlub = document.querySelector<HTMLElement>('[data-testid="menu-klub"]');
-      if (menuKlub && !document.querySelector('[data-testid="klub-bola"]')) menuKlub.click();
-    }, 350);
-  };
-}
-
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 
-const isOpenLatihanMessage = (msg: unknown): msg is { type: "KS_OPEN_FUTSAL_LATIHAN"; settings?: unknown } =>
-  isObject(msg) && msg.type === "KS_OPEN_FUTSAL_LATIHAN";
+export interface FutsalStartOptions {
+  /** "workspace" (bawaan) atau "legacy" (panel lama; hanya dipakai tes perilaku mesin). */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
 
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: FutsalStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
   if (typeof window === "undefined" || typeof document === "undefined" || typeof chrome === "undefined" || !chrome.runtime) {
     return () => {};
   }
@@ -139,6 +99,9 @@ export function start(): () => void {
 
     let hud: FutsalHud | null = null;
     let autoEnabled = false;
+    // Status eksekusi untuk popup (R6.0, XC-01): autopilot laga menyala = running. Hanya melapor; perilaku
+    // Auto-play (FUT-X01, keputusan D-02) tidak diubah.
+    const reportRun = trackRunState(life, "futsal");
     let mode: FutsalMode = readStoredMode();
     let futsalSettings: FutsalSettings = { ...DEFAULT_SETTINGS, mode };
     let wasMatchActive = false;
@@ -160,8 +123,9 @@ export function start(): () => void {
       const state = liveState();
       return buildMatchLogPayload(mode, matchStats, recording, state, {
         extensionVersion: chrome.runtime.getManifest?.().version ?? "unknown",
-        tingkat: futsalSettings.tingkat,
-        perTim: futsalSettings.perTim,
+        // Konfigurasi Bot Practice (dihapus R6.2A, keputusan PO): tidak diketahui untuk laga mana pun.
+        tingkat: null,
+        perTim: null,
         myId: state ? state.myId : null
       }, Date.now());
     };
@@ -236,6 +200,7 @@ export function start(): () => void {
         sendCmd({ action: "release" });
       }
       hud?.setAutoEnabled(autoEnabled);
+      reportRun(autoEnabled ? "running" : "ready");
     }
 
     /** Mode radar tidak bisa auto: tombol/tombol F memindahkannya ke solo dulu. */
@@ -257,6 +222,7 @@ export function start(): () => void {
         hud?.setMode(mode);
         if (mode === "radar" && autoEnabled) setAutoEnabled(false);
       }
+      hud?.setAutoStart?.(futsalSettings.autoStart);
     }
 
     function downloadTelemetryJson(button: HTMLButtonElement, label: string): void {
@@ -275,33 +241,139 @@ export function start(): () => void {
       life.timeout(() => { button.textContent = label; }, 1500);
     }
 
+    const handlers: FutsalHudHandlers = {
+      onModeChange(next) {
+        mode = next;
+        futsalSettings.mode = mode;
+        storeMode(mode);
+        persistSettings(futsalSettings);
+        if (mode === "radar" && autoEnabled) setAutoEnabled(false);
+      },
+      onAutoStartChange(enabled) {
+        // R7A.2: dulu popup "Futsal options". Kunci, bawaan, dan perilaku sama: hanya dibaca saat laga dimulai.
+        futsalSettings.autoStart = enabled;
+        persistSettings(futsalSettings);
+      },
+      onToggle: toggleAuto,
+      onDownload: downloadTelemetryJson,
+      onUploadToggle(enabled) {
+        uploadEnabled = enabled;
+        if (chrome.storage?.local) void chrome.storage.local.set({ [UPLOAD_KEY]: enabled });
+      }
+    };
+
     function ensureHud(): FutsalHud {
       if (hud) return hud;
-      hud = createFutsalHud(mode, {
-        onModeChange(next) {
-          mode = next;
-          futsalSettings.mode = mode;
-          storeMode(mode);
-          persistSettings(futsalSettings);
-          if (mode === "radar" && autoEnabled) setAutoEnabled(false);
-        },
-        onToggle: toggleAuto,
-        onDownload: downloadTelemetryJson,
-        onUploadToggle(enabled) {
-          uploadEnabled = enabled;
-          if (chrome.storage?.local) void chrome.storage.local.set({ [UPLOAD_KEY]: enabled });
-        }
-      }, life);
+      hud = createFutsalHud(mode, handlers, life);
       hud.setAutoEnabled(autoEnabled);
       hud.setUploadEnabled(uploadEnabled);
       return hud;
     }
 
-    // --- Setelan dari popup (chrome.storage & pesan) ---
+    if (presentation === "workspace") {
+      // Workspace (R6.2C): satu presentasi kontrol. Mesin menulis ke perantara yang mengingat state tampilan
+      // terakhir; tampilan yang dibuka memutar ulang state itu. Ketersediaan = laga aktif (Follow game), hanya
+      // berubah saat laga mulai/selesai, bukan per frame.
+      const ws = registerDeferredActivity(options.host ?? workspaceHost, life, {
+        id: "futsal", label: "Futsal", icon: "futsal", followsContext: true, notice: FUTSAL_TEXT.unavailable
+      });
+      let view: FutsalHud | null = null;
+      // Overlay radar lapangan (R6.3B, R-OV1–5): satu kanvas, renderer yang sama (drawPitchRadar), tampil hanya
+      // selama laga dan bila pengguna tidak menyembunyikannya. Terpisah dari workspace yang dilipat dan dari Start/Stop.
+      const overlay = createGameOverlay(life, {
+        id: FUTSAL_RADAR_OVERLAY_ID,
+        activity: "futsal",
+        title: FUTSAL_TEXT.title,
+        icon: "futsal",
+        label: FUTSAL_TEXT.radarLabel,
+        posKey: FUTSAL_RADAR_POS_KEY,
+        visibleKey: FUTSAL_RADAR_VISIBLE_KEY,
+        canvas: { id: "ks-futsal-pitch-radar", width: 220, height: 114, label: FUTSAL_TEXT.radarCanvasLabel },
+        corner: "top-left",
+        readout: true
+      });
+      overlay.extra.innerHTML = `<div id="ks-futsal-ov-stamina" class="kp-meter" data-level="ok"><span class="kp-t-desc">${FUTSAL_TEXT.stamina}</span><span id="ks-futsal-ov-stamina-value" class="kp-meter__value"></span><span class="kp-meter__track"><span id="ks-futsal-ov-stamina-fill" class="kp-meter__fill"></span></span></div>`;
+      const ovStamina = overlay.extra.querySelector<HTMLElement>("#ks-futsal-ov-stamina");
+      const ovStaminaValue = overlay.extra.querySelector<HTMLElement>("#ks-futsal-ov-stamina-value");
+      const ovStaminaFill = overlay.extra.querySelector<HTMLElement>("#ks-futsal-ov-stamina-fill");
+      const paintOverlay = (state: FutsalLiveState | null): void => {
+        if (!state || !overlay.isShown()) return;
+        if (typeof HTMLCanvasElement !== "undefined" && overlay.canvas instanceof HTMLCanvasElement) drawPitchRadar(overlay.canvas, state);
+        overlay.setMeta(escapeHtml(formatScoreLine(state)));
+        const me = findMe(state);
+        if (ovStamina) ovStamina.hidden = !me;
+        overlay.setReadout(me ? "" : FUTSAL_TEXT.spectating);
+        if (me) {
+          const pct = Math.round(Math.min(1, Math.max(0, me.stamina ?? 1)) * 100);
+          if (ovStamina) ovStamina.dataset.level = staminaLevel(pct);
+          if (ovStaminaValue) ovStaminaValue.textContent = `${pct}%`;
+          ovStaminaFill?.style.setProperty("--value", String(pct / 100));
+        }
+      };
+      const shown = {
+        visible: false,
+        status: FUTSAL_TEXT.initialStatus as string,
+        debug: null as readonly string[] | null,
+        upload: { text: "", tone: undefined as Tone | undefined },
+        state: null as FutsalEventState | null
+      };
+      life.add(overlay.subscribe(() => paintOverlay(shown.state?.active ? shown.state : null)));
+      const presenter: FutsalHud = {
+        get root() { return view?.root ?? document.body; },
+        setVisible(visible) {
+          shown.visible = visible;
+          ws.setAvailable(visible);
+          overlay.setEligible(visible);
+          view?.setVisible(visible);
+        },
+        setMode: (next) => view?.setMode(next),
+        setAutoEnabled: (enabled) => view?.setAutoEnabled(enabled),
+        setAutoStart: (enabled) => view?.setAutoStart?.(enabled),
+        setStatus(text) {
+          shown.status = text;
+          view?.setStatus(text);
+        },
+        renderState(state) {
+          shown.state = state as FutsalEventState;
+          view?.renderState(state);
+        },
+        renderDebug(lines) {
+          shown.debug = lines;
+          view?.renderDebug(lines);
+        },
+        setUploadEnabled: (enabled) => view?.setUploadEnabled(enabled),
+        setUploadStatus(text, tone) {
+          shown.upload = { text, tone };
+          view?.setUploadStatus(text, tone);
+        },
+        drawRadar: (state) => paintOverlay(state)
+      };
+      hud = presenter;
+      life.add(ws.attach((container, viewLife) => {
+        const mounted = mountFutsalWorkspaceView(container, mode, handlers, viewLife, futsalSettings.autoStart);
+        view = mounted;
+        viewLife.add(() => { if (view === mounted) view = null; });
+        mounted.setVisible(shown.visible);
+        mounted.setAutoEnabled(autoEnabled);
+        mounted.setUploadEnabled(uploadEnabled);
+        mounted.setStatus(shown.status);
+        mounted.renderDebug(shown.debug);
+        mounted.setUploadStatus(shown.upload.text, shown.upload.tone);
+        bindOverlayControl(mounted.root, "ks-futsal", overlay, viewLife, (on, preferred) =>
+          on ? FUTSAL_TEXT.radarHintShown : preferred ? FUTSAL_TEXT.radarHintContext : FUTSAL_TEXT.radarHintHidden);
+        if (shown.visible && shown.state?.active) {
+          mounted.renderState(shown.state);
+          mounted.drawRadar(shown.state);
+        }
+      }));
+    }
+
     if (chrome.storage?.local) {
       chrome.storage.local.get([SETTINGS_KEY, UPLOAD_KEY], (res) => {
         if (life.disposed) return;
         if (res?.[SETTINGS_KEY]) applySyncedSettings(res[SETTINGS_KEY]);
+        // Kolom Bot Practice usang dibersihkan sekali (dulu saat popup dibuka); mode & Auto-play tetap.
+        if (hasObsoleteFutsalFields(res?.[SETTINGS_KEY])) persistSettings(futsalSettings);
         if (typeof res?.[UPLOAD_KEY] === "boolean") {
           uploadEnabled = res[UPLOAD_KEY];
           hud?.setUploadEnabled(uploadEnabled);
@@ -316,18 +388,6 @@ export function start(): () => void {
         life.add(() => chrome.storage.onChanged.removeListener(onStorageChanged));
       }
     }
-
-    const openLatihan = createLatihanOpener(life, () => futsalSettings);
-    if (chrome.runtime.onMessage) {
-      const onMessage = (msg: unknown): void => {
-        if (!isOpenLatihanMessage(msg)) return;
-        if (msg.settings) applySyncedSettings(msg.settings);
-        openLatihan();
-      };
-      chrome.runtime.onMessage.addListener(onMessage);
-      life.add(() => chrome.runtime.onMessage.removeListener(onMessage));
-    }
-    if (new URLSearchParams(window.location.search).get("futsal_latihan") === "1") openLatihan();
 
     life.listen<KeyboardEvent>(window, "keydown", (e) => {
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -470,7 +530,7 @@ export function start(): () => void {
                 speed: round2(Math.hypot(me.vx || 0, me.vz || 0)),
                 stam: Math.round((me.stamina ?? 1) * 100),
                 huyungT: round2(me.huyungT),
-                jedaRebut: round2(me.jedaRebut)
+                rebutT: round2(me.rebutT)
               }
             : null,
           bola: state.bola
@@ -480,7 +540,9 @@ export function start(): () => void {
                 vx: round2(state.bola.vx),
                 vz: round2(state.bola.vz),
                 pemilik: state.bola.pemilik,
-                lindungT: round2(state.bola.lindungT)
+                sentuh: state.bola.sentuh ?? null,
+                // lindungT mentah dari snapshot tidak pernah diperbarui; catat perkiraan yang dipakai mesin.
+                lindungEff: round2(effectiveLindungT)
               }
             : null,
           target: { x: round2(decision.targetX), z: round2(decision.targetZ) },

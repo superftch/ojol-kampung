@@ -100,8 +100,12 @@ export function resetHudPositions(keys: readonly string[]): number {
   return moved;
 }
 
-const isNoDragTarget = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest(NO_DRAG_SELECTOR) !== null;
+/** Target interaktif di dalam handle tidak memulai drag; handle yang sendirinya tombol (dock) tetap bisa digeser. */
+const isNoDragTarget = (target: EventTarget | null, handle?: Element): boolean => {
+  if (!(target instanceof Element)) return false;
+  const hit = target.closest(NO_DRAG_SELECTOR);
+  return hit !== null && hit !== handle;
+};
 
 export interface DraggableOptions {
   handle?: HTMLElement;
@@ -119,6 +123,14 @@ export interface DraggableOptions {
    * mengeluarkannya dari dock; dobel-klik header mengembalikannya.
    */
   dock?: DockOptions;
+  /** Dobel-klik handle mengembalikan posisi bawaan (bawaan true). false untuk handle yang berupa tombol. */
+  resetOnDoubleClick?: boolean;
+  /** Dipanggil setiap kali elemen berpindah selama drag (event pointer, bukan per frame). */
+  onMove?(pos: Point): void;
+  /** Dipanggil setelah drag selesai dan posisi disimpan; pemilik boleh menyesuaikan & menyimpan ulang. */
+  onDragEnd?(pos: Point): void;
+  /** Dipanggil setelah posisi dikembalikan ke bawaan (dobel-klik atau reset dari popup). */
+  onReset?(): void;
 }
 
 /**
@@ -189,6 +201,7 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     element.style.bottom = initial.bottom;
     element.style.transform = initial.transform;
     enterDock();
+    options.onReset?.();
   };
   // HUD yang dibuat ulang setelah navigasi SPA tanpa release(): elemen lama dilepas dari registri.
   const externalReset = (): boolean => {
@@ -223,12 +236,12 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
   handle.style.touchAction = "none";
 
   onHandle<MouseEvent>("dblclick", (e) => {
-    if (isNoDragTarget(e.target)) return;
+    if (options.resetOnDoubleClick === false || isNoDragTarget(e.target, handle)) return;
     resetPosition();
   });
 
   onHandle<PointerEvent>("pointerdown", (e) => {
-    if (isNoDragTarget(e.target) || e.button !== 0) return;
+    if (isNoDragTarget(e.target, handle) || e.button !== 0) return;
     isDragging = true;
     hasMoved = false;
     startX = e.clientX;
@@ -253,7 +266,9 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     }
     if (!hasMoved) return;
     const rect = element.getBoundingClientRect();
-    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, visibleHeight(rect.height), viewport(), margin));
+    const pos = clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, visibleHeight(rect.height), viewport(), margin);
+    placeAt(element, pos);
+    options.onMove?.(pos);
   });
 
   const endDrag = (e: PointerEvent): void => {
@@ -266,10 +281,10 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     document.body.style.userSelect = "";
     if (!hasMoved) return;
 
-    if (storageKey) {
-      const rect = element.getBoundingClientRect();
-      writeStorage(storageKey, { left: Math.round(rect.left), top: Math.round(rect.top) });
-    }
+    const rect = element.getBoundingClientRect();
+    const dropped = { left: Math.round(rect.left), top: Math.round(rect.top) };
+    if (storageKey) writeStorage(storageKey, dropped);
+    options.onDragEnd?.(dropped);
     // Klik yang menyusul akhir drag tidak boleh memicu tombol di bawah pointer.
     const suppressClick = (ev: MouseEvent): void => {
       ev.stopPropagation();

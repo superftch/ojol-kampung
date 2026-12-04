@@ -360,9 +360,9 @@ test("support role picks open passing lane when primary support spot is guarded"
   assert.ok(Math.hypot(dec.targetX - 6.2, dec.targetZ - -4.2) > 2.5, "moves to open lane away from marker");
 });
 
-test("tackle requires front or front-diagonal cone (rejects pure side and behind) and triggers within 1.15m", () => {
-  // Opponent facing +X (arah=0) at (2.5, 1.0), ball at (3.1, 1.0)
-  // 1) Pure side (me at (2.5, 1.7), diff = 90 deg, cos = 0) -> MUST NOT tackle
+test("tackle allows front and side (not behind) and needs fast closing from 1m+", () => {
+  // Opponent facing +X (arah=0) at (2.5, 1.0)
+  // 1) Pure side (me at (2.5, 1.7), cos = 0, 0.81m from ball): game gives no side penalty -> tackle
   const pureSide = {
     fase: "main",
     bola: { x: 2.9, y: 0.11, z: 1.0, vx: 0, vz: 0, pemilik: 3, lindungT: 0 },
@@ -372,22 +372,35 @@ test("tackle requires front or front-diagonal cone (rejects pure side and behind
     ]
   };
   const decSide = futsal.computeFutsalDecision(pureSide, 1);
-  assert.equal(decSide.role, "chase", "refuses pure side tackle");
-  assert.equal(decSide.kick, null);
-  assert.ok(decSide.targetX > 2.5, "cuts ahead into front-diagonal cone");
+  assert.equal(decSide.role, "tackle", "side tackle has full success chance in game");
+  assert.equal(decSide.kick, "oper");
 
-  // 2) Front-diagonal ~45 deg at 1.05m from ball (me at (3.6, 1.9), opp at (2.5, 1.0), ball at (3.0, 1.0)) -> MUST lunge tackle
+  // Rear-side (cos ~ -0.6) is still refused: game multiplies chance by 0.6 behind cos < -0.5
+  const rearSide = structuredClone(pureSide);
+  rearSide.pemain[0].x = 1.95;
+  rearSide.pemain[0].z = 1.55;
+  rearSide.bola.x = 2.7;
+  assert.equal(futsal.computeFutsalDecision(rearSide, 1).role, "chase");
+
+  // 2) Front-diagonal ~45 deg at ~1.05m from ball, rushing in head-on -> lunge tackle
   const frontDiagonal = {
     fase: "main",
     bola: { x: 3.0, y: 0.11, z: 1.0, vx: 0, vz: 0, pemilik: 3, lindungT: 0 },
     pemain: [
-      { id: 1, tim: 0, kiper: false, x: 3.6, z: 1.85, vx: 0, vz: 0, stamina: 0.9, rebutT: 0, jedaRebut: 0, huyungT: 0 },
+      { id: 1, tim: 0, kiper: false, x: 3.6, z: 1.85, vx: -3.5, vz: -5, stamina: 0.9, rebutT: 0, jedaRebut: 0, huyungT: 0 },
       { id: 3, tim: 1, kiper: false, x: 2.5, z: 1.0, vx: 0, vz: 0, arah: 0, stamina: 0.9 }
     ]
   };
+  assert.ok(futsal.tackleClosingSpeed(frontDiagonal.pemain[0], frontDiagonal.pemain[1], frontDiagonal.bola) >= 5);
   const decFrontDiag = futsal.computeFutsalDecision(frontDiagonal, 1);
   assert.equal(decFrontDiag.role, "tackle");
   assert.equal(decFrontDiag.kick, "oper");
+
+  // Same spot but closing slowly: 0.26s lunge rarely reaches from 1m+ (telemetry: 6/8 stunned)
+  const slowFar = structuredClone(frontDiagonal);
+  slowFar.pemain[0].vx = -1;
+  slowFar.pemain[0].vz = -1.4;
+  assert.equal(futsal.computeFutsalDecision(slowFar, 1).role, "chase");
 
   // 3) Blocked when lindungT > 0 or jedaRebut > 0
   const protectedBall = structuredClone(frontDiagonal);
@@ -423,7 +436,7 @@ test("tackle requires front or front-diagonal cone (rejects pure side and behind
   );
 });
 
-test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pressure, and never tackles from behind/side", () => {
+test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pressure, and never tackles from behind", () => {
   // Exact constants from 0i11f_doq9u4-.js & 0fly6ma-pfodh.js
   const DT = 1 / 60;
   const LARI = 4.4;
@@ -551,7 +564,7 @@ test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pres
     const dec = futsal.computeFutsalDecision(stateB, 1, { style: "team" });
     if (dec.role === "tackle") {
       const cos = futsal.angleCosToFacing(opp, me);
-      if (cos < 0.35) illegalTackle = true;
+      if (cos < futsal.TACKLE_GATE.minCos) illegalTackle = true;
       tackledFront = true;
       break;
     }
@@ -565,7 +578,7 @@ test("physics simulation vs Pro Bots: achieves sprint dribble speed, evades pres
     stateB.bola.vx = opp.vx;
     stateB.bola.vz = opp.vz;
   }
-  assert.equal(illegalTackle, false, "never triggers tackle from behind or pure side");
+  assert.equal(illegalTackle, false, "never triggers tackle from behind");
   assert.equal(tackledFront, true, "cuts ahead into front-diagonal cone and tackles legally");
 });
 

@@ -2,8 +2,9 @@
 import { ARMED_CONFIRM_WINDOW_MS, createArmedConfirm } from "../../shared/armed-confirm.ts";
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, switchRow, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
+import { noticeLinkFor, noticeLinkHtml } from "../../shared/workspace/deferred.ts";
 import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import { formatDuration, formatKoin, formatPercent } from "../../shared/format.ts";
@@ -75,6 +76,7 @@ const OUTCOME_LABELS: Readonly<Record<string, string>> = { menang: "win", kalah:
 /** Teks HUD Airsoft (English, docs/CONTENT-GUIDELINES.md). */
 export const AIRSOFT_TEXT = {
   title: "Airsoft",
+  unavailable: "Open Airsoft in the game to use this activity. Its controls stay here while Auto-aim is on.",
   radarTitle: "3D radar & aim",
   waitingArena: "Waiting for the arena…",
   joinToSeeRadar: "Join a match or practice to see the 3D radar.",
@@ -92,8 +94,8 @@ export const AIRSOFT_TEXT = {
   pollLoket: "Check Loket every 60s",
   notifyStart: "Alert when a match is about to start",
   beep: "Alert sound",
-  warnTicketBefore: "Alert when ticket has",
-  warnTicketAfter: "min left",
+  alertsTitle: "Alerts",
+  warnTicket: "Ticket alert (min left)",
   refresh: ACTION.refresh,
   refreshHint: "Re-read Loket and ticket status",
   deleteHistory: "Delete history",
@@ -191,6 +193,50 @@ function ticketTone(sum: { aktif: boolean; tiketAktif: boolean } | null, err: st
 export const AIRSOFT_HUD_ID = "ks-airsoft-hud";
 export const HUD_POS_STORAGE_KEY = "ks_hud_pos_airsoft";
 
+/** Isi kontrol Airsoft (panel lama dan workspace). Di workspace daftar radar tidak menggulir sendiri (L-01). */
+function airsoftBodyHtml(listScroll: boolean): string {
+  return `
+      <div id="ks-as-tiket">${AIRSOFT_TEXT.ticketUnknown}</div>
+      <div id="ks-as-ruang" class="ks-hud__tone-muted">–</div>
+      <div id="ks-as-laga" class="ks-hud__panel" role="status">–</div>
+      <div class="ks-as-radar">
+        <div class="ks-hud__row ks-as-radar__head">
+          <span class="ks-as-radar__title kp-with-icon">${icon("radar", { size: "sm" })}${escapeHtml(AIRSOFT_TEXT.radarTitle)}</span>
+          <span id="ks-as-3d-status" data-tone="muted">${AIRSOFT_TEXT.waitingArena}</span>
+        </div>
+        <div class="ks-as-opts kp-group">
+          ${switchRow("ks-as-esp2d", "ESP 2D", false)}
+          ${switchRow("ks-as-chams3d", "Chams 3D", false)}
+          ${switchRow("ks-as-autoaim", AIRSOFT_TEXT.autoAim, false)}
+          ${switchRow("ks-as-autoshoot", AIRSOFT_TEXT.autoShoot, false)}
+          ${switchRow("ks-as-autoreload", AIRSOFT_TEXT.autoReload, false)}
+          <label class="kp-row"><span class="kp-row__text"><span class="kp-t-label">${AIRSOFT_TEXT.aimZone}</span></span>
+            <select id="ks-as-zona">
+              <option value="dada">${AIRSOFT_TEXT.zoneChest}</option>
+              <option value="kepala">${AIRSOFT_TEXT.zoneHead}</option>
+            </select>
+          </label>
+        </div>
+        <div id="ks-as-radar-list" class="ks-hud__panel${listScroll ? " ks-hud__scroll" : ""} ks-hud__tone-muted">
+          ${AIRSOFT_TEXT.noTargetsYet}
+        </div>
+      </div>
+      <div id="ks-as-rekap" class="ks-hud__tone-muted">–</div>
+      <section class="ks-as-alerts kp-group" aria-labelledby="ks-as-alerts-title">
+        <h4 id="ks-as-alerts-title" class="kp-t-section kp-group__title">${AIRSOFT_TEXT.alertsTitle}</h4>
+        ${switchRow("ks-as-poll", AIRSOFT_TEXT.pollLoket, false)}
+        ${switchRow("ks-as-start", AIRSOFT_TEXT.notifyStart, false)}
+        ${switchRow("ks-as-beep", AIRSOFT_TEXT.beep, false)}
+        <label class="kp-row"><span class="kp-row__text"><span class="kp-t-label">${AIRSOFT_TEXT.warnTicket}</span></span>
+          <input type="number" id="ks-as-warn" class="ks-hud__num" min="0" max="60"></label>
+      </section>
+      <div class="ks-as-actions">
+        <button type="button" id="ks-as-refresh" class="kp-btn kp-with-icon" title="${AIRSOFT_TEXT.refreshHint}">${icon("refresh", { size: "sm" })}<span>${AIRSOFT_TEXT.refresh}</span></button>
+        <button type="button" id="ks-as-reset" class="kp-btn--danger" data-armed="false" title="${AIRSOFT_TEXT.deleteHistoryHint}">${AIRSOFT_TEXT.deleteHistory}</button>
+      </div>
+    `;
+}
+
 export function createAirsoftHud(
   cfg: AirsoftConfig,
   handlers: AirsoftHudHandlers,
@@ -228,44 +274,7 @@ export function createAirsoftHud(
         <button id="ks-as-close" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.hidePanel}" title="${UI_TEXT.hidePanel}">${icon("close")}</button>
       </div>
     </header>
-    <div id="ks-as-body" class="ks-hud__body">
-      <div id="ks-as-tiket">${AIRSOFT_TEXT.ticketUnknown}</div>
-      <div id="ks-as-ruang" class="ks-hud__tone-muted">–</div>
-      <div id="ks-as-laga" class="ks-hud__panel" role="status">–</div>
-      <div class="ks-as-radar">
-        <div class="ks-hud__row ks-as-radar__head">
-          <span class="ks-as-radar__title kp-with-icon">${icon("radar", { size: "sm" })}${escapeHtml(AIRSOFT_TEXT.radarTitle)}</span>
-          <span id="ks-as-3d-status" data-tone="muted">${AIRSOFT_TEXT.waitingArena}</span>
-        </div>
-        <div class="ks-as-opts">
-          <label><input type="checkbox" id="ks-as-esp2d"> ESP 2D</label>
-          <label><input type="checkbox" id="ks-as-chams3d"> Chams 3D</label>
-          <label><input type="checkbox" id="ks-as-autoaim"> ${AIRSOFT_TEXT.autoAim}</label>
-          <label><input type="checkbox" id="ks-as-autoshoot"> ${AIRSOFT_TEXT.autoShoot}</label>
-          <label><input type="checkbox" id="ks-as-autoreload"> ${AIRSOFT_TEXT.autoReload}</label>
-          <label>${AIRSOFT_TEXT.aimZone}
-            <select id="ks-as-zona">
-              <option value="dada">${AIRSOFT_TEXT.zoneChest}</option>
-              <option value="kepala">${AIRSOFT_TEXT.zoneHead}</option>
-            </select>
-          </label>
-        </div>
-        <div id="ks-as-radar-list" class="ks-hud__panel ks-hud__scroll ks-hud__tone-muted">
-          ${AIRSOFT_TEXT.noTargetsYet}
-        </div>
-      </div>
-      <div id="ks-as-rekap" class="ks-hud__tone-muted">–</div>
-      <div class="ks-as-alerts">
-        <label><input type="checkbox" id="ks-as-poll"> ${AIRSOFT_TEXT.pollLoket}</label>
-        <label><input type="checkbox" id="ks-as-start"> ${AIRSOFT_TEXT.notifyStart}</label>
-        <label><input type="checkbox" id="ks-as-beep"> ${AIRSOFT_TEXT.beep}</label>
-        <label>${AIRSOFT_TEXT.warnTicketBefore}
-          <input type="number" id="ks-as-warn" min="0" max="60"> ${AIRSOFT_TEXT.warnTicketAfter}</label>
-      </div>
-      <div class="ks-as-actions">
-        <button type="button" id="ks-as-refresh" class="ks-hud__primary kp-with-icon" title="${AIRSOFT_TEXT.refreshHint}">${icon("refresh", { size: "sm" })}<span>${AIRSOFT_TEXT.refresh}</span></button>
-        <button type="button" id="ks-as-reset" class="kp-btn--danger" data-armed="false" title="${AIRSOFT_TEXT.deleteHistoryHint}">${AIRSOFT_TEXT.deleteHistory}</button>
-      </div>
+    <div id="ks-as-body" class="ks-hud__body">${airsoftBodyHtml(true)}
     </div>
   `;
 
@@ -279,6 +288,42 @@ export function createAirsoftHud(
 
   const q = (id: string): HTMLElement | null =>
     (hud.querySelector?.(`#${id}`) ?? document.getElementById(id)) as HTMLElement | null;
+  const controls = bindControls(q, cfg, handlers, life, () => hud.style.display !== "none");
+  bindMinimize({ button: q("ks-as-min"), body: q("ks-as-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY) });
+  const closeBtn = q("ks-as-close");
+  if (closeBtn) closeBtn.onclick = () => handlers.onClose();
+
+  return {
+    element: hud,
+    setDisplay(shown: boolean): void {
+      hud.style.display = shown ? "block" : "none";
+      refreshDock();
+    },
+    isShown(): boolean {
+      return hud.style.display !== "none";
+    },
+    render: controls.render,
+    renderRadar: controls.renderRadar
+  };
+}
+
+/** Kontrol yang dirender ulang oleh mesin (panel lama dan tampilan workspace). */
+export interface AirsoftControls {
+  render: AirsoftHudController["render"];
+  renderRadar: AirsoftHudController["renderRadar"];
+}
+
+/**
+ * Ikat kontrol Airsoft di dalam akar presentasi (`q` mencari per id). `isShown` = presentasi terlihat; render
+ * dilewati bila tidak. Timer armed delete didaftarkan ke `life` presentasi.
+ */
+function bindControls(
+  q: (id: string) => HTMLElement | null,
+  cfg: AirsoftConfig,
+  handlers: AirsoftHudHandlers,
+  life: Lifecycle,
+  isShown: () => boolean
+): AirsoftControls {
   const qInput = (id: string): HTMLInputElement | null => q(id) as HTMLInputElement | null;
   const qSelect = (id: string): HTMLSelectElement | null => q(id) as HTMLSelectElement | null;
 
@@ -334,13 +379,19 @@ export function createAirsoftHud(
     });
   }
 
-  bindMinimize({ button: q("ks-as-min"), body: q("ks-as-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY) });
 
-  const closeBtn = q("ks-as-close");
-  if (closeBtn) closeBtn.onclick = () => handlers.onClose();
+  // Daftar radar ditulis hanya bila isinya berubah (snapshot per frame game).
+  let lastRadarHtml: string | null = null;
+  function setRadarList(listEl: HTMLElement, text: string | null, html: string | null): void {
+    const key = text !== null ? `t:${text}` : `h:${html ?? ""}`;
+    if (key === lastRadarHtml) return;
+    lastRadarHtml = key;
+    if (text !== null) listEl.textContent = text;
+    else listEl.innerHTML = html ?? "";
+  }
 
   function renderRadar(snap3d: AirsoftSnapshot3d | null, currentCfg: AirsoftConfig): void {
-    if (hud.style.display === "none") return;
+    if (!isShown()) return;
     const statusEl = q("ks-as-3d-status");
     const listEl = q("ks-as-radar-list");
     if (!statusEl || !listEl) return;
@@ -348,7 +399,7 @@ export function createAirsoftHud(
     if (!snap3d || !snap3d.ready) {
       statusEl.textContent = AIRSOFT_TEXT.waitingArena;
       statusEl.dataset.tone = "muted";
-      listEl.textContent = AIRSOFT_TEXT.joinToSeeRadar;
+      setRadarList(listEl, AIRSOFT_TEXT.joinToSeeRadar, null);
       return;
     }
 
@@ -358,12 +409,12 @@ export function createAirsoftHud(
     statusEl.dataset.tone = snap3d.st === "main" ? "ok" : "warn";
 
     if (!snap3d.targets || snap3d.targets.length === 0) {
-      listEl.textContent = snap3d.mode === "latihan" ? AIRSOFT_TEXT.allTargetsDown : AIRSOFT_TEXT.noActiveEnemies;
+      setRadarList(listEl, snap3d.mode === "latihan" ? AIRSOFT_TEXT.allTargetsDown : AIRSOFT_TEXT.noActiveEnemies, null);
       return;
     }
 
     const best = selectBestTarget(snap3d.targets, AIRSOFT_RULES.jarakMaks);
-    listEl.innerHTML = snap3d.targets.slice(0, 6).map((t) => {
+    setRadarList(listEl, null, snap3d.targets.slice(0, 6).map((t) => {
       const dir = computeRelativeDirection(t.relAngle);
       const dist = Math.round(t.dist);
       const losBadge = t.los
@@ -372,21 +423,10 @@ export function createAirsoftHud(
       const jkBadge = t.jongkok ? " [crouching]" : "";
       const lockBadge = best && best.id === t.id && currentCfg.autoAim ? ` <span class="ks-hud__tone-danger">${AIRSOFT_TEXT.lockedTarget}</span>` : "";
       return `<div>${escapeHtml(t.nama)} · ${dist}m ${escapeHtml(dir)} ${losBadge}${jkBadge}${lockBadge}</div>`;
-    }).join("");
+    }).join(""));
   }
 
   return {
-    element: hud,
-
-    setDisplay(shown: boolean): void {
-      hud.style.display = shown ? "block" : "none";
-      refreshDock();
-    },
-
-    isShown(): boolean {
-      return hud.style.display !== "none";
-    },
-
     render(
       loket: unknown,
       loketErr: string | null,
@@ -396,7 +436,7 @@ export function createAirsoftHud(
       snap3d: AirsoftSnapshot3d | null,
       currentCfg: AirsoftConfig
     ): void {
-      if (hud.style.display === "none") return;
+      if (!isShown()) return;
       const tiketEl = q("ks-as-tiket");
       const ruangEl = q("ks-as-ruang");
       const lagaEl = q("ks-as-laga");
@@ -459,5 +499,50 @@ export function createAirsoftHud(
     },
 
     renderRadar
+  };
+}
+
+/** Presentasi workspace Airsoft (R6.2C). `setControls(false)` = pemberitahuan di luar /airsoft (kontrol disembunyikan). */
+export interface AirsoftWorkspaceView extends AirsoftControls {
+  setControls(show: boolean): void;
+}
+
+/** R7B: tautan "Go to Airsoft page" (navigasi biasa) di pemberitahuan di luar rute; sama dengan aktivitas lain. */
+function airsoftGoToHtml(): string {
+  const link = typeof location !== "undefined" ? noticeLinkFor("airsoft", location.origin, location.pathname) : null;
+  return link ? `<div class="ks-hud__inline ks-ws-notice-actions">${noticeLinkHtml("airsoft", link)}</div>` : "";
+}
+
+export function mountAirsoftWorkspaceView(
+  container: HTMLElement,
+  cfg: AirsoftConfig,
+  handlers: AirsoftHudHandlers,
+  life: Lifecycle
+): AirsoftWorkspaceView {
+  container.innerHTML = `
+      <div class="ks-hud__stack" data-activity="airsoft" id="ks-airsoft-view">
+        <div class="ks-hud__row">
+          <h3 id="ks-airsoft-hud-title" class="ks-hud__title kp-with-icon">${icon("airsoft", { size: "lg" })}${AIRSOFT_TEXT.title}</h3>
+        </div>
+        <div id="ks-airsoft-unavailable" class="ks-hud__stack" hidden><div class="ks-hud__status" role="status">${escapeHtml(AIRSOFT_TEXT.unavailable)}</div><div id="ks-airsoft-goto">${airsoftGoToHtml()}</div></div>
+        <div id="ks-as-body">${airsoftBodyHtml(false)}
+        </div>
+      </div>`;
+  life.add(() => { container.innerHTML = ""; });
+  const q = (id: string): HTMLElement | null => container.querySelector<HTMLElement>(`#${id}`);
+  const notice = q("ks-airsoft-unavailable");
+  const body = q("ks-as-body");
+  const goTo = q("ks-airsoft-goto");
+  let shown = true;
+  const controls = bindControls(q, cfg, handlers, life, () => shown);
+  return {
+    ...controls,
+    setControls(show) {
+      shown = show;
+      // Tautan dihitung ulang saat pemberitahuan tampil: rute bisa berubah (SPA) setelah tampilan dipasang.
+      if (!show && goTo) goTo.innerHTML = airsoftGoToHtml();
+      if (notice && notice.hidden !== show) notice.hidden = show;
+      if (body && body.hidden === show) body.hidden = !show;
+    }
   };
 }

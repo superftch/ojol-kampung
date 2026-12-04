@@ -214,12 +214,21 @@ Label popup lama ("Main", "Panel HUD") diganti di R1.
 
 ### 3.1 Aturan penempatan
 
+> **R7A.2 (2026-12-05, Arsitektur B, keputusan PO):** satu antarmuka utama (workspace di tab game),
+> satu monitor lintas-tab minimal (popup), setelan kontekstual, status jujur, tanpa dasbor ganda.
+> Tabel di bawah adalah aturan yang berlaku. **R8 (v4.0.0):** popup lama Home/HUD/Settings dan saklar
+> `WORKSPACE_ENABLED` dihapus; baris bertanda "rollback" di bawah hanya catatan sejarah.
+
 | Permukaan | Isi | Dilarang |
 |---|---|---|
-| **Home** (popup tab 1) | Aksi sering; kontrol & state Tetap Online; peluncur aktivitas; aksi sekunder sering per aktivitas (Mancing mini window, Futsal bot training); statistik harian yang langsung berguna. | Konfigurasi khusus aktivitas yang terbuka bawaan. |
-| **HUD** (popup tab 2) | Visibilitas panel; status eksekusi aktivitas (terlihat **dan** tersembunyi); manajemen posisi/tata letak; restore & reset. | Memulai/menghentikan otomasi; mencampur visibilitas dengan eksekusi. |
-| **Settings** (popup tab 3) | Preferensi global extension; diagnostik lintas-fitur; informasi extension (About: versi, tautan). | Setelan khusus satu aktivitas (bukan tempat sampah). |
-| **HUD aktivitas** | Aksi primer; state eksekusi; statistik aktivitas; setelan kontekstual (Basic); Advanced; diagnostik aktivitas. | Preferensi global; kontrol aktivitas lain. |
+| **Popup (remote, R7A.2)** | Wordmark; status koneksi/auth (satu GET baca-saja); tab game yang ada, dikelompokkan per tab dengan aktivitas Running/Waiting; fokus ke tab; satu aksi utama "Open workspace" (fokus tab game yang ada + bentangkan workspace; reload bila tab tidak menjawab; buat tab hanya bila tidak ada). | Navigasi tab, statistik harian, setelan aktivitas, preferensi global, peluncur rute, Start/Stop. |
+| **Workspace › Overview** | Status aktivitas tab ini (baris menuju aktivitas); Today (progres harian, dari popup lama) dengan state memuat/basi/kosong/galat. Lokasi hanya di chip header (R7B). | Kontrol aktivitas; status rekaan untuk tab lain; baris Location ganda. |
+| **Workspace › Activities** | Sepuluh aktivitas sebagai baris penuh + chevron, dikelompokkan "Available here" / "Other areas" (petunjuk area per baris). Pemberitahuan di luar rute: tautan biasa "Go to <area> page" untuk rute terdaftar (R7B). | Tombol Open berulang; label "Not on this page" berulang; grid peluncur. |
+| **Workspace › Settings** | Appearance (tema); Behaviour (Follow game, Stay online); Positions (reset per panel + semua); About (versi, build). | Setelan khusus satu aktivitas. |
+| **Home** (popup tab 1, rollback) | Aksi sering; kontrol & state Tetap Online; peluncur aktivitas; aksi sekunder sering per aktivitas (Mancing mini window); statistik harian yang langsung berguna. | Konfigurasi khusus aktivitas yang terbuka bawaan. |
+| **HUD** (popup tab 2, rollback; R6.3C: Monitor) | Visibilitas panel; status eksekusi aktivitas (terlihat **dan** tersembunyi); manajemen posisi/tata letak; restore & reset. | Memulai/menghentikan otomasi; mencampur visibilitas dengan eksekusi. |
+| **Settings** (popup tab 3, rollback) | Preferensi global extension; diagnostik lintas-fitur; informasi extension (About: versi, tautan). | Setelan khusus satu aktivitas (bukan tempat sampah). |
+| **HUD aktivitas** (tampilan aktivitas di workspace) | Aksi primer; state eksekusi; statistik aktivitas; setelan kontekstual (Basic); Advanced; diagnostik aktivitas. | Preferensi global; kontrol aktivitas lain. |
 
 Aturan tambahan:
 
@@ -235,6 +244,24 @@ Aturan tambahan:
 
 ### 3.2 Struktur popup
 
+**R7A.2/R7B (berlaku, flag aktif): popup = remote satu halaman.**
+
+```
+pocket.                                   v3.x.x   ← R7B: tanpa KP–01 / "Field utility"
+┌ Connected to N game tabs. | You're signed out of KampungSebelah. Sign in on the game page. | …   ← role=status
+│ [ Open workspace ]   ← satu aksi utama (label berubah: "Reload game tab" / "Open KampungSebelah" sesuai state)
+├ Game tabs   (disembunyikan bila tidak ada tab)
+│   ◎ Kampung map  [Nothing running or waiting]  ›     ← fokus ke tab itu
+│        Futsal ............................ [Running]
+│   ◎ Mancing  Not responding. Reload the tab.  [Reload]
+```
+
+Tanpa catatan penjelasan (R7B). Tinggi popup nyata mengikuti isi (terukur 340×124 pada state tanpa tab).
+Tanpa timer; satu pesan `KS_GET_RUN_STATES` per tab dan satu GET auth. Tab yang tidak menjawab
+ditandai basi dengan aksi Reload, bukan dihapus. Tema hanya dibaca (pemilik: workspace Settings).
+
+**Sejarah (dihapus di R8, v4.0.0) — struktur popup R1–R6.3C di bawah tidak lagi ada di kode.**
+
 Diimplementasikan di R1. Nilai tab tersimpan (`ks_popup_active_tab`) tetap `quick`/`panels`
 agar pilihan pengguna lama pulih; `settings` ditambahkan.
 
@@ -245,8 +272,8 @@ pocket. [KP–01]            KS — FIELD UTILITY / 01
 Home  (quick)
   ├─ Stay online ................................ [Enabled/Disabled]
   ├─ Launchers: Diving · Mancing · Ojol · TPU · Berburu · Airsoft · Futsal
-  ├─ Secondary: [📌 Mancing mini window] [🤖 Futsal bot practice]   ← 1 klik, setelan tersimpan
-  ├─ ▸ Futsal training options (terlipat): Mode · Practice size · Bot level · Auto-play [F]
+  ├─ Secondary: [📌 Mancing mini window]   ← 1 klik
+  ├─ ▸ Futsal options (terlipat): Mode · Auto-play [F]   (Bot practice dihapus R6.2A, keputusan PO)
   └─ Today: item yang masih bisa dikerjakan hari ini (tone ok) naik ke atas
 HUD  (panels)
   ├─ (catatan) "Run status is unavailable…" bila tidak ada tab game yang menjawab
@@ -269,21 +296,23 @@ Diagnostics lintas-fitur tidak ditambahkan karena belum ada fungsi nyata. Tidak 
 
 | Fitur | Sekarang [Terverifikasi] | Kanonik [Keputusan] | Catatan |
 |---|---|---|---|
-| Tetap Online | Popup › Main, atas (`ks_presence_toa_enabled`) | **Home**, baris atas; state Enabled/Disabled | Setelan, bukan state koneksi. Pemilik: global. |
-| Peluncur 6 aktivitas | Popup › Main grid | **Home** grid, 7 tile (Futsal masuk grid) | A2 |
-| Mancing mini window | Tombol lebar popup + ↗ HUD Mancing | **Home**: aksi sekunder tile Mancing. HUD Mancing ↗ tetap sebagai pintasan, label sama | D2; aksi sama (`chrome.windows`) |
-| Futsal bot training (aksi) | Tombol "Latihan Bot" popup | **Home**: aksi sekunder tile Futsal, 1 klik dengan setelan terakhir | Jumlah klik tidak bertambah |
-| Futsal training options (Ukuran, Bot, Auto-main) | Popup › Main, selalu terbuka | **Pemilik: Futsal.** Ditampilkan sebagai disclosure "Training options" milik tile Futsal di Home, **terlipat bawaan**; kunci `ks_futsal_settings` | Dibutuhkan sebelum latihan dimulai, jadi tidak bisa hanya di HUD Futsal (HUD baru muncul di laga). Pengecualian terdokumentasi dari aturan Home. |
-| Futsal mode (Solo/Team/Radar) | Popup **dan** HUD Futsal | **Pemilik: HUD Futsal** (dipakai di laga). Popup boleh menampilkannya di disclosure yang sama | Sudah tersinkron: keduanya menulis `ks_futsal_settings`, HUD mendengar `storage.onChanged` ([futsal/content.ts:279-314](../src/features/futsal/content.ts)). Label opsi harus disamakan (A3). |
-| Visibilitas Kerja/Minigame/Kebutuhan/Ojol/Airsoft | Popup › Panel HUD | **HUD** tab: Visible/Hidden + status eksekusi | V1, V2 |
+| Tetap Online | Popup › Home (`ks_presence_toa_enabled`) | **R7A.2: Workspace › Settings › Behaviour** (switch, simpan otomatis, galat terlihat); rollback: Home | Setelan, bukan state koneksi. Pemilik: global. Kunci sama. |
+| Today (progres harian) | Popup › Home | **R7A.2: Workspace › Overview** (fitur `today`, GET same-origin saat Overview dibuka bila data > 60 s, cooldown 15 s, tombol Refresh; data lama dipertahankan & ditandai basi) | Kunci cache `ks_popup_daily_status` tetap |
+| Status eksekusi lintas tab | Popup › Monitor | **R7A.2: popup remote**, per tab game, baris tab memfokuskan tab itu | Status per tab tetap lokal (`trackRunState`) |
+| Peluncur 6 aktivitas | Popup › Home grid | **R7A.2: dihapus dari popup** (Arsitektur B). **R7B:** tautan kontekstual "Go to <area> page" (`<a href>` tab yang sama) di pemberitahuan Mancing/Diving/Berburu/Airsoft; rute dari `HudPanel.route`. TPU (area peta) & Futsal (laga) tanpa tautan | A2, F5, F8 |
+| Mancing mini window | Tombol popup + ↗ HUD Mancing | **R7A.2: tampilan Mancing di workspace** — ↗ di `/mancing`, dan aksi "Open Mancing mini window" di pemberitahuan di luar `/mancing` | D2; jendela bernama sama |
+| Futsal bot training (aksi) | Tombol "Latihan Bot" popup | **Dihapus (R6.2A, keputusan PO)** | — |
+| Futsal options (Mode, Auto-play) | Popup › Home disclosure | **R7A.2: hanya tampilan Futsal di workspace**, grup "Match settings" (label Mode terlihat, switch Auto-play [F]) yang tampil **juga di luar laga**; kunci `ks_futsal_settings` (`mode`, `autoStart`) | Pengecualian Home lama tidak lagi perlu: tampilan Futsal dapat dibuka sebelum laga. |
+| Futsal mode (Solo/Team/Radar) | Popup **dan** HUD Futsal | **Pemilik: tampilan Futsal.** Satu select di "Match settings" (R7A.2) | Tersinkron lewat `storage.onChanged`. |
+| Visibilitas Kerja/Minigame/Kebutuhan/Ojol/Airsoft | Popup › Panel HUD | Rollback: **HUD** tab. Workspace: aktivitas tidak punya visibilitas terpisah (sheet dilipat ke dock) | V1, V2 |
 | Mancing/Diving/Berburu/TPU/Futsal | Tidak ada di popup | **HUD** tab: status (bila ada) + reset posisi; **tanpa** toggle visibilitas sampai lifecycle diverifikasi | HUD ini kontekstual: tampil di rute/area aktivitasnya (`pathname.startsWith("/mancing")` di [mancing/content.ts:187](../src/features/mancing/content.ts), `/diving`, `/berburu`, TPU via selector area [tpu/content.ts:97](../src/features/tpu/content.ts), Futsal via `isFutsalMode`). Menyembunyikannya bisa menghilangkan satu-satunya kontrol Stop. |
-| Reset posisi HUD | Dobel-klik header | Tetap + ↺ di **HUD** tab | Dapat ditemukan |
+| Reset posisi HUD | Dobel-klik header | **R7A.2: Workspace › Settings › Positions** (↺ per panel + Reset all); dobel-klik tetap | Dapat ditemukan |
 | Ojol: isi kendaraan di sela order | HUD Ojol cek `autoKebutuhan` (`ks_ojol_config`) | **Pemilik: Ojol.** Tetap di HUD Ojol, Basic | Hanya berlaku saat Auto Ojol berjalan, di sela order. |
 | Kebutuhan: monitor Bensin/Mesin/Kuota | HUD Kebutuhan, grup ojol (`ks_kebutuhan_config`) | **Pemilik: Kebutuhan.** Tetap | Berlaku di siklus monitor Kebutuhan, terlepas dari Ojol. **Tidak digabung**; label dibedakan di R2 ("Refill between orders" vs "Vehicle needs"). |
 | Dashboard `localhost:6080` | HUD Ojol, semua build | **Diagnostics** aktivitas, **hanya build dev** | R0 |
 | Salin/unduh log & telemetri aktivitas | Tercampur di Futsal, Diving, Mancing | **Diagnostics** (terlipat) di HUD aktivitasnya | A8, R1 |
 | Diagnostik lintas-fitur | Tidak ada | **Settings › Diagnostics** | Hanya bila ada kebutuhan nyata |
-| Tema tampilan (Light/Dark) | Settings › Appearance (R4) | **Settings › Appearance**; kunci `ks_ui_theme` (`chrome.storage.local`) | Preferensi global; berlaku ke popup dan semua HUD tanpa reload (DESIGN-SYSTEM §2.3). |
+| Tema tampilan (Light/Dark) | Popup Settings › Appearance (R4) | **R7A.2: Workspace › Settings › Appearance**; kunci `ks_ui_theme` (`chrome.storage.local`); popup hanya membaca | Preferensi global; berlaku ke popup dan semua HUD tanpa reload (DESIGN-SYSTEM §2.3). |
 | Setelan Mancing (14+ toggle) | Tab Pengaturan Mancing | HUD Mancing: Basic terbuka, **Advanced** terlipat | K1, R1 |
 | ESP/Chams Diving | Setelan › Visual | Tetap (Advanced) | Sudah kontekstual |
 | Opsi Kerja | `<details>` "Opsi" | `<details>` Advanced | N2 |
@@ -324,8 +353,6 @@ Dihitung dari ikon extension (klik pertama) sampai aksi terjadi. "R1" = hasil te
 |---|---|---|---|
 | Buka aktivitas dari popup (6 tile selain Futsal) | 2 klik (ikon extension, tile) | 2 | 2 |
 | Buka Futsal | 2 (tombol Futsal terpisah) | 2 | 2 (tile grid) |
-| Mulai Futsal bot practice, setelan terakhir | 2 klik | 2 | 2 |
-| Ubah tingkat bot lalu latihan | 3 (popup, select, Latihan Bot) | ≤ 4 | 4 (popup, buka options, select, Bot practice) — +1 diterima: opsi jarang diubah |
 | Mancing mini window | 2 | 2 | 2 |
 | Mulai/hentikan otomasi di HUD terbuka | 1 | 1 | 1 (tombol primer tidak pernah dilipat) |
 | Ubah Stop when / Selling Mancing (HUD terbuka) | 2 (tab Pengaturan, select) | 2 | 2 (tab Setup, select; Basic) |
@@ -334,6 +361,20 @@ Dihitung dari ikon extension (klik pertama) sampai aksi terjadi. "R1" = hasil te
 | Tahu otomasi berjalan saat HUD tersembunyi | Tidak mungkin | 2 | 2 (popup → tab HUD; 1 bila tab HUD terakhir dipakai) |
 | Tampilkan/sembunyikan panel persisten | 3 (popup, Panel HUD, switch) | 3 | 3 (1 bila tab HUD terakhir dipakai) |
 | Reset posisi HUD | Dobel-klik (tidak terlihat) | Tetap + 3 klik lewat popup | Dobel-klik tetap + 3 (popup, HUD, ↺); semua panel: 3 |
+
+**R7A.2 (Arsitektur B) — perubahan langkah, dengan justifikasi tertulis (§3.6 aturan):**
+
+| Alur | Rollback/R6.3D | R7A.2 | Catatan |
+|---|---|---|---|
+| Tahu ada otomasi berjalan di tab lain | 2 (popup, Monitor) | **1** (popup) | Lebih baik |
+| Ke tab yang menjalankan aktivitas | Manual (cari tab) | **2** (popup, baris tab) | F7 |
+| Buka workspace dari popup | Tidak ada | **2** (popup, Open workspace); tab game ada → difokuskan, tidak menduplikasi | F8 |
+| Buka aktivitas di halaman yang sama | 2 (popup tile → tab baru) | 3 dari tab game (dock, Activities, baris) | +1, diterima PO dengan Arsitektur B: peluncur popup menduplikasi tab (F8) |
+| Pergi ke area aktivitas lain (Mancing/Diving/Berburu/Airsoft) | 2 (popup tile → tab baru) | 4 dari tab game tertutup (dock, Activities, baris, Go to); 2 bila workspace terbuka di Activities | R7B; navigasi di tab yang sama, tanpa duplikasi tab |
+| Mancing mini window | 2 (popup) | 1 di `/mancing` (↗); 4 di luar (dock, Activities, Mancing, aksi pemberitahuan) | +2 di luar `/mancing`; jarang dipakai, satu lokasi kanonik |
+| Ubah Mode/Auto-play Futsal sebelum laga | 3 (popup, disclosure, kontrol) | 4 (dock, Activities, Futsal, kontrol) | +1; setelan pindah ke pemiliknya (F2) |
+| Stay online / tema | 2 (popup, kontrol) | 3 (dock, Settings, kontrol) | +1; preferensi global satu lokasi |
+| Reset semua posisi | 3 (popup, HUD, ↺) | 3 (dock, Settings, Reset all) | Sama |
 
 Lipatan Advanced/Diagnostics selalu terlipat saat HUD dibuat (status buka tidak disimpan) — lihat
 §5.3 penyimpangan. R2 hanya mengubah teks: semua jumlah langkah di kolom R1 tetap berlaku (nama tab
@@ -461,7 +502,7 @@ diverifikasi di scene Diving nyata (butuh login).
 | Bagian | Perubahan | Bukti |
 |---|---|---|
 | Navigasi popup | Home / HUD / Settings, `shared/tabs.ts`, tersimpan, kompatibel dengan `quick`/`panels` | Tes; extension nyata (panah, simpan, buka ulang) |
-| Home | Stay online; 7 launcher (Futsal di grid); Mancing mini window & Futsal bot practice sebagai aksi sekunder langsung; Futsal training options terlipat (kunci tetap `ks_futsal_settings`, label sama dengan HUD Futsal); Today mengurutkan item yang masih bisa dikerjakan | Tes; extension nyata (opsi tersimpan, terlipat saat dibuka ulang) |
+| Home | Stay online; 7 launcher (Futsal di grid); Mancing mini window sebagai aksi sekunder langsung; Futsal options terlipat (kunci tetap `ks_futsal_settings`, label sama dengan HUD Futsal); Today mengurutkan item yang masih bisa dikerjakan | Tes; extension nyata (opsi tersimpan, terlipat saat dibuka ulang) |
 | Tab HUD | Baris dari `shared/hud-registry.ts` (satu sumber kunci visibilitas & posisi); persisten: switch + status eksekusi + ↺; kontekstual: tempat muncul + ↺; Reset all | Tes kunci = konstanta fitur; extension nyata (posisi Ojol tersimpan 333,222 → reset → dock 930,76; kunci dihapus) |
 | Reset posisi | Pesan `KS_RESET_HUD_POSITIONS` popup → tab game; hanya kunci posisi terdaftar, pengirim = extension ini; memakai jalur reset `makeDraggable` (dobel-klik). HUD yang belum tampil kembali ke bawaan saat muncul | Tes responder & draggable |
 | Settings | About: versi, build. Tanpa setelan palsu/tema | Extension nyata |

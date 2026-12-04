@@ -336,9 +336,9 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const hudSrc = hudMarkup(ui.planDraft, ui);
     assert.equal(ui.esp2d, false);
     assert.equal(ui.chams3d, false);
-    assert.match(hudSrc, /id="ks-bb-esp2d"[^>]*>ESP 2D · Disabled</);
-    assert.match(hudSrc, /id="ks-bb-chams3d"[^>]*>Chams 3D · Disabled</);
-    assert.match(hudSrc, /id="ks-bb-autoaim" aria-pressed="false">Auto-aim · Disabled</);
+    assert.match(hudSrc, /id="ks-bb-esp2d"[^>]*aria-pressed="false">.*ESP 2D</);
+    assert.match(hudSrc, /id="ks-bb-chams3d"[^>]*aria-pressed="false">.*Chams 3D</);
+    assert.match(hudSrc, /id="ks-bb-autoaim"[^>]*aria-pressed="false">.*Auto-aim</);
 
     // Dunia halaman: ESP/Chams mulai OFF; setWallhack hanya menerima boolean/string yang valid.
     assert.deepEqual(createWallhackState(), { esp2d: false, chams3d: false, filter: "babi" });
@@ -396,7 +396,11 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const hudSrc = hudMarkup(ui.planDraft, ui);
     assert.match(hudSrc, /id="ks-bb-plan-toggle"/);
     assert.match(hudSrc, /id="ks-bb-plan-summary"/);
-    assert.match(hudSrc, /id="ks-bb-plan-apply"/);
+    assert.doesNotMatch(hudSrc, /id="ks-bb-plan-apply"/, "planner applies immediately");
+    assert.match(hudSrc, /data-mode="best" aria-pressed="true"/, "default planner is Best value");
+    assert.match(hudSrc, /data-mode="custom" aria-pressed="false"/);
+    assert.doesNotMatch(hudSrc, /data-flt="high-roi"/, "Best value is a planner, not an animal filter");
+    assert.equal(ui.filter, "all");
     assert.match(hudSrc, /id="ks-bb-plan-celeng"/);
     assert.match(hudSrc, /id="ks-bb-plan-babi"/);
     assert.match(hudSrc, /data-flt="celeng"/);
@@ -449,12 +453,18 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     ];
     assert.equal(berburu.selectBestTarget(muchCloser, "high-roi", 1)?.i, 2);
 
-    // Locked target fleeing -> switch to calm LOS target
-    const lockedFleeing = [
+    // Locked target fleeing but still shootable (within flee range) -> keep shooting it
+    const lockedFleeingClose = [
       { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 18, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "kabur" },
       { i: 2, jenis: "babi-hutan", nama: "Babi hutan", dist: 26, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" }
     ];
-    assert.equal(berburu.selectBestTarget(lockedFleeing, "high-roi", 1)?.i, 2);
+    assert.equal(berburu.selectBestTarget(lockedFleeingClose, "high-roi", 1)?.i, 1);
+    // Locked target fleeing beyond flee range -> switch to calm LOS target
+    const lockedFleeingFar = [
+      { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 30, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "kabur" },
+      { i: 2, jenis: "babi-hutan", nama: "Babi hutan", dist: 26, hidup: true, los: true, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" }
+    ];
+    assert.equal(berburu.selectBestTarget(lockedFleeingFar, "high-roi", 1)?.i, 2);
     // Locked target loses LOS -> immediately flick to shootable target
     const lockedBlocked = [
       { i: 1, jenis: "babi-hutan", nama: "Babi hutan", dist: 20, hidup: true, los: false, energiSampai: 0.8, energiKepala: 0.5, keadaan: "tenang" },
@@ -582,10 +592,10 @@ test("parseBerburuSnapshot: detail ks_berburu_state divalidasi per field", () =>
 
 test("parseSavedPlan: rencana tersimpan rusak/parsial dinormalisasi", () => {
   const def = berburu.parseSavedPlan(null);
-  assert.deepEqual(def, { celeng: 2, babi: 3, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: true, peluruPerSatwa: 1, beliSenapan: false });
+  assert.deepEqual(def, { mode: "best", celeng: 2, babi: 3, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: true, peluruPerSatwa: 1, beliSenapan: false });
   assert.deepEqual(berburu.parseSavedPlan("{rusak"), def);
   assert.deepEqual(berburu.parseSavedPlan(JSON.stringify({ babi: "4", celeng: -1, peluruPerSatwa: "x", pakaiIzin: false })),
-    { celeng: 0, babi: 4, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: false, peluruPerSatwa: 1, beliSenapan: false });
+    { mode: "best", celeng: 0, babi: 4, ayam: 0, tupai: 0, tikus: 0, pakaiIzin: false, peluruPerSatwa: 1, beliSenapan: false });
   assert.equal(berburu.planPreset("constructor"), null);
   assert.equal(berburu.planPreset("latihan")?.pakaiIzin, false);
   assert.equal(berburu.evaluateBagProfit(["constructor", "celeng"], 0, false).omzetKoin, 13, "kunci prototipe bukan satwa");
@@ -673,8 +683,9 @@ test("content berburu: boot di /berburu, validasi snapshot, anti-seruduk, stop()
     setInterval: timers.setInterval, clearInterval: timers.clearInterval,
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout
   };
-  const stop = runModule("features/berburu/content.ts", ctx).start();
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["blur", "keydown", "keyup", "ks_berburu_cmd", "ks_berburu_state"]);
+  const stop = runModule("features/berburu/content.ts", ctx).start({ presentation: "legacy" });
+  // "popstate" = langganan konteks game bersama (R6.0; cadangan di vm tanpa Navigation API).
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([t]) => t).sort(), ["blur", "keydown", "keyup", "ks_berburu_cmd", "ks_berburu_state", "popstate"]);
 
   // WASD saat jalan manual: stopWalk sekali per tekanan pertama; ketikan biasa diabaikan.
   win.dispatchEvent({ type: "keydown", key: "w" });
@@ -705,11 +716,13 @@ test("content berburu: boot di /berburu, validasi snapshot, anti-seruduk, stop()
   assert.equal(timers.live.size, 0);
   stop();
 
-  // Di luar /berburu (saat halaman dimuat) fitur tidak aktif sama sekali.
+  // Di luar /berburu (saat halaman dimuat) runtime belum aktif: hanya langganan konteks game (R6.0, BRB-X09:
+  // masuk /berburu lewat SPA membangunkannya, lihat test-r6-context). stop() melepas langganan itu juga.
   const win2 = fakeTarget({ location: { pathname: "/kota" } });
-  const stop2 = runModule("features/berburu/content.ts", { ...ctx, window: win2 }).start();
-  assert.equal(win2.count(), 0);
+  const stop2 = runModule("features/berburu/content.ts", { ...ctx, window: win2 }).start({ presentation: "legacy" });
+  assert.deepEqual([...win2.listeners].filter(([, s]) => s.size).map(([t]) => t), ["popstate"]);
   stop2();
+  assert.equal(win2.count(), 0);
 });
 
 function makeBerburuWorld(F32) {
@@ -892,25 +905,40 @@ test("page berburu: jalan macet memicu hitung ulang jalur dan langkah menyamping
 });
 
 test("page berburu: di luar /berburu loop menganggur tanpa snapshot", () => {
+  // R6.0: di luar /berburu tidak ada interval snapshot maupun cek ulang 500 ms; loop menunggu event
+  // konteks game (Navigation API) lalu menyala lagi saat kembali. Di /berburu laju tetap 100 ms + rAF.
   const timers = fakeTimers();
   const win = fakeTarget({ location: { pathname: "/kota" } });
+  const navigation = fakeTarget();
   const states = [];
   win.addEventListener("ks_berburu_state", (e) => states.push(e.detail));
   const ctx = vm.createContext({
-    console: quietConsole, window: win, document: { getElementById: () => null, querySelector: () => null },
+    console: quietConsole, window: win, navigation, document: { getElementById: () => null, querySelector: () => null },
     CustomEvent: FakeCustomEvent,
     setInterval: timers.setInterval, clearInterval: timers.clearInterval,
     setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
     requestAnimationFrame: timers.requestAnimationFrame, cancelAnimationFrame: timers.cancelAnimationFrame
   });
   const stop = runModule("features/berburu/page.ts", ctx).start();
-  timers.fire("interval", 100);
-  assert.deepEqual(states, []);
+  assert.equal(timers.find("interval", 100), undefined, "di luar rute: tidak ada interval snapshot");
   timers.fire("raf");
-  assert.ok(timers.find("timeout", 500), "cek ulang rute tiap 500ms");
+  assert.deepEqual(states, []);
+  assert.equal(timers.find("timeout", 500), undefined, "tanpa cek ulang rute berkala");
   assert.equal(timers.find("raf"), undefined);
-  timers.fire("timeout", 500);
-  assert.ok(timers.find("raf"));
+  assert.equal([...timers.live.values()].filter((t) => t.kind !== "interval" || t.ms !== 50).length, 0, "diam total di luar rute");
+
+  win.location.pathname = "/berburu";
+  navigation.dispatchEvent({ type: "currententrychange" });
+  assert.ok(timers.find("raf"), "kembali ke /berburu: loop per-frame menyala");
+  timers.fire("interval", 100);
+  assert.equal(states.length, 1, "snapshot 10 Hz di /berburu");
+
+  win.location.pathname = "/kota";
+  navigation.dispatchEvent({ type: "currententrychange" });
+  assert.equal(timers.find("interval", 100), undefined, "keluar: interval snapshot dilepas");
+  timers.fire("raf");
+  assert.equal(timers.find("raf"), undefined, "frame terakhir membersihkan lalu berhenti");
   stop();
   assert.equal(timers.live.size, 0);
+  assert.equal(navigation.count(), 0);
 });

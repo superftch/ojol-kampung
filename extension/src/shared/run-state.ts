@@ -8,8 +8,13 @@ import type { ExecutionState } from "./ui-text.ts";
 
 export const RUN_STATE_REQUEST = "KS_GET_RUN_STATES";
 
-/** Fitur yang punya satu run otomasi dan panel yang bisa disembunyikan. */
-export const RUN_FEATURES = ["ojol", "kerja", "kebutuhan", "minigame"] as const;
+/**
+ * Fitur yang melaporkan status eksekusi. R6.0 (XC-01): selain empat panel persisten, juga mesin panel
+ * kontekstual. Tiap fitur melapor dari state mesinnya sendiri (bukan dari visibilitas panel):
+ * running = loop/otomasi sedang bertindak; waiting = diaktifkan tetapi menunggu kondisinya (mis. di luar
+ * rutenya, jeda rantai); ready = tidak diaktifkan (popup tidak menampilkan lencana).
+ */
+export const RUN_FEATURES = ["ojol", "kerja", "kebutuhan", "minigame", "mancing", "diving", "berburu", "tpu", "airsoft", "futsal"] as const;
 export type RunFeature = (typeof RUN_FEATURES)[number];
 
 export type RunStates = Partial<Record<RunFeature, ExecutionState>>;
@@ -25,14 +30,38 @@ export interface RunStateRegistry {
   /** Lupakan status fitur (fitur dihentikan): popup lalu menganggapnya tidak tersedia, bukan Stopped. */
   clear(feature: RunFeature): void;
   snapshot(): RunStates;
+  /**
+   * R6.1: pemberitahuan di tab yang sama (workspace). Dipanggil hanya saat status sebuah fitur benar-benar
+   * berubah, jadi pelapor yang memanggil report() tiap tick tidak memicu render ulang. Mengembalikan pelepas.
+   */
+  subscribe(fn: (states: RunStates) => void): () => void;
 }
 
 export function createRunStateRegistry(): RunStateRegistry {
   const states = new Map<RunFeature, ExecutionState>();
+  const listeners = new Set<(states: RunStates) => void>();
+  const snapshot = (): RunStates => Object.fromEntries(states) as RunStates;
+  const notify = (): void => {
+    const snap = snapshot();
+    for (const fn of [...listeners]) {
+      if (!listeners.has(fn)) continue; // dilepas di tengah notifikasi (tampilan dibongkar)
+      try { fn(snap); } catch { /* satu pendengar rusak tidak menghentikan yang lain */ }
+    }
+  };
   return {
-    report(feature, state) { states.set(feature, state); },
-    clear(feature) { states.delete(feature); },
-    snapshot() { return Object.fromEntries(states) as RunStates; }
+    report(feature, state) {
+      if (states.get(feature) === state) return;
+      states.set(feature, state);
+      notify();
+    },
+    clear(feature) {
+      if (states.delete(feature)) notify();
+    },
+    snapshot,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    }
   };
 }
 
@@ -42,6 +71,9 @@ const shared = createRunStateRegistry();
 export function reportRunState(feature: RunFeature, state: ExecutionState): void {
   shared.report(feature, state);
 }
+
+/** Registri tab ini (hanya status mesin di tab ini, bukan gabungan lintas tab seperti di popup). */
+export const localRunStates: Pick<RunStateRegistry, "snapshot" | "subscribe"> = shared;
 
 /**
  * Laporkan status dan daftarkan pembersihannya ke lifecycle fitur, sehingga status tidak tertinggal
@@ -70,7 +102,7 @@ export function parseRunStates(raw: unknown): RunStates {
 }
 
 /** Urutan prioritas saat beberapa tab game melapor fitur yang sama: yang paling perlu terlihat menang. */
-const PRIORITY: Readonly<Record<ExecutionState, number>> = {
+export const RUN_STATE_PRIORITY: Readonly<Record<ExecutionState, number>> = {
   running: 6, waiting: 5, paused: 4, failed: 3, stopped: 2, completed: 1, ready: 0
 };
 
@@ -81,7 +113,7 @@ export function mergeRunStates(list: readonly RunStates[]): RunStates {
       const next = states[feature];
       if (!next) continue;
       const cur = out[feature];
-      if (!cur || PRIORITY[next] > PRIORITY[cur]) out[feature] = next;
+      if (!cur || RUN_STATE_PRIORITY[next] > RUN_STATE_PRIORITY[cur]) out[feature] = next;
     }
   }
   return out;

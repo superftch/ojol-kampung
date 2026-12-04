@@ -5,12 +5,18 @@
 // Geledah. Tidak ada tebakan: bila state tidak terbaca, HUD menampilkan "-" dan auto-geledah berhenti.
 // Data, rute, dan pathfinder murni di engine.ts; HUD di hud.ts. File ini orkestrasi runtime.
 import { startFeature } from "../../shared/lifecycle.ts";
+import { trackRunState } from "../../shared/run-state.ts";
 import {
   arrivedAt, calculateStick, createWaypointNavigator, distanceToBox, evaluateStuck, findBenda, garisItems,
   jamAngkerDari, nextTargetId, parseTpuGame, parseTpuPosition, tpuStatus, type TpuGame, type TpuStatus
 } from "./engine.ts";
 import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
-import { TPU_TEXT, createTpuHud, tpuStatusTone, type TpuHud, type TpuMode } from "./hud.ts";
+import {
+  TPU_TEXT, createTpuHud, mountTpuWorkspaceView, tpuStatusTone,
+  type TpuHud, type TpuHudHandlers, type TpuHudView, type TpuMode, type TpuViewModel
+} from "./hud.ts";
+import { createViewStore } from "../../shared/view-store.ts";
+import { workspaceHost, type WorkspaceActivityHandle, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const MODE_KEY = "ks_tpu_mode";
 const GARIS_KEY = "ks_tpu_garis";
@@ -63,8 +69,21 @@ function teleportTo(x: number, y: number, h: number | null = null): void {
 
 const namaBenda = (ids: Iterable<string>): string => [...ids].map((id) => findBenda(id)?.nama ?? id).join(", ");
 
+export interface TpuStartOptions {
+  /** Presentasi: workspace (bawaan) atau HUD lama (hanya dipakai tes perilaku mesin). Tidak pernah keduanya. */
+  presentation?: "workspace" | "legacy";
+  host?: WorkspaceHost;
+}
+
+const EMPTY_VIEW: TpuHudView = {
+  jam: null, status: null, alasan: null, sisaCount: null, autoGeledah: false, mode: "kilat",
+  terdekat: null, sudah: new Set<string>(), currentTargetId: null, garis: false
+};
+
 /** Jalankan runtime browser fitur ini (dipanggil entrypoint content script). */
-export function start(): () => void {
+export function start(options: TpuStartOptions = {}): () => void {
+  const presentation = options.presentation ?? "workspace";
+  const host = options.host ?? workspaceHost;
   if (typeof window === "undefined" || typeof document === "undefined") return () => {};
 
   return startFeature((life) => {
@@ -94,6 +113,11 @@ export function start(): () => void {
     const backoff = { until: 0, sx: 0, sy: 0 };
     let stuckReplanned = false;
     let hud: TpuHud | null = null;
+    let activity: WorkspaceActivityHandle | null = null;
+    /** View model presentasi (R6.1). Mesin menulis; HUD lama ATAU tampilan workspace membaca. */
+    const viewStore = createViewStore<TpuViewModel>({ available: false, view: { ...EMPTY_VIEW, mode: tpuState.mode, garis: garisOn }, logs: [] });
+    /** Akar presentasi aktif: mutasinya diabaikan observer (render tidak memicu render lagi). */
+    const presentationRoot = (): HTMLElement | null => (presentation === "workspace" ? host.root() : hud?.root ?? null);
 
     const inTpu = (): boolean => document.querySelector(TPU_SELECTOR) !== null;
     /** State game yang masih segar, atau null (tanpa nilai pengganti). */
@@ -107,7 +131,7 @@ export function start(): () => void {
     function addLog(msg: string, tone?: Tone): void {
       tpuState.logs.unshift(logEntry(msg, tone));
       if (tpuState.logs.length > 8) tpuState.logs.pop();
-      hud?.renderLogs(tpuState.logs);
+      viewStore.set({ ...viewStore.get(), logs: [...tpuState.logs] });
     }
 
     /** Hentikan auto-geledah dengan alasan yang terlihat di log. */
@@ -138,16 +162,20 @@ export function start(): () => void {
       window.dispatchEvent(new CustomEvent("ks_tpu_garis", { detail: { on: items.length > 0, items } }));
     }
 
+    // Status eksekusi untuk popup (R6.0, XC-01/TPU-X05): Auto-search menyala = running. stopAuto()
+    // mematikannya saat keluar area TPU, jadi tidak ada status "waiting" rekaan.
+    const reportRun = trackRunState(life, "tpu");
     function updateTpuHud(): void {
-      if (!hud) return;
-      if (!inTpu()) {
-        hud.setVisible(false);
+      reportRun(tpuState.autoGeledah ? "running" : "ready");
+      const available = inTpu();
+      activity?.setAvailable(available);
+      if (!available) {
+        if (viewStore.get().available) viewStore.set({ ...viewStore.get(), available: false });
         return;
       }
-      hud.setVisible(true);
       const g = liveGame();
       const dekat = g?.dekat ? findBenda(g.dekat) : undefined;
-      hud.render({
+      viewStore.set({ available: true, logs: [...tpuState.logs], view: {
         jam: g ? jamAngkerDari(g.serverNow) : null,
         status: g ? tpuStatus(g) : null,
         alasan: g ? null : gameAlasan ?? "waiting for game data",
@@ -158,57 +186,75 @@ export function start(): () => void {
         sudah: g?.sudah ?? new Set<string>(),
         currentTargetId: tpuState.currentTargetId,
         garis: garisOn
-      });
+      } });
     }
 
-    function initTpuHud(): void {
-      if (hud || life.disposed) return;
-      hud = createTpuHud({
-        onToggleAuto() {
-          if (tpuState.autoGeledah) {
-            stopAuto(TPU_TEXT.reasonManual);
+    const handlers: TpuHudHandlers = {
+      onToggleAuto() {
+        if (tpuState.autoGeledah) {
+          stopAuto(TPU_TEXT.reasonManual);
+        } else {
+          const status = currentStatus();
+          if (!status) {
+            addLog(TPU_TEXT.cantStart(TPU_TEXT.reasonUnreadable(gameAlasan)), "warn");
+          } else if (!status.bisaCari) {
+            addLog(TPU_TEXT.cantStart(status.teks), "warn");
           } else {
-            const status = currentStatus();
-            if (!status) {
-              addLog(TPU_TEXT.cantStart(TPU_TEXT.reasonUnreadable(gameAlasan)), "warn");
-            } else if (!status.bisaCari) {
-              addLog(TPU_TEXT.cantStart(status.teks), "warn");
-            } else {
-              tpuState.autoGeledah = true;
-              tpuState.phase = "IDLE";
-              tpuState.currentTargetId = null;
-              tpuState.stuckCheckTime = Date.now();
-              tpuState.lastPos = { x: tpuState.playerX, y: tpuState.playerY };
-              addLog(TPU_TEXT.autoStarted(tpuState.mode), "info");
-            }
+            tpuState.autoGeledah = true;
+            tpuState.phase = "IDLE";
+            tpuState.currentTargetId = null;
+            tpuState.stuckCheckTime = Date.now();
+            tpuState.lastPos = { x: tpuState.playerX, y: tpuState.playerY };
+            addLog(TPU_TEXT.autoStarted(tpuState.mode), "info");
           }
-          updateTpuHud();
-        },
-        onToggleMode() {
-          tpuState.mode = tpuState.mode === "kilat" ? "jalan" : "kilat";
-          try {
-            localStorage.setItem(MODE_KEY, tpuState.mode);
-          } catch { /* storage diblokir */ }
-          addLog(TPU_TEXT.modeSwitched(tpuState.mode));
-          updateTpuHud();
-        },
-        onRefresh() {
-          // Baca ulang state game sekarang (bridge membalas ks_tpu_game_state dengan paksa: true).
-          window.dispatchEvent(new CustomEvent("ks_tpu_refresh"));
-          addLog(TPU_TEXT.refreshing);
-          updateTpuHud();
-        },
-        onToggleGaris() {
-          garisOn = !garisOn;
-          try {
-            localStorage.setItem(GARIS_KEY, garisOn ? "1" : "0");
-          } catch { /* storage diblokir */ }
-          addLog(garisOn ? TPU_TEXT.linesOn : TPU_TEXT.linesOff, "info");
-          syncGaris(Date.now(), inTpu());
-          updateTpuHud();
         }
-      }, life);
-      hud.renderLogs(tpuState.logs);
+        updateTpuHud();
+      },
+      onToggleMode() {
+        tpuState.mode = tpuState.mode === "kilat" ? "jalan" : "kilat";
+        try {
+          localStorage.setItem(MODE_KEY, tpuState.mode);
+        } catch { /* storage diblokir */ }
+        addLog(TPU_TEXT.modeSwitched(tpuState.mode));
+        updateTpuHud();
+      },
+      onRefresh() {
+        // Baca ulang state game sekarang (bridge membalas ks_tpu_game_state dengan paksa: true).
+        window.dispatchEvent(new CustomEvent("ks_tpu_refresh"));
+        addLog(TPU_TEXT.refreshing);
+        updateTpuHud();
+      },
+      onToggleGaris() {
+        garisOn = !garisOn;
+        try {
+          localStorage.setItem(GARIS_KEY, garisOn ? "1" : "0");
+        } catch { /* storage diblokir */ }
+        addLog(garisOn ? TPU_TEXT.linesOn : TPU_TEXT.linesOff, "info");
+        syncGaris(Date.now(), inTpu());
+        updateTpuHud();
+      }
+    };
+
+    function initTpuHud(): void {
+      if (life.disposed) return;
+      if (presentation === "workspace") {
+        // TPU tinggal di dalam workspace sebagai tampilan aktivitas; tidak ada panel TPU terpisah.
+        if (activity) return;
+        activity = host.register({
+          id: "tpu",
+          label: TPU_TEXT.title,
+          icon: "tpu",
+          mount: (container, viewLife) => mountTpuWorkspaceView(container, handlers, viewStore, viewLife)
+        });
+        const reg = activity;
+        life.add(() => reg.dispose());
+      } else {
+        if (hud) return;
+        const legacy = createTpuHud(handlers, life);
+        hud = legacy;
+        legacy.renderModel(viewStore.get());
+        life.add(viewStore.subscribe((m) => legacy.renderModel(m)));
+      }
       updateTpuHud();
     }
 
@@ -431,7 +477,7 @@ export function start(): () => void {
     const observer = new MutationObserver((mutations) => {
       if (hudUpdatePending) return;
       // Rendering the HUD also changes the DOM. Only react to changes outside the HUD.
-      const root = hud?.root;
+      const root = presentationRoot();
       if (!mutations.some(({ target }) => !root?.contains(target))) return;
       hudUpdatePending = true;
       life.timeout(() => {
