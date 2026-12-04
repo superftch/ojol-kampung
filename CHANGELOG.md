@@ -9,6 +9,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 ## [Unreleased]
 
 ### Fixed
+- **HUD — "Ready" ganda**: status awal semua HUD (termasuk Diving) kini "Press Start to begin.";
+  lencana Ready menjadi satu-satunya penanda state siap.
+- **Mancing Lobby — ikon status yatim**: lencana kru yang kosong tidak lagi menampilkan ikon tanpa
+  teks di header Lobby.
+- **HUD — checkbox & radio mengikuti tema**: kontrol native memakai warna aksen dan skema warna tema
+  aktif, sehingga terbaca di Light maupun Dark.
 - **Deploy — perubahan tidak lagi terlewat**: target deploy kini dihitung dari diff terhadap commit
   terakhir yang Deploy-nya sukses, bukan hanya `HEAD^1`. Sebelumnya, bila CI gagal di beberapa commit
   lalu commit perbaikannya hanya menyentuh `tests/`, target menjadi `none` dan perubahan extension/app
@@ -42,8 +48,24 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   Visible/Hidden + status eksekusi, panel kontekstual (Mancing, Diving, Berburu, TPU, Futsal) dengan
   tempat munculnya; tombol ↺ per panel dan "Reset all panel positions" (sama dengan dobel-klik header,
   bekerja di tab game yang terbuka). Settings: About (versi, build).
+- **Extension — tema Light/Dark (R4)**: Settings › Appearance punya pilihan Theme (Light bawaan,
+  Dark) yang langsung berlaku ke popup dan semua HUD di semua tab game yang terbuka, tanpa reload
+  dan tanpa mengubah otomasi, posisi, tab, log, atau scroll. Pilihan disimpan otomatis di
+  `chrome.storage.local` (`ks_ui_theme`); nilai rusak atau hilang = Light. Bila penyimpanan gagal,
+  pilihan dikembalikan dan popup menulis "Couldn't save the theme. Try again." Popup tidak berkedip
+  ke tema lain saat dibuka.
 
 ### Changed
+- **Extension — tampilan Modern Industrial (R4)**: popup kini berbentuk perangkat utilitas
+  ringkas (wordmark `pocket.`, tanda `KP–01`, versi dari manifest), navigasi Home/HUD/Settings
+  berupa strip segmen dengan indikator geser, isi dalam satu "layar" dengan bagian datar, dan 7
+  peluncur dalam matriks 4+3 berbasis ikon. HUD memakai bahasa visual yang sama (radius lebih
+  kecil, garis aktivitas 2px, judul seksi sentence case, angka/log/kuota mono) tanpa mengubah tata
+  letak. Rencana artwork ilustrasi dibatalkan; tidak ada font, gambar, atau dependensi baru.
+- **Extension — sistem gerak (R4)**: transisi singkat dan bertoken (80–200 ms) untuk indikator tab,
+  pergantian panel, switch, tekan tombol, disclosure, dan pergantian tema; ikon Refresh berputar
+  hanya selama memuat. Semua animasi dan transisi mati bila sistem meminta reduced motion. Lint
+  desain kini hanya mengizinkan keyframe yang disetujui.
 - **Extension — fondasi UI bersama (R3)**: popup dan semua HUD memakai satu set token `--kp-*` di
   `public/hud.css` (tema Cream; struktur siap untuk tema Night yang belum dikirim). Popup kini
   menautkan `hud.css` alih-alih menyalin token sendiri. Gaya paralel Mancing (`hud-styles.ts`)

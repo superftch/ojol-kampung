@@ -1,13 +1,16 @@
 // Peta ikon semantik → nama ikon Lucide (docs/DESIGN-SYSTEM.md §4). Satu-satunya sumber nama ikon.
 // Kode UI memakai ID semantik (mis. "refresh"), tidak pernah nama Lucide atau markup SVG langsung.
 // Setelah mengubah peta ini jalankan `npm run icons -- <dir icons lucide-static>` untuk
-// memperbarui icon-paths.generated.ts. Ikon aktivitas = placeholder fungsional (diganti di R4).
+// memperbarui icon-paths.generated.ts. Ikon aktivitas Lucide = ikon final (R4: tanpa
+// artwork ilustrasi, docs/DESIGN-SYSTEM.md §4.5).
 
 export const ICON_MAP = {
   // Navigasi & shell
   home: "house",
   hud: "layout-panel-top",
   settings: "settings",
+  themeLight: "sun",
+  themeDark: "moon",
   overview: "layout-dashboard",
   history: "history",
   diagnostics: "activity",
@@ -65,7 +68,7 @@ export const ICON_MAP = {
   alert: "bell",
   list: "list",
   locked: "lock",
-  // Aktivitas (placeholder fungsional R3; aset final di R4)
+  // Aktivitas
   diving: "waves",
   mancing: "fish",
   fish: "fish",

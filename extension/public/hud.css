@@ -1,55 +1,58 @@
 /* Shared by both unpacked extensions. Keep the packaged copies in sync. */
-/* Kampung Pocket Lite: token semantik kanonik (docs/DESIGN-SYSTEM.md §2). Satu sumber untuk HUD
-   (`.ks-hud`) dan popup (`.kp-popup`, file ini di-link popup.html). Selalu dicakup ke akar UI
-   extension, tidak pernah ke halaman game. Cream = bawaan; Night disiapkan lewat
-   [data-kp-theme="night"] tetapi belum dikirim (tanpa pemilih/persistensi tema, R4). */
+/* Kampung Pocket Lite — Modern Industrial (docs/DESIGN-SYSTEM.md §2). Satu sumber token untuk HUD
+   (`.ks-hud`) dan popup (`.kp-popup`, file ini di-link popup.html), selalu dicakup ke akar UI
+   extension, tidak pernah ke halaman game. Light = bawaan; Dark lewat atribut
+   `data-kp-theme="dark"` pada <html> (shared/theme.ts) yang hanya dibaca selektor extension.
+   Kedua tema memakai nama token yang sama; komponen tidak pernah tahu tema aktif. */
 :is(.ks-hud, .kp-popup) {
+  color-scheme: light;
   /* Permukaan */
-  --kp-shell: #e9dcc0;
-  --kp-shell-hi: #f7eedb;
-  --kp-shell-lo: #c9b48d;
-  --kp-screen: #fbf6ea;
-  --kp-surface: #f3ead6;
-  --kp-raised: #fffaf0;
-  --kp-hover: #efe3c8;
-  --kp-pressed: #e4d5b4;
-  --kp-inset: rgba(74, 58, 34, 0.07);
-  --kp-line: rgba(74, 58, 34, 0.16);
-  --kp-line-strong: rgba(74, 58, 34, 0.34);
-  /* Teks (kontras diukur di §2.3) */
-  --kp-text: #2f2a1f;
-  --kp-text-muted: #6b5f49;
-  --kp-text-on-primary: #fffaf0;
+  --kp-shell: #dfdfd5;
+  --kp-shell-hi: #e9e9e0;
+  --kp-shell-lo: #c6c8bb;
+  --kp-screen: #f8f8f2;
+  --kp-surface: #f0f1ea;
+  --kp-raised: #e8ebdf;
+  --kp-field: #fcfcf8;
+  --kp-hover: #dfe3d4;
+  --kp-pressed: #d4d9c8;
+  --kp-inset: rgba(38, 43, 38, 0.06);
+  --kp-line: #d8dcd1;
+  --kp-line-strong: #b4b9ac;
+  /* Teks (kontras terukur §2.4) */
+  --kp-text: #262b26;
+  --kp-text-muted: #5a6057;
+  --kp-text-on-primary: #f8f8f2;
   /* Aksi */
-  --kp-primary: #2f6b3f;
-  --kp-primary-hover: #28603a;
-  --kp-primary-pressed: #22522f;
-  --kp-focus: #245e79;
-  --kp-selected-bg: rgba(47, 107, 63, 0.12);
-  /* Eksekusi & tone: warna isian/titik (non-teks) + varian *-text (≥ 4.5:1 di semua permukaan) */
-  --kp-run: #2f8a4a;
-  --kp-wait: #b7791f;
-  --kp-stop: #b23b2e;
-  --kp-info: #2b6f8f;
-  --kp-idle: #7a7062;
-  --kp-run-text: #256b39;
-  --kp-wait-text: #8a5a0f;
-  --kp-stop-text: #9e3226;
-  --kp-info-text: #245e79;
-  --kp-run-bg: rgba(47, 138, 74, 0.12);
-  --kp-wait-bg: rgba(183, 121, 31, 0.14);
-  --kp-stop-bg: rgba(178, 59, 46, 0.11);
-  --kp-info-bg: rgba(43, 111, 143, 0.11);
-  --kp-currency: #87590d;
-  --kp-sage: #9db89a;
-  --kp-earth: #a0663a;
-  /* Latar kanvas radar fungsional (warna titik radar dirancang untuk latar gelap) */
-  --kp-radar-bg: #1f2a22;
+  --kp-primary: #365d3e;
+  --kp-primary-hover: #2e5135;
+  --kp-primary-pressed: #27452d;
+  --kp-focus: #2a5f86;
+  --kp-selected-bg: rgba(54, 93, 62, 0.12);
+  /* Eksekusi & tone: isian/titik (non-teks, ≥ 3:1) + varian *-text (≥ 4.5:1) + latar tint */
+  --kp-run: #2f7d45;
+  --kp-wait: #a8650a;
+  --kp-stop: #b5372b;
+  --kp-info: #2a6584;
+  --kp-idle: #7c8277;
+  --kp-run-text: #25663a;
+  --kp-wait-text: #7f4f08;
+  --kp-stop-text: #9b2f25;
+  --kp-info-text: #245a78;
+  --kp-run-bg: rgba(47, 125, 69, 0.12);
+  --kp-wait-bg: rgba(168, 101, 10, 0.13);
+  --kp-stop-bg: rgba(181, 55, 43, 0.11);
+  --kp-info-bg: rgba(42, 101, 132, 0.11);
+  --kp-currency: #7a520c;
+  --kp-sage: #8fa38b;
+  --kp-earth: #9a5d33;
+  /* Latar kanvas radar fungsional: gelap di kedua tema (warna titik radar dirancang untuknya). */
+  --kp-radar-bg: #1c201c;
   /* Aksen aktivitas (garis/ikon saja, bukan teks) lewat [data-activity] → --kp-activity */
   --kp-activity: var(--kp-primary);
-  /* Tipografi */
-  --kp-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-  --kp-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Tipografi: stack sistem (tanpa font jarak jauh/bundel); mono selektif untuk data teknis. */
+  --kp-font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
+  --kp-font-mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
   --kp-fs-title: 15px;
   --kp-fs-stat: 16px;
   --kp-fs-body: 12.5px;
@@ -58,16 +61,18 @@
   --kp-fw-regular: 500;
   --kp-fw-strong: 600;
   --kp-fw-title: 700;
-  /* Ruang, radius, kontrol */
+  --kp-tracking-tight: -0.01em;
+  --kp-tracking-mark: 0.06em;
+  /* Ruang, radius, kontrol (industrial: radius kecil & presisi) */
   --kp-space-1: 2px;
   --kp-space-2: 4px;
   --kp-space-3: 6px;
   --kp-space-4: 8px;
   --kp-space-5: 12px;
   --kp-space-6: 16px;
-  --kp-radius-control: 10px;
-  --kp-radius-section: 12px;
-  --kp-radius-hud: 16px;
+  --kp-radius-control: 6px;
+  --kp-radius-section: 8px;
+  --kp-radius-hud: 10px;
   --kp-radius-pill: 999px;
   --kp-control-h: 34px;
   --kp-control-h-sm: 28px;
@@ -78,15 +83,23 @@
   --kp-icon-lg: 20px;
   --kp-icon-xl: 24px;
   --kp-icon-launcher: 32px;
-  /* Elevasi statis (tidak dianimasikan) */
-  --kp-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  --kp-lift: 0 1px 0 rgba(74, 58, 34, 0.12);
-  --kp-press: inset 0 1px 2px rgba(74, 58, 34, 0.18);
-  --kp-elevation-hud: 0 10px 28px rgba(47, 42, 31, 0.28), 0 0 0 1px rgba(74, 58, 34, 0.1);
-  /* Gerak */
+  /* Kedalaman statis (tidak pernah dianimasikan) */
+  --kp-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --kp-lift: 0 1px 0 rgba(38, 43, 38, 0.1);
+  --kp-press: inset 0 1px 2px rgba(38, 43, 38, 0.16);
+  --kp-elevation-hud: 0 8px 24px rgba(38, 43, 38, 0.22), 0 0 0 1px rgba(38, 43, 38, 0.08);
+  --kp-screen-inset: inset 0 1px 2px rgba(38, 43, 38, 0.08);
+  /* Segmen terpilih (indikator tab, pemilih tema) di atas alur cekung --kp-shell-lo. */
+  --kp-segment-on: #fbfbf7;
+  /* Gerak (§6): durasi & kurva bersama; prefers-reduced-motion mematikan semuanya. */
   --kp-motion-fast: 80ms;
-  --kp-motion: 140ms;
-  --kp-ease: ease-out;
+  --kp-motion-hover: 120ms;
+  --kp-motion-normal: 160ms;
+  --kp-motion-slow: 200ms;
+  --kp-motion-theme: 180ms; /* = THEME_TRANSITION_MS (src/shared/theme.ts) */
+  --kp-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --kp-motion: var(--kp-motion-normal);
+  --kp-ease: var(--kp-ease-out);
   /* Lebar HUD */
   --kp-hud-w-sm: 280px;
   --kp-hud-w-md: 334px;
@@ -107,52 +120,92 @@
   --hud-danger-bg: var(--kp-stop-bg);
   --hud-warning-bg: var(--kp-wait-bg);
 }
-/* Night: struktur siap, nilai dari DESIGN-SYSTEM §2.2; tidak diaktifkan di R3. */
-:is(.ks-hud, .kp-popup)[data-kp-theme="night"] {
-  --kp-shell: #2b3a2e;
-  --kp-shell-hi: #3a4c3d;
-  --kp-shell-lo: #1d281f;
-  --kp-screen: #18211b;
-  --kp-surface: #212c24;
-  --kp-raised: #2a372d;
-  --kp-hover: #33433a;
-  --kp-pressed: #3b4d40;
-  --kp-line: rgba(233, 220, 192, 0.12);
-  --kp-line-strong: rgba(233, 220, 192, 0.28);
-  --kp-text: #f3ecdc;
-  --kp-text-muted: #b7ad97;
-  --kp-primary: #4f9a63;
-  --kp-run-text: #5fc27a;
-  --kp-wait-text: #e0a94a;
-  --kp-stop-text: #ef7d6f;
-  --kp-info-text: #6bb7d6;
-  --kp-currency: #e0a94a;
+/* Dark: nama token sama, nilai berbeda (tanpa filter invert, tanpa stylesheet duplikat). */
+:root[data-kp-theme="dark"] :is(.ks-hud, .kp-popup) {
   color-scheme: dark;
+  --kp-shell: #262925;
+  --kp-shell-hi: #2c302b;
+  --kp-shell-lo: #1b1d1a;
+  --kp-screen: #171a17;
+  --kp-surface: #1d211d;
+  --kp-raised: #30382e;
+  --kp-field: #121512;
+  --kp-hover: #384136;
+  --kp-pressed: #424c3f;
+  --kp-inset: rgba(0, 0, 0, 0.28);
+  --kp-line: #363d35;
+  --kp-line-strong: #4f584c;
+  --kp-text: #e7e9e1;
+  --kp-text-muted: #aab4aa;
+  --kp-text-on-primary: #171a17;
+  --kp-primary: #b4d88c;
+  --kp-primary-hover: #c3e2a1;
+  --kp-primary-pressed: #a3c97a;
+  --kp-focus: #8cc8ea;
+  --kp-selected-bg: rgba(180, 216, 140, 0.14);
+  --kp-run: #7ccf8e;
+  --kp-wait: #e3ae4f;
+  --kp-stop: #f08374;
+  --kp-info: #76bfe0;
+  --kp-idle: #8a948a;
+  --kp-run-text: #8fd9a0;
+  --kp-wait-text: #ecbd66;
+  --kp-stop-text: #f5968a;
+  --kp-info-text: #8dcbe6;
+  --kp-run-bg: rgba(124, 207, 142, 0.14);
+  --kp-wait-bg: rgba(227, 174, 79, 0.15);
+  --kp-stop-bg: rgba(240, 131, 116, 0.14);
+  --kp-info-bg: rgba(118, 191, 224, 0.13);
+  --kp-currency: #e8c46e;
+  --kp-sage: #8fae8a;
+  --kp-earth: #e0a173;
+  --kp-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --kp-lift: 0 1px 0 rgba(0, 0, 0, 0.45);
+  --kp-press: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+  --kp-elevation-hud: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(0, 0, 0, 0.5);
+  --kp-screen-inset: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --kp-segment-on: #3b4438;
 }
 .ks-hud[data-activity="diving"], :is(.ks-hud, .kp-popup) [data-activity="diving"] { --kp-activity: #2b6f8f; }
 .ks-hud[data-activity="mancing"], :is(.ks-hud, .kp-popup) [data-activity="mancing"] { --kp-activity: #2f6f7a; }
-.ks-hud[data-activity="ojol"], :is(.ks-hud, .kp-popup) [data-activity="ojol"] { --kp-activity: #2f6b3f; }
+.ks-hud[data-activity="ojol"], :is(.ks-hud, .kp-popup) [data-activity="ojol"] { --kp-activity: #365d3e; }
 .ks-hud[data-activity="kerja"], :is(.ks-hud, .kp-popup) [data-activity="kerja"] { --kp-activity: #4a5d7a; }
 .ks-hud[data-activity="kebutuhan"], :is(.ks-hud, .kp-popup) [data-activity="kebutuhan"] { --kp-activity: #a04a6a; }
-.ks-hud[data-activity="minigame"], :is(.ks-hud, .kp-popup) [data-activity="minigame"] { --kp-activity: #b7791f; }
+.ks-hud[data-activity="minigame"], :is(.ks-hud, .kp-popup) [data-activity="minigame"] { --kp-activity: #9a6512; }
 .ks-hud[data-activity="tpu"], :is(.ks-hud, .kp-popup) [data-activity="tpu"] { --kp-activity: #5b4b8a; }
-.ks-hud[data-activity="berburu"], :is(.ks-hud, .kp-popup) [data-activity="berburu"] { --kp-activity: #a0663a; }
+.ks-hud[data-activity="berburu"], :is(.ks-hud, .kp-popup) [data-activity="berburu"] { --kp-activity: #9a5d33; }
 .ks-hud[data-activity="airsoft"], :is(.ks-hud, .kp-popup) [data-activity="airsoft"] { --kp-activity: #a8432f; }
-.ks-hud[data-activity="futsal"], :is(.ks-hud, .kp-popup) [data-activity="futsal"] { --kp-activity: #2f8a4a; }
+.ks-hud[data-activity="futsal"], :is(.ks-hud, .kp-popup) [data-activity="futsal"] { --kp-activity: #2f7d45; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="diving"], :is(.ks-hud, .kp-popup) [data-activity="diving"]) { --kp-activity: #6bb7d6; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="mancing"], :is(.ks-hud, .kp-popup) [data-activity="mancing"]) { --kp-activity: #6cc0c8; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="ojol"], :is(.ks-hud, .kp-popup) [data-activity="ojol"]) { --kp-activity: #b4d88c; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="kerja"], :is(.ks-hud, .kp-popup) [data-activity="kerja"]) { --kp-activity: #9db3d6; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="kebutuhan"], :is(.ks-hud, .kp-popup) [data-activity="kebutuhan"]) { --kp-activity: #e58fb0; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="minigame"], :is(.ks-hud, .kp-popup) [data-activity="minigame"]) { --kp-activity: #e3ae4f; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="tpu"], :is(.ks-hud, .kp-popup) [data-activity="tpu"]) { --kp-activity: #b3a3e6; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="berburu"], :is(.ks-hud, .kp-popup) [data-activity="berburu"]) { --kp-activity: #e0a173; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="airsoft"], :is(.ks-hud, .kp-popup) [data-activity="airsoft"]) { --kp-activity: #f08a74; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="futsal"], :is(.ks-hud, .kp-popup) [data-activity="futsal"]) { --kp-activity: #7ccf8e; }
 
 /* @end-tokens */
+
+/* Transisi tema: hanya saat pengguna mengganti tema (atribut sementara dari shared/theme.ts),
+   hanya warna, hanya akar & kontrol — tidak setiap elemen, tidak saat start. */
+:root[data-kp-theme-switching] :is(.ks-hud, .kp-popup),
+:root[data-kp-theme-switching] :is(.ks-hud, .kp-popup) :is(button, select, input, summary, .ks-hud__header, .ks-hud__section, .ks-hud__status, .ks-hud__badge, .ks-hud__log, .kp-surface) {
+  transition: background-color var(--kp-motion-theme) var(--kp-ease-out), border-color var(--kp-motion-theme) var(--kp-ease-out), color var(--kp-motion-theme) var(--kp-ease-out);
+}
 
 .ks-hud {
   --hud-inset: 12px;
   --hud-height: var(--kp-control-h);
 
   box-sizing: border-box;
-  color-scheme: light;
   background: var(--kp-screen);
   /* Tanpa backdrop-filter: di atas canvas WebGL, blur dihitung ulang tiap frame (berat di iGPU). */
   color: var(--kp-text);
   border: 1px solid var(--kp-shell-lo);
-  border-top: 3px solid var(--kp-activity);
+  border-top: 2px solid var(--kp-activity);
   border-radius: var(--kp-radius-hud);
   box-shadow: var(--kp-elevation-hud);
   font: var(--kp-fs-body)/1.45 var(--kp-font);
@@ -189,7 +242,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 8px 10px 8px 12px;
   background: var(--kp-shell-hi);
   border-bottom: 1px solid var(--kp-line);
   cursor: grab;
@@ -207,7 +260,8 @@
 }
 .ks-hud .ks-hud__title {
   margin: 0;
-  font: 650 16px/1.25 system-ui, sans-serif;
+  font: var(--kp-fw-title) var(--kp-fs-title)/1.25 var(--kp-font);
+  letter-spacing: var(--kp-tracking-tight);
   color: var(--hud-text);
   text-wrap: balance;
 }
@@ -221,14 +275,14 @@
 .ks-hud__section {
   background: var(--hud-surface);
   border: 1px solid var(--kp-line);
-  border-radius: 10px;
+  border-radius: var(--kp-radius-section);
   padding: 8px 10px;
 }
 .ks-hud__status {
   background: var(--hud-surface);
   border: 1px solid var(--kp-line);
   color: var(--hud-text);
-  border-radius: 10px;
+  border-radius: var(--kp-radius-section);
   padding: 8px 10px;
 }
 .ks-hud__meta { color: var(--hud-muted); font-size: 11.5px; }
@@ -268,17 +322,20 @@
   color: var(--hud-text);
   background: var(--hud-raised);
   border: 1px solid var(--hud-control);
-  border-radius: 8px;
+  border-radius: var(--kp-radius-control);
   padding: 5px 9px;
 }
+.ks-hud :is(select, input[type="number"], input[type="text"]) { background: var(--kp-field); }
 .ks-hud :is(button, .ks-hud__link, summary) {
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--kp-motion) var(--kp-ease), border-color var(--kp-motion) var(--kp-ease);
+  transition: background-color var(--kp-motion-hover) var(--kp-ease-out), border-color var(--kp-motion-hover) var(--kp-ease-out), color var(--kp-motion-hover) var(--kp-ease-out), transform var(--kp-motion-fast) var(--kp-ease-out);
 }
+/* Tekan: latar tertekan + turun 1px (transform: tanpa geser tata letak). */
 .ks-hud :is(button, .ks-hud__link, summary):not(:disabled):active {
   background: var(--kp-pressed);
   box-shadow: var(--kp-press);
+  transform: translateY(1px);
 }
 .ks-hud :is(button, .ks-hud__link, select, summary):not(:disabled):hover {
   background: var(--hud-hover);
@@ -293,7 +350,7 @@
   outline-offset: -2px;
 }
 .ks-hud :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
-  accent-color: var(--hud-accent);
+  accent-color: var(--kp-primary);
   flex: none;
 }
 .ks-hud :is(input[type="checkbox"], input[type="radio"]) { margin: 0; }
@@ -350,7 +407,7 @@
   gap: 3px;
   padding: 3px;
   margin-bottom: 8px;
-  border-radius: 10px;
+  border-radius: var(--kp-radius-section);
   background: var(--hud-surface);
   border: 1px solid var(--kp-line);
 }
@@ -359,7 +416,7 @@
   min-height: 28px;
   padding: 4px 6px;
   white-space: nowrap;
-  border-radius: 7px;
+  border-radius: calc(var(--kp-radius-section) - 3px);
   border: 1px solid transparent;
   background: transparent;
   color: var(--hud-muted);
@@ -375,13 +432,32 @@
   color: var(--hud-text);
 }
 
-.ks-hud details > summary {
-  display: list-item;
-  align-content: center;
+/* Disclosure: chevron CSS (tanpa glyph) berputar saat dibuka; isi muncul langsung (fade ringan). */
+:is(.ks-hud, .kp-popup) details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--kp-space-3);
+  list-style: none;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--kp-radius-control);
 }
+:is(.ks-hud, .kp-popup) details > summary::-webkit-details-marker { display: none; }
+:is(.ks-hud, .kp-popup) details > summary::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 1px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--kp-motion-normal) var(--kp-ease-out);
+}
+:is(.ks-hud, .kp-popup) details[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+:is(.ks-hud, .kp-popup) details[open] > :not(summary) { animation: kp-reveal var(--kp-motion-normal) var(--kp-ease-out); }
 .ks-hud details[open] > summary { margin-bottom: 8px; }
+@keyframes kp-reveal { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes kp-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 620px) {
   .ks-hud { --hud-gutter: var(--hud-inset); }
@@ -390,8 +466,13 @@
   .ks-hud { --hud-height: 44px; }
   .ks-hud label:has(input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }
 }
+/* Gerak berkurang: semua transisi/animasi mati (termasuk transisi tema & putaran Refresh);
+   state tetap langsung terlihat lewat warna, teks, dan ikon. */
 @media (prefers-reduced-motion: reduce) {
-  .ks-hud, .ks-hud * { animation: none !important; transition: none !important; }
+  :is(.ks-hud, .kp-popup), :is(.ks-hud, .kp-popup) *, :is(.ks-hud, .kp-popup) *::before, :is(.ks-hud, .kp-popup) *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 .ks-hud--compass {
@@ -425,12 +506,10 @@
 #ks-diving-radar-hud .ks-diving-group__head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 #ks-diving-radar-hud .ks-diving-group__title {
   margin: 0;
-  font: 700 11px/1.3 system-ui, sans-serif;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--hud-accent);
+  font: var(--kp-fw-title) 12px/1.3 var(--kp-font);
+  color: var(--kp-text);
 }
-#ks-diving-radar-hud .ks-diving-target .ks-diving-group__title { text-transform: none; letter-spacing: 0; font-size: 12px; }
+#ks-diving-radar-hud .ks-diving-target .ks-diving-group__title { color: var(--hud-accent); }
 #ks-diving-radar-hud .ks-diving-target__coords { font-size: 12px; color: var(--hud-text); }
 #ks-diving-radar-hud .ks-diving-num { color: var(--hud-success); font-weight: 800; }
 #ks-diving-radar-hud .ks-diving-label { font-size: 11px; color: var(--hud-muted); font-weight: 600; margin-top: 2px; }
@@ -441,16 +520,16 @@
 #ks-diving-radar-hud .ks-diving-divider { height: 1px; background: var(--kp-line); margin: 2px 0; }
 #ks-diving-radar-hud .ks-diving-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 5px 8px; border-radius: 8px; background: var(--hud-raised);
+  padding: 5px 8px; border-radius: var(--kp-radius-control); background: var(--hud-raised);
   font-size: 12px; color: var(--hud-accent);
 }
 
 #ks-diving-radar-hud .ks-diving-toggle {
   display: flex; align-items: flex-start; gap: 8px;
-  padding: 5px 6px; border-radius: 8px; cursor: pointer;
+  padding: 5px 6px; border-radius: var(--kp-radius-control); cursor: pointer;
 }
 #ks-diving-radar-hud .ks-diving-toggle:hover { background: var(--hud-raised); }
-#ks-diving-radar-hud .ks-diving-toggle > input { margin: 2px 0 0; flex: none; cursor: pointer; accent-color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-toggle > input { margin: 2px 0 0; flex: none; cursor: pointer; accent-color: var(--kp-primary); }
 #ks-diving-radar-hud .ks-diving-toggle__text { display: grid; gap: 1px; min-width: 0; font-size: 12px; color: var(--hud-text); }
 #ks-diving-radar-hud .ks-diving-toggle__text > small { font-size: 11px; color: var(--hud-muted); }
 #ks-diving-radar-hud .ks-diving-toggle[data-tone="warn"] b { color: var(--kp-wait-text); }
@@ -461,7 +540,7 @@
   border-left: 2px solid var(--kp-line-strong);
 }
 #ks-diving-radar-hud .ks-diving-radio { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--hud-muted); cursor: pointer; }
-#ks-diving-radar-hud .ks-diving-radio > input { margin: 0; accent-color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-radio > input { margin: 0; accent-color: var(--kp-primary); }
 #ks-diving-radar-hud .ks-diving-radio:has(input:checked) { color: var(--hud-text); }
 
 #ks-diving-radar-hud .ks-diving-seg { display: grid; gap: 4px; }
@@ -552,7 +631,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   gap: 1px;
-  border-radius: 10px;
+  border-radius: var(--kp-radius-section);
   overflow: hidden;
   background: var(--kp-line);
   border: 1px solid var(--kp-line);
@@ -566,7 +645,8 @@
 }
 .ks-hud__stat-label { color: var(--hud-muted); font-size: 11px; }
 .ks-hud__stat-value {
-  font: 700 18px/1.15 system-ui, sans-serif;
+  font: 600 17px/1.15 var(--kp-font-mono);
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--hud-text);
 }
@@ -617,10 +697,10 @@
   max-height: 84px;
   overflow-y: auto;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--kp-radius-control);
   background: var(--kp-inset);
   color: var(--hud-muted);
-  font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 11.5px/1.4 var(--kp-font-mono);
 }
 .ks-hud__log > :first-child { color: var(--hud-text); }
 
@@ -681,12 +761,12 @@
 .ks-hud__actions--tools > .ks-hud__icon-btn { width: 40px; padding: 0; }
 .ks-keb-meter .ks-hud__meter-label { display: flex; align-items: center; gap: 6px; }
 .ks-keb-meter input { margin: 0; }
-.ks-mg-quota { font: 600 11.5px/1 ui-monospace, Menlo, monospace; color: var(--kp-text-muted); }
+.ks-mg-quota { font: 600 11.5px/1 var(--kp-font-mono); color: var(--kp-text-muted); }
 .ks-mg-quota[data-left="yes"] { color: var(--kp-run-text); }
 
 .ks-hud__alert {
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: var(--kp-radius-control);
   background: var(--kp-stop);
   border: 1px solid var(--kp-stop-text);
   color: var(--kp-text-on-primary);
@@ -698,7 +778,7 @@
 .ks-futsal-score {
   display: flex;
   justify-content: center;
-  font: 750 20px/1.1 system-ui, sans-serif;
+  font: 650 20px/1.1 var(--kp-font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
@@ -713,13 +793,13 @@
   background: var(--kp-wait-bg); border: 1px solid var(--kp-line-strong);
   font-size: 11px; line-height: 1.45; color: var(--kp-text);
 }
-.ks-futsal-debug__text { margin: 0 0 6px; white-space: pre-wrap; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--kp-text); }
+.ks-futsal-debug__text { margin: 0 0 6px; white-space: pre-wrap; font: 11px/1.45 var(--kp-font-mono); color: var(--kp-text); }
 
 /* Berburu: tata letak HUD (dulu style inline di berburu/hud.ts). */
 #ks-berburu-hud #ks-berburu-body { flex-direction: column; gap: 8px; }
 #ks-berburu-hud .ks-bb-radar-wrap {
   display: flex; align-items: center; gap: 10px; padding: 7px;
-  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: 10px;
+  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: var(--kp-radius-section);
 }
 #ks-berburu-hud #ks-berburu-radar {
   flex-shrink: 0; border-radius: 50%;
@@ -729,7 +809,7 @@
 #ks-berburu-hud #ks-berburu-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; color: var(--hud-muted); }
 #ks-berburu-hud .ks-bb-span2 { grid-column: span 2; }
 #ks-berburu-hud .ks-bb-card {
-  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: 8px; overflow: hidden;
+  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: var(--kp-radius-control); overflow: hidden;
 }
 #ks-berburu-hud #ks-bb-plan-toggle {
   width: 100%; display: flex; align-items: center; justify-content: space-between; font-weight: 700;
@@ -755,7 +835,7 @@
 #ks-berburu-hud .ks-bb-empty { text-align: center; padding: 8px; }
 #ks-berburu-hud .ks-bb-animal {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px;
-  background: var(--kp-raised); border: 1px solid var(--kp-line); border-radius: 7px;
+  background: var(--kp-raised); border: 1px solid var(--kp-line); border-radius: var(--kp-radius-control);
 }
 #ks-berburu-hud .ks-bb-animal__main { flex: 1; min-width: 0; }
 #ks-berburu-hud .ks-bb-animal__name { font-weight: 600; }
@@ -893,7 +973,11 @@
 :is(.ks-hud, .kp-popup) .kp-icon-btn { display: inline-grid; place-items: center; width: var(--kp-control-h); padding: 0; }
 :is(.ks-hud, .kp-popup) [aria-busy="true"] { cursor: progress; }
 :is(.ks-hud, .kp-popup) [aria-busy="true"] .kp-icon[data-icon="refresh"],
-:is(.ks-hud, .kp-popup) [aria-busy="true"] .kp-icon[data-icon="loading"] { opacity: 0.55; }
+:is(.ks-hud, .kp-popup) [aria-busy="true"] .kp-icon[data-icon="loading"] {
+  opacity: 0.7;
+  /* Putar hanya selama permintaan nyata berjalan (aria-busy); berhenti begitu atribut dilepas. */
+  animation: kp-spin 900ms linear infinite;
+}
 
 /* Armed confirm (shared/armed-confirm.ts): satu gaya untuk semua fitur — tint tunggu + cincin
    dalam; label juga berubah ke konsekuensinya, jadi state tidak hanya warna. */

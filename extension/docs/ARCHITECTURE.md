@@ -114,6 +114,21 @@ kunci posisi lama. kebutuhan, kerja, dan berburu sengaja memakai drag lokal kare
 atau format simpanannya (`{x,y}` berburu) tidak bisa disamakan; listener drag-nya tetap
 didaftarkan ke lifecycle atau hanya di elemen header, jadi tidak ada listener `window` yang bocor.
 
+### Tema tampilan (R4)
+
+`shared/theme.ts` murni (tanpa `chrome.*`; storage disuntikkan) dan dipakai dua konteks:
+
+- **Content script:** `startTheme()` di `entrypoints/content.ts` adalah entri pertama `startAll`.
+  `startThemeSync` membaca `ks_ui_theme`, menulis satu atribut `data-kp-theme` pada `<html>`
+  halaman game, lalu mendengar `chrome.storage.onChanged` (area `local`, kunci tema saja). Semua
+  HUD (yang sudah ada maupun yang dipasang nanti) mengikuti karena token di `hud.css` dicakup ke
+  `.ks-hud`; tidak ada fitur yang membaca tema. Disposer melepas listener.
+- **Popup:** `applyMirroredTheme` (mirror `localStorage` origin extension) sebelum paint, lalu
+  `bindAppearance` membaca/menyimpan kanonik lewat `chrome.storage.local`. Popup tidak memakai
+  `onChanged` (allow-list API popup tidak berubah): pemilik pilihan ada di popup itu sendiri.
+- Pesan, service worker, dan dunia halaman tidak terlibat; sinkron lintas tab murni lewat event
+  storage.
+
 ### Siklus hidup runtime fitur
 
 `shared/lifecycle.ts` (`createLifecycle`) memiliki sumber daya berumur panjang: listener
@@ -213,7 +228,8 @@ CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 
 | Lokasi | Isi | Catatan |
 | --- | --- | --- |
-| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup | tidak terlihat halaman |
+| `chrome.storage.local` | visibilitas HUD, cache OTA `ks_diving_ota_config` dan `ks_berburu_ota_config` (TTL 5 menit), presence `ks_presence_toa_*`, setelan popup, tema `ks_ui_theme` (`"light"`/`"dark"`) | tidak terlihat halaman |
+| `localStorage` origin extension (popup) | `ks_ui_theme_mirror`: salinan tema untuk diterapkan sebelum paint pertama | bukan sumber kebenaran; dikoreksi dari `ks_ui_theme` |
 | `chrome.storage.session` | `ks_mancing_protected_tabs` | dibaca ulang dengan validasi per entri |
 | `localStorage` origin game | setelan fitur (`ks_*_v1`, `ks_ojol_config`, `ks_mancing_settings_v1`, …), posisi HUD, riwayat | terbaca halaman; jangan simpan rahasia |
 

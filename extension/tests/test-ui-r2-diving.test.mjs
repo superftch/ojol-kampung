@@ -27,9 +27,9 @@ test("radar Diving: judul, tab kontekstual, dan label aksesibilitas berbahasa In
 });
 
 test("radar Diving: status awal Ready, grup Setup, dan petunjuk ESP menunjuk Setup › Advanced", () => {
-  assert.match(radar, /id="ks-diving-live-action"[^>]*>Ready\. Press Start\.<\/div>/);
+  assert.match(radar, /id="ks-diving-live-action"[^>]*>Press Start to begin\.<\/div>/);
   assert.match(radar, /id="ks-diving-live-pill"[^>]*data-live="false">Ready<\/span>/);
-  assert.equal(scene.LIVE_ACTION_READY, "Ready. Press Start.", "status runtime sama dengan teks awal (tidak kembali ke Indonesia)");
+  assert.equal(scene.LIVE_ACTION_READY, "Press Start to begin.", "status runtime sama dengan teks awal (tidak kembali ke Indonesia)");
   const text = textOf(radar);
   for (const title of ["Autopilot", "Movement", "Visual", "Fish hunting", "Kerang route"]) assert.ok(text.includes(title), title);
   assert.ok(text.includes("Fish ESP and Chams are in Setup › Advanced."));
@@ -152,7 +152,7 @@ test("teks aksi live autopilot (diving-scene) per state", () => {
   const base = { pos: { x: 0, y: -5, z: 0 }, tertangkap: false, kunci: false, sharkMode: "clear", active: true, phase: "swim",
     target: null, opener: null, now: 1000, fishTarget: null, antiRugiActive: false, teleport: false, swimSpeedMult: 1 };
   const target = scene.parseAutopilotTarget({ i: 3, x: 0, z: 10, d: 5 });
-  assert.equal(scene.computeLiveAction({ ...base, active: false }), "Ready. Press Start.");
+  assert.equal(scene.computeLiveAction({ ...base, active: false }), "Press Start to begin.");
   assert.equal(scene.computeLiveAction({ ...base, pos: null }), "Waiting for the Diving scene…");
   assert.equal(scene.computeLiveAction({ ...base, tertangkap: true }), "Caught by a shark!");
   assert.equal(scene.computeLiveAction({ ...base, kunci: true }), "Controls locked by the game");

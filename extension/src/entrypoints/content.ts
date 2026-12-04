@@ -7,6 +7,7 @@
 import { startAll } from "../shared/lifecycle.ts";
 import { startHudResetResponder } from "../shared/hud-reset.ts";
 import { startRunStateResponder } from "../shared/run-state.ts";
+import { startThemeSync } from "../shared/theme.ts";
 import { start as startPresence } from "../features/presence/content.ts";
 import { start as startDivingHud } from "../features/diving/content.ts";
 import { start as startMancing } from "../features/mancing/content.ts";
@@ -19,7 +20,24 @@ import { start as startBerburu } from "../features/berburu/content.ts";
 import { start as startFutsal } from "../features/futsal/content.ts";
 import { start as startAirsoft } from "../features/airsoft/content.ts";
 
+/**
+ * Tema extension (chrome.storage.local, DESIGN-SYSTEM §2.3) → atribut `data-kp-theme` di
+ * `<html>` halaman game. Hanya selektor extension yang membacanya; HUD yang sudah terpasang dan
+ * yang dipasang kemudian langsung mengikuti tanpa dibangun ulang.
+ */
+function startTheme(): () => void {
+  const storage = typeof chrome !== "undefined" ? chrome.storage : undefined;
+  return startThemeSync({
+    target: document.documentElement,
+    storage: storage?.local,
+    onChanged: storage?.onChanged,
+    isVisible: () => document.visibilityState === "visible",
+    timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) }
+  });
+}
+
 startAll([
+  ["theme", startTheme],
   ["run-state", () => startRunStateResponder()],
   ["hud-reset", () => startHudResetResponder()],
   ["presence", startPresence],

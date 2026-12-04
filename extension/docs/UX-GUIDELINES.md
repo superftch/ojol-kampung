@@ -1,7 +1,7 @@
 # UX Guidelines — Kampung Pocket Lite
 
-Status: **fondasi, revisi 4** (2026-12-04, extension v3.7.0). R0–R3 diimplementasikan
-(§5.1–5.5); R4–R5 belum.
+Status: **fondasi, revisi 5** (2026-12-04, extension v3.7.0). R0–R4 diimplementasikan
+(§5.1–5.6); R5 (verifikasi rilis akhir) belum.
 Dokumen terkait: [DESIGN-SYSTEM](DESIGN-SYSTEM.md) (token, aset, komponen),
 [CONTENT-GUIDELINES](CONTENT-GUIDELINES.md) (bahasa UI & glosarium).
 
@@ -189,7 +189,7 @@ Prioritas: **P0** salah/berisiko, **P1** gesekan tinggi, **P2** konsistensi, **P
 - **K2 (P2)**: Kartu status popup selalu memuat 5 blok meski pengguna hanya memainkan 1–2 aktivitas.
 - **K3 (P2)**: Diving Radar punya 5 tab + kompas terpisah; ESP/Chams ditempatkan di Setelan → Visual, ditambah teks petunjuk "ESP & Chams ikan ada di Setelan → Visual." (petunjuk pengganti penempatan yang baik).
 
-### 2.11 Status temuan setelah R0–R3 (2026-12-04)
+### 2.11 Status temuan setelah R0–R4 (2026-12-04)
 
 Tabel di atas adalah rekaman audit (baseline) dan tidak diubah. Status terkini:
 
@@ -199,7 +199,8 @@ Tabel di atas adalah rekaman audit (baseline) dan tidak diubah. Status terkini:
 | **Selesai R1** | A1 (opsi Futsal terlipat), A2 (Futsal di grid), A3 (label mode Futsal sama di popup & HUD), A5 (tab HUD memuat 10 panel: 5 persisten + 5 kontekstual dengan reset posisi), A8 (Diagnostics terlipat di Futsal, Diving, Mancing Lobby), N1 (tab "Home"), V2 (switch berlabel "<Panel> panel"), D3 (Bot practice 1 klik dengan setelan tersimpan), K1 (Mancing Basic/Advanced) |
 | **Selesai R2** | T1–T5 (English kanonik, status lewat model state, satu nama per konsep, judul HUD = nama aktivitas), F1 (stempel log `formatLogTime`), F2 (log awal `No activity yet. Press Start to begin.`, tanpa "[Sistem]"), F3 (galat tanpa path API/kode HTTP; detail di console), F4 (koin lewat `shared/format.ts` per satuan terverifikasi), A4 (label "Refill between orders" vs "Vehicle needs"; kunci tetap terpisah), N2 (tab "Setup" untuk setelan per aktivitas; "Settings" hanya popup), K3 (petunjuk "Setup › Advanced"), D2 (tombol ↗ "Open mini window"), C3 (status awal Kerja "Ready. Press Start." sesuai tombol yang terlihat), C5 (Start/Stop seragam; tombol autopilot Diving "🚀 Start autopilot to this Kerang") |
 | **Selesai R3** | S1 (`hud-styles.ts` Mancing seluruhnya token; tab memakai helper bersama), S2 (style inline warna/font/spasi dihapus; tersisa hanya `display:none`/flex tata letak), S3 (satu set token `--kp-*` untuk popup & HUD, `--hud-*` alias), S4 (lebar HUD lewat token `--kp-hud-w-*`), A9 (Today: baris terpisah Ojol/Kebutuhan/Kerja Malam, yang butuh perhatian di atas), C1 (Reset Kerang Diving & Clear history Airsoft: armed confirm, `confirm()` habis), C2 (Refresh = ikon `refresh` + nama aksesibel, `aria-busy` saat memuat), C4 (aria-label markup & runtime dari `UI_TEXT` yang sama), X2 (teks ≥ 11 px ditegakkan lint stylesheet; target kru/lobby memakai tombol bersama), X3 (tombol ikon-saja wajib nama — lint `icon-button-name`), X4 (status kerang & kuota punya teks/ikon tone, bukan hanya warna), X5 (emoji dihapus dari seluruh UI; ikon SVG `aria-hidden`) |
-| **Sebagian** | D1 (semua toggle memakai token & state yang sama, tetapi bentuk masih campuran checkbox vs tombol `aria-pressed`; penyatuan bentuk butuh perubahan alur → R4/R5) |
+| **Selesai R4** | C3 lanjutan (status awal semua HUD = "Press Start to begin."; badge satu-satunya penanda Ready, termasuk Diving), tema Light/Dark (§5.6) |
+| **Diputuskan R4** | D1: bentuk dipertahankan berbeda karena semantiknya berbeda — checkbox = setelan tersimpan, tombol `aria-pressed` = mode yang langsung berlaku. Keduanya memakai `accent-color`/token yang sama dan mengikuti tema. Menyatukan bentuk akan mengubah alur, jadi tidak dilakukan. |
 | **Tetap terbuka** | A6 (tile Ojol menyetel panel Visible — perilaku lama dipertahankan agar alur "buka Ojol" tetap 2 klik), K2, V3, D4 (filter kerang Diving tumpang tindih — keputusan produk) |
 
 ---
@@ -238,8 +239,9 @@ Diimplementasikan di R1. Nilai tab tersimpan (`ks_popup_active_tab`) tetap `quic
 agar pilihan pengguna lama pulih; `settings` ditambahkan.
 
 ```
-[🧭] KampungSebelah ························· v3.x.x
-[ Home ] [ HUD ] [ Settings ]                      ← tablist, ←/→/Home/End, tersimpan
+pocket. [KP–01]            KS — FIELD UTILITY / 01
+                                         v3.x.x   ← versi dari manifest
+[ Home | HUD | Settings ]  ← tablist, satu indikator geser, ←/→/Home/End, tersimpan
 Home  (quick)
   ├─ Stay online ................................ [Enabled/Disabled]
   ├─ Launchers: Diving · Mancing · Ojol · TPU · Berburu · Airsoft · Futsal
@@ -254,12 +256,14 @@ HUD  (panels)
   │     tempat muncul + [↺ posisi]   (tanpa toggle visibilitas, tanpa status eksekusi rekaan)
   └─ [↺ Reset all panel positions] + status + tip dobel-klik
 Settings
+  ├─ Appearance: Theme [☀ Light | ☾ Dark]  ← simpan otomatis ke ks_ui_theme; galat = kembali + pesan
+  │     "Applies to the popup and all in-game panels."
   └─ About: Version, Build (Release/Development)
 ```
 
-Settings tidak memuat preferensi global lain karena belum ada (Stay online adalah aksi sering
-dan kanonik di Home); Diagnostics lintas-fitur tidak ditambahkan karena belum ada fungsi nyata.
-Tidak ada pemilih tema.
+Settings memuat satu preferensi global (tema, R4) plus About. Stay online tetap kanonik di Home;
+Diagnostics lintas-fitur tidak ditambahkan karena belum ada fungsi nyata. Tidak ada opsi
+"System" (keputusan R4).
 
 ### 3.3 Matriks penempatan fitur
 
@@ -279,6 +283,7 @@ Tidak ada pemilih tema.
 | Dashboard `localhost:6080` | HUD Ojol, semua build | **Diagnostics** aktivitas, **hanya build dev** | R0 |
 | Salin/unduh log & telemetri aktivitas | Tercampur di Futsal, Diving, Mancing | **Diagnostics** (terlipat) di HUD aktivitasnya | A8, R1 |
 | Diagnostik lintas-fitur | Tidak ada | **Settings › Diagnostics** | Hanya bila ada kebutuhan nyata |
+| Tema tampilan (Light/Dark) | Settings › Appearance (R4) | **Settings › Appearance**; kunci `ks_ui_theme` (`chrome.storage.local`) | Preferensi global; berlaku ke popup dan semua HUD tanpa reload (DESIGN-SYSTEM §2.3). |
 | Setelan Mancing (14+ toggle) | Tab Pengaturan Mancing | HUD Mancing: Basic terbuka, **Advanced** terlipat | K1, R1 |
 | ESP/Chams Diving | Setelan › Visual | Tetap (Advanced) | Sudah kontekstual |
 | Opsi Kerja | `<details>` "Opsi" | `<details>` Advanced | N2 |
@@ -408,7 +413,7 @@ untuk perilaku yang berubah.
 | **R1 — IA, kepemilikan setelan, alur** ✓ | Tab Home/HUD/Settings; Futsal ke grid + training options terlipat; tab HUD lengkap + reset posisi; Basic/Advanced/Diagnostics di HUD (status §5.3) | A1–A3, A5, A8, D2, D3, K1, K3 (A6, K2 tetap terbuka) |
 | **R2 — Konten & bahasa** ✓ | Migrasi ke English kanonik, modul string terpusat, formatter angka/waktu, lint terminologi | T1–T5, F1–F4, A4 (label) |
 | **R3 — Fondasi UI & token** ✓ | Satu sumber token; migrasi `hud-styles.ts` Mancing; hapus style inline; komponen bersama | S1–S4, D1, C2–C5 |
-| **R4 — Identitas Kampung Pocket Lite** | Palet hangat, shell popup, ikon aktivitas ilustrasi (aset lokal), anggaran aset | DESIGN-SYSTEM |
+| **R4 — Modern Industrial, tema & gerak** ✓ | Arah visual industrial, shell popup CSS, navigasi segmen, tema Light/Dark tersinkron, sistem gerak, perbaikan sisa R3 (status §5.6). Artwork ilustrasi dibatalkan. | C3, D1 (diputuskan), DESIGN-SYSTEM |
 | **R5 — Verifikasi akhir** | Visual (screenshot), fungsional, aksesibilitas, usability (jumlah langkah §3.6), kinerja (anggaran DESIGN-SYSTEM §7) | — |
 
 ### 5.1 Status R0 (diimplementasikan 2026-12-04)
@@ -520,11 +525,31 @@ Penyimpangan & batasan R3:
 
 - Tidak diverifikasi di halaman game nyata (butuh login): HUD dirender di harness dengan modul
   HUD asli; popup di extension nyata dengan respons API tiruan (CDP `Fetch`).
-- Diving masih menampilkan status "Ready. Press Start." di samping badge "Ready" (di luar cakupan
-  R3 yang hanya Mancing).
+- ~~Diving masih menampilkan status "Ready. Press Start." di samping badge "Ready"~~ — selesai di
+  R4 (§5.6).
 - Kanvas/ESP (Berburu, Futsal, Airsoft, wallhack Diving) memakai literal warna dengan
   `design-allow:` per baris — warna fungsional di atas scene 3D, bukan UI.
 - Tombol lipat dirender kosong sampai `bindMinimize` berjalan (sinkron saat mount).
+
+### 5.6 Status R4 (diimplementasikan 2026-12-04)
+
+| Bagian | Perubahan | Bukti |
+|---|---|---|
+| Arah visual | Modern Industrial: shell abu hangat, layar terang/grafit, satu aksen hijau lumut, radius 6/8/10, mono selektif; artwork ilustrasi & shell raster dibatalkan | DESIGN-SYSTEM §1, §4.5; lembar kontak R3 → R4 |
+| Popup | Header perangkat (`pocket.`, `KP–01`, `KS — FIELD UTILITY / 01`, versi manifest); strip segmen dengan indikator geser; satu "layar" dengan bagian datar; peluncur matriks 4+3; Today urut perhatian; semua ID & fitur tetap | `tests/test-popup-status`, extension nyata (data/auth/fail/loading/sebagian, Light & Dark) |
+| Tema | Light (bawaan) & Dark; `ks_ui_theme` di `chrome.storage.local`; satu atribut `data-kp-theme`; sinkron via `storage.onChanged`; popup tanpa kedip (mirror origin extension); gagal simpan = kembali + pesan jujur | `tests/test-ui-r4-theme` (14 tes); persistensi lintas tutup/buka popup, reload tab, restart profil, 2 tab game |
+| Gerak | Token 80/120/160/180/200 ms + `--kp-ease-out`; indikator tab, fade panel, thumb switch, tekan tombol, disclosure, transisi tema; spinner hanya saat `aria-busy`; semua mati di reduced motion | lint `motion` (`APPROVED_KEYFRAMES`); sampling rAF + urutan frame di extension nyata |
+| HUD | Bahasa visual sama tanpa mengubah tata letak; judul seksi sentence case; stat/log/kuota mono; radar tetap gelap di kedua tema; checkbox/radio ikut tema | Harness (semua state, panel kontekstual, Advanced/Diagnostics terbuka), extension nyata (Mancing 5 tab, Light & Dark) |
+| Sisa R3 | "Ready" ganda Diving (status awal semua HUD kini "Press Start to begin."); ikon status yatim (teks kosong + tone) di header Lobby Mancing dihapus di `setToneText` | `tests/test-ui-r2-diving`, `tests/test-ui-r3-foundation` |
+
+Penyimpangan & batasan R4:
+
+- Tidak diverifikasi di halaman game nyata yang login: HUD diperiksa di harness (modul HUD asli)
+  dan di extension nyata pada tab game yang dokumennya diganti stub lokal (CDP `Fetch`, API 503).
+  Tidak ada gameplay terautentikasi.
+- Pengukuran kinerja sintetis (DESIGN-SYSTEM §7.2); tidak ada klaim perubahan FPS.
+- Mirror `ks_ui_theme_mirror` di `localStorage` origin extension hanya penghindar kedip; bila
+  storage gagal tetapi mirror lama ada, popup sesaat memakai mirror lalu dikoreksi oleh baca kanonik.
 
 ## 6. Strategi pengujian regresi & aksesibilitas
 
@@ -552,10 +577,11 @@ Penyimpangan & batasan R3:
 2. Setiap HUD yang disentuh: seret, dobel-klik reset, lipat → muat ulang → posisi & lipat pulih.
 3. Beberapa HUD bersamaan (Ojol + Kerja + Kebutuhan + Minigame): dock tidak bertumpuk.
 4. Sembunyikan HUD saat otomasi berjalan → status eksekusi tetap terlihat di popup.
-5. `prefers-reduced-motion: reduce` → tanpa animasi.
-6. VoiceOver: judul HUD dibacakan, status diumumkan sekali.
-7. Kinerja: rekam 10 dtk di halaman WebGL (Diving/Berburu) — tidak ada long task baru dari HUD.
-8. **Perubahan visual signifikan wajib screenshot render nyata** (sebelum/sesudah) di PR.
+5. `prefers-reduced-motion: reduce` → tanpa animasi atau transisi (indikator tab, panel, tema, spinner).
+6. Tema: ganti Light/Dark dari popup dengan beberapa tab game terbuka → semua HUD berganti tanpa reload; posisi, tab, log, scroll, dan otomasi tidak berubah.
+7. VoiceOver: judul HUD dibacakan, status diumumkan sekali.
+8. Kinerja: rekam 10 dtk di halaman WebGL (Diving/Berburu) — tidak ada long task baru dari HUD.
+9. **Perubahan visual signifikan wajib screenshot render nyata** (sebelum/sesudah) di PR.
 
 ---
 

@@ -594,7 +594,7 @@ export interface LiveActionInput {
 }
 
 /** Status awal/siap; sama dengan teks awal radar Diving (MESSAGE.readyPressStart). */
-export const LIVE_ACTION_READY = "Ready. Press Start.";
+export const LIVE_ACTION_READY = "Press Start to begin.";
 
 /** Teks aksi auto-pilot untuk HUD (field liveAction di ks_diving_tick). */
 export function computeLiveAction(s: LiveActionInput): string {

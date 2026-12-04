@@ -62,7 +62,8 @@ export const MESSAGE = {
   /** "Couldn't load quota. Try again." — `what` tanpa path API/kode HTTP. */
   couldntLoad: (what: string): string => `Couldn't load ${what}. Try again.`,
   noActivityYet: "No activity yet. Press Start to begin.",
-  readyPressStart: "Ready. Press Start.",
+  // Badge header = satu-satunya indikator "Ready" (R4: tanpa "Ready" ganda di baris status).
+  readyPressStart: "Press Start to begin.",
   copiedLines: (count: number): string => `${count} ${count === 1 ? "line" : "lines"} copied`,
   copyFailed: "Couldn't copy. Try again.",
   exported: "Exported"
@@ -81,5 +82,7 @@ export const UI_TEXT = {
   resetPanelPosition: (panel: string) => `Reset ${panel} panel position`,
   resetNoGameTab: "Open KampungSebelah to reset panel positions.",
   resetDone: "Position reset.",
-  resetDeferred: "Position reset. It applies the next time the panel appears."
+  resetDeferred: "Position reset. It applies the next time the panel appears.",
+  /** Settings › Appearance (R4). */
+  themeSaveFailed: "Couldn't save the theme. Try again."
 } as const;

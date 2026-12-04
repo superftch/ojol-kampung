@@ -121,9 +121,12 @@ export const logEntry = (text: string, tone?: Tone, time: string = formatLogTime
 /** Teks polos satu baris (salin/ekspor/tes): "[HH:MM:SS] pesan". */
 export const logText = (item: LogItem): string => (typeof item === "string" ? item : `[${item.time}] ${item.text}`);
 
-/** HTML status bertone: ikon tone (dekoratif) + teks ter-escape. Tanpa tone = teks saja. */
+/**
+ * HTML status bertone: ikon tone (dekoratif) + teks ter-escape. Tanpa tone = teks saja. Teks
+ * kosong = kosong (ikon tanpa teks hanyalah tanda yatim tanpa makna).
+ */
 export const toneHtml = (text: string, tone?: Tone): string =>
-  `${tone ? icon(TONE_ICON[tone], { size: "sm" }) : ""}<span>${escapeHtml(text)}</span>`;
+  text ? `${tone ? icon(TONE_ICON[tone], { size: "sm" }) : ""}<span>${escapeHtml(text)}</span>` : "";
 
 /**
  * Tulis baris status bertone ke elemen: `data-tone` untuk warna, ikon untuk makna non-warna.
@@ -134,7 +137,7 @@ export function setToneText(el: HTMLElement | null, text: string, tone?: Tone): 
   const key = `${tone ?? ""}|${text}`;
   if (el.dataset.toneText === key) return;
   el.dataset.toneText = key;
-  if (tone) el.dataset.tone = tone;
+  if (tone && text) el.dataset.tone = tone;
   else delete el.dataset.tone;
   el.innerHTML = toneHtml(text, tone);
 }

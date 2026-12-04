@@ -22,7 +22,7 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-status-card {
     background: var(--kp-surface);
     border: 1px solid var(--kp-line);
-    border-radius: 10px;
+    border-radius: var(--kp-radius-section);
     padding: 7px 9px;
   }
   #ks-mancing-hud .ks-hero-row {
@@ -58,7 +58,7 @@ export const MANCING_HUD_CSS = `
     border: 1px solid var(--kp-wait);
     background: var(--kp-raised);
     color: var(--kp-wait-text);
-    border-radius: 8px;
+    border-radius: var(--kp-radius-control);
     cursor: pointer;
     font-size: 12px;
     font-weight: 800;
@@ -83,7 +83,7 @@ export const MANCING_HUD_CSS = `
     display: none;
     margin-top: 6px;
     padding: 6px 8px;
-    border-radius: 8px;
+    border-radius: var(--kp-radius-control);
     background: var(--kp-wait-bg);
     border: 1px solid var(--kp-wait);
     color: var(--kp-wait-text);
@@ -163,7 +163,7 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-card {
     background: var(--kp-surface);
     border: 1px solid var(--kp-line);
-    border-radius: 10px;
+    border-radius: var(--kp-radius-section);
     padding: 6px 8px;
     margin-bottom: 6px;
   }
@@ -191,7 +191,7 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-kpi {
     background: var(--kp-surface);
     border: 1px solid var(--kp-line);
-    border-radius: 8px;
+    border-radius: var(--kp-radius-control);
     padding: 5px 6px;
     text-align: center;
   }
@@ -261,7 +261,7 @@ export const MANCING_HUD_CSS = `
     gap: 6px;
     margin-top: 7px;
     padding: 6px 8px;
-    border-radius: 8px;
+    border-radius: var(--kp-radius-control);
     background: var(--kp-surface);
     border: 1px solid var(--kp-line);
     cursor: pointer;
@@ -471,12 +471,11 @@ export const MANCING_HUD_CSS = `
 
   /* Tipografi berulang. */
   #ks-mancing-hud .ks-fs-12 { font-size: 12px; }
+  /* Judul bagian: hierarki dari bobot & kontras, bukan huruf kapital kecil (R4). */
   #ks-mancing-hud .ks-sec-title {
-    font-weight: 800;
-    color: var(--kp-text-muted);
+    font-weight: var(--kp-fw-title);
+    color: var(--kp-text);
     font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
   }
   #ks-mancing-hud .ks-status-title { font-size: 12px; font-weight: 800; color: var(--kp-text); overflow-wrap: anywhere; }
   #ks-mancing-hud .ks-status-detail { font-size: 12px; color: var(--kp-text-muted); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
@@ -505,7 +504,7 @@ export const MANCING_HUD_CSS = `
     font-weight: 700;
     margin-bottom: 6px;
     padding: 5px 7px;
-    border-radius: 7px;
+    border-radius: var(--kp-radius-control);
     background: var(--kp-raised);
     border: 1px solid var(--kp-line);
   }
@@ -557,7 +556,7 @@ export const MANCING_GAME_CARD_CSS = `
   #ks-hasil-profit-badge {
     margin: 6px 0;
     padding: 6px 10px;
-    border-radius: 8px;
+    border-radius: var(--kp-radius-control);
     border: 1px solid currentColor;
     font-size: 11px;
     font-weight: 700;

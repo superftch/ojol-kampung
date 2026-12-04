@@ -269,10 +269,14 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
   };
   runModule("entrypoints/popup/popup.ts", {
     chrome,
-    document: { getElementById: el, createElement: () => ({ textContent: "", setAttribute() {}, append() {} }), querySelectorAll: () => [] },
+    document: {
+      getElementById: el, createElement: () => ({ textContent: "", setAttribute() {}, append() {} }), querySelectorAll: () => [],
+      querySelector: () => null, documentElement: el("__html"), body: { classList: { add() {} } }
+    },
     localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
     fetch: async () => ({ ok: false, status: 401, json: async () => null }),
     setInterval: (fn, ms) => intervals.push(ms),
+    setTimeout, clearTimeout, requestAnimationFrame: () => 0,
     Date, Promise, Object, Array, Number, String, Math, Boolean, JSON
   });
 
@@ -288,9 +292,23 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
   assert.equal(el("about-build").textContent, "Release");
 
   assert.equal(el("popup-panel-quick").hidden, true, "tab tersimpan dipulihkan");
+  assert.equal(el("popup-tabs").attrs["data-active"], "panels", "indikator geser mengikuti tab tersimpan");
   el("popup-tab-quick").onclick();
   assert.equal(el("popup-panel-quick").hidden, false);
+  assert.equal(el("popup-tabs").attrs["data-active"], "quick");
   assert.equal(ls.get("ks_popup_active_tab"), "quick");
+
+  // Appearance: tanpa preferensi tersimpan = Light; memilih Dark menyimpan & menerapkan seketika.
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(el("__html").attrs["data-kp-theme"], "light");
+  assert.equal(el("theme-light").checked, true);
+  el("theme-dark").checked = true;
+  el("theme-dark").listeners.change();
+  assert.equal(el("__html").attrs["data-kp-theme"], "dark", "tema diterapkan tanpa menunggu storage");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(store.ks_ui_theme, "dark");
+  assert.equal(ls.get("ks_ui_theme_mirror"), "dark");
+  assert.equal(el("theme-status").textContent, "", "tidak ada pesan galat bila tersimpan");
 
   el("btn-open-ojol").onclick();
   el("btn-open-airsoft").onclick();

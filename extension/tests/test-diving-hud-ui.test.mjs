@@ -221,9 +221,9 @@ test("HUD diving: tombol Start / Stop autopilot", async (t) => {
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "wait");
     assert.equal(shown(btn), "Stop (waiting)");
-    env.send("ks_diving_tick", { liveAction: "Ready. Press Start." });
+    env.send("ks_diving_tick", { liveAction: "Press Start to begin." });
     assert.equal(env.get("ks-diving-live-pill").textContent, "Waiting");
-    assert.equal(env.get("ks-diving-live-action").textContent, "Ready. Press Start.");
+    assert.equal(env.get("ks-diving-live-action").textContent, "Press Start to begin.");
     assert.match(shown(env.get("ks-compass-title")), /^Kerang #\d+ opened · next in \d+s \(press Stop to cancel\)$/);
     assert.equal(env.get("ks-compass-title").dataset.tone, "wait");
     assert.equal(env.get("ks-compass-hud").dataset.frame, "wait");

@@ -1,40 +1,41 @@
 # Design System — Kampung Pocket Lite
 
-Status: **revision 3** (2026-12-04). **R3 implemented** the shared foundation: canonical tokens
-(§2.2), the functional SVG icon system (§4), shared components (§3) and the governance lint
-(§9). **R4** (device shell, illustrated artwork, final branding) has not started; items marked
-[R4] are not implemented.
+Status: **revision 4** (2026-12-04). **R3** implemented the shared foundation: canonical tokens,
+the functional SVG icon system (§4), shared components (§3) and the governance lint (§9).
+**R4** implemented the Modern Industrial direction (§1), the Light/Dark theme system (§2.3), the
+motion system (§6) and the popup device shell. Illustrated artwork and raster shells were
+**dropped** in R4 (§4.5, §5). R5 = final release verification.
 Product priorities and roadmap: [UX-GUIDELINES §0, §5](UX-GUIDELINES.md). UI language:
 [CONTENT-GUIDELINES](CONTENT-GUIDELINES.md).
 
 ## 1. Art direction
 
-**Kampung Pocket Lite** is a small, friendly pocket gadget from a cozy Indonesian village game:
-stylized 2.5D, warm and readable, practical first.
+**Kampung Pocket Lite** is a **modern industrial gaming utility**: a small, precise field tool
+that sits next to the game. Principles drawn from industrial product design and calm pro tools
+(panel discipline, honest controls, one accent, quiet motion) — taken as principles, never as
+copied layouts, marks or colours.
 
 | Aim for | Avoid |
 |---|---|
-| Warm cream, natural forest green, sage, earth tones | Generic dark blue-gray dashboards (the current palette) |
-| Soft tactile shading: gentle top highlight, soft inner shade, short soft drop | Neobrutalist hard offset shadows, thick black outlines |
-| Recognizable but restrained device silhouette (popup only) | Photorealistic hardware: glass glare, screws, chrome |
-| Illustrated activity icons in one consistent style | Generic emoji as the final primary artwork |
-| Compact, practical HUD panels | Excessive frames, nested cards, decoration that eats screen space |
-| High contrast, excellent readability over the game canvas | Low-contrast pastel text, decorative fonts for body copy |
+| Neutral warm-grey shell, near-white screen (Light) / graphite (Dark), one moss-green accent | Saturated gradients, glass, neon, generic blue-grey dashboards |
+| Flat sections divided by hairlines; few, precise radii (6/8/10px) | Nested cards, pillowy radii, thick outlines |
+| Static bevel + 1px lift on raised controls; pressed = inset + 1px translate | Animated shadows, glow, `backdrop-filter`, hard offset (neobrutalist) shadows |
+| Small technical marks in mono (`KP–01`, `KS — FIELD UTILITY / 01`, version, timestamps, stats) | Fake hardware (screws, LEDs, glare), fake status lights, boot sequences |
+| Functional Lucide icons, one consistent stroke | Illustrated/2.5D artwork, emoji, raster shells |
+| Sentence case, system sans; mono only where data is technical | Tiny uppercase hierarchies, remote or bundled fonts |
+| High contrast in both themes, measured (§2.4) | Low-contrast greys, colour-only status |
 
-Primary art reference: the existing KampungSebelah game interface and any references supplied
-with a task. References guide mood, palette, and shape language; they are **not** pixel-perfect
-specifications.
-
-**Gimmick rule:** the gadget identity must never add navigation steps, clicks, wasted space, or
+**Gimmick rule:** the device identity never adds navigation steps, clicks, wasted space or
 rendering overhead. If a decorative element competes with data or controls, the decoration loses.
+Marks are `aria-hidden`; the accessible name is "Kampung Pocket Lite".
 
 ### 1.1 Where the identity lives
 
 | Surface | Identity level |
 |---|---|
-| **Popup** | Strongest: compact device shell (bezel artwork framing the real HTML UI), illustrated activity tiles, warm screen. |
-| **HUD panels** | Restrained: same palette, type, radius, soft shading and icon style; **no individual device casings**. A slim header band and the activity icon carry the identity. |
-| **Logs / dense data** | Plain: readable text on a calm surface; time, optional tone icon (shared SVG), message. No emoji (§4.1). |
+| **Popup** | Strongest: `.device` header (lowercase `pocket.` wordmark, `KP–01` model mark, `KS — FIELD UTILITY / 01`, manifest version), recessed segmented navigation, one inset "screen" (`.content`) holding flat sections. No online indicator beyond the real Stay online switch. |
+| **HUD panels** | Restrained: same tokens, type, radii and icons; 2px `--kp-activity` top rule, activity icon + title; **no individual device casings**. |
+| **Logs / dense data** | Plain: mono timestamp, optional tone icon (shared SVG), message. No emoji (§4.1). |
 
 ## 2. Tokens
 
@@ -71,146 +72,150 @@ Colour literals are allowed only above the `/* @end-tokens */` marker (lint, §9
 (`--hud-surface: var(--kp-surface)`, `--hud-success: var(--kp-run-text)`, …). New code uses
 `--kp-*`; aliases are removed only when no consumer remains.
 
-**Themes.** **Cream is the default and the only shipped theme.** The structure supports Night:
-`[data-kp-theme="night"]` on an extension root overrides the same token names (values below).
-There is no theme selector, switching, or persistence in R3 — Night is reserved for R4 or later,
-and must be contrast-verified before it is exposed. Theme never changes behaviour.
+**Themes.** Two themes, **Light (default)** and **Dark**, share every token *name*; only values
+differ (§2.3). Light values live in the base block, Dark in
+`:root[data-kp-theme="dark"] :is(.ks-hud, .kp-popup)`. No `filter: invert`, no duplicate
+stylesheet, no per-component theme branches. Theme never changes behaviour.
 
 **Surfaces**
 
-| Token | Cream (default) | Night | Use |
+| Token | Light | Dark | Use |
 |---|---|---|---|
-| `--kp-shell` | `#e9dcc0` | `#2b3a2e` | Popup device body / HUD header band |
-| `--kp-shell-hi` | `#f7eedb` | `#3a4c3d` | Top highlight of shell |
-| `--kp-shell-lo` | `#c9b48d` | `#1d281f` | Lower shade of shell |
-| `--kp-screen` | `#fbf6ea` | `#18211b` | Main content background |
-| `--kp-surface` | `#f3ead6` | `#212c24` | Sections |
-| `--kp-raised` | `#fffaf0` | `#2a372d` | Controls |
-| `--kp-hover` | `#efe3c8` | `#33433a` | Hover |
-| `--kp-pressed` | `#e4d5b4` | `#3b4d40` | Pressed / active |
-| `--kp-line` | `rgba(74,58,34,.16)` | `rgba(233,220,192,.12)` | Dividers |
-| `--kp-line-strong` | `rgba(74,58,34,.34)` | `rgba(233,220,192,.28)` | Control borders, switch track |
-| `--kp-inset` | `rgba(74,58,34,.07)` | — | Meter tracks, log well |
+| `--kp-shell` | `#dfdfd5` | `#262925` | Popup device body, HUD header band |
+| `--kp-shell-hi` / `--kp-shell-lo` | `#e9e9e0` / `#c6c8bb` | `#2c302b` / `#1b1d1a` | Shell highlight / recessed groove (tab strip, segmented) |
+| `--kp-screen` | `#f8f8f2` | `#171a17` | Main content ("screen"), HUD body |
+| `--kp-surface` | `#f0f1ea` | `#1d211d` | Sections |
+| `--kp-raised` | `#e8ebdf` | `#30382e` | Buttons, raised controls |
+| `--kp-field` | `#fcfcf8` | `#121512` | Inputs, selects (R4) |
+| `--kp-hover` / `--kp-pressed` | `#dfe3d4` / `#d4d9c8` | `#384136` / `#424c3f` | Hover / pressed |
+| `--kp-segment-on` | `#fbfbf7` | `#3b4438` | Selected segment (tab indicator, theme picker) (R4) |
+| `--kp-line` / `--kp-line-strong` | `#d8dcd1` / `#b4b9ac` | `#363d35` / `#4f584c` | Hairlines / control borders |
+| `--kp-radar-bg` | `#1c201c` | (same) | Functional radar canvas; dark in both themes |
 
-**Text**
+**Text & action**
 
-| Token | Cream | Night | Contrast target |
-|---|---|---|---|
-| `--kp-text` | `#2f2a1f` | `#f3ecdc` | ≥ 7:1 on `--kp-screen` |
-| `--kp-text-muted` | `#6b5f49` | `#b7ad97` | ≥ 4.5:1 on `--kp-surface` |
-| `--kp-text-on-primary` | `#fffaf0` | `#fffaf0` | ≥ 4.5:1 on `--kp-primary` |
-
-**Brand & semantic**
-
-| Token | Cream | Night | Meaning |
-|---|---|---|---|
-| `--kp-primary` | `#2f6b3f` (forest) | `#4f9a63` | Primary action, selection |
-| `--kp-sage` | `#9db89a` | `#6f8f6c` | Secondary accents, tracks |
-| `--kp-earth` | `#a0663a` | `#c98a57` | Highlights, coin context |
-| `--kp-run` | `#2f8a4a` | `#5fc27a` | Execution: Running / success |
-| `--kp-wait` | `#b7791f` | `#e0a94a` | Execution: Waiting / attention |
-| `--kp-stop` | `#b23b2e` | `#ef7d6f` | Stopped / Failed / destructive |
-| `--kp-info` | `#2b6f8f` | `#6bb7d6` | Focus ring, links |
-| `--kp-idle` | `#7a7062` | `#9a917f` | Ready / Disabled |
-
-**Tone text variants** (R3). The fills above (`--kp-run`, `--kp-wait`, …) are for dots, meters,
-borders and badge outlines. Text in a tone uses a darker variant so it reaches 4.5:1 on every
-cream surface: `--kp-run-text #256b39`, `--kp-wait-text #8a5a0f`, `--kp-stop-text #9e3226`,
-`--kp-info-text #245e79`, `--kp-currency #87590d` (coin values). Tinted backgrounds:
-`--kp-run-bg`, `--kp-wait-bg`, `--kp-stop-bg`, `--kp-info-bg`, `--kp-selected-bg`. Action states:
-`--kp-primary-hover #28603a`, `--kp-primary-pressed #22522f`, `--kp-focus #245e79`.
-
-**Measured contrast (cream, WCAG relative luminance; enforced by
-`tests/test-ui-r3-foundation.test.mjs`)** — minimum over `screen/surface/raised/hover`:
-
-| Foreground | Min ratio | Worst background |
+| Token | Light | Dark |
 |---|---|---|
-| `--kp-text` | 11.20 | hover |
-| `--kp-text-muted` | 4.91 | hover |
-| `--kp-primary` | 5.00 | hover |
-| `--kp-run-text` | 5.09 | hover |
-| `--kp-wait-text` | 4.65 | hover |
-| `--kp-stop-text` | 5.61 | hover |
-| `--kp-info-text` / `--kp-focus` | 5.59 | hover |
-| `--kp-currency` | 4.76 | hover |
-| `--kp-text-on-primary` on `--kp-primary` | 6.12 | — |
+| `--kp-text` | `#262b26` | `#e7e9e1` |
+| `--kp-text-muted` | `#5a6057` | `#aab4aa` |
+| `--kp-text-on-primary` | `#f8f8f2` | `#171a17` |
+| `--kp-primary` (hover / pressed) | `#365d3e` (`#2e5135` / `#27452d`) | `#b4d88c` (`#c3e2a1` / `#a3c97a`) |
+| `--kp-focus` | `#2a5f86` | `#8cc8ea` |
 
-The raw fills `--kp-run` (3.40–4.16) and `--kp-wait` (2.86–3.50) are below 4.5:1 and are **never
-used for text**. Night values are structural only and have not been contrast-verified.
+**Execution & tone.** Fills (dots, meters, borders; never text) and text variants:
 
-**Activity accents** (header stripe, header icon and launcher icon only, never body text):
-Diving teal `#2b6f8f`, Mancing sea blue `#2f6f7a`, Ojol leaf green `#2f6b3f`, TPU dusk violet
-`#5b4b8a`, Berburu amber `#a0663a`, Airsoft brick red `#a8432f`, Futsal pitch green `#2f8a4a`,
-Kerja slate blue `#4a5d7a`, Kebutuhan rose `#a04a6a`, Minigame marigold `#b7791f`. Applied via
-`data-activity="<id>"` on the HUD root or a popup launcher → `--kp-activity`.
+| Tone | Fill Light / Dark | Text Light / Dark |
+|---|---|---|
+| run | `#2f7d45` / `#7ccf8e` | `#25663a` / `#8fd9a0` |
+| wait | `#a8650a` / `#e3ae4f` | `#7f4f08` / `#ecbd66` |
+| stop | `#b5372b` / `#f08374` | `#9b2f25` / `#f5968a` |
+| info | `#2a6584` / `#76bfe0` | `#245a78` / `#8dcbe6` |
+| idle | `#7c8277` / `#8a948a` | — |
+| currency | — | `#7a520c` / `#e8c46e` |
 
-**Typography** — system stack (no web fonts in R3; a single locally bundled display font for the
-popup title may be evaluated in R4 within the asset budget).
+Tinted backgrounds `--kp-run-bg`, `--kp-wait-bg`, `--kp-stop-bg`, `--kp-info-bg`,
+`--kp-selected-bg` are translucent tints of the fills.
+
+**Activity accents** (header rule, header icon, launcher icon; never body text), Light / Dark:
+Diving `#2b6f8f`/`#6bb7d6`, Mancing `#2f6f7a`/`#6cc0c8`, Ojol `#365d3e`/`#b4d88c`, TPU
+`#5b4b8a`/`#b3a3e6`, Berburu `#9a5d33`/`#e0a173`, Airsoft `#a8432f`/`#f08a74`, Futsal
+`#2f7d45`/`#7ccf8e`, Kerja `#4a5d7a`/`#9db3d6`, Kebutuhan `#a04a6a`/`#e58fb0`, Minigame
+`#9a6512`/`#e3ae4f`. Applied via `data-activity="<id>"` → `--kp-activity`.
+
+**Typography** — system stacks only (no remote or bundled fonts).
 
 | Token | Size / weight | Use |
 |---|---|---|
-| `--kp-fs-title` | 15px / 700 | HUD title |
-| `--kp-fs-body` | 12.5px / 400 | Body |
-| `--kp-fs-control` | 12px / 600 | Buttons, selects |
+| `--kp-fs-title` | 15px / 700, `--kp-tracking-tight` | HUD title, section titles (sentence case) |
+| `--kp-fs-body` | 12.5px / 500 | Body |
+| `--kp-fs-control` | 12px / 600 | Buttons, selects, tabs |
 | `--kp-fs-meta` | 11px / 500 | Meta, stat labels — **minimum size** |
-| `--kp-fs-stat` | 16px / 750, `tabular-nums` | Stat numbers |
+| stats | 17px / 600 mono, `tabular-nums` | `.ks-hud__stat` values |
 
-Font stacks: `--kp-font` (system UI) and `--kp-font-mono` (logs). Weights `--kp-fw-regular 500`,
-`--kp-fw-strong 600`, `--kp-fw-title 700`.
+`--kp-font` (system sans) for everything readable; `--kp-font-mono` **selectively**: device marks,
+version/build, timestamps, log rows, stats, scores, quotas, debug values. `--kp-tracking-mark`
+(0.06em) only on the uppercase `ident` mark — no uppercase used as hierarchy elsewhere.
 
-**Spacing** 2/4/6/8/12/16 (`--kp-space-1…6`). **Radius** `--kp-radius-control 10`,
-`-section 12`, `-hud 16`, `-pill 999`. **Control height** `--kp-control-h 34px`,
+**Spacing** 2/4/6/8/12/16 (`--kp-space-1…6`). **Radius** `--kp-radius-control 6`,
+`-section 8`, `-hud 10`, `-pill 999`. **Control height** `--kp-control-h 34px`,
 `--kp-control-h-sm 28px`; `pointer: coarse` raises HUD controls to 44px.
 **Icon sizes** `--kp-icon-xs 12`, `-sm 14`, `-md 16`, `-lg 20`, `-xl 24`, `-launcher 32` (§4.3).
-**Motion** `--kp-motion-fast 80ms`, `--kp-motion 140ms`, `--kp-ease ease-out`.
-**HUD widths** `--kp-hud-w-sm 280px`, `-md 334px`, `-lg 380px` (Mancing keeps its own 470px
-resizable width).
+**Motion** tokens: §6. **HUD widths** `--kp-hud-w-sm 280px`, `-md 334px`, `-lg 380px` (Mancing
+keeps its own 470px resizable width).
 
-**Soft tactile shading** (static, never animated). R3 ships restrained values; richer bevels
-belong to the R4 device shell:
+**Static depth** (never animated), themed: `--kp-bevel` (1px inset top highlight), `--kp-lift`
+(1px drop), `--kp-press` (inset), `--kp-screen-inset`, `--kp-elevation-hud`. Max two shadow
+layers per element. No hard zero-blur offset shadows.
 
-```css
---kp-bevel: inset 0 1px 0 rgba(255,255,255,.7);
---kp-lift:  0 1px 0 rgba(74,58,34,.12);
---kp-press: inset 0 1px 2px rgba(74,58,34,.18);
---kp-elevation-hud: 0 10px 28px rgba(47,42,31,.28), 0 0 0 1px rgba(74,58,34,.1);
-```
+### 2.3 Theme system [implemented, R4]
 
-Max two shadow layers per element. No hard zero-blur offset shadows.
+| Aspect | Contract |
+|---|---|
+| Values | `"light"` \| `"dark"`; missing, invalid or unreadable = Light. No System option. |
+| Canonical store | `chrome.storage.local["ks_ui_theme"]` — the only authority. Game-origin `localStorage` is never used for the preference. |
+| Owner | Popup **Settings › Appearance** (`#theme-picker` radiogroup). One control, one key. |
+| Module | [src/shared/theme.ts](../src/shared/theme.ts) (pure, storage injected): `parseTheme`, `applyTheme`, `readTheme`, `saveTheme`, `startThemeSync`. |
+| Application | One attribute, `data-kp-theme`, on `<html>` (popup and game page). Every selector that reads it is scoped to `.ks-hud` / `.kp-popup`, so game styles are untouched. |
+| Game tabs | `content.ts` `startTheme()` runs first in `startAll`: reads the store, applies without transition, then follows `chrome.storage.onChanged` (event-driven; no polling, reload or HUD rebuild). Background tabs apply instantly (no transition held until shown). |
+| Popup | Applies a same-origin mirror (`localStorage["ks_ui_theme_mirror"]`, extension origin) synchronously before first paint → no flash; then reads the canonical store and corrects the mirror. |
+| Save | Choosing applies immediately; `saveTheme` resolves true only when `chrome.storage` reports no error. On failure the choice reverts and `role="status"` says "Couldn't save the theme. Try again." Success is silent (no false "Saved"). Rapid toggles: last choice wins. |
+| Switch transition | Only on user change: temporary `data-kp-theme-switching` (≈220ms) enables a 180ms colour transition on surfaces/controls. Never at startup; none under reduced motion. |
+| Invariants | Switching touches only attributes: no HUD reconstruction, automation start/stop, position, tab, setting, log or scroll change, and armed confirmations stay armed (tests in `tests/test-ui-r4-theme.test.mjs`). |
+
+### 2.4 Measured contrast (R4)
+
+WCAG relative luminance; minimum over `shell, screen, surface, raised, hover, segment-on`
+(worst background in brackets). Enforced by `tests/test-ui-r4-theme.test.mjs` (AA ≥ 4.5:1).
+
+| Foreground | Light | Dark |
+|---|---:|---:|
+| `--kp-text` | 10.75 (shell) | 8.28 (segment-on) |
+| `--kp-text-muted` | 4.82 (shell) | 4.74 (segment-on) |
+| `--kp-primary` | 5.61 (shell) | 6.35 (segment-on) |
+| `--kp-run-text` | 5.15 | 6.09 |
+| `--kp-wait-text` | 5.18 | 5.82 |
+| `--kp-stop-text` | 5.54 | 4.64 |
+| `--kp-info-text` | 5.57 | 5.71 |
+| `--kp-focus` | 5.08 | 5.59 |
+| `--kp-currency` | 5.15 | 6.06 |
+| `--kp-text-on-primary` on `--kp-primary` | 7.06 | 10.98 |
+
+Fills (non-text, ≥ 3:1): run 3.78 / 5.40, wait 3.45 / 5.04, stop 4.41 / 3.96, info 4.75 / 4.98.
 
 ## 3. Components
 
 One implementation per interaction semantic; shared CSS lives in `public/hud.css`, small typed
 helpers in `src/shared/`. Components whose interaction semantics differ are **not** merged
-(e.g. the popup visibility switch vs. HUD checkbox options). ✓ = implemented, [R4] = not yet.
+(e.g. the popup visibility switch vs. HUD checkbox options). ✓ = implemented.
 
 | Component | Class / helper | Contract |
 |---|---|---|
-| Popup shell | `.kp-popup` ✓ (body); `.kp-shell` bezel [R4] | Cream screen, shell-hi header band. R4 adds the device bezel around the real HTML UI. |
-| HUD frame | `.ks-hud` ✓ + `data-activity` ✓ | `--kp-screen` body, `--kp-elevation-hud`, 3px `--kp-activity` top stripe; no casing. |
+| Popup shell | `.kp-popup` ✓ (body) + `.device` header ✓ + `.content` screen ✓ | `--kp-shell` body; header with wordmark/marks/version (§1.1); one inset `--kp-screen` with flat `.sec` sections divided by hairlines. 340px wide, max-height 560px (R3 baseline). CSS only, no raster. |
+| HUD frame | `.ks-hud` ✓ + `data-activity` ✓ | `--kp-screen` body, `--kp-elevation-hud`, 2px `--kp-activity` top rule; no casing. |
 | Header | `.ks-hud__header` ✓ | Activity icon (`lg`) + title (`.kp-with-icon`), execution badge, tools (collapse chevron, close). Drag handle = header; icons have `pointer-events: none`, so targeting and dragging are unchanged. |
 | Collapse | `bindMinimize` ✓ (`shared/hud-shell.ts`) | Renders `collapse`/`expand` chevron SVGs (no CSS glyph); `aria-expanded`, label "Collapse panel"/"Expand panel"; state persisted in `<pos>__min`. Rewrites the icon only when state changes. |
 | Execution badge | `.ks-hud__badge` ✓ | Text always present; `data-live` / `data-state="waiting"` tint. |
-| Primary button | `.ks-hud__primary` ✓ | `--kp-primary` fill, hover/pressed tokens, `--kp-lift`; Stop/Wait variants via `data-action` use `--kp-stop-bg` / `--kp-wait-bg` + tone text. One per HUD. |
+| Primary button | `.ks-hud__primary` ✓ | `--kp-primary` fill, hover/pressed tokens, `--kp-lift`, pressed translates 1px; Stop/Wait variants via `data-action` use `--kp-stop-bg` / `--kp-wait-bg` + tone text. One per HUD. |
 | Secondary button | `.ks-hud button` ✓, popup `.btn` ✓ | `--kp-raised`, `--kp-line-strong` border; hover `--kp-hover`; pressed `--kp-pressed` + `--kp-press`. |
 | Destructive button | `.kp-btn--danger` ✓ | `--kp-stop-text` on `--kp-stop-bg`; used with armed confirm. |
 | Icon button | `.ks-hud__icon` ✓, `.kp-icon-btn` ✓, popup `.icon-btn` ✓ | ≥ 28×28 (34 HUD, 44 coarse); `aria-label` + `title` required (lint); visible focus ring. |
-| Busy | `aria-busy="true"` ✓ | `cursor: progress`, icon dimmed; repeat presses ignored by the owner (e.g. popup Refresh). |
+| Busy | `aria-busy="true"` ✓ | `cursor: progress`; refresh/loading icon spins (`kp-spin`) only while `aria-busy` is set; repeat presses ignored by the owner (e.g. popup Refresh). |
 | Armed confirm | `[data-armed="true"]` ✓ + `shared/armed-confirm.ts` ✓ | First press arms (text shows the consequence, `--kp-wait` style); second press ≥ min interval and within the window confirms; expires; tied to item identity; ignored while busy. |
 | Switch | popup `.switch-row` + `.switch` ✓ | `role="switch"`, fixed label + Enabled/Disabled or Visible/Hidden; `--kp-primary` when on. |
-| Checkbox / radio | native inputs ✓ | `accent-color: var(--kp-info-text)`; label row ≥ 26px (44 coarse). |
-| Segmented | `aria-pressed` buttons ✓ (`.ks-diving-seg`) | Pressed = `--kp-selected-bg` + `--kp-primary` border. |
-| Select | native `select` ✓ | Raised background, strong line border. |
-| Tabs | `.ks-hud__tabs/.ks-hud__tab` ✓, popup `.tab-btn` ✓ + `shared/tabs.ts` ✓ | Full ARIA + arrow/Home/End keys; selected = raised + lift. |
-| Disclosure | `details.ks-hud__section` ✓, popup `details.disclosure` ✓ | Advanced, Diagnostics, options. Collapsed by default; never holds the primary action. |
+| Checkbox / radio | native inputs ✓ | `accent-color: var(--kp-primary)` and `color-scheme` per theme, so native boxes follow Light/Dark; label row ≥ 26px (44 coarse). Checkboxes = settings that persist; `aria-pressed` buttons = immediate modes (kept distinct on purpose). |
+| Segmented | `aria-pressed` buttons ✓ (`.ks-diving-seg`); popup `fieldset.segmented` radiogroup ✓ (theme) | Pressed/checked = `--kp-segment-on` (popup) or `--kp-selected-bg` + `--kp-primary` border (HUD). |
+| Select / input | native ✓ | `--kp-field` background, strong line border. |
+| Tabs | `.ks-hud__tabs/.ks-hud__tab` ✓, popup `.tab-btn` + `.tab-indicator` ✓ + `shared/tabs.ts` ✓ | Full ARIA + arrow/Home/End keys; selection is immediate. Popup: recessed strip with one sliding `--kp-segment-on` indicator driven by `data-active` (transform only, §6); panel fades in. |
+| Disclosure | `details.ks-hud__section` ✓, popup `details.disclosure` ✓ | Advanced, Diagnostics, options. Collapsed by default; never holds the primary action. CSS chevron rotates; content reveals with `kp-reveal` (§6). |
 | Status line | `setToneText(el, text, tone?)` / `toneHtml` ✓ | Tone icon + text; `data-tone` colours text with `--kp-*-text`. Never colour alone. Skips DOM writes when unchanged. |
 | Meter / stat | `.ks-hud__meter`, `.ks-hud__stat` ✓ | `data-level="warn|crit"` fills `--kp-wait` / `--kp-stop`, value text uses tone text. |
 | Log row | `createLogRenderer` + `.kp-log-row` ✓ | §3.2. |
 | Empty / loading / error | `.kp-empty` ✓, tone lines ✓ | One pattern: short sentence (CONTENT-GUIDELINES §3), optional icon. |
 | Alert | `.ks-hud__alert` ✓ | Static `--kp-stop` fill, `role="alert"`; the continuous pulse was removed in R3. |
 | Panel row (popup HUD tab) | `.panel-row` ✓ | Visibility switch or `.panel-info` + reset-position icon button. |
+| Appearance (popup) | `#theme-picker` ✓ | Settings › Appearance: label "Theme", Light/Dark segmented radios (sun/moon icons), note, `role="status"` error line (§2.3). |
 | Today card (popup) | `.status-card` ✓ | One card, flat rows separated by dividers (no nested cards); one row per activity; "warn" rows first, then actionable "ok", then the rest. |
-| Activity launcher (popup) | `.game[data-activity]` ✓ → `.kp-tile` artwork [R4] | Functional SVG placeholder (`xl`) + label. |
+| Activity launcher (popup) | `.games` matrix + `.game[data-activity]` ✓ | Icon-led cells (Lucide `xl` in `--kp-activity`) + label in a 12-column hairline matrix: 4 cells on the first row, 3 wider cells on the second, so 7 launchers fill both rows. No per-activity card borders. |
 
 Every interactive component defines default, hover, `:focus-visible` (2px `--kp-focus` ring),
 pressed/selected, disabled (`opacity .65`, `cursor: not-allowed`) and busy (`aria-busy`).
@@ -282,7 +287,7 @@ the interaction semantics match. See the R3 changelog entry for the per-surface 
 | Utility (buttons, tools, rows) | `md` (default) | 16 |
 | Navigation (popup tabs use `md`; header title icon) | `lg` | 20 |
 | HUD header / popup launcher | `xl` | 24 |
-| Large launcher [R4] | `launcher` | 32 |
+| Reserved (unused) | `launcher` | 32 |
 
 ### 4.4 Semantic mapping (R3)
 
@@ -309,25 +314,23 @@ the interaction semantics match. See the R3 changelog entry for the per-surface 
 | Collapse / Expand | `collapse` → chevron-up / `expand` → chevron-down | Pin | `pin` → pin |
 | Mini window | `miniWindow` → picture-in-picture-2 | | |
 
-**Activity placeholders** (functional, replaced by illustrated artwork in R4 behind the same
-IDs): `diving` → waves, `mancing`/`fish` → fish, `boat` → sailboat, `ojol` → motorbike,
+**Activity icons** (final since R4; no illustrated replacement): `diving` → waves, `mancing`/`fish` → fish, `boat` → sailboat, `ojol` → motorbike,
 `tpu` → ghost, `berburu` → rabbit, `airsoft` → crosshair, `futsal` → football, `kerja` →
 briefcase, `kebutuhan` → heart-pulse, `minigame` → gamepad-2.
 
-### 4.5 R4 artwork
+### 4.5 Artwork decision (R4)
 
-Activity entry points (popup launchers, HUD headers) get custom illustrated icons in R4 — soft
-2.5D, rounded, warm palette, darker-tone outline, light from top-left. R4 replaces the
-**activity** IDs only (`icon-map.ts` / renderer), so call sites do not change. Utility and status
-icons stay functional Lucide symbols.
+The revision-3 plan for illustrated 2.5D activity icons and a raster device bezel is **cancelled**.
+Activity entry points keep Lucide icons tinted with `--kp-activity`; the device identity is CSS
+and type only (§1). R4 added only `themeLight` → sun and `themeDark` → moon. Any future artwork
+needs a new design decision and the §7 budget.
 
 ## 5. Rendering & asset policy
 
 - Keep the current stack: TypeScript, HTML, CSS, esbuild. **No** Three.js, PixiJS, Rive, React, or
   other runtime rendering/UI dependencies unless a concrete, documented requirement justifies one.
-- "CSS-first rendering" ≠ "CSS-only artwork". Locally bundled, optimized **WebP** (PNG only when
-  WebP is unsuitable) or SVG assets are allowed for: the popup device shell, illustrated activity
-  icons, subtle decorative details, and button textures where justified.
+- R4 ships **no** raster or illustrated artwork: the shell is CSS, icons are vendored Lucide SVG.
+  Should artwork ever be justified, it must be locally bundled, optimized WebP/SVG within §7.
 - Assets live in `public/art/` (copied by the build), are referenced by extension-relative URL,
   and are listed in `web_accessible_resources` only if a content-script HUD needs them.
 - Functional UI stays semantic HTML: never ship a mockup screenshot as a clickable interface,
@@ -336,14 +339,42 @@ icons stay functional Lucide symbols.
   layout shift; `decoding="async"`.
 - Existing radar and functional canvases (Berburu, Futsal, Diving overlays) are preserved as-is.
 
-## 6. Motion
+## 6. Motion [implemented, R4]
 
-- Durations ≈ 80–180 ms; `transform`, `opacity`, `background-color` only.
-- No continuous or idle decorative animation loops. The Berburu alert pulse was removed in R3
-  (static `--kp-stop` + `role="alert"`); everything is disabled under `reduce` ✓.
-- Transitions use `--kp-motion` (140 ms) / `--kp-motion-fast` (80 ms) on `background`,
-  `border-color`, `transform`; pressed states use colour + inset shadow, not scale.
-- No animated shadows; no layout animation.
+Motion confirms an action; it never decorates idle UI.
+
+| Token | Value | Use |
+|---|---|---|
+| `--kp-motion-fast` | 80ms | Button press (transform 1px) |
+| `--kp-motion-hover` | 120ms | Hover colour, tab label colour |
+| `--kp-motion-normal` | 160ms | Panel fade, disclosure reveal + chevron, switch thumb |
+| `--kp-motion-theme` | 180ms | Theme colour transition (= `THEME_TRANSITION_MS`) |
+| `--kp-motion-slow` | 200ms | Tab indicator slide |
+| `--kp-ease-out` | `cubic-bezier(0.2, 0.8, 0.2, 1)` | All of the above |
+
+Aliases `--kp-motion` (= normal) and `--kp-ease` remain for older rules.
+
+| Pattern | Property | Rule |
+|---|---|---|
+| Tab indicator | `transform` | 200ms; transitions enabled only after first paint (`.kp-motion-ready`), so restore of a saved tab does not slide. |
+| Panel change | `opacity` + `translateY(5px)` (`kp-panel-in`) | 160ms, once per selection. |
+| Switch thumb | `transform` | 160ms. |
+| Button press | `transform: translateY(1px)` + inset shadow | 80ms; never scale. |
+| Hover | `background-color`, `color`, `border-color` | 120ms. |
+| Theme change | `background-color`, `border-color`, `color` | 180ms, only under `data-kp-theme-switching`; never at startup; instant in background tabs. |
+| Disclosure | chevron `transform`; content `kp-reveal` (opacity + 4px) | 160ms. |
+| Busy | `kp-spin` (rotate) | Only while `aria-busy="true"`; the only `infinite` animation. |
+
+**Forbidden:** continuous or idle decoration, boot/intro sequences, animated shadows, filters or
+`backdrop-filter`, layout-property animation (width/height/top/left), permanent `will-change`.
+Approved keyframes are allow-listed in the lint (`APPROVED_KEYFRAMES`, §9).
+
+**Reduced motion:** under `prefers-reduced-motion: reduce`, every animation and transition inside
+`.ks-hud` / `.kp-popup` (including pseudo-elements) is `none` — state changes are instant.
+
+**Measured** (Chrome for Testing, real popup, rAF sampling): indicator settles ≈ 200ms after the
+click, panel opacity 0 → 1 in ≈ 160ms, theme background interpolates over ≈ 175ms; with reduced
+motion all three change in the next frame.
 
 ## 7. Performance budget (measured, not assumed)
 
@@ -352,7 +383,7 @@ icons stay functional Lucide symbols.
 | Runtime rendering dependencies added | 0 | `package.json` diff |
 | Continuous decorative animation loops | 0 | Code review + Performance panel recording |
 | Added bundled artwork | ≈ ≤ 500 KB total (exceed only with measurements) | `du` of `public/art/` in `dist/` |
-| Shared CSS | < 40 KB uncompressed where practical (`hud.css` today ≈ 667 lines) | file size in `dist/` |
+| Shared CSS | < 40 KB uncompressed where practical (exceeded: 46.9 KB in R4, §7.2) | file size in `dist/` |
 | `backdrop-filter`, `filter`, animated shadows | none | lint (R3) |
 | Decoration-driven per-frame layout | none | Performance recording on Diving/Berburu |
 
@@ -382,9 +413,38 @@ record results in the PR.
   `--kp-motion-fast` / `--kp-motion` (80/140 ms) and are disabled under `prefers-reduced-motion`.
 - Not measured: a WebGL-page Performance recording (needs an authenticated game scene).
 
+### 7.2 R4 measurements (2026-12-04)
+
+Bytes from `npm run package` (deterministic: two runs → identical zip SHA-256).
+
+| File | R3 | R4 | Δ | R4 gzip -9 |
+|---|---:|---:|---:|---:|
+| `content.js` | 1,080,480 | 1,084,018 | +3,538 | 269,634 |
+| `popup.js` | 53,148 | 58,259 | +5,111 | 17,205 |
+| `hud.css` | 41,211 | 46,866 | +5,655 | 10,383 |
+| `popup.html` | 20,958 | 26,333 | +5,375 | 5,680 |
+| Package zip | 392,319 | 397,423 | +5,104 | — |
+
+- `hud.css` growth is the Dark token block, Dark activity accents, motion rules and theme
+  transition scoping. `popup.html` grew with the device header, tab indicator, matrix launcher
+  and Appearance section. No new dependency, font, artwork, polling or observer.
+- Runtime, Chrome for Testing, real unpacked R3 vs R4 builds, stubbed game page with 6 mounted
+  HUDs (3 runs each; medians or ranges):
+
+| Metric | R3 | R4 |
+|---|---|---|
+| Popup DOM elements | 453 | 482 |
+| Popup tab switch (click + forced style/layout, median of 60) | 0.6–0.7 ms | 0.6–0.9 ms |
+| Popup theme switch (attribute + forced style/layout, median of 40) | — | 0.4–0.6 ms |
+| Game-page theme switch, 6 HUDs / 446 elements (median of 40) | — | 0.3–0.4 ms |
+| Game-page idle main-thread task time | 5.6–7.9 ms/s | 5.6–14.3 ms/s (noisy; no style/layout work in either) |
+| Long tasks on game-page load (content init) | 69–98 ms (1 per run) | 0–66 ms |
+
+  These are synthetic page measurements; they do not show (or claim) any FPS change in the game.
+
 ## 8. Accessibility
 
-- Contrast: text ≥ 4.5:1, large text/icons ≥ 3:1 — verified against final artwork backgrounds.
+- Contrast: text ≥ 4.5:1, large text/icons ≥ 3:1 — measured in both themes (§2.4) and enforced by tests.
 - Minimum text 11px; target ≥ 28×28px (34px coarse).
 - Status never by colour alone: text or symbol always present.
 - Visible focus on every control; focus order follows visual order.
@@ -402,7 +462,8 @@ record results in the PR.
 | `icon-glyph` | Geometric shapes, misc symbols, dingbats, media-control glyphs, ↺ ↻ ⟳ ☰ ⋮, a lone `×`/`✕` button, glyphs in CSS `content` | Same, plus `public/hud.css` |
 | `color-literal` | `#hex`, `rgb()/rgba()`, `hsl()` | TS/HTML presentation lines; `hud.css` below `/* @end-tokens */` |
 | `inline-style` | `style="…"` with colour/background/border/font/padding/margin/gap; `.style.color/background/…`, `cssText`, `setProperty("color"…)` | TS/HTML. Layout-only inline styles (display, size, position, transform) are allowed |
-| `effect` | `backdrop-filter`, `filter: blur/brightness/drop-shadow`, infinite animation, `@keyframes` | TS/HTML/CSS (comments ignored) |
+| `effect` | `backdrop-filter`, `filter: blur/brightness/drop-shadow` | TS/HTML/CSS (comments ignored) |
+| `motion` | `@keyframes` not in `APPROVED_KEYFRAMES` (`kp-panel-in`, `kp-reveal`, `kp-spin`); approved keyframes animating shadow, filter or layout properties; `animation` naming no approved keyframe; `infinite` on anything but `kp-spin` | TS/HTML/CSS |
 | `text-size` | `font-size` / `font` below 11px | `hud.css` |
 | `unknown-icon` | `data-icon="…"` not in `icon-map.ts` (typecheck covers `icon("…")`) | TS/HTML |
 | `icon-button-name` | `<button>` whose only content is an icon, without `aria-label` | TS/HTML |

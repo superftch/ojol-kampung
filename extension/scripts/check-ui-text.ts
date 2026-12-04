@@ -193,7 +193,32 @@ export function checkGlyphs(text: string): Array<{ rule: string; text: string }>
 const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/;
 const INLINE_PRESENTATION = /style="[^"]*\b(color|background|border|font|box-shadow|padding|margin|gap|border-radius)\s*:/;
 const STYLE_ASSIGN = /\.style\.(color|background|backgroundColor|borderColor|boxShadow|fontSize|fontWeight|fontFamily|filter|padding|margin)\s*=|\.style\.cssText\s*=|setProperty\(\s*["'](color|background|border-color|box-shadow|font-size)["']/;
-const EFFECTS = /backdrop-filter|filter\s*:\s*(blur|drop-shadow|brightness)|animation\s*:[^;"`]*infinite|@keyframes/;
+const EFFECTS = /backdrop-filter|filter\s*:\s*(blur|drop-shadow|brightness)/;
+/**
+ * Gerak yang disetujui (DESIGN-SYSTEM §6): hanya keyframes bernama ini, hanya transform/opacity.
+ * Animasi tak terbatas hanya untuk putaran Refresh (`kp-spin`, terikat [aria-busy]). Keyframes lain,
+ * animasi infinite lain, atau keyframes yang menganimasikan bayangan/filter/blur ditolak.
+ */
+export const APPROVED_KEYFRAMES: Readonly<Record<string, { infinite: boolean }>> = {
+  "kp-panel-in": { infinite: false },
+  "kp-reveal": { infinite: false },
+  "kp-spin": { infinite: true }
+};
+function motionFindings(code: string): string[] {
+  const out: string[] = [];
+  for (const m of code.matchAll(/@keyframes\s+([\w-]+)\s*(\{.*)?/g)) {
+    if (!Object.hasOwn(APPROVED_KEYFRAMES, m[1]!)) out.push("effect");
+    else if (m[2] && /box-shadow|filter|blur|width|height|top|left/.test(m[2])) out.push("effect");
+  }
+  for (const m of code.matchAll(/animation(?:-name)?\s*:([^;"`]*)/g)) {
+    const value = m[1]!;
+    const names = Object.keys(APPROVED_KEYFRAMES).filter((k) => new RegExp(`\\b${k}\\b`).test(value));
+    if (/^\s*none\b/.test(value)) continue;
+    if (names.length === 0) out.push("effect");
+    else if (/\binfinite\b/.test(value) && !names.every((k) => APPROVED_KEYFRAMES[k]!.infinite)) out.push("effect");
+  }
+  return out;
+}
 const ICON_REF = /data-icon="([^"$]+)"/g;
 const isDesignAllowed = (lines: string[], line: number): boolean =>
   /design-allow:/.test(lines[line - 1] ?? "") || /design-allow:/.test(lines[line - 2] ?? "");
@@ -214,6 +239,7 @@ export function checkDesignLines(file: string, source: string): Finding[] {
     if (!inStyle && INLINE_PRESENTATION.test(code)) push("inline-style");
     if (STYLE_ASSIGN.test(code)) push("inline-style");
     if (EFFECTS.test(code)) push("effect");
+    for (const rule of motionFindings(code)) push(rule);
     for (const m of code.matchAll(ICON_REF)) if (!Object.hasOwn(ICON_MAP, m[1]!)) push("unknown-icon");
     // Tombol ikon-saja: <button …> lalu langsung ikon lalu </button>, tanpa aria-label di tag.
     for (const m of code.matchAll(/<button\b([^>]*)>\s*(\$\{icon\([^)]*\)\}|<span data-icon="[^"]*"[^>]*><\/span>)\s*<\/button>/g)) {
@@ -234,6 +260,7 @@ export function checkStylesheet(file: string, source: string): Finding[] {
     const code = l.replace(/\/\*.*?\*\//g, "");
     if (i > tokensEnd && COLOR_LITERAL.test(code)) push("color-literal");
     if (EFFECTS.test(code)) push("effect");
+    for (const rule of motionFindings(code)) push(rule);
     const content = code.match(/content:\s*(['"])(.*?)\1/);
     if (content && content[2] && (EMOJI.test(content[2]) || ICON_GLYPHS.test(content[2]) || LONE_GLYPH.test(content[2]))) push("icon-glyph");
     const fs = code.match(/font(?:-size)?:[^;]*?\b(\d+(?:\.\d+)?)px/);

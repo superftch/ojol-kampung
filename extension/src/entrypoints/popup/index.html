@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>KampungSebelah Helper</title>
+  <title>Kampung Pocket Lite</title>
   <link rel="stylesheet" href="hud.css">
   <style>
-    /* Token & komponen bersama ada di hud.css (`.kp-popup`); di sini hanya tata letak popup. */
+    /* Token, tema & komponen bersama ada di hud.css (`.kp-popup`); di sini hanya tata letak popup:
+       cangkang perangkat (shell) → strip navigasi → layar (screen) bergulir dengan bagian datar. */
     * { box-sizing: border-box; }
     body {
       width: 340px;
@@ -13,120 +14,179 @@
       margin: 0;
       font: var(--kp-fs-body)/1.4 var(--kp-font);
       font-variant-numeric: tabular-nums;
-      background: var(--kp-screen);
+      background: var(--kp-shell);
       color: var(--kp-text);
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      color-scheme: light;
     }
     button, select, input { font: inherit; color: inherit; }
-    :is(button, select, input, summary):focus-visible {
+    :is(button, select, input, summary, label):focus-visible {
       outline: 2px solid var(--kp-focus);
       outline-offset: 1px;
     }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-    .header {
+    /* Cangkang: wordmark + penanda model; versi dari manifest (popup.ts). */
+    .device {
       display: flex;
-      align-items: center;
+      align-items: flex-end;
       justify-content: space-between;
       gap: var(--kp-space-4);
-      padding: 10px 12px 8px;
+      padding: 10px 14px 8px;
       flex-shrink: 0;
-      background: var(--kp-shell-hi);
-      border-bottom: 1px solid var(--kp-line);
     }
-    .title { margin: 0; font-size: var(--kp-fs-title); font-weight: var(--kp-fw-title); }
-    .title .kp-icon { color: var(--kp-primary); }
-    .version { color: var(--kp-text-muted); font-size: var(--kp-fs-meta); }
+    .brand { display: flex; align-items: baseline; gap: var(--kp-space-4); margin: 0; }
+    .wordmark {
+      font: 800 21px/1 var(--kp-font);
+      letter-spacing: -0.045em;
+      color: var(--kp-text);
+    }
+    .wordmark-dot { color: var(--kp-primary); }
+    .model, .ident, .version {
+      font: 500 var(--kp-fs-meta)/1 var(--kp-font-mono);
+      letter-spacing: var(--kp-tracking-mark);
+      color: var(--kp-text-muted);
+    }
+    .model { padding: 2px 4px; border: 1px solid var(--kp-line-strong); border-radius: 3px; }
+    .meta-col { display: grid; justify-items: end; gap: 3px; }
+    .ident { text-transform: uppercase; letter-spacing: 0.04em; }
+    .version { letter-spacing: 0.02em; }
 
+    /* Navigasi: strip bersegmen dengan indikator geser (transform, tanpa geser tata letak). */
     .tabs {
+      position: relative;
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 3px;
-      margin: 8px 10px 0;
+      margin: 0 8px 6px;
       padding: 3px;
-      border-radius: var(--kp-radius-control);
-      background: var(--kp-surface);
-      border: 1px solid var(--kp-line);
+      border-radius: var(--kp-radius-section);
+      background: var(--kp-shell-lo);
+      box-shadow: var(--kp-press);
       flex-shrink: 0;
     }
+    .tab-indicator {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      left: 3px;
+      width: calc((100% - 6px) / 3);
+      border-radius: var(--kp-radius-control);
+      background: var(--kp-segment-on);
+      box-shadow: var(--kp-lift), var(--kp-bevel);
+      pointer-events: none;
+    }
+    .tabs[data-active="panels"] .tab-indicator { transform: translateX(100%); }
+    .tabs[data-active="settings"] .tab-indicator { transform: translateX(200%); }
+    .kp-motion-ready .tab-indicator { transition: transform var(--kp-motion-slow) var(--kp-ease-out); }
     .tab-btn {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: var(--kp-space-3);
-      min-height: var(--kp-control-h);
-      border-radius: 7px;
-      border: 1px solid transparent;
+      min-height: 30px;
+      border: 0;
+      border-radius: var(--kp-radius-control);
       background: transparent;
       color: var(--kp-text-muted);
       font-size: var(--kp-fs-control);
       font-weight: var(--kp-fw-strong);
       cursor: pointer;
-      transition: background var(--kp-motion) var(--kp-ease);
+      transition: color var(--kp-motion-hover) var(--kp-ease-out);
     }
-    .tab-btn:hover { color: var(--kp-text); background: var(--kp-hover); }
-    .tab-btn[aria-selected="true"] {
-      background: var(--kp-raised);
-      border-color: var(--kp-line-strong);
-      color: var(--kp-text);
-      box-shadow: var(--kp-lift);
-    }
+    .tab-btn:hover { color: var(--kp-text); }
+    .tab-btn[aria-selected="true"] { color: var(--kp-text); }
     .tab-btn[aria-selected="true"] .kp-icon { color: var(--kp-primary); }
 
-    .content { padding: 10px; overflow-y: auto; flex: 1; display: grid; gap: 8px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--kp-line-strong) transparent; }
-    .panel { display: grid; gap: 8px; }
+    /* Layar: satu permukaan bergulir; bagian datar dipisah garis, tanpa kartu bersarang. */
+    .content {
+      flex: 1;
+      min-height: 0;
+      margin: 0 8px 8px;
+      overflow-y: auto;
+      background: var(--kp-screen);
+      border: 1px solid var(--kp-shell-lo);
+      border-radius: var(--kp-radius-hud);
+      box-shadow: var(--kp-screen-inset);
+      scrollbar-width: thin;
+      scrollbar-color: var(--kp-line-strong) transparent;
+    }
+    /* Transisi warna saat pengguna mengganti tema (atribut sementara dari theme.ts; tidak saat start). */
+    :root[data-kp-theme-switching] .kp-popup :is(.device, .tabs, .tab-btn, .content, .sec, .status-item, .games > *, .seg) {
+      transition: background-color var(--kp-motion-theme) var(--kp-ease-out), border-color var(--kp-motion-theme) var(--kp-ease-out), color var(--kp-motion-theme) var(--kp-ease-out);
+    }
+    :root[data-kp-theme-switching] .kp-popup .tab-indicator {
+      transition: transform var(--kp-motion-slow) var(--kp-ease-out), background-color var(--kp-motion-theme) var(--kp-ease-out);
+    }
+    .panel { display: grid; }
     .panel[hidden] { display: none; }
+    .kp-motion-ready .panel:not([hidden]) { animation: kp-panel-in var(--kp-motion-normal) var(--kp-ease-out); }
+    @keyframes kp-panel-in { from { opacity: 0; transform: translateY(5px); } }
+    .sec { display: grid; gap: var(--kp-space-4); padding: 10px 12px; }
+    .sec + .sec { border-top: 1px solid var(--kp-line); }
+    .sec--flush { padding: 4px 4px; gap: 0; }
+    .sec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--kp-space-3); min-height: 28px; }
+    .sec-title { margin: 0; font-size: var(--kp-fs-control); font-weight: var(--kp-fw-title); color: var(--kp-text); }
+    .sec-title .kp-icon { color: var(--kp-text-muted); }
+    .sec--flush > .sec-title { padding: 6px 8px 2px; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); }
 
-    .group {
-      background: var(--kp-surface);
+    /* Peluncur: matriks tombol (garis rambut), 4 + 3 sel lebar — susunan sengaja, bukan sisa. */
+    .games {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 1px;
+      background: var(--kp-line);
       border: 1px solid var(--kp-line);
       border-radius: var(--kp-radius-section);
-      padding: 4px;
+      overflow: hidden;
     }
-    .group--pad { padding: 8px; display: grid; gap: 8px; }
-
-    .games { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
     .game {
+      grid-column: span 3;
       display: grid;
       justify-items: center;
       align-content: center;
-      gap: 4px;
-      min-height: 62px;
-      padding: 7px 4px;
-      border-radius: var(--kp-radius-control);
-      border: 1px solid var(--kp-line);
-      background: var(--kp-raised);
-      box-shadow: var(--kp-bevel), var(--kp-lift);
+      gap: 5px;
+      min-height: 60px;
+      padding: 8px 2px 7px;
+      border: 0;
+      background: var(--kp-screen);
       font-size: 11.5px;
       font-weight: var(--kp-fw-strong);
       cursor: pointer;
-      transition: background var(--kp-motion) var(--kp-ease);
+      transition: background-color var(--kp-motion-hover) var(--kp-ease-out);
     }
-    .game .kp-icon { color: var(--kp-activity); }
-    .game:hover { background: var(--kp-hover); border-color: var(--kp-line-strong); }
-    .game:active { background: var(--kp-pressed); box-shadow: var(--kp-press); }
+    .game:nth-child(n + 5) { grid-column: span 4; }
+    .game .kp-icon { color: var(--kp-activity); transition: transform var(--kp-motion-fast) var(--kp-ease-out); }
+    .game:hover { background: var(--kp-surface); }
+    .game:active { background: var(--kp-pressed); }
+    .game:active .kp-icon { transform: translateY(1px); }
+    .game:focus-visible { outline-offset: -2px; }
 
-    .btn {
+    /* Tombol sekunder & ikon. */
+    .btn, .icon-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: var(--kp-space-3);
-      min-height: var(--kp-control-h);
-      padding: 6px 10px;
       border-radius: var(--kp-radius-control);
       border: 1px solid var(--kp-line-strong);
       background: var(--kp-raised);
+      color: var(--kp-text);
       font-size: var(--kp-fs-control);
       font-weight: var(--kp-fw-strong);
+      box-shadow: var(--kp-bevel);
       cursor: pointer;
-      transition: background var(--kp-motion) var(--kp-ease);
+      transition: background-color var(--kp-motion-hover) var(--kp-ease-out), transform var(--kp-motion-fast) var(--kp-ease-out);
     }
-    .btn:hover { background: var(--kp-hover); }
-    .btn:active { background: var(--kp-pressed); box-shadow: var(--kp-press); }
+    .btn { min-height: var(--kp-control-h); padding: 6px 10px; text-align: center; line-height: 1.2; }
+    .btn .kp-icon { color: var(--kp-text-muted); }
+    .icon-btn { width: 28px; height: 28px; padding: 0; flex: none; color: var(--kp-text-muted); }
+    .btn:hover, .icon-btn:hover { background: var(--kp-hover); color: var(--kp-text); }
+    .btn:active, .icon-btn:active { background: var(--kp-pressed); box-shadow: var(--kp-press); transform: translateY(1px); }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 
+    /* Switch (Stay online, panel persisten). Status semantik berubah seketika; hanya ibu jari meluncur. */
     .switch-row {
       display: flex;
       align-items: center;
@@ -136,18 +196,43 @@
       min-height: 40px;
       padding: 6px 8px;
       border: 0;
-      border-radius: 7px;
+      border-radius: var(--kp-radius-control);
       background: transparent;
       text-align: start;
       font-size: var(--kp-fs-body);
       font-weight: var(--kp-fw-strong);
       cursor: pointer;
+      transition: background-color var(--kp-motion-hover) var(--kp-ease-out);
     }
-    .switch-row + .switch-row { border-top: 1px solid var(--kp-line); border-radius: 0; }
-    .switch-row:hover { background: var(--kp-hover); }
+    .switch-row:hover { background: var(--kp-surface); }
     .switch-row .kp-icon { color: var(--kp-text-muted); }
     .switch-row .state { margin-inline-start: auto; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-regular); }
     .switch-row[aria-checked="true"] .state { color: var(--kp-run-text); }
+    .switch {
+      position: relative;
+      flex: none;
+      width: 32px;
+      height: 18px;
+      border-radius: var(--kp-radius-pill);
+      background: var(--kp-line-strong);
+      transition: background-color var(--kp-motion-normal) var(--kp-ease-out);
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--kp-field);
+      box-shadow: var(--kp-lift);
+      transition: transform var(--kp-motion-normal) var(--kp-ease-out);
+    }
+    .switch-row[aria-checked="true"] .switch { background: var(--kp-primary); }
+    .switch-row[aria-checked="true"] .switch::after { transform: translateX(14px); }
+    .sec--presence { padding: 6px 4px; }
+
     /* Status eksekusi otomasi (terpisah dari visibilitas panel). */
     .switch-row .run, .panel-info .run {
       display: inline-flex;
@@ -159,98 +244,52 @@
       font-size: var(--kp-fs-meta);
       font-weight: var(--kp-fw-title);
       color: var(--kp-text-muted);
-      background: var(--kp-raised);
+      background: var(--kp-surface);
       border: 1px solid var(--kp-line);
     }
     .switch-row .run[hidden], .panel-info .run[hidden] { display: none; }
-    .note { margin: 0; padding: 0 4px; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); }
-    .note:empty { display: none; }
-    .group-title { margin: 0; padding: 6px 8px 2px; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-title); }
-    .group--pad > .group-title { padding: 0; }
-    /* Baris panel HUD: switch visibilitas (atau label) + tombol reset posisi. */
-    .panel-row { display: flex; align-items: center; gap: 4px; padding-inline-end: 6px; }
-    .panel-row + .panel-row { border-top: 1px solid var(--kp-line); }
-    .panel-row > .switch-row { flex: 1; min-width: 0; }
-    .panel-row > .switch-row + .switch-row { border-top: 0; }
-    .panel-info { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 8px; font-size: var(--kp-fs-body); font-weight: var(--kp-fw-strong); }
-    .panel-info .kp-icon { color: var(--kp-text-muted); }
-    .panel-info .where { margin-inline-start: auto; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-regular); text-align: end; }
-    .disclosure > summary { cursor: pointer; color: var(--kp-text-muted); font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); padding: 2px 0; border-radius: 4px; }
-    .disclosure[open] > summary { color: var(--kp-text); margin-bottom: 6px; }
-    .games > .game:last-child:nth-child(3n + 1) { grid-column: 1 / -1; grid-template-columns: auto auto; justify-content: center; align-items: center; min-height: 40px; gap: 6px; }
-    .about { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: var(--kp-fs-control); }
-    .about dt { color: var(--kp-text-muted); }
-    .about dd { margin: 0; font-weight: var(--kp-fw-strong); }
-    .note[hidden] { display: none; }
     .switch-row .run::before, .panel-info .run::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     .run[data-tone="ok"] { color: var(--kp-run-text); }
     .run[data-tone="warn"] { color: var(--kp-wait-text); }
     .switch-row .run:not([hidden]) + .state { margin-inline-start: 6px; }
-    .switch {
-      position: relative;
-      flex: none;
-      width: 32px;
-      height: 18px;
-      border-radius: var(--kp-radius-pill);
-      background: var(--kp-line-strong);
-      transition: background var(--kp-motion) var(--kp-ease);
-    }
-    .switch::after {
-      content: "";
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: var(--kp-raised);
-      box-shadow: var(--kp-lift);
-      transition: transform var(--kp-motion) var(--kp-ease);
-    }
-    .switch-row[aria-checked="true"] .switch { background: var(--kp-primary); }
-    .switch-row[aria-checked="true"] .switch::after { transform: translateX(14px); }
+
+    .note { margin: 0; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); }
+    .note:empty, .note[hidden] { display: none; }
+    .note[data-tone="fail"] { color: var(--kp-stop-text); }
+
+    /* Tab HUD: daftar baris (switch visibilitas atau info) + reset posisi. */
+    .panel-row { display: flex; align-items: center; gap: 4px; padding-inline-end: 4px; }
+    .panel-row + .panel-row { border-top: 1px solid var(--kp-line); }
+    .panel-row > .switch-row { flex: 1; min-width: 0; }
+    .panel-info { flex: 1; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 8px; font-size: var(--kp-fs-body); font-weight: var(--kp-fw-strong); }
+    .panel-info .kp-icon { color: var(--kp-text-muted); }
+    .panel-info .where { margin-inline-start: auto; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-regular); text-align: end; }
+
+    .disclosure > summary { cursor: pointer; color: var(--kp-text-muted); font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); padding: 4px 2px; }
+    .disclosure > summary:hover { color: var(--kp-text); }
+    .disclosure[open] > summary { color: var(--kp-text); margin-bottom: 6px; }
 
     .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
-    .field { display: grid; gap: 3px; color: var(--kp-text-muted); font-size: 11.5px; }
+    .field { display: grid; gap: 3px; color: var(--kp-text-muted); font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-strong); }
     select {
       width: 100%;
       min-height: 30px;
       padding: 4px 6px;
-      border-radius: 7px;
-      background: var(--kp-raised);
+      border-radius: var(--kp-radius-control);
+      background: var(--kp-field);
       border: 1px solid var(--kp-line-strong);
       color: var(--kp-text);
       font-size: var(--kp-fs-control);
     }
     .check { display: flex; align-items: center; gap: 6px; align-self: end; min-height: 30px; cursor: pointer; }
-    .check input { accent-color: var(--kp-primary); margin: 0; }
+    .check input { accent-color: var(--kp-primary); margin: 0; width: 15px; height: 15px; }
 
-    /* Today: satu kartu, baris datar (tanpa kartu bersarang), yang perlu perhatian di atas. */
-    .status-card { gap: 4px; }
-    .status-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .status-title { margin: 0; font-size: var(--kp-fs-control); font-weight: var(--kp-fw-title); color: var(--kp-text); }
-    .status-title .kp-icon { color: var(--kp-text-muted); }
+    /* Today: baris datar, yang butuh perhatian di atas (popup.ts). Ikon | nama | nilai. */
     .status-meta { display: flex; align-items: center; gap: 6px; }
-    .status-reset { font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
-    .icon-btn {
-      width: 28px;
-      height: 28px;
-      padding: 0;
-      border-radius: 8px;
-      border: 1px solid var(--kp-line-strong);
-      background: var(--kp-raised);
-      color: var(--kp-text-muted);
-      line-height: 1;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex: none;
-    }
-    .icon-btn:hover { background: var(--kp-hover); color: var(--kp-text); }
-    .icon-btn:active { background: var(--kp-pressed); box-shadow: var(--kp-press); }
-    .status-list { display: grid; }
-    .status-item { display: grid; gap: 2px; padding: 6px 2px; }
+    .status-reset { font: var(--kp-fw-regular) var(--kp-fs-meta)/1 var(--kp-font-mono); color: var(--kp-text-muted); letter-spacing: -0.01em; }
+    .icon-btn[aria-busy="true"] { color: var(--kp-text); }
+    .status-list { display: grid; margin: 0 -4px; }
+    .status-item { display: grid; gap: 2px; padding: 7px 4px; }
     .status-item + .status-item { border-top: 1px solid var(--kp-line); }
     .status-item[hidden] { display: none; }
     .status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--kp-fs-control); }
@@ -258,26 +297,66 @@
     .status-label .kp-icon { color: var(--kp-text-muted); }
     .status-val { font-weight: var(--kp-fw-title); color: var(--kp-info-text); text-align: end; }
     .status-val.ok { color: var(--kp-run-text); }
-    .status-val.warn { color: var(--kp-wait-text); }
-    .status-val.warn { display: inline-flex; align-items: center; gap: 4px; }
-    .status-val.empty { color: var(--kp-text-muted); }
+    .status-val.warn { display: inline-flex; align-items: center; gap: 4px; color: var(--kp-wait-text); }
+    .status-val.empty { color: var(--kp-text-muted); font-weight: var(--kp-fw-strong); }
+    .status-item:has(.status-val.warn) { box-shadow: inset 2px 0 0 var(--kp-wait); }
     .status-sub { font-size: var(--kp-fs-meta); color: var(--kp-text-muted); display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; padding-inline-start: 22px; }
     .status-sub[hidden] { display: none; }
     .status-forests { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: var(--kp-fs-meta); color: var(--kp-text-muted); padding-inline-start: 22px; }
     .status-forest-counts { color: var(--kp-text); font-weight: var(--kp-fw-strong); }
 
-    @media (prefers-reduced-motion: reduce) {
-      * { transition: none !important; }
+    /* Settings › Appearance: kontrol bersegmen (radio asli: panah & fokus bawaan). */
+    .setting { display: flex; align-items: center; justify-content: space-between; gap: var(--kp-space-4); }
+    .setting-label { font-size: var(--kp-fs-control); font-weight: var(--kp-fw-strong); }
+    .segmented {
+      display: inline-grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2px;
+      padding: 2px;
+      margin: 0;
+      border: 0;
+      border-radius: var(--kp-radius-control);
+      background: var(--kp-shell-lo);
+      box-shadow: var(--kp-press);
     }
+    .seg {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--kp-space-2);
+      min-width: 76px;
+      min-height: 28px;
+      padding: 3px 10px;
+      border-radius: calc(var(--kp-radius-control) - 2px);
+      color: var(--kp-text-muted);
+      font-size: var(--kp-fs-control);
+      font-weight: var(--kp-fw-strong);
+      cursor: pointer;
+      transition: background-color var(--kp-motion-normal) var(--kp-ease-out), color var(--kp-motion-normal) var(--kp-ease-out);
+    }
+    .seg > input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+    .seg:hover { color: var(--kp-text); }
+    .seg:has(input:checked) { background: var(--kp-segment-on); color: var(--kp-text); box-shadow: var(--kp-lift), var(--kp-bevel); }
+    .seg:has(input:checked) .kp-icon { color: var(--kp-primary); }
+    .seg:has(input:focus-visible) { outline: 2px solid var(--kp-focus); outline-offset: 1px; }
+
+    .about { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: var(--kp-fs-control); }
+    .about dt { color: var(--kp-text-muted); }
+    .about dd { margin: 0; font: var(--kp-fw-strong) var(--kp-fs-control)/1.4 var(--kp-font-mono); }
   </style>
 </head>
 <body class="kp-popup">
-  <header class="header">
-    <h1 class="title kp-with-icon"><span data-icon="navigation" data-icon-size="lg"></span>KampungSebelah</h1>
-    <span class="version" id="popup-version"></span>
+  <header class="device">
+    <h1 class="brand"><span class="wordmark" aria-hidden="true">pocket<span class="wordmark-dot">.</span></span><span class="sr-only">Kampung Pocket Lite</span><span class="model" aria-hidden="true">KP–01</span></h1>
+    <div class="meta-col">
+      <span class="ident" aria-hidden="true">KS — Field utility / 01</span>
+      <span class="version" id="popup-version"></span>
+    </div>
   </header>
 
-  <div class="tabs" role="tablist" aria-label="Sections">
+  <div class="tabs" id="popup-tabs" role="tablist" aria-label="Sections" data-active="quick">
+    <span class="tab-indicator" aria-hidden="true"></span>
     <button type="button" id="popup-tab-quick" class="tab-btn" role="tab" aria-selected="true" aria-controls="popup-panel-quick"><span data-icon="home"></span>Home</button>
     <button type="button" id="popup-tab-panels" class="tab-btn" role="tab" aria-selected="false" aria-controls="popup-panel-panels"><span data-icon="hud"></span>HUD</button>
     <button type="button" id="popup-tab-settings" class="tab-btn" role="tab" aria-selected="false" aria-controls="popup-panel-settings"><span data-icon="settings"></span>Settings</button>
@@ -285,13 +364,14 @@
 
   <main class="content">
     <section id="popup-panel-quick" class="panel" role="tabpanel" aria-labelledby="popup-tab-quick">
-      <div class="group">
+      <div class="sec sec--presence">
         <button type="button" class="switch-row" id="btn-toggle-presence" role="switch" aria-checked="true">
           <span class="kp-with-icon"><span data-icon="presence"></span>Stay online</span><span class="state">Enabled</span><span class="switch" aria-hidden="true"></span>
         </button>
       </div>
 
-      <div class="group group--pad">
+      <div class="sec">
+        <h2 class="sr-only">Activities</h2>
         <div class="games">
           <button type="button" class="game" id="btn-open-diving" data-activity="diving"><span data-icon="diving" data-icon-size="xl"></span><span>Diving</span></button>
           <button type="button" class="game" id="btn-open-mancing" data-activity="mancing"><span data-icon="mancing" data-icon-size="xl"></span><span>Mancing</span></button>
@@ -337,9 +417,9 @@
         </details>
       </div>
 
-      <div class="group group--pad status-card" id="daily-status-card" aria-live="polite">
-        <div class="status-head">
-          <h2 class="status-title kp-with-icon"><span data-icon="today"></span>Today</h2>
+      <div class="sec status-card" id="daily-status-card" aria-live="polite">
+        <div class="sec-head">
+          <h2 class="sec-title kp-with-icon"><span data-icon="today"></span>Today</h2>
           <div class="status-meta">
             <span class="status-reset" id="status-reset-time">Resets 00:00 WIB</span>
             <button type="button" class="icon-btn" id="btn-refresh-daily-status" title="Refresh today's status" aria-label="Refresh today's status"><span data-icon="refresh"></span></button>
@@ -403,16 +483,16 @@
     </section>
 
     <section id="popup-panel-panels" class="panel" role="tabpanel" aria-labelledby="popup-tab-panels" hidden>
-      <p class="note" id="run-state-note" hidden>Run status is unavailable. Open KampungSebelah to see it.</p>
-      <div class="group">
-        <h2 class="group-title" id="hud-persistent-title">Panels</h2>
+      <p class="note sec" id="run-state-note" hidden>Run status is unavailable. Open KampungSebelah to see it.</p>
+      <div class="sec sec--flush">
+        <h2 class="sec-title" id="hud-persistent-title">Panels</h2>
         <div id="hud-persistent-list" role="group" aria-labelledby="hud-persistent-title"></div>
       </div>
-      <div class="group">
-        <h2 class="group-title" id="hud-contextual-title">Shown on their activity page</h2>
+      <div class="sec sec--flush">
+        <h2 class="sec-title" id="hud-contextual-title">Shown on their activity page</h2>
         <div id="hud-contextual-list" role="group" aria-labelledby="hud-contextual-title"></div>
       </div>
-      <div class="group group--pad">
+      <div class="sec">
         <button type="button" class="btn" id="btn-reset-all-positions"><span data-icon="reset"></span>Reset all panel positions</button>
         <p class="note" id="hud-reset-status" role="status"></p>
         <p class="note">Tip: double-click a panel header to reset just that panel.</p>
@@ -420,8 +500,20 @@
     </section>
 
     <section id="popup-panel-settings" class="panel" role="tabpanel" aria-labelledby="popup-tab-settings" hidden>
-      <div class="group group--pad">
-        <h2 class="group-title">About</h2>
+      <div class="sec">
+        <h2 class="sec-title" id="appearance-title">Appearance</h2>
+        <div class="setting">
+          <span class="setting-label" id="theme-label">Theme</span>
+          <fieldset class="segmented" id="theme-picker" role="radiogroup" aria-labelledby="theme-label">
+            <label class="seg"><input type="radio" name="kp-theme" value="light" id="theme-light" checked><span data-icon="themeLight"></span>Light</label>
+            <label class="seg"><input type="radio" name="kp-theme" value="dark" id="theme-dark"><span data-icon="themeDark"></span>Dark</label>
+          </fieldset>
+        </div>
+        <p class="note">Applies to the popup and all in-game panels.</p>
+        <p class="note" id="theme-status" role="status"></p>
+      </div>
+      <div class="sec">
+        <h2 class="sec-title">About</h2>
         <dl class="about">
           <dt>Version</dt><dd id="about-version">–</dd>
           <dt>Build</dt><dd id="about-build">–</dd>

@@ -58,11 +58,23 @@ konsisten > identitas visual. Gimik tidak boleh menambah klik, ruang terbuang, a
 - Gaya: token & komponen bersama. Dilarang literal warna atau `style="…"` warna/font/spasi baru di
   kode presentasi (kanvas fungsional dikecualikan), `backdrop-filter`/`filter`/bayangan animasi,
   teks < 11 px, kelas tombol/tab baru per fitur, dependensi rendering runtime baru (Three.js,
-  PixiJS, Rive, React, …) tanpa kebutuhan konkret. Aset WebP/SVG lokal boleh dalam anggaran
-  DESIGN-SYSTEM §7; UI fungsional tetap HTML semantik.
+  PixiJS, Rive, React, …) tanpa kebutuhan konkret, font jarak jauh/terbundel, artwork ilustrasi
+  atau shell raster (dibatalkan di R4, DESIGN-SYSTEM §4.5). UI fungsional tetap HTML semantik.
 - Token: hanya `--kp-*` (alias `--hud-*`) dari `public/hud.css`; literal warna hanya di blok token
   di atas `/* @end-tokens */`. Kanvas/ESP fungsional boleh literal dengan `// design-allow: <alasan>`
-  per baris. Tema Cream default; Night hanya struktur (`[data-kp-theme="night"]`), jangan dikirim.
+  per baris.
+- **Tema** (DESIGN-SYSTEM §2.3): Light (bawaan) & Dark memakai nama token yang sama; Dark hanya
+  menimpa nilai di blok `:root[data-kp-theme="dark"] :is(.ks-hud, .kp-popup)`. Komponen tidak
+  pernah bercabang per tema; dilarang `filter: invert`, stylesheet duplikat, atau selektor tema
+  yang tidak dicakup ke `.ks-hud`/`.kp-popup`. Token warna baru wajib punya nilai Light & Dark
+  dan lolos tes kontras (`tests/test-ui-r4-theme`). Pemilik preferensi: popup Settings ›
+  Appearance; satu kunci `ks_ui_theme` di `chrome.storage.local` lewat `src/shared/theme.ts`
+  (jangan `localStorage` origin game). HUD baru otomatis ikut tema (atribut di `<html>`);
+  jangan membaca/menulis tema per fitur.
+- **Gerak** (DESIGN-SYSTEM §6): hanya token `--kp-motion-*` + `--kp-ease-out`, properti
+  `transform`/`opacity`/warna; keyframe hanya yang ada di `APPROVED_KEYFRAMES` (lint `motion`);
+  `infinite` hanya spinner `aria-busy`; tanpa animasi dekoratif terus-menerus, animasi bayangan,
+  atau `will-change` permanen; semuanya mati di `prefers-reduced-motion`.
 - Ikon: tanpa emoji atau glyph dekoratif di teks UI, konstanta, formatter, log, atau kanvas (glyph
   sah: tanda baca, minus, matematika, teks game/server). Pakai `icon(id)`/`data-icon` dari
   `src/shared/icons/` dengan ID semantik di `ICON_MAP`; jangan menyisipkan SVG mentah, CDN, atau

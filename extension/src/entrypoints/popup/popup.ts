@@ -1,6 +1,6 @@
 // Popup extension (docs/UX-GUIDELINES.md §3.2): Home (Stay online, peluncur, aksi sekunder,
 // opsi latihan Futsal terlipat, status harian), HUD (visibilitas + status eksekusi + reset posisi
-// per panel), Settings (About).
+// per panel), Settings (Appearance, About).
 // Logika status (parser, teks) ada di ./status.ts; file ini hanya menyambungkan DOM & chrome.*.
 import {
   DAILY_STATUS_CACHE_KEY, DAILY_STATUS_PATHS, describeDailyStatus, fetchKampungJson, formatTpuAngkerStatus,
@@ -12,6 +12,7 @@ import { isDevBuild } from "../../shared/build-info.ts";
 import { HUD_PANELS, RESET_HUD_POSITIONS, type HudPanel } from "../../shared/hud-registry.ts";
 import { mergeRunStates, parseRunStates, RUN_FEATURES, RUN_STATE_REQUEST, type RunStates } from "../../shared/run-state.ts";
 import { applyTabSelection, bindTabKeyboard, type TabElement } from "../../shared/tabs.ts";
+import { applyTheme, isTheme, parseTheme, readTheme, saveTheme, type Theme, type ThemeStorageArea, type ThemeTarget, type ThemeTimers } from "../../shared/theme.ts";
 import { CONFIG_LABEL, EXECUTION_LABEL, UI_TEXT, VISIBILITY_LABEL, type ExecutionState } from "../../shared/ui-text.ts";
 
 export const GAME_URL = "https://www.kampungsebelah.com";
@@ -170,6 +171,8 @@ export interface PopupTabDeps {
   /** Elemen tab (`popup-tab-*`) dan panel (`popup-panel-*`) menurut id DOM. */
   byId(id: string): (TabElement & { onclick: (() => void) | null; hidden?: boolean }) | null;
   storage: Pick<Storage, "getItem" | "setItem"> | null;
+  /** Tablist: `data-active` menggerakkan indikator geser (CSS); semantik tetap di aria-selected. */
+  tablist?: { setAttribute(name: string, value: string): void } | null;
   /** Dipanggil setiap tab dipilih (mis. menyegarkan status saat tab HUD dibuka). */
   onSelect?(tabId: PopupTab): void;
 }
@@ -180,6 +183,7 @@ export function bindPopupTabs(deps: PopupTabDeps): (tabId: PopupTab) => void {
   const switchTab = (tabId: PopupTab): void => {
     try { deps.storage?.setItem(POPUP_TAB_STORAGE_KEY, tabId); } catch { /* storage diblokir */ }
     applyTabSelection(POPUP_TABS, tabId, tab);
+    deps.tablist?.setAttribute("data-active", tabId);
     for (const id of POPUP_TABS) {
       const panel = deps.byId(`popup-panel-${id}`);
       if (panel) panel.hidden = id !== tabId;
@@ -200,7 +204,17 @@ export function bindPopupTabs(deps: PopupTabDeps): (tabId: PopupTab) => void {
 function bindTabs(onSelect: (tabId: PopupTab) => void): void {
   let storage: Storage | null = null;
   try { storage = localStorage; } catch { /* storage diblokir */ }
-  bindPopupTabs({ byId: (id) => byId(id) as unknown as ReturnType<PopupTabDeps["byId"]>, storage, onSelect });
+  const screen = document.querySelector<HTMLElement>(".content");
+  bindPopupTabs({
+    byId: (id) => byId(id) as unknown as ReturnType<PopupTabDeps["byId"]>,
+    storage,
+    tablist: byId("popup-tabs"),
+    onSelect: (tabId) => {
+      // Satu layar bergulir untuk tiga tab: tab baru selalu mulai dari atas.
+      if (screen) screen.scrollTop = 0;
+      onSelect(tabId);
+    }
+  });
 }
 
 /** Nilai kartu Today. Tone "warn" juga diberi ikon peringatan (tidak hanya warna). */
@@ -526,6 +540,97 @@ function bindHudTab(tabs: RunTabsApi | null): void {
   if (all) all.onclick = () => void run(HUD_PANELS.flatMap((p) => p.posKeys));
 }
 
+// --- Settings: Appearance ---------------------------------------------------------------------
+
+/**
+ * Cermin tema di localStorage origin extension (bukan origin game) hanya untuk menerapkan tema
+ * sebelum lukisan pertama popup; sumber kanonik tetap chrome.storage.local (THEME_STORAGE_KEY).
+ */
+export const THEME_MIRROR_KEY = "ks_ui_theme_mirror";
+
+export interface AppearanceDeps {
+  target: ThemeTarget;
+  storage: ThemeStorageArea | null | undefined;
+  mirror: Pick<Storage, "getItem" | "setItem"> | null;
+  lastError(): unknown;
+  timers?: ThemeTimers;
+  /** Radio Light/Dark (null = tidak ada di DOM). */
+  radio(theme: Theme): { checked: boolean; addEventListener(type: "change", fn: () => void): void } | null;
+  status: { textContent: string | null; setAttribute(name: string, value: string): void } | null;
+}
+
+/**
+ * Pemilih tema: menerapkan tema seketika (transisi warna singkat), menyimpan otomatis tanpa tombol
+ * Save, dan mengembalikan pilihan bila penyimpanan gagal — UI tidak pernah mengklaim tersimpan
+ * bila tidak. Mengembalikan janji yang selesai setelah tema tersimpan dibaca.
+ */
+export function bindAppearance(deps: AppearanceDeps): Promise<void> {
+  const writeMirror = (theme: Theme): void => { try { deps.mirror?.setItem(THEME_MIRROR_KEY, theme); } catch { /* diblokir */ } };
+  const show = (theme: Theme): void => {
+    for (const t of ["light", "dark"] as const) {
+      const r = deps.radio(t);
+      if (r) r.checked = t === theme;
+    }
+  };
+  const setStatus = (text: string, tone = ""): void => {
+    if (!deps.status) return;
+    deps.status.textContent = text;
+    deps.status.setAttribute("data-tone", tone);
+  };
+  let current: Theme = parseTheme(deps.target.getAttribute("data-kp-theme"));
+  let pending = 0;
+  for (const t of ["light", "dark"] as const) {
+    deps.radio(t)?.addEventListener("change", () => {
+      const r = deps.radio(t);
+      if (!r?.checked || t === current) return;
+      const previous = current;
+      current = t;
+      const seq = ++pending;
+      applyTheme(deps.target, t, { animate: true, timers: deps.timers });
+      setStatus("");
+      void saveTheme(deps.storage, t, deps.lastError).then((ok) => {
+        if (seq !== pending) return; // pilihan yang lebih baru menang
+        if (ok) { writeMirror(t); return; }
+        current = previous;
+        applyTheme(deps.target, previous, { animate: true, timers: deps.timers });
+        show(previous);
+        setStatus(UI_TEXT.themeSaveFailed, "fail");
+      });
+    });
+  }
+  show(current);
+  return readTheme(deps.storage).then((stored) => {
+    if (pending) return; // pengguna sudah memilih sebelum pembacaan selesai
+    current = stored;
+    applyTheme(deps.target, stored);
+    show(stored);
+    writeMirror(stored);
+  });
+}
+
+/** Terapkan tema cermin secara sinkron (sebelum lukisan pertama) — nilai tak valid = Light. */
+export function applyMirroredTheme(target: ThemeTarget, mirror: Pick<Storage, "getItem"> | null): Theme {
+  let raw: string | null = null;
+  try { raw = mirror?.getItem(THEME_MIRROR_KEY) ?? null; } catch { /* diblokir */ }
+  const theme = isTheme(raw) ? raw : parseTheme(null);
+  applyTheme(target, theme);
+  return theme;
+}
+
+function bindAppearanceDom(): void {
+  let mirror: Storage | null = null;
+  try { mirror = localStorage; } catch { /* diblokir */ }
+  void bindAppearance({
+    target: document.documentElement,
+    storage: chrome.storage?.local,
+    mirror,
+    lastError: () => chrome.runtime?.lastError,
+    timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) },
+    radio: (t) => byId<HTMLInputElement>(`theme-${t}`),
+    status: byId("theme-status")
+  });
+}
+
 // --- Settings: About ------------------------------------------------------------------------------
 
 function bindAbout(): void {
@@ -540,6 +645,10 @@ function bindAbout(): void {
 
 /** Pasang semua kontrol popup (dipanggil sekali saat popup.html dimuat). */
 export function startPopup(): void {
+  // Tema lebih dulu: cermin sinkron mencegah kilatan Light saat Dark dipilih.
+  let mirror: Storage | null = null;
+  try { mirror = localStorage; } catch { /* diblokir */ }
+  applyMirroredTheme(document.documentElement, mirror);
   const tabs: RunTabsApi | null = chrome.tabs?.query ? {
     query: (info) => chrome.tabs.query(info),
     sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message)
@@ -552,7 +661,10 @@ export function startPopup(): void {
   const refreshRunStates = bindRunStates(tabs);
   bindTabs((tabId) => { if (tabId === "panels") refreshRunStates(); });
   bindDailyStatus();
+  bindAppearanceDom();
   hydrateIcons(document);
+  // Gerak antar-tab hanya setelah render awal (tab tersimpan tidak "meluncur" saat popup dibuka).
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("kp-motion-ready")));
 }
 
 if (typeof document !== "undefined") startPopup();

@@ -107,6 +107,15 @@ test("setToneText: icon + text + data-tone, and no DOM write when unchanged", ()
   assert.equal(writes, 2);
 });
 
+test("setToneText: empty text with a tone renders nothing (no orphan icon, no tone colour)", () => {
+  const el = { dataset: {}, innerHTML: "" };
+  shell.setToneText(el, "Online", "ok");
+  shell.setToneText(el, "", "ok");
+  assert.equal(el.innerHTML, "");
+  assert.equal(el.dataset.tone, undefined);
+  assert.equal(shell.toneHtml("", "ok"), "");
+});
+
 test("bindMinimize renders chevron icons (no CSS glyph) and persists state", () => {
   const store = new Map();
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };

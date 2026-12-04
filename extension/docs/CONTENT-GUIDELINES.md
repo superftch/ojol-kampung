@@ -1,7 +1,7 @@
 # Content Guidelines — Kampung Pocket Lite
 
-Status: **canonical, revision 4** (2026-12-04; R3 removed emoji and decorative glyphs from all
-UI text — §3, §3.1, §8). The R2 migration is implemented
+Status: **canonical, revision 5** (2026-12-04; R3 removed emoji and decorative glyphs from all
+UI text — §3, §3.1, §8; R4 added the device marks and Appearance text — §2.7). The R2 migration is implemented
 ([UX-GUIDELINES §5.4](UX-GUIDELINES.md)): popup and all 11 HUD surfaces use English-first UI text.
 Remaining Indonesian on screen is game terminology (§2.5) or game-provided content (§1.7).
 Supporting audit findings: UX-GUIDELINES §2.6–2.7.
@@ -39,6 +39,7 @@ Supporting audit findings: UX-GUIDELINES §2.6–2.7.
 | **Setup** | Per-activity settings tab inside a HUD (Mancing, Diving) | "Pengaturan", "Setelan" |
 | **Advanced** | Collapsed per-activity settings | "Opsi", "Setelan", "Pengaturan" inside a HUD |
 | **Diagnostics** | Logs, telemetry, debug export | scattered "Salin Log", "Unduh log debug" |
+| **Appearance** | Settings section holding the theme choice (R4) | — |
 | **About** | Version and extension info | — |
 
 Activity-specific HUD tabs keep domain names when they are game concepts ("Lobby", "Kerang");
@@ -143,6 +144,22 @@ Adding to this list requires showing the term is used by the game UI itself.
 Rejected: expanding §2.5 to avoid translation. "Merah/Biru" → Red/Blue, "pusaka" → heirloom,
 "Izin Hutan" → Forest permit, "Warga" → resident, "Konter" → phone shop, "Paket" → packages.
 
+### 2.7 Product name, device marks and theme text (R4)
+
+| Text | Where | Rule |
+|---|---|---|
+| **Kampung Pocket Lite** | Popup `<title>`, accessible name of the header (`<h1>`, sr-only) | Full product name; the only name screen readers hear. |
+| `pocket.` | Popup wordmark | Lowercase, with the dot; `aria-hidden`. Never used in sentences. |
+| `KP–01` | Model mark beside the wordmark | En dash; mono; `aria-hidden`. Decorative. |
+| `KS — FIELD UTILITY / 01` | Header ident | Written as "KS — Field utility / 01" in markup, uppercased only by CSS; mono, `aria-hidden`. The only uppercase-tracked text in the UI. |
+| `v3.x.x` | Header version | From `chrome.runtime.getManifest().version`; never hard-coded. |
+| **Theme**, **Light**, **Dark** | Settings › Appearance | Light listed first (default). No "System" option. |
+| "Applies to the popup and all in-game panels." | Under the theme picker | Explains scope once. |
+| "Couldn't save the theme. Try again." | Theme status line, only on failure | Success is silent: never claim "Saved" (the choice is visible). |
+
+Marks must not imply things that are not true: no "online", "connected", battery, signal or
+serial-number text unless it reflects real state.
+
 ## 3. Message patterns
 
 | Type | Pattern | Example |
@@ -153,7 +170,7 @@ Rejected: expanding §2.5 to avoid translation. "Merah/Biru" → Red/Blue, "pusa
 | Transient success | `<result>` for ~2.5 s, then restore label | "240 lines copied" |
 | Tooltip | One sentence, ≤ 90 chars, no internal numbers | "Casts automatically using the selected mode." |
 | Empty state | `No <thing> yet. <How to get some>.` | "No activity yet. Press Start to begin." |
-| Initial status | Execution state + the control that is actually visible | "Ready. Press Start." |
+| Initial status | The next step with the control that is actually visible; the header badge alone carries the execution state (no second "Ready") | "Press Start to begin." |
 | Log line | `logEntry(<short sentence>, <tone>)` → rendered `HH:MM:SS [tone icon] <sentence>` | `logEntry("Urusan done (+3 points)", "ok")` |
 
 No "[Sistem]" prefixes.
@@ -225,7 +242,7 @@ Verified source units (corrects the earlier assumption that every value is milli
 
 ## 5. Buttons and controls
 
-- Primary button: optional symbol + verb (+ object if not obvious): "▶ Start", "⏹ Stop".
+- Primary button: optional icon (shared SVG, §3.1) + verb (+ object if not obvious): "Start", "Stop".
 - Settings toggles: fixed label, state shown separately (Enabled/Disabled). Never "Lines: OFF".
 - Selects: label above; options in sentence case.
 - Keyboard shortcuts in brackets at the end: "Start [F]".

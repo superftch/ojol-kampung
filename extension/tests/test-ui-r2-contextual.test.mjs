@@ -90,7 +90,7 @@ test("Futsal HUD: title, ready/running labels, Diagnostics exports, upload statu
     assert.ok(labels.includes("Export debug log"));
     assert.ok(labels.includes("Export telemetry (JSON)"));
     const status = created.find((el) => el.className === "ks-hud__status");
-    assert.equal(status.textContent, "Ready. Press Start.");
+    assert.equal(status.textContent, "Press Start to begin.");
     const score = created.find((el) => el.className === "ks-futsal-score");
     assert.equal(score.textContent, "Score 0 - 0 · 0:00");
     const select = created.find((el) => el.tagName === "SELECT");
