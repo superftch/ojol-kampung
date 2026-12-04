@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [4.0.0] — Extension v4.0.0 (Kampung Pocket Lite) — 2026-12-05
+
+Rilis besar: antarmuka extension dipindah ke **workspace** di tab game (Arsitektur B). Naik MAJOR karena
+cara pakai berubah (popup tidak lagi berisi Home/HUD/Settings) dan Futsal Bot Practice dihapus. Protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2); extension lama tetap bisa masuk lobby.
+
 ### Ringkasan untuk pengguna
 - **Workspace di halaman game**: semua aktivitas (Ojol, Kerja, Kebutuhan, Minigame, Airsoft, Mancing, Diving,
   Berburu, TPU, Futsal) dikendalikan dari satu workspace: Overview (status tab ini + progres harian "Today"),

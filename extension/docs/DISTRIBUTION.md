@@ -15,7 +15,7 @@ src/ --(npm run build: esbuild + verifyPackage)--> dist/ --(npm run package)--> 
 - `npm run package` = build + `release/kampungsebelah-extension-<versi>.zip` deterministik
   (urutan file dan timestamp tetap; dua kali build menghasilkan byte identik).
 
-Isi paket v3.7.0 (11 file): `background.js`, `content.js`, `main-world.js`, `popup.js`,
+Isi paket v4.0.0 (11 file): `background.js`, `content.js`, `main-world.js`, `popup.js`,
 `popup.html`, `hud.css`, `manifest.json`, `icons/icon{16,48,128}.png`, dan
 `THIRD_PARTY_NOTICES.txt` (lisensi ISC Lucide untuk ikon SVG yang di-bundle, disalin dari
 `src/shared/icons/LICENSE-lucide.txt` oleh build; `verifyPackage` mewajibkannya).
