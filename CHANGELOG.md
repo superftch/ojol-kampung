@@ -8,6 +8,13 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Fixed
+- **Deploy — perubahan tidak lagi terlewat**: target deploy kini dihitung dari diff terhadap commit
+  terakhir yang Deploy-nya sukses, bukan hanya `HEAD^1`. Sebelumnya, bila CI gagal di beberapa commit
+  lalu commit perbaikannya hanya menyentuh `tests/`, target menjadi `none` dan perubahan extension/app
+  dari commit sebelumnya tidak pernah dideploy (kasus 3.7.0 yang tertahan di 3.6.3). Bila tidak ada
+  deploy sukses yang bisa dibandingkan, target jatuh ke `all`.
+
 ### Changed
 - **HUD — dock bersama**: HUD yang belum pernah digeser (Ojol, Kerja, Kebutuhan, Minigame, Airsoft,
   Futsal di kanan; TPU di kiri) kini disusun bertumpuk otomatis di satu sisi layar dan pindah ke kolom

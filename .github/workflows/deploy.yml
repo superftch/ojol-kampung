@@ -32,6 +32,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       target: ${{ steps.detect.outputs.target }}
       changed_files: ${{ steps.detect.outputs.changed_files }}
@@ -40,13 +43,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Determine deploy target
         id: detect
         env:
           MANUAL_TARGET: ${{ inputs.target || 'auto' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
 
@@ -57,14 +63,25 @@ jobs:
             exit 0
           fi
 
-          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+          # Bandingkan dengan commit terakhir yang Deploy-nya sukses, bukan HEAD^1. Kalau CI gagal
+          # di beberapa commit lalu commit perbaikannya hanya menyentuh tests/, diff HEAD^1 akan
+          # memberi target `none` dan perubahan runtime dari commit sebelumnya tidak pernah dideploy.
+          # Run sukses ber-target `none` tetap sah sebagai basis: diff-nya juga dihitung dari basis ini.
+          BASE_SHA=$(gh api "repos/${REPO}/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id != ${RUN_ID}) | .head_sha] | .[]" 2>/dev/null \
+            | while read -r sha; do
+                if git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then echo "$sha"; break; fi
+              done || true)
+
+          if [ -z "$BASE_SHA" ]; then
             echo "target=all" >> "$GITHUB_OUTPUT"
-            echo "changed_files=initial-commit" >> "$GITHUB_OUTPUT"
-            echo "### Initial commit detected -> target: \`all\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "changed_files=no-previous-deploy" >> "$GITHUB_OUTPUT"
+            echo "### Tidak ada deploy sukses sebelumnya yang bisa dibandingkan -> target: \`all\`" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          CHANGED_FILES=$(git diff --name-only HEAD^1 HEAD)
+          echo "Base deploy terakhir: $BASE_SHA"
+          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" HEAD)
           if [ -z "$CHANGED_FILES" ]; then
             echo "target=none" >> "$GITHUB_OUTPUT"
             echo "changed_files=" >> "$GITHUB_OUTPUT"
@@ -130,6 +147,7 @@ jobs:
           {
             echo "### Dynamic Deploy Target: \`$target\`"
             echo ""
+            echo "**Base:** \`$BASE_SHA\` (deploy sukses terakhir) -> \`$(git rev-parse HEAD)\`"
             echo "**Changed files:**"
             echo '```'
             echo "$CHANGED_FILES"
