@@ -124,12 +124,12 @@ export function findMe(state: FutsalLiveState): Player | undefined {
   return state.pemain.find((p) => p.id === state.myId) ?? state.pemain[state.myId];
 }
 
-/** "Skor a - b · m:ss" untuk HUD. */
+/** "Score a - b · m:ss" untuk HUD. */
 export function formatScoreLine(state: Pick<FutsalLiveState, "skor" | "sisa">): string {
   const sisa = state.sisa ?? 0;
   const mins = Math.floor(sisa / 60);
   const secs = String(Math.floor(sisa % 60)).padStart(2, "0");
-  return `Skor ${state.skor[0]} - ${state.skor[1]} · ${mins}:${secs}`;
+  return `Score ${state.skor[0]} - ${state.skor[1]} · ${mins}:${secs}`;
 }
 
 /** Level meter stamina dari persen. */

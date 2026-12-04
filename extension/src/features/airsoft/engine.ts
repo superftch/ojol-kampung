@@ -15,7 +15,7 @@ export const AIRSOFT_RULES = Object.freeze({
   jarakMaks: 60
 });
 
-export const TEAM_NAMES: readonly [string, string] = ["Merah", "Biru"];
+export const TEAM_NAMES: readonly [string, string] = ["Red", "Blue"];
 export const HISTORY_MAX = 30;
 
 export type AimZone = "dada" | "kepala";
@@ -246,16 +246,16 @@ export function summarizeLoket(data: unknown, nowMs: number, clockOffsetMs = 0):
   const serverNow = toNum(nowMs) + toNum(clockOffsetMs);
   const sisaMs = Number.isFinite(hangusMs) ? Math.max(0, hangusMs - serverNow) : 0;
   const ruang = isObject(data.ruang) ? data.ruang : null;
-  let ruangText = "Lapangan belum terhubung";
+  let ruangText = "Field not connected";
   if (ruang) {
     const skor = Array.isArray(ruang.skor) ? ruang.skor : [0, 0];
     if (ruang.st === "main") {
-      ruangText = `Laga ronde ${toNum(ruang.ronde)}: Merah ${toNum(skor[0])} - Biru ${toNum(skor[1])}`;
+      ruangText = `Round ${toNum(ruang.ronde)}: Red ${toNum(skor[0])} - Blue ${toNum(skor[1])}`;
     } else if (toNum(ruang.merah) + toNum(ruang.biru) === 0) {
-      ruangText = "Lapangan kosong";
+      ruangText = "Field empty";
     } else {
-      ruangText = `Ruang tunggu: ${toNum(ruang.merah)} Merah, ${toNum(ruang.biru)} Biru`;
-      if (toNum(ruang.tunggu) > 0) ruangText += `, ${toNum(ruang.tunggu)} antre`;
+      ruangText = `Waiting room: ${toNum(ruang.merah)} Red, ${toNum(ruang.biru)} Blue`;
+      if (toNum(ruang.tunggu) > 0) ruangText += `, ${toNum(ruang.tunggu)} queued`;
     }
   }
   const papan = Array.isArray(data.papan) ? data.papan : [];
@@ -385,9 +385,9 @@ export function summarizeHistory(history: readonly Partial<AirsoftMatchEntry>[])
  */
 export function computeRelativeDirection(relAngle: number): string {
   const a = toNum(relAngle, 0);
-  if (Math.abs(a) < Math.PI / 4) return "⬆ Depan";
-  if (Math.abs(a) > (3 * Math.PI) / 4) return "⬇ Belakang";
-  return a > 0 ? "➡ Kanan" : "⬅ Kiri";
+  if (Math.abs(a) < Math.PI / 4) return "Ahead";
+  if (Math.abs(a) > (3 * Math.PI) / 4) return "Behind";
+  return a > 0 ? "Right" : "Left";
 }
 
 /**

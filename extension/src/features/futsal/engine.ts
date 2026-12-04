@@ -1320,7 +1320,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
   options: FutsalDecisionOptions = {}): FutsalDecision {
   const idle: FutsalDecision = {
     role: "idle",
-    actionLabel: "Menunggu bola",
+    actionLabel: "Waiting for the ball",
     moveX: 0,
     moveZ: 0,
     kencang: false,
@@ -1354,7 +1354,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     if (distCenter > 0.8) {
       return applyTeammateSeparation(state, me, {
         role: "reset",
-        actionLabel: "⚽ GOL! Kembali ke tengah",
+        actionLabel: "Goal! Returning to centre",
         moveX: dxCenter,
         moveZ: dzCenter,
         kencang: false,
@@ -1364,11 +1364,11 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
         targetZ: resetTargetZ
       });
     }
-    return { ...idle, actionLabel: "⚽ GOL! Siap kickoff" };
+    return { ...idle, actionLabel: "Goal! Ready for kickoff" };
   }
 
   if (state.fase !== "main") {
-    return { ...idle, actionLabel: `Fase: ${state.fase || "-"}` };
+    return { ...idle, actionLabel: `Phase: ${state.fase || "–"}` };
   }
 
   const myTeam = me.tim;
@@ -1434,7 +1434,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
       const shotType = plan.holdSec <= 0.2 ? "Quick Tap" : plan.holdSec <= 0.36 ? "Placed" : plan.holdSec <= 0.6 ? "Top Corner" : "Power Rocket";
       return {
         role: "shoot",
-        actionLabel: `🎯 ${shotType} ${Math.round(goalProb * 100)}% (${distToGoal.toFixed(1)}m)`,
+        actionLabel: `${shotType} ${Math.round(goalProb * 100)}% (${distToGoal.toFixed(1)}m)`,
         shotType,
         distToGoal: Math.round(distToGoal * 10) / 10,
         goalProb: Math.round(goalProb * 100) / 100,
@@ -1464,7 +1464,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
       if (bestPass && shouldPass) {
         return {
           role: "pass",
-          actionLabel: "⚡ Oper ke kawan",
+          actionLabel: "Pass to teammate",
           moveX: bestPass.leadX - me.x,
           moveZ: bestPass.leadZ - me.z,
           kencang: false,
@@ -1501,11 +1501,11 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
       dribblePlan.isJuking || (needsReposition && Math.abs(dribbleTarget.z - me.z) > 0.8);
     const actionLabel = needsReposition
       ? isJuking
-        ? `⚡ Gocek cari sudut (${dribblePlan.nearestOppDist.toFixed(1)}m)`
-        : "🎯 Cari posisi tembak"
+        ? `Dribble for an angle (${dribblePlan.nearestOppDist.toFixed(1)}m)`
+        : "Find a shooting position"
       : isJuking
-        ? `⚡ Gocek lawan (${dribblePlan.nearestOppDist.toFixed(1)}m)`
-        : "🏃 Giring cepat ke gawang";
+        ? `Dribble past opponent (${dribblePlan.nearestOppDist.toFixed(1)}m)`
+        : "Dribble to goal";
 
     const oppClosing = dribblePlan.nearestOppDist < 4.5;
     const openRunway = dribblePlan.nearestOppDist > 2.8;
@@ -1543,7 +1543,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const dist = Math.hypot(dx, dz);
     return applyTeammateSeparation(state, me, {
       role: "support",
-      actionLabel: dist > 0.65 ? "📍 Cari ruang kosong" : "📍 Siap terima operan",
+      actionLabel: dist > 0.65 ? "Find open space" : "Ready for a pass",
       moveX: dist > 0.65 ? dx : 0,
       moveZ: dist > 0.65 ? dz : 0,
       kencang: dist > 4.5 && above(me.stamina, 0.4),
@@ -1576,7 +1576,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const distWait = Math.hypot(dxWait, dzWait);
     return applyTeammateSeparation(state, me, {
       role: "contain",
-      actionLabel: "🧤 Kiper pegang bola (siap potong)",
+      actionLabel: "Keeper has the ball (ready to intercept)",
       moveX: distWait > 0.6 ? dxWait : 0,
       moveZ: distWait > 0.6 ? dzWait : 0,
       kencang: false,
@@ -1641,7 +1641,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const distCut = Math.hypot(dxCut, dzCut);
     return applyTeammateSeparation(state, me, {
       role: "intercept",
-      actionLabel: "✂️ Potong jalur operan",
+      actionLabel: "Cut the passing lane",
       moveX: distCut > 0.55 ? dxCut : 0,
       moveZ: distCut > 0.55 ? dzCut : 0,
       kencang: distCut > 2.8 && above(me.stamina, 0.3),
@@ -1708,7 +1708,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
     const leadBallZ = bola.z + (oppOwner.vz || 0) * tackleLeadSec;
     return {
       role: "tackle",
-      actionLabel: "🦶 Rebut bola!",
+      actionLabel: "Tackle!",
       moveX: leadBallX - me.x,
       moveZ: leadBallZ - me.z,
       kencang: true,
@@ -1733,7 +1733,7 @@ export function computeFutsalDecision(state: FutsalState | null | undefined, myI
 
   return applyTeammateSeparation(state, me, {
     role: "chase",
-    actionLabel: owner ? (needsFrontIntercept ? "🏃 Potong ke depan lawan" : "🛡️ Tekan dari depan") : "⚽ Kejar bola",
+    actionLabel: owner ? (needsFrontIntercept ? "Cut in front of opponent" : "Press from the front") : "Chase the ball",
     sideSign: usedSideSign,
     moveX: dxBall,
     moveZ: dzBall,

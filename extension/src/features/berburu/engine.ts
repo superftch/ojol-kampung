@@ -6,7 +6,6 @@
 
 export interface SatwaEconomy {
   readonly nama: string;
-  readonly icon: string;
   readonly jualKoin: number;
   readonly porsi: number;
   readonly kategori: string;
@@ -16,11 +15,11 @@ export interface SatwaEconomy {
 export type JenisSatwa = "celeng" | "babi-hutan" | "ayam-hutan" | "tupai-kelapa" | "tikus-sawah";
 
 export const SATWA_ECONOMY: Readonly<Record<JenisSatwa, SatwaEconomy>> = {
-  "celeng": { nama: "Celeng", icon: "🐗", jualKoin: 13.0, porsi: 5, kategori: "besar", prioritas: 1 },
-  "babi-hutan": { nama: "Babi hutan", icon: "🐗", jualKoin: 8.0, porsi: 3, kategori: "besar", prioritas: 2 },
-  "ayam-hutan": { nama: "Ayam hutan", icon: "🐔", jualKoin: 2.5, porsi: 2, kategori: "sedang", prioritas: 3 },
-  "tupai-kelapa": { nama: "Tupai kelapa", icon: "🐿️", jualKoin: 0.8, porsi: 0, kategori: "hama", prioritas: 4 },
-  "tikus-sawah": { nama: "Tikus sawah", icon: "🐀", jualKoin: 0.6, porsi: 0, kategori: "hama", prioritas: 5 }
+  "celeng": { nama: "Celeng", jualKoin: 13.0, porsi: 5, kategori: "besar", prioritas: 1 },
+  "babi-hutan": { nama: "Babi hutan", jualKoin: 8.0, porsi: 3, kategori: "besar", prioritas: 2 },
+  "ayam-hutan": { nama: "Ayam hutan", jualKoin: 2.5, porsi: 2, kategori: "sedang", prioritas: 3 },
+  "tupai-kelapa": { nama: "Tupai kelapa", jualKoin: 0.8, porsi: 0, kategori: "hama", prioritas: 4 },
+  "tikus-sawah": { nama: "Tikus sawah", jualKoin: 0.6, porsi: 0, kategori: "hama", prioritas: 5 }
 };
 
 export const BERBURU_ECONOMY = {
@@ -188,7 +187,7 @@ export type PresetId = "max-cuan" | "babi-only" | "ayam-only" | "latihan";
 export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   "max-cuan": {
     id: "max-cuan",
-    label: "🔥 Max Cuan",
+    label: "Max profit",
     celeng: 2,
     babi: 3,
     ayam: 0,
@@ -200,7 +199,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "babi-only": {
     id: "babi-only",
-    label: "🐗 5 Babi",
+    label: "5 Babi",
     celeng: 0,
     babi: 5,
     ayam: 0,
@@ -212,7 +211,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "ayam-only": {
     id: "ayam-only",
-    label: "🐔 5 Ayam",
+    label: "5 Ayam",
     celeng: 0,
     babi: 0,
     ayam: 5,
@@ -224,7 +223,7 @@ export const HUNTING_PLAN_PRESETS: Readonly<Record<PresetId, PlanPreset>> = {
   },
   "latihan": {
     id: "latihan",
-    label: "🎯 Latihan",
+    label: "Practice",
     celeng: 2,
     babi: 3,
     ayam: 0,
@@ -394,19 +393,19 @@ export function planHunting(planInput: PlanInput = {}): HuntingPlan {
   const melebihiKuotaBabi = babi > economy.kuotaBabiPerHutan;
   const melebihiKuotaHarian = totalTarget > economy.kuotaHarianWarga;
   if (totalTarget === 0) {
-    warnings.push("Pilih minimal 1 satwa target.");
+    warnings.push("Choose at least 1 target animal.");
   }
   if (melebihiKuotaCeleng) {
-    warnings.push(`Maksimal ${economy.kuotaCelengPerHutan} Celeng per hutan.`);
+    warnings.push(`At most ${economy.kuotaCelengPerHutan} Celeng per forest.`);
   }
   if (melebihiKuotaBabi) {
-    warnings.push(`Maksimal ${economy.kuotaBabiPerHutan} Babi per hutan.`);
+    warnings.push(`At most ${economy.kuotaBabiPerHutan} Babi hutan per forest.`);
   }
   if (melebihiKuotaHarian) {
-    warnings.push(`Total ${totalTarget} melebihi kuota harian (${economy.kuotaHarianWarga}).`);
+    warnings.push(`Total ${totalTarget} exceeds the daily quota (${economy.kuotaHarianWarga}).`);
   }
   if (totalTarget > 0 && netProfit < 0) {
-    warnings.push("Estimasi rugi! Tambah Celeng/Babi/Ayam atau matikan izin untuk latihan.");
+    warnings.push("Estimated loss. Add Celeng, Babi hutan or Ayam hutan, or skip the permit for practice.");
   }
 
   const statusLabel = netProfit > 0 ? "UNTUNG" : netProfit < 0 ? "RUGI" : "IMPAS";
@@ -461,10 +460,10 @@ export function parseSavedPlan(raw: string | null): PlanDraft {
 export function computeRelativeDirection(relAngleRad: number): string {
   const deg = Math.round((relAngleRad * 180) / Math.PI);
   const absDeg = Math.abs(deg);
-  if (absDeg <= 12) return "⬆ Depan";
-  if (absDeg >= 165) return "⬇ Belakang";
-  if (deg > 0) return `⬅ Kiri ${absDeg}°`;
-  return `➡ Kanan ${absDeg}°`;
+  if (absDeg <= 12) return "Ahead";
+  if (absDeg >= 165) return "Behind";
+  if (deg > 0) return `Left ${absDeg}°`;
+  return `Right ${absDeg}°`;
 }
 
 // --- Snapshot dunia halaman (ks_berburu_state) ---
@@ -641,6 +640,14 @@ export function filterAnimals(animals: ReadonlyArray<BerburuAnimal | null | unde
 }
 
 export type SoundLevel = "Senyap" | "Pelan" | "Terdengar" | "Berisik";
+
+/** Label tampilan untuk SoundLevel (nilai enum dipertahankan untuk logika/tone). */
+export const SOUND_LEVEL_LABEL: Readonly<Record<SoundLevel, string>> = {
+  Senyap: "Silent",
+  Pelan: "Quiet",
+  Terdengar: "Audible",
+  Berisik: "Loud"
+};
 
 export function getSoundLevel(suara: unknown = 0): SoundLevel {
   const val = Number(suara) || 0;
@@ -862,13 +869,16 @@ export interface WalkOpts {
  */
 export type WalkIntent = "approach" | "flank" | "retreat" | "danger" | "corpse";
 
+/** Tone status keputusan (subset Tone shared/hud-shell); dipilih di sini, bukan dari isi teks. */
+export type DecisionTone = "ok" | "warn" | "wait";
+
 export type HuntDecision =
-  | { type: "idle"; reason: string; target?: undefined }
-  | { type: "stop"; reason: string; target?: undefined }
-  | { type: "dodge"; target: BerburuAnimal; reason: string }
-  | { type: "ambil"; target: AmbilPrompt; reason: string }
-  | { type: "aim_shoot"; target: BerburuAnimal; reason: string }
-  | { type: "walk"; target: BerburuAnimal; walkOpts: WalkOpts; intent: WalkIntent; reason: string };
+  | { type: "idle"; reason: string; target?: undefined; tone?: DecisionTone }
+  | { type: "stop"; reason: string; target?: undefined; tone?: DecisionTone }
+  | { type: "dodge"; target: BerburuAnimal; reason: string; tone?: DecisionTone }
+  | { type: "ambil"; target: AmbilPrompt; reason: string; tone?: DecisionTone }
+  | { type: "aim_shoot"; target: BerburuAnimal; reason: string; tone?: DecisionTone }
+  | { type: "walk"; target: BerburuAnimal; walkOpts: WalkOpts; intent: WalkIntent; reason: string; tone?: DecisionTone };
 
 /** Keputusan yang mengunci target (lockedId) di content script. */
 export function decisionLocksTarget(decision: HuntDecision): boolean {
@@ -907,17 +917,17 @@ export function decideAutoHuntAction(
   ctx: HuntContext = {}
 ): HuntDecision {
   if (!snap?.ready || !snap.state) {
-    return { type: "idle", reason: "Menunggu hutan 3D..." };
+    return { type: "idle", reason: "Waiting for the 3D forest…", tone: "wait" };
   }
   const st = snap.state;
   if (st.jatuh) {
-    return { type: "idle", reason: "🤕 Terjatuh, menunggu pulih..." };
+    return { type: "idle", reason: "Fell down. Waiting to recover…", tone: "wait" };
   }
 
   // 0. Jatah harian penuh: buruan berikutnya tidak bisa diambil, jadi berhenti (hemat peluru).
   const quota = ctx.quota;
   if (quota && quota.hariIni >= quota.perHari) {
-    return { type: "stop", reason: `✅ Jatah harian penuh (${quota.hariIni}/${quota.perHari}). Auto-Buru berhenti.` };
+    return { type: "stop", reason: `Daily quota reached (${quota.hariIni}/${quota.perHari}). Auto-hunt stopped.`, tone: "ok" };
   }
 
   const t = activeTuning;
@@ -934,14 +944,14 @@ export function decideAutoHuntAction(
   const charging = animals.find((a) => a.hidup && !isUnreachable(a) && a.keadaan === "seruduk" && distOf(a) < t.chargeReactDist);
   if (charging) {
     if (hasAmmo && isShootableNow(charging) && distOf(charging) >= t.chargeShootMinDist) {
-      return { type: "aim_shoot", target: charging, reason: `🎯 Tembak kepala ${charging.nama} yang menyeruduk (${charging.dist}m)` };
+      return { type: "aim_shoot", target: charging, reason: `Headshot on charging ${charging.nama} (${charging.dist}m)` };
     }
-    return { type: "dodge", target: charging, reason: `⚠️ Menghindar seruduk (${charging.dist}m)` };
+    return { type: "dodge", target: charging, reason: `Dodging a charge (${charging.dist}m)`, tone: "warn" };
   }
 
   // 2. Loot immediately if prompt is active
   if (st.ambil) {
-    return { type: "ambil", target: st.ambil, reason: `📦 Mengambil ${st.ambil.nama || "buruan"}...` };
+    return { type: "ambil", target: st.ambil, reason: `Taking ${st.ambil.nama || "the catch"}…` };
   }
 
   // 3. Select best living target; shoot immediately if within lethal range & clear LOS (flick across multiple targets)
@@ -949,13 +959,13 @@ export function decideAutoHuntAction(
   const target = selectBestTarget(animals, filterMode, lockedId);
   if (target && hasAmmo && isShootableNow(target)) {
     const aligning = typeof target.aimErr === "number" && target.aimErr > t.maxAimErr;
-    const flickPrefix = shootableCount > 1 ? `⚡ Flick (${shootableCount} target) · ` : "";
+    const flickPrefix = shootableCount > 1 ? `Flick (${shootableCount} targets) · ` : "";
     return {
       type: "aim_shoot",
       target,
       reason: aligning
-        ? `${flickPrefix}🔭 Mengunci kepala ${target.nama} (${target.dist}m)`
-        : `${flickPrefix}🎯 Menembak ${target.nama} (${target.dist}m)`
+        ? `${flickPrefix}Locking onto ${target.nama}'s head (${target.dist}m)`
+        : `${flickPrefix}Shooting ${target.nama} (${target.dist}m)`
     };
   }
 
@@ -977,7 +987,7 @@ export function decideAutoHuntAction(
       target: dangerNear,
       intent: "danger",
       walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: false, run },
-      reason: `🛡️ Menjaga jarak aman dari ${dangerNear.nama} (${dangerNear.dist}m)`
+      reason: `Keeping a safe distance from ${dangerNear.nama} (${dangerNear.dist}m)`
     };
   }
 
@@ -992,24 +1002,24 @@ export function decideAutoHuntAction(
       target: c,
       intent: "corpse",
       walkOpts: { x: c.x, z: c.z, stopRadius: 1.6, crouch: false, run },
-      reason: `${run ? "🏃" : "🚶"} Menuju bangkai ${c.nama} (${c.dist}m)`
+      reason: `${run ? "Running" : "Walking"} to ${c.nama} carcass (${c.dist}m)`
     };
   }
 
   // 5b. Peluru habis (dan tidak ada bangkai tersisa): berhenti, jangan mengejar tanpa akhir.
   if (typeof peluru === "number" && peluru <= 0) {
-    return { type: "stop", reason: "🔫 Peluru habis. Isi peluru di pondok, lalu nyalakan lagi Auto-Buru." };
+    return { type: "stop", reason: "Out of ammo. Restock at the lodge, then turn Auto-hunt back on.", tone: "warn" };
   }
 
   if (!target) {
-    return { type: "idle", reason: "🔍 Tidak ada satwa pada filter ini" };
+    return { type: "idle", reason: "No animals match this filter" };
   }
 
   // 6. Position at safe shooting distance with clear LOS (crouch only when validly needed for noise/waspada)
   const safeRadius = getSafeApproachRadius(target);
   const maxShootDist = getMaxShootDist(target);
   const needCrouch = shouldCrouchForStealth(snap, target, filterMode);
-  const soundLevel = getSoundLevel(st.suara);
+  const soundLevel = SOUND_LEVEL_LABEL[getSoundLevel(st.suara)];
 
   if (distOf(target) <= maxShootDist && !target.los && snap.me) {
     const side = ((target.i ?? NaN) % 2 === 0) ? 1 : -1;
@@ -1019,7 +1029,7 @@ export function decideAutoHuntAction(
       target,
       intent: "flank",
       walkOpts: { x: flankPt.x, z: flankPt.z, stopRadius: 2.0, crouch: needCrouch, run: false },
-      reason: `${needCrouch ? "🧎 Mengendap" : "🌲 Cari sudut"} aman ke ${target.nama} (${target.dist}m · ${soundLevel})`
+      reason: `${needCrouch ? "Sneaking" : "Finding a safe angle"} toward ${target.nama} (${target.dist}m · ${soundLevel})`
     };
   }
 
@@ -1031,7 +1041,7 @@ export function decideAutoHuntAction(
       target,
       intent: "retreat",
       walkOpts: { x: safePt.x, z: safePt.z, stopRadius: 2.0, crouch: true, run: false },
-      reason: `🧎 Mundur pelan ke jarak aman (${safeRadius}m) dari ${target.nama}`
+      reason: `Backing off slowly to a safe ${safeRadius}m from ${target.nama}`
     };
   }
 
@@ -1047,7 +1057,7 @@ export function decideAutoHuntAction(
       crouch: needCrouch,
       run: canRun
     },
-    reason: `${canRun ? "🏃 Lari" : needCrouch ? "🧎 Mengendap" : "🚶 Mendekati"} ${target.nama} (${target.dist}m · ${soundLevel})`
+    reason: `${canRun ? "Running to" : needCrouch ? "Sneaking toward" : "Approaching"} ${target.nama} (${target.dist}m · ${soundLevel})`
   };
 }
 

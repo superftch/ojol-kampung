@@ -928,12 +928,11 @@ function runInjector(life: Lifecycle): void {
     if (!overlay) {
       overlay = document.createElement("canvas");
       overlay.id = ESP_OVERLAY_ID;
-      overlay.style.cssText = [
-        "position:fixed",
-        "pointer-events:none",
-        "z-index:2147483639",
-        "display:none"
-      ].join(";");
+      // Kanvas ESP fungsional di atas game: tata letak saja (tanpa warna/spasi).
+      overlay.style.position = "fixed";
+      overlay.style.pointerEvents = "none";
+      overlay.style.zIndex = "2147483639";
+      overlay.style.display = "none";
       document.body.appendChild(overlay);
     }
     if (!targetCanvas) {
@@ -997,7 +996,7 @@ function runInjector(life: Lifecycle): void {
     const sampled = samplePathPoints(pts, 2.5, (x, z) => getGroundY(inst, x, z), 0.18);
     const projected = sampled.map((p) => projectWorldToScreen(inst, p, w, h));
     const isRun = !!autoWalkTarget?.run;
-    const strokeColor = isRun ? "#4ade80" : "#38bdf8";
+    const strokeColor = isRun ? "#4ade80" : "#38bdf8"; // design-allow: functional ESP path line on game canvas
 
     ctx.save();
     ctx.lineCap = "round";
@@ -1024,7 +1023,7 @@ function runInjector(life: Lifecycle): void {
       ctx.stroke();
     };
 
-    drawPolyline("rgba(6, 17, 26, 0.78)", 5.5, false);
+    drawPolyline("rgba(6, 17, 26, 0.78)", 5.5, false); // design-allow: functional ESP path outline on game canvas
     drawPolyline(strokeColor, 2.5, true);
     ctx.setLineDash([]);
 
@@ -1228,13 +1227,13 @@ function runInjector(life: Lifecycle): void {
       const isDead = s.keadaan === "mati";
       const los = losById.has(s.i) ? losById.get(s.i) : true;
 
-      let color = "#c084fc";
-      if (isDead) color = "#4ade80";
-      else if (s.keadaan === "seruduk") color = "#ef4444";
-      else if (!los) color = "#f59e0b";
-      else if (s.jenis === "celeng") color = "#f97316";
-      else if (s.jenis === "babi-hutan") color = "#22d3ee";
-      else if (s.jenis === "ayam-hutan") color = "#facc15";
+      let color = "#c084fc"; // design-allow: functional ESP box colour on game canvas
+      if (isDead) color = "#4ade80"; // design-allow: functional ESP box colour on game canvas
+      else if (s.keadaan === "seruduk") color = "#ef4444"; // design-allow: functional ESP box colour on game canvas
+      else if (!los) color = "#f59e0b"; // design-allow: functional ESP box colour on game canvas
+      else if (s.jenis === "celeng") color = "#f97316"; // design-allow: functional ESP box colour on game canvas
+      else if (s.jenis === "babi-hutan") color = "#22d3ee"; // design-allow: functional ESP box colour on game canvas
+      else if (s.jenis === "ayam-hutan") color = "#facc15"; // design-allow: functional ESP box colour on game canvas
 
       const boxH = pBase && pTop ? Math.max(18, Math.min(180, Math.abs(pBase.y - pTop.y) * 1.25)) : Math.max(16, Math.min(120, 900 / Math.max(4, dist)));
       const boxW = boxH * 1.15;
@@ -1247,20 +1246,20 @@ function runInjector(life: Lifecycle): void {
 
       // Head dot
       if (pHead && !isDead) {
-        ctx.fillStyle = los ? "#4ade80" : "#ef4444";
+        ctx.fillStyle = los ? "#4ade80" : "#ef4444"; // design-allow: functional ESP head dot (line of sight)
         ctx.beginPath();
         ctx.arc(pHead.x, pHead.y, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
 
       // Label (canvas fillText: tidak ditafsirkan sebagai HTML)
-      const statusTxt = isDead ? "MATI" : s.keadaan === "seruduk" ? "SERUDUK!" : los ? "LOS" : "TERHALANG";
+      const statusTxt = isDead ? "dead" : s.keadaan === "seruduk" ? "charging!" : los ? "LOS" : "blocked";
       const label = `${String(s.a?.nama || s.jenis)} ${dist}m [${statusTxt}]`;
       ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
       const tw = ctx.measureText(label).width;
       const lx = anchor.x - tw / 2 - 4;
       const ly = by - 17;
-      ctx.fillStyle = "rgba(6, 17, 26, 0.78)";
+      ctx.fillStyle = "rgba(6, 17, 26, 0.78)"; // design-allow: functional ESP label backing on game canvas
       ctx.fillRect(lx, ly, tw + 8, 15);
       ctx.fillStyle = color;
       ctx.fillText(label, lx + 4, ly + 11);

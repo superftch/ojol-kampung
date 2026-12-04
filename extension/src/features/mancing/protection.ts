@@ -7,10 +7,10 @@
 export type ProtectionState = "idle" | "pending" | "active" | "failed";
 
 export const PROTECTION_LABELS: Readonly<Record<ProtectionState, string>> = {
-  idle: "Nonaktif",
-  pending: "Memeriksa…",
-  active: "Aktif",
-  failed: "Gagal"
+  idle: "Inactive",
+  pending: "Checking…",
+  active: "Active",
+  failed: "Failed"
 };
 
 /** Id elemen indikator di HUD untuk tiap proteksi. */

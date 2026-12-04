@@ -137,7 +137,7 @@ export function pickBestNonKarangRod(joranList: unknown = []): { id: string; nam
 export const LAUT_LEPAS_MIN_LEPAS_M = 450;
 export const LAUT_LEPAS_TARGET_DEPTH = 50;
 export const LAUT_LEPAS_KAPAL_IDS: ReadonlySet<string> = new Set(["kapal-nelayan", "kapal-besar"]);
-export const LAUT_LEPAS_KAPAL_LABEL = "Kapal nelayan / Kapal besar";
+export const LAUT_LEPAS_KAPAL_LABEL = "Kapal nelayan / Kapal besar"; // ui-text-allow: game boat names
 
 export interface GearProfile {
   lepasM?: number;
@@ -223,8 +223,8 @@ const installed = input.installedRods ?? [];
       maxDepth: 10,
       optimalDepth: 5,
       allowCrowdStopAt: 2,
-      targetFish: "Ikan Kecil (Jadi Umpan 2.3×)",
-      reason: "Ternak Umpan Ikan (Cacing di Dangkal)"
+      targetFish: "Small fish (made into Umpan, 2.3×)",
+      reason: "Bait farm (Cacing in shallow water)"
     };
   }
 
@@ -235,8 +235,8 @@ const installed = input.installedRods ?? [];
       maxDepth: 15,
       optimalDepth: 8,
       allowCrowdStopAt: 2,
-      targetFish: "Ikan Kecil–Sedang (Lempar)",
-      reason: "Just Go · Cacing Lempar"
+      targetFish: "Small to medium fish (Lempar)",
+      reason: "Just go · Cacing Lempar"
     };
   }
 
@@ -253,7 +253,7 @@ const installed = input.installedRods ?? [];
       targetFish: minDepth >= LAUT_LEPAS_TARGET_DEPTH
         ? "Marlin, Layaran, Tuna & Kuwe GT (Laut Lepas)"
         : "Tuna & Layaran (Laut Lepas)",
-      reason: hasSamudra ? "Laut Lepas · Joran Samudra (2x Raksasa)" : "Laut Lepas"
+      reason: hasSamudra ? "Laut Lepas · Joran Samudra (2× giant fish)" : "Laut Lepas"
     };
   }
 
@@ -272,7 +272,7 @@ const installed = input.installedRods ?? [];
         : minDepth >= 40
         ? "Tuna, Layaran & Kuwe GT (2.3×)"
         : "Kuwe GT & Barakuda (2.3×)",
-      reason: "Ternak · Umpan Ikan Hidup (2.3x Laut Lepas)"
+      reason: "Bait farm · fish Umpan (2.3× on Laut Lepas)"
     };
   }
 
@@ -287,10 +287,10 @@ const installed = input.installedRods ?? [];
       allowCrowdStopAt: 25,
       targetFish,
       reason: isIkanHidup
-        ? "Umpan Ikan Hidup (2.3x Ikan Besar)"
+        ? "Fish Umpan (2.3× big fish)"
         : hasSamudra
-        ? "Joran Samudra (2x Ikan Raksasa)"
-        : "Umpan Cumi (Target Termahal Teluk)"
+        ? "Joran Samudra (2× giant fish)"
+        : "Cumi Umpan (best-paying fish in the bay)"
     };
   }
 
@@ -301,7 +301,7 @@ const installed = input.installedRods ?? [];
       optimalDepth: 24,
       allowCrowdStopAt: 19,
       targetFish: "Tenggiri & Cakalang",
-      reason: "Joran Tonda (1.8x Ikan Cepat)"
+      reason: "Joran Tonda (1.8× fast fish)"
     };
   }
 
@@ -312,7 +312,7 @@ const installed = input.installedRods ?? [];
       optimalDepth: 18,
       allowCrowdStopAt: 14,
       targetFish: "Tongkol & Kerapu",
-      reason: hasKarang ? "Joran Karang (1.8x Ikan Karang)" : "Umpan Udang"
+      reason: hasKarang ? "Joran Karang (1.8× reef fish)" : "Udang Umpan"
     };
   }
 
@@ -322,6 +322,6 @@ const installed = input.installedRods ?? [];
     optimalDepth: 12,
     allowCrowdStopAt: 7,
     targetFish: "Kakap & Bawal",
-    reason: "Joran Bambu & Cacing (Target Pemula)"
+    reason: "Joran Bambu & Cacing (beginner targets)"
   };
 }

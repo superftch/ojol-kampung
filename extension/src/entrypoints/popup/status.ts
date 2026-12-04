@@ -1,6 +1,15 @@
 // Status harian di popup: pembaca respons API game (tak tepercaya, divalidasi per kolom), jam
 // reset WIB, Jam Angker TPU, dan teks/tone kartu status. Tanpa DOM/chrome; popup.ts yang
-// menulis hasilnya ke elemen.
+// menulis hasilnya ke elemen. Teks English-first (docs/CONTENT-GUIDELINES.md); nama game dipertahankan.
+import { AUTH_LABEL } from "../../shared/ui-text.ts";
+import { UNKNOWN } from "../../shared/format.ts";
+import { NEED_META } from "../../features/kebutuhan/engine.ts";
+
+/** Label status singkat bersama untuk kartu "Today". */
+export const STATUS_TEXT = {
+  signInRequired: AUTH_LABEL.signInRequired,
+  couldntLoad: "Couldn't load"
+} as const;
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,7 +29,7 @@ function formatDurationHm(remainMs: number) {
   const totalMinutes = Math.max(1, Math.ceil(remainMs / 60000));
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
-  return { totalMinutes, remainText: hours > 0 ? `${hours}j ${mins}m` : `${mins}m` };
+  return { totalMinutes, remainText: hours > 0 ? `${hours}h ${mins}m` : `${mins}m` };
 }
 
 const msIntoWibDay = (nowMs: number): number => {
@@ -30,7 +39,7 @@ const msIntoWibDay = (nowMs: number): number => {
 
 export function formatWibResetCountdown(nowMs: number = Date.now()) {
   const { totalMinutes, remainText } = formatDurationHm(DAY_MS - msIntoWibDay(nowMs));
-  return { resetLabel: "00:00 WIB", remainText, totalMinutes, text: `Reset 00:00 WIB (${remainText})` };
+  return { resetLabel: "00:00 WIB", remainText, totalMinutes, text: `Resets 00:00 WIB (${remainText})` };
 }
 
 export function formatTpuAngkerStatus(nowMs: number = Date.now()) {
@@ -44,8 +53,8 @@ export function formatTpuAngkerStatus(nowMs: number = Date.now()) {
     active,
     remainText,
     totalMinutes,
-    label: active ? `Aktif · sisa ${remainText}` : `Mulai ${remainText}`,
-    sub: active ? "Jam Angker 23:00–03:00 WIB sedang berlangsung" : "Jam Angker: 23:00–03:00 WIB"
+    label: active ? `Active · ${remainText} left` : `Starts in ${remainText}`,
+    sub: active ? "Jam Angker in progress · 23:00–03:00 WIB" : "Jam Angker: 23:00–03:00 WIB"
   };
 }
 
@@ -113,7 +122,11 @@ export function parseOjolStatus(data: unknown): OjolStatus | null {
   };
 }
 
+/** Kolom lama tingkat atas (respons lama) yang masih dibaca bila `needs[]` tidak ada. */
 const KEBUTUHAN_LABELS: Record<string, string> = { energi: "Energi", lapar: "Lapar", haus: "Haus", kebersihan: "Kebersihan" };
+/** Nama kebutuhan = label game yang sama dengan HUD Kebutuhan (`NEED_META`), lalu kolom lama. */
+const needLabel = (key: string): string =>
+  (Object.hasOwn(NEED_META, key) ? NEED_META[key as keyof typeof NEED_META].label : undefined) ?? KEBUTUHAN_LABELS[key] ?? key;
 
 export interface KebutuhanStatus {
   asleep: boolean; bau: boolean; needs: Record<string, number>;
@@ -144,7 +157,7 @@ export function parseKebutuhanStatus(data: unknown): KebutuhanStatus | null {
     bau: Boolean(isObject(data.kondisi) && data.kondisi.bau),
     needs,
     minKey,
-    minLabel: minKey ? (KEBUTUHAN_LABELS[minKey] || minKey) : null,
+    minLabel: minKey ? needLabel(minKey) : null,
     minVal: minVal !== null ? Math.round(minVal) : null
   };
 }
@@ -206,56 +219,62 @@ export type DailyStatusPayload = { -readonly [K in keyof typeof DAILY_STATUS_PAT
 const okData = (res: Partial<FetchResult> | null | undefined): unknown => (res?.ok ? res.data : undefined);
 
 export function formatForestCounts(parsed: BerburuStatus | null): string {
-  if (!parsed) return "-";
-  return `🐖 ${parsed.babiHutan !== null ? parsed.babiHutan : "-"} · 🐗 ${parsed.celeng !== null ? parsed.celeng : "-"}`;
+  if (!parsed) return UNKNOWN;
+  // ui-text-allow: nama hewan game
+  return `Babi hutan ${parsed.babiHutan !== null ? parsed.babiHutan : UNKNOWN} · Celeng ${parsed.celeng !== null ? parsed.celeng : UNKNOWN}`;
 }
 
-/** Ringkasan Ojol, Kebutuhan, dan Kerja Malam. */
-export function describeAktivitas(p: DailyStatusPayload): { summary: StatusLine; sub: string } {
-  const ojol = parseOjolStatus(okData(p.ojolRes));
-  const keb = parseKebutuhanStatus(okData(p.kebutuhanRes));
-  const malam = parseKerjaMalamStatus(okData(p.kerjaMalamRes));
-  if (!ojol && !keb && !malam) {
-    const allAuthFail = Boolean(p.ojolRes?.authError || p.kebutuhanRes?.authError);
-    return { summary: { text: allAuthFail ? "Perlu login" : "Gagal memuat", tone: "empty" }, sub: "Ojol, Kebutuhan & Kerja belum terbaca" };
-  }
+/** Satu baris kartu "Today": nilai bertone + keterangan. */
+export interface StatusRow { line: StatusLine; sub: string }
 
-  let badgeText = "Aman";
-  let badgeTone: Tone = "ok";
-  const parts: string[] = [];
-  if (ojol) {
-    if (!ojol.mitra) {
-      parts.push("Ojol: Belum mitra");
-    } else {
-      const bits: string[] = [];
-      if (ojol.bensin !== null) bits.push(`⛽${Math.round(ojol.bensin)}%`);
-      if (ojol.kendaraan !== null) bits.push(`🔧${Math.round(ojol.kendaraan)}%`);
-      if (ojol.narikMenit !== null && ojol.narikMaksMenit) bits.push(`${Math.round(ojol.narikMenit)}/${Math.round(ojol.narikMaksMenit)}m`);
-      parts.push(`Ojol: ${bits.length ? bits.join(" ") : (ojol.trip ? "Sedang narik" : "Siap")}`);
-      if ((ojol.bensin !== null && ojol.bensin <= 25) || (ojol.kendaraan !== null && ojol.kendaraan <= 25)) {
-        badgeText = "Perlu isi/servis";
-        badgeTone = "warn";
-      }
-    }
-  }
-  if (keb) {
-    if (keb.asleep) {
-      parts.push("Kebutuhan: 😴 Tidur");
-      if (badgeTone === "ok") badgeText = "Sedang tidur";
-    } else if (keb.minVal !== null) {
-      const low = keb.minVal <= 30 || keb.bau;
-      const label = keb.minLabel || "Kebutuhan";
-      parts.push(low ? `⚠️ ${label} ${keb.minVal}%${keb.bau ? " · Bau" : ""}` : `Kebutuhan: Min ${keb.minVal}%`);
-      if (low) {
-        badgeText = `⚠️ ${label} ${keb.minVal}%`;
-        badgeTone = "warn";
-      }
-    }
-  }
-  if (malam?.enabled) {
-    parts.push(malam.buka ? `Kerja Malam: Buka${malam.lampuMati > 0 ? ` (${malam.lampuMati} lampu)` : ""}` : "Kerja Malam: Tutup");
-  }
-  return { summary: { text: badgeText, tone: badgeTone }, sub: parts.join(" · ") };
+/** Baris saat sumbernya gagal dimuat: bedakan sign-in vs gagal muat. */
+const unavailableRow = (res: Partial<FetchResult> | null | undefined, what: string): StatusRow =>
+  res?.authError
+    ? { line: { text: STATUS_TEXT.signInRequired, tone: "empty" }, sub: "Open KampungSebelah and sign in." }
+    : { line: { text: STATUS_TEXT.couldntLoad, tone: "empty" }, sub: `${what} status unavailable. Try again.` };
+
+/** Ojol: perlu perhatian bila bensin atau kondisi kendaraan ≤ 25%. */
+export function describeOjol(p: DailyStatusPayload): StatusRow {
+  const ojol = parseOjolStatus(okData(p.ojolRes));
+  if (!ojol) return unavailableRow(p.ojolRes, "Ojol");
+  if (!ojol.mitra) return { line: { text: "Not a partner yet", tone: "empty" }, sub: "Join as a driver in Ojol." };
+  const bits: string[] = [];
+  if (ojol.bensin !== null) bits.push(`Fuel ${Math.round(ojol.bensin)}%`);
+  if (ojol.kendaraan !== null) bits.push(`Vehicle ${Math.round(ojol.kendaraan)}%`);
+  if (ojol.narikMenit !== null && ojol.narikMaksMenit) bits.push(`Driving ${Math.round(ojol.narikMenit)}/${Math.round(ojol.narikMaksMenit)}m`);
+  const lowFuel = ojol.bensin !== null && ojol.bensin <= 25;
+  const lowVehicle = ojol.kendaraan !== null && ojol.kendaraan <= 25;
+  const line: StatusLine = lowFuel || lowVehicle
+    ? { text: lowFuel && lowVehicle ? "Needs fuel and service" : lowFuel ? "Needs fuel" : "Needs service", tone: "warn" }
+    : { text: ojol.trip ? "On a trip" : "Ready", tone: "ok" };
+  return { line, sub: bits.join(" · ") };
+}
+
+/** Kebutuhan: perlu perhatian bila kebutuhan terendah ≤ 30% atau bau. */
+export function describeKebutuhan(p: DailyStatusPayload): StatusRow {
+  const keb = parseKebutuhanStatus(okData(p.kebutuhanRes));
+  if (!keb) return unavailableRow(p.kebutuhanRes, "Kebutuhan");
+  if (keb.asleep) return { line: { text: "Asleep", tone: "empty" }, sub: "" };
+  if (keb.minVal === null) return { line: { text: "No data", tone: "empty" }, sub: "" };
+  const label = keb.minLabel || "Kebutuhan";
+  const low = keb.minVal <= 30 || keb.bau;
+  return low
+    ? { line: { text: `${label} ${keb.minVal}%`, tone: "warn" }, sub: keb.bau ? "Smelly · Shower soon." : `Lowest need: ${label}` }
+    : { line: { text: `Lowest ${keb.minVal}%`, tone: "ok" }, sub: `Lowest need: ${label}` };
+}
+
+/** Kerja Malam: buka/tutup dan lampu mati. Tidak tampil bila fitur tidak aktif di server. */
+export function describeKerjaMalam(p: DailyStatusPayload): StatusRow | null {
+  const malam = parseKerjaMalamStatus(okData(p.kerjaMalamRes));
+  // Respons OK tanpa data Kerja Malam = fitur tidak aktif (baris disembunyikan), bukan galat.
+  if (!malam) return p.kerjaMalamRes && !p.kerjaMalamRes.ok ? unavailableRow(p.kerjaMalamRes, "Kerja Malam") : null;
+  if (!malam.enabled) return null;
+  if (!malam.buka) return { line: { text: "Closed", tone: "empty" }, sub: "Kerja Malam is closed now." };
+  const out = malam.lampuMati;
+  return {
+    line: { text: "Open", tone: "ok" },
+    sub: out > 0 ? `${out} ${out === 1 ? "light" : "lights"} out` : "All lights on"
+  };
 }
 
 export interface DailyStatusView {
@@ -268,8 +287,10 @@ export interface DailyStatusView {
   mutiaraSub: string;
   mancing: StatusLine;
   mancingSub: string;
-  aktivitas: StatusLine;
-  aktivitasSub: string;
+  ojol: StatusRow;
+  kebutuhan: StatusRow;
+  /** null = Kerja Malam tidak aktif; baris disembunyikan. */
+  kerja: StatusRow | null;
 }
 
 /** Semua teks kartu status harian dari hasil fetch (atau cache). */
@@ -285,38 +306,38 @@ export function describeDailyStatus(p: DailyStatusPayload, nowMs: number, previo
   let berburuJatah: StatusLine;
   if (sample && sample.hariIni !== null && sample.perHari !== null) {
     const sisa = Math.max(0, sample.perHari - sample.hariIni);
-    berburuJatah = { text: `Jatah: ${sample.hariIni}/${sample.perHari} ekor`, tone: sisa > 0 ? "ok" : "empty" };
+    berburuJatah = { text: `Hunted today: ${sample.hariIni}/${sample.perHari}`, tone: sisa > 0 ? "ok" : "empty" };
   } else {
     const authOnlyFail = Boolean(p.curugRes?.authError || p.seberangRes?.authError) && !curug && !seberang;
-    berburuJatah = { text: authOnlyFail ? "Perlu login" : "Gagal memuat", tone: "empty" };
+    berburuJatah = { text: authOnlyFail ? STATUS_TEXT.signInRequired : STATUS_TEXT.couldntLoad, tone: "empty" };
   }
 
   const reset = formatWibResetCountdown(nowMs + offset);
-  let mutiaraSub = `Kuota laut harian · Reset ${reset.resetLabel}`;
+  let mutiaraSub = `Daily sea quota · Resets ${reset.resetLabel}`;
   if (diving) {
     const parts: string[] = [];
-    if (diving.langkaPerHari > 0) parts.push(`${diving.langkaPerHari} langka/hari`);
-    if (diving.dipegang > 0) parts.push(`Dipegang: ${diving.dipegang}`);
-    parts.push(`Reset ${reset.resetLabel}`);
+    if (diving.langkaPerHari > 0) parts.push(`${diving.langkaPerHari} rare/day`);
+    if (diving.dipegang > 0) parts.push(`Held: ${diving.dipegang}`);
+    parts.push(`Resets ${reset.resetLabel}`);
     mutiaraSub = parts.join(" · ");
   }
 
-  const aktivitas = describeAktivitas(p);
   return {
     serverClockOffsetMs,
     berburuJatah,
     berburuCurug: formatForestCounts(curug),
     berburuSeberang: formatForestCounts(seberang),
     mutiara: diving
-      ? { text: `${diving.tersedia}/${diving.perHari} tersedia`, tone: diving.tersedia > 0 ? "ok" : "empty" }
-      : { text: p.divingRes?.authError ? "Perlu login" : "Gagal memuat", tone: "empty" },
+      ? { text: `${diving.tersedia}/${diving.perHari} available`, tone: diving.tersedia > 0 ? "ok" : "empty" }
+      : { text: p.divingRes?.authError ? STATUS_TEXT.signInRequired : STATUS_TEXT.couldntLoad, tone: "empty" },
     mutiaraSub,
     mancing: mancing
-      ? { text: `Sisa jual: ${mancing.sisaJual}/${mancing.jualMaks}`, tone: mancing.sisaJual > 0 ? "ok" : "empty" }
-      : { text: p.mancingRes?.authError ? "Perlu login" : "Gagal memuat", tone: "empty" },
-    mancingSub: mancing ? `Tas: ${mancing.tasIkan}/${mancing.tasMaks} · Sisa slot: ${mancing.sisaTas}` : "Tas: -",
-    aktivitas: aktivitas.summary,
-    aktivitasSub: aktivitas.sub
+      ? { text: `Sales left: ${mancing.sisaJual}/${mancing.jualMaks}`, tone: mancing.sisaJual > 0 ? "ok" : "empty" }
+      : { text: p.mancingRes?.authError ? STATUS_TEXT.signInRequired : STATUS_TEXT.couldntLoad, tone: "empty" },
+    mancingSub: mancing ? `Tas: ${mancing.tasIkan}/${mancing.tasMaks} · ${mancing.sisaTas} slots free` : `Tas: ${UNKNOWN}`,
+    ojol: describeOjol(p),
+    kebutuhan: describeKebutuhan(p),
+    kerja: describeKerjaMalam(p)
   };
 }
 

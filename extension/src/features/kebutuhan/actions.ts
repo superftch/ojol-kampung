@@ -5,6 +5,7 @@ import {
   BPJS_KANTOR_BY_VILLAGE,
   GYM_FACILITIES_BY_VILLAGE,
   HEALTH_FACILITIES_BY_VILLAGE,
+  NEED_META,
   NEED_SHOPS_BY_VILLAGE,
   NEED_SHOP_CATEGORIES,
   OJOL_SHOPS,
@@ -56,6 +57,29 @@ export interface KebutuhanDeps {
   requestId(): string;
 }
 
+/** Galat generik dari helper bersama ("HTTP 500") diganti pesan ramah; kodenya ke console. */
+function friendlyShopError(error: string | null | undefined, fallback: string): string {
+  if (!error) return fallback;
+  if (/^HTTP \d{3}$/.test(error)) {
+    console.warn(`[AutoKebutuhan] shop purchase: ${error}`);
+    return fallback;
+  }
+  return error; // pesan dari server (data game) apa adanya
+}
+
+/** Galat aksi tanpa pesan server: kode HTTP hanya ke console. */
+function failed(error: string, status?: number): { success: false; error: string } {
+  if (status !== undefined) console.warn(`[AutoKebutuhan] ${error} (HTTP ${status})`);
+  return { success: false, error };
+}
+
+/** Aksi kamar mandi (nilai enum server) → frasa UI. */
+const BATHROOM_ACTION_TEXT: Readonly<Record<string, string>> = {
+  mandi: "shower",
+  sikat: "brush teeth",
+  cuci: "wash up"
+};
+
 export type ActionResult = { success: true; detail: string } | { success: false; error: string };
 
 interface Directory {
@@ -76,21 +100,23 @@ async function getHomeAndDirectory(deps: KebutuhanDeps): Promise<Directory> {
 
 async function refillSpbuViaApi(deps: KebutuhanDeps, activeVehicle: string): Promise<ActionResult> {
   const kendRes = await deps.get("/api/kendaraan");
-  if (!kendRes.ok) return { success: false, error: "Gagal membaca kendaraan" };
+  if (!kendRes.ok) return failed("Couldn't read your vehicle.", kendRes.status);
   const vehicles = asArray(asRecord(kendRes.data).items).filter(isRecord);
   const family = activeVehicle === "mobil" ? "mobil" : "motor";
   const vehicle = vehicles.find((v) => v.family === family) ?? vehicles[0];
   const kode = vehicle?.kode;
-  if (!kode) return { success: false, error: "Kendaraan Ojol belum terdaftar" };
+  if (!kode) return { success: false, error: "No Ojol vehicle registered." };
 
   const { home, usaha } = await getHomeAndDirectory(deps);
   const spbu = sortByDistanceFromHome(usaha.filter((u) => u.item === "spbu-pertamina" && u.plotId), home)[0];
-  if (!spbu?.plotId) return { success: false, error: "Tidak ada SPBU di peta" };
+  if (!spbu?.plotId) return { success: false, error: "No SPBU found on the map." };
+  // ui-text-allow: API URL, not UI text
   const url = `/api/spbu/${encodeURIComponent(spbu.plotId)}`;
 
   const datangRes = await deps.post(url, { aksi: "datang", kode, dorong: false, x: spbu.x, y: spbu.y });
   if (!datangRes.ok) {
-    return { success: false, error: errorMessage(datangRes.data) ?? `Gagal hadir di SPBU (${datangRes.status})` };
+    const serverError = errorMessage(datangRes.data);
+    return serverError ? { success: false, error: serverError } : failed("Couldn't check in at the SPBU.", datangRes.status);
   }
 
   const isiRes = await deps.post(url, { aksi: "isi", jumlah: "penuh", x: spbu.x, y: spbu.y, requestId: deps.requestId() });
@@ -101,7 +127,8 @@ async function refillSpbuViaApi(deps: KebutuhanDeps, activeVehicle: string): Pro
   if (isiRes.ok) {
     return { success: true, detail: `${spbu.name || "SPBU"} (${optStr(asRecord(isiRes.data).item) || "isi-bensin"})` };
   }
-  return { success: false, error: errorMessage(isiRes.data) ?? `Gagal isi bensin (${isiRes.status})` };
+  const refuelError = errorMessage(isiRes.data);
+  return refuelError ? { success: false, error: refuelError } : failed("Couldn't refuel.", isiRes.status);
 }
 
 export async function fulfillOjolNeed(
@@ -144,10 +171,11 @@ export async function fulfillOjolNeed(
     rng
   );
   if (result.ok) return { success: true, detail: `${result.shop} (${result.itemId})` };
-  return { success: false, error: result.error ?? `Tidak ada toko ${resource} yang tersedia` };
+  return { success: false, error: friendlyShopError(result.error, `No ${NEED_META[resource].label} shop available.`) };
 }
 
 async function completeFacilityKegiatan(deps: KebutuhanDeps, facilityId: string): Promise<ApiResult | null> {
+  // ui-text-allow: API URL, not UI text
   const url = `/api/facilities/${encodeURIComponent(facilityId)}/kegiatan`;
   const keg = await deps.get(url);
   const data = asRecord(keg.data);
@@ -244,8 +272,8 @@ export async function fulfillCharacterNeed(
   // 1. WC & Kebersihan (Kamar mandi rumah - gratis)
   if (needKey === "wc") {
     const res = await deps.post("/api/rumah/kamar-mandi", { aksi: "wc" });
-    if (res.ok) return { success: true, detail: "Kamar mandi (WC)" };
-    return { success: false, error: errorMessage(res.data) ?? "Gagal ke WC" };
+    if (res.ok) return { success: true, detail: "Bathroom (WC)" };
+    return { success: false, error: errorMessage(res.data) ?? "Couldn't use the WC." };
   }
 
   if (needKey === "kebersihan") {
@@ -260,8 +288,9 @@ export async function fulfillCharacterNeed(
       await deps.post("/api/rumah/kamar-mandi", { beli: aksi === "mandi" ? "sabun" : "pasta", requestId: deps.requestId() });
       res = await deps.post("/api/rumah/kamar-mandi", { aksi });
     }
-    if (res.ok) return { success: true, detail: `Kamar mandi (${aksi})` };
-    return { success: false, error: errorMessage(res.data) ?? `Gagal ${aksi}` };
+    const actionText = BATHROOM_ACTION_TEXT[aksi] ?? aksi;
+    if (res.ok) return { success: true, detail: `Bathroom (${actionText})` };
+    return { success: false, error: errorMessage(res.data) ?? `Couldn't ${actionText}.` };
   }
 
   const dir = await getHomeAndDirectory(deps);
@@ -294,15 +323,15 @@ export async function fulfillCharacterNeed(
       if (waitMs > 0) await deps.sleep(waitMs);
       const finRes = await deps.post("/api/minigame", { action: "finish", playId: started.playId, holds });
       if (finRes.ok && !asRecord(asRecord(finRes.data).detail).invalid) {
-        return { success: true, detail: "Gym Minigame (Angkat Beban)" };
+        return { success: true, detail: "Angkat beban minigame" };
       }
     }
 
     if (maxPriceMilli >= 2000) {
-      const gymPaid = await tryCooldownFacility(deps, gymIds, "Gym Desa");
+      const gymPaid = await tryCooldownFacility(deps, gymIds, "Village gym");
       if (gymPaid) return gymPaid;
     }
-    return { success: false, error: "Gym cooldown / minigame habis" };
+    return { success: false, error: "The gym is on cooldown and no free gym plays are left." };
   }
 
   // 3. Kesehatan: Prioritas BPJS Gratis -> Toko Obat
@@ -321,7 +350,7 @@ export async function fulfillCharacterNeed(
         if (recheck.ok) gratisSisa = numOr(asRecord(recheck.data).gratisSisa, 0);
       }
       if (gratisSisa > 0) {
-        const healthRes = await tryCooldownFacility(deps, villageList(HEALTH_FACILITIES_BY_VILLAGE, village), "Puskesmas/RS (BPJS)");
+        const healthRes = await tryCooldownFacility(deps, villageList(HEALTH_FACILITIES_BY_VILLAGE, village), "Puskesmas or hospital (BPJS)");
         if (healthRes) return healthRes;
       }
     }
@@ -329,13 +358,13 @@ export async function fulfillCharacterNeed(
 
   // 4. Makan: Prioritas SPPG Gratis
   if (needKey === "makan") {
-    const sppgRes = await tryCooldownFacility(deps, villageList(SPPG_FACILITIES_BY_VILLAGE, village), "SPPG Makan Bergizi");
+    const sppgRes = await tryCooldownFacility(deps, villageList(SPPG_FACILITIES_BY_VILLAGE, village), "SPPG free meals");
     if (sppgRes) return sppgRes;
   }
 
   // 5. Rekreasi: Prioritas Alun-alun / Taman Desa Gratis
   if (needKey === "rekreasi") {
-    const recRes = await tryCooldownFacility(deps, villageList(RECREATION_FACILITIES_BY_VILLAGE, village), "Taman/Alun-alun");
+    const recRes = await tryCooldownFacility(deps, villageList(RECREATION_FACILITIES_BY_VILLAGE, village), "Park or town square");
     if (recRes) return recRes;
   }
 
@@ -345,5 +374,5 @@ export async function fulfillCharacterNeed(
     if (shopRes) return shopRes;
   }
 
-  return { success: false, error: `Tidak ada layanan/toko tersedia untuk ${needKey}` };
+  return { success: false, error: `No service or shop available for ${NEED_META[needKey].label}.` };
 }

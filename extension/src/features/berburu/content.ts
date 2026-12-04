@@ -6,9 +6,10 @@
 // ks_berburu_state dari dunia halaman (berburu/page.ts) divalidasi parseBerburuSnapshot sebelum dipakai.
 // Seperti sebelumnya, fitur hanya aktif bila halaman pertama kali dimuat di /berburu.
 import { makeDraggable } from "../../shared/draggable.ts";
-import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import { isValidBerburuConfig } from "../../core/messaging/contract.ts";
+import { isExtensionUiKeyTarget } from "../../shared/key-target.ts";
 import {
   applyBerburuConfig,
   berburuTuning,
@@ -35,7 +36,9 @@ import {
 } from "./engine.ts";
 import {
   BERBURU_HUD_ID,
+  BERBURU_TEXT,
   WAITING_STATS_HTML,
+  alertHtml,
   alertText,
   animalListHtml,
   displayAnimals,
@@ -43,12 +46,12 @@ import {
   hudMarkup,
   planSummaryHtml,
   profitBadge,
-  profitColor,
+  profitTone,
   statsHtml,
   toggleText
 } from "./hud.ts";
 
-const HUD_POS_KEY = "ks_berburu_hud_pos";
+export const HUD_POS_KEY = "ks_berburu_hud_pos";
 const PLAN_STORAGE_KEY = "ks_berburu_plan";
 
 /** Perintah ke dunia halaman (ks_berburu_cmd); divalidasi lagi oleh parseBerburuCmd di page.ts. */
@@ -79,6 +82,8 @@ interface UiState {
   ambilCooldownUntil: number;
   lastDodgeAt: number;
   autoStatus: string;
+  /** Tone baris status otomatis; diset di tiap pemanggil (bukan dari isi teks). */
+  autoTone: Tone | undefined;
   snapshot: BerburuSnapshot | null;
 }
 
@@ -104,6 +109,7 @@ export function createInitialUiState(planDraft: PlanDraft): UiState {
     ambilCooldownUntil: 0,
     lastDodgeAt: 0,
     autoStatus: "",
+    autoTone: undefined,
     snapshot: null
   };
 }
@@ -140,7 +146,7 @@ function runRuntime(life: Lifecycle): void {
   // Perintah dari loop otomatis (10Hz) disaring: perintah identik di saluran yang sama tidak dikirim
   // ulang sampai 1 detik. Perintah manual (tombol, WASD) memakai sendCmd dan mereset gerbang.
   const autoGate = createCommandGate(1000);
-  const roundHalf = (v: number | undefined): string => (typeof v === "number" ? String(Math.round(v * 2) / 2) : "-");
+  const roundHalf = (v: number | undefined): string => (typeof v === "number" ? String(Math.round(v * 2) / 2) : "–");
 
   function autoCmdKey(cmd: BerburuCmdOut): [CommandChannel, string] | null {
     switch (cmd.action) {
@@ -178,14 +184,19 @@ function runRuntime(life: Lifecycle): void {
     btn.dataset.action = uiState.autoHunt ? "stop" : "";
   }
 
-  function setAutoHunt(on: boolean, status: string): void {
+  function setStatus(text: string, tone?: Tone): void {
+    uiState.autoStatus = text;
+    uiState.autoTone = tone;
+  }
+
+  function setAutoHunt(on: boolean, status: string, tone?: Tone): void {
     uiState.autoHunt = on;
     syncHuntButton();
     if (!on) {
       sendManual({ action: "stopWalk" });
       sendManual({ action: "stopAim" });
     }
-    uiState.autoStatus = status;
+    setStatus(status, tone);
   }
 
   // WASD/panah menjeda Auto-Buru selama ditekan, lalu lanjut sendiri 1,5 dtk setelah dilepas.
@@ -222,9 +233,15 @@ function runRuntime(life: Lifecycle): void {
     hud.id = BERBURU_HUD_ID;
     // Di atas overlay game berburu (canvas & dialog bawaan memakai z-index tinggi).
     hud.className = "ks-hud ks-hud--top";
+    hud.dataset.activity = "berburu";
     hud.setAttribute?.("aria-labelledby", "ks-berburu-hud-title");
     hud.setAttribute?.("role", "region");
-    hud.style.cssText = "position:fixed;--hud-top:min(16px, 18dvh);top:var(--hud-top);right:16px;width:340px;";
+    // Tata letak awal saja (posisi/lebar); warna & spasi di public/hud.css.
+    hud.style.position = "fixed";
+    hud.style.setProperty?.("--hud-top", "min(16px, 18dvh)");
+    hud.style.top = "var(--hud-top)";
+    hud.style.right = "16px";
+    hud.style.width = "340px";
 
     hud.innerHTML = hudMarkup(uiState.planDraft, uiState);
     document.body.appendChild(hud);
@@ -273,7 +290,7 @@ function runRuntime(life: Lifecycle): void {
       const summaryEl = q("#ks-bb-plan-summary");
       if (badgeEl) {
         badgeEl.textContent = profitBadge(plan.netProfit);
-        badgeEl.style.color = profitColor(plan.netProfit);
+        badgeEl.className = profitTone(plan.netProfit);
       }
       if (summaryEl) summaryEl.innerHTML = planSummaryHtml(plan);
     }
@@ -333,7 +350,7 @@ function runRuntime(life: Lifecycle): void {
       } catch { /* storage penuh/diblokir */ }
       syncFilterButtons();
       sendCmd({ action: "setWallhack", filter: uiState.filter });
-      uiState.autoStatus = `📋 Rencana: ${plan.totalTarget} ekor (${profitBadge(plan.netProfit)})`;
+      setStatus(BERBURU_TEXT.planApplied(plan.totalTarget, plan.netProfit), "ok");
       renderPlanPanel();
       renderHud();
     });
@@ -361,7 +378,7 @@ function runRuntime(life: Lifecycle): void {
 
     btnHunt?.addEventListener("click", () => {
       if (uiState.autoHunt) {
-        setAutoHunt(false, "Mode: Manual");
+        setAutoHunt(false, BERBURU_TEXT.statusStopped);
       } else {
         autoGate.reset();
         setAutoHunt(true, "");
@@ -428,10 +445,11 @@ function runRuntime(life: Lifecycle): void {
 
     if (!snap || !snap.ready || !snap.state) {
       statsEl.innerHTML = WAITING_STATS_HTML;
-      if (compassEl) compassEl.textContent = "🧭 Radar menunggu hutan";
-      if (autoStatusEl) autoStatusEl.textContent = uiState.autoStatus || "Mode: Menunggu";
+      if (compassEl) compassEl.textContent = BERBURU_TEXT.compassWaiting;
+      if (uiState.autoStatus) setToneText(autoStatusEl, uiState.autoStatus, uiState.autoTone);
+      else setToneText(autoStatusEl, BERBURU_TEXT.statusWaiting, "wait");
       listEl.innerHTML = "";
-      alertEl.style.display = "none";
+      alertEl.hidden = true;
       return;
     }
 
@@ -441,19 +459,23 @@ function runRuntime(life: Lifecycle): void {
     const nearest = selectBestTarget(animals, uiState.filter);
     if (compassEl) {
       compassEl.textContent = nearest
-        ? `🧭 ${nearest.nama} (${nearest.dist}m) · ${computeRelativeDirection(nearest.relAngle || 0)}`
-        : "🧭 Tidak ada satwa target";
+        ? BERBURU_TEXT.nearest(String(nearest.nama), nearest.dist, computeRelativeDirection(nearest.relAngle || 0))
+        : BERBURU_TEXT.compassNoTarget;
     }
-    if (autoStatusEl) {
-      autoStatusEl.textContent = uiState.autoStatus || (uiState.autoHunt ? "🤖 Auto-Buru aktif" : "Mode: Manual");
-    }
+    if (uiState.autoStatus) setToneText(autoStatusEl, uiState.autoStatus, uiState.autoTone);
+    else if (uiState.autoHunt) setToneText(autoStatusEl, BERBURU_TEXT.statusRunning, "ok");
+    else setToneText(autoStatusEl, BERBURU_TEXT.statusReady);
 
+    // Peringatan: teks + ikon peringatan + role=alert (tanpa animasi berdenyut).
     const alert = alertText(snap);
     if (alert !== null) {
-      alertEl.style.display = "block";
-      alertEl.textContent = alert;
+      if (alertEl.dataset.alertText !== alert) {
+        alertEl.dataset.alertText = alert;
+        alertEl.innerHTML = alertHtml(alert);
+      }
+      alertEl.hidden = false;
     } else {
-      alertEl.style.display = "none";
+      alertEl.hidden = true;
     }
 
     const displayList = displayAnimals(animals, uiState.filter);
@@ -481,6 +503,7 @@ function runRuntime(life: Lifecycle): void {
   function isTooFastToastVisible(): boolean {
     const kabars = document.querySelectorAll('[data-testid="berburu-kabar"], [role="status"]');
     for (const el of kabars) {
+      // ui-text-allow: game DOM text
       if (el.textContent && el.textContent.includes("Terlalu cepat")) return true;
     }
     return false;
@@ -489,12 +512,12 @@ function runRuntime(life: Lifecycle): void {
   function tryClickAmbil(now: number): boolean {
     if (now < uiState.ambilCooldownUntil) {
       const rem = Math.ceil((uiState.ambilCooldownUntil - now) / 1000);
-      uiState.autoStatus = `⏳ Jeda ambil server (${rem}d)...`;
+      setStatus(BERBURU_TEXT.takeCooldown(rem), "wait");
       return false;
     }
     if (isTooFastToastVisible()) {
       uiState.ambilCooldownUntil = now + 8000;
-      uiState.autoStatus = "⏳ Terlalu cepat, tunggu 8d...";
+      setStatus(BERBURU_TEXT.tooFast, "wait");
       return false;
     }
     if (now - uiState.lastAmbilAt < 5000) {
@@ -521,18 +544,18 @@ function runRuntime(life: Lifecycle): void {
     // 0b. Full Auto-Hunt state machine
     if (uiState.autoHunt) {
       if (manual.isPaused(now)) {
-        if (!manual.isHeld()) uiState.autoStatus = "⏸ Lanjut otomatis sebentar lagi...";
+        if (!manual.isHeld()) setStatus(BERBURU_TEXT.resumingSoon, "wait");
         return;
       }
       const quota = parseDailyQuota(document.querySelector('[data-testid="berburu-buku"]')?.textContent);
       const decision = decideAutoHuntAction(snap, uiState.filter, uiState.lockedId, { quota });
-      uiState.autoStatus = decision.reason;
+      setStatus(decision.reason, decision.tone);
       // Kunci target hanya berpindah ke target buruan; bangkai/satwa yang dihindari tidak mengganti kunci.
       if (decisionLocksTarget(decision) && decision.target?.i != null) {
         uiState.lockedId = decision.target.i;
       }
       if (decision.type === "stop") {
-        setAutoHunt(false, decision.reason);
+        setAutoHunt(false, decision.reason, decision.tone);
       } else if (decision.type === "dodge") {
         if (now - uiState.lastDodgeAt > 1500) {
           uiState.lastDodgeAt = now;
@@ -631,14 +654,15 @@ function runRuntime(life: Lifecycle): void {
     if (typeof e.key !== "string" || isTypingTarget(e.target)) return;
     if (e.key === "Escape" && uiState.autoHunt) {
       manual.releaseAll(0);
-      setAutoHunt(false, "Dihentikan manual (Esc)");
+      setAutoHunt(false, BERBURU_TEXT.stoppedEsc);
       return;
     }
+    if (isExtensionUiKeyTarget(e.target)) return; // panah/Space di panel HUD bukan kemudi manual
     if (!manual.press(e.key)) return;
     sendManual({ action: "stopWalk" });
     if (uiState.autoHunt) {
       sendManual({ action: "stopAim" });
-      uiState.autoStatus = "⏸ Manual (WASD). Lanjut otomatis setelah tombol dilepas.";
+      setStatus(BERBURU_TEXT.manualHeld, "wait");
     }
   });
   life.listen<KeyboardEvent>(window, "keyup", (e) => {

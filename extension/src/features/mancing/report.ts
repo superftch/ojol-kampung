@@ -1,6 +1,9 @@
 // Format laporan mancing untuk HUD: jam WIB, durasi, baris riwayat, statistik waktu, dan status
 // autopilot. Murni: waktu sekarang dan state cast dioper pemanggil.
 
+import { formatDuration, formatNumber, UNKNOWN } from "../../shared/format.ts";
+import { crowdLabel, historyActionLabel } from "./hud.ts";
+
 const WIB_OFFSET_MS = 7 * 3600 * 1000;
 const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -25,7 +28,7 @@ export function formatCatchClockFull(tsMs: unknown): string {
 export function formatWaitMinutes(ms: unknown): string {
   if (!isFiniteNumber(ms) || ms < 0) return "";
   const mins = ms / 60000;
-  return `${(mins < 0.05 ? 0 : mins).toFixed(1)} mnt`;
+  return `${formatNumber(mins < 0.05 ? 0 : mins, 1)} min`;
 }
 
 export function formatWaitMmSs(ms: unknown): string {
@@ -34,17 +37,28 @@ export function formatWaitMmSs(ms: unknown): string {
   return `${pad2(Math.floor(totalSec / 60))}:${pad2(totalSec % 60)}`;
 }
 
+/** Durasi ringkas ("45s", "2m 15s", "1h 2m"), dibulatkan ke detik terdekat. Tidak valid → "–". */
 export function formatDurationCompact(ms: unknown): string {
-  if (!isFiniteNumber(ms) || ms < 0) return "-";
-  const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${totalSec}d`;
-  const totalMin = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  if (totalMin < 60) return sec > 0 ? `${totalMin}m ${sec}d` : `${totalMin}m`;
-  const hrs = Math.floor(totalMin / 60);
-  const remMin = totalMin % 60;
-  return remMin > 0 ? `${hrs}j ${remMin}m` : `${hrs}j`;
+  if (!isFiniteNumber(ms) || ms < 0) return UNKNOWN;
+  return formatDuration(Math.round(ms / 1000) * 1000);
 }
+
+/** Nama kehilangan umpan lama (Indonesia, tersimpan sebelum R2) → label English. */
+const LEGACY_LOSS_NAMES: Readonly<Record<string, string>> = {
+  "Tali Putus": "Line snapped",
+  "Ikan Lepas (Kendur)": "Fish escaped (slack line)",
+  "Ikan Lepas (Tab Tidur)": "Fish escaped (tab asleep)",
+  "Ikan Lepas (Telat Sentak)": "Fish escaped (late Sentak)",
+  "Ikan Lepas (Cek Telat)": "Fish escaped (late check)",
+  "Ikan Lepas (Server)": "Fish escaped (server)",
+  "Ikan Lepas": "Fish escaped",
+  "Tarik Kail": "Hook pulled in",
+  "Umpan Dimakan": "Umpan eaten"
+};
+
+const MINUS = "−";
+/** Angka koin bertanda tanpa sufiks satuan ("+1.50", "−0.20", "0.00") untuk kolom/statistik sempit. */
+export const formatSignedKoinNumber = (v: number): string => `${v > 0 ? "+" : v < 0 && formatNumber(Math.abs(v), 2) !== "0.00" ? MINUS : ""}${formatNumber(Math.abs(v), 2)}`;
 
 /** Entri riwayat dari localStorage (bisa versi lama/rusak; semua field opsional). */
 export interface HistoryEntry {
@@ -65,14 +79,16 @@ export function formatHistoryRowData(entry: HistoryEntry | null | undefined) {
   const waitText = formatWaitMmSs(entry?.waitMs);
   const baitText =
     (entry?.bait && String(entry.bait).trim()) ||
-    (entry?.isLoss && entry?.weight ? String(entry.weight).trim() : "-");
-  const nameText = String(entry?.name || "Ikan");
+    (entry?.isLoss && entry?.weight ? String(entry.weight).trim() : "–");
+  const rawName = String(entry?.name || "");
+  const nameText = rawName ? (entry?.isLoss ? LEGACY_LOSS_NAMES[rawName] ?? rawName : rawName) : "Fish";
   const rawWeight = entry?.weight ? String(entry.weight).trim() : "";
-  const weightText = rawWeight && !(entry?.isLoss && rawWeight === baitText) ? rawWeight : "-";
+  const weightText = rawWeight && !(entry?.isLoss && rawWeight === baitText) ? rawWeight : "–";
   const profitVal = typeof entry?.profit === "number" ? entry.profit : 0;
-  const sellText = (typeof entry?.sellPrice === "number" ? entry.sellPrice : 0).toFixed(2);
-  const profitText = `${profitVal > 0 ? "+" : ""}${profitVal.toFixed(2)}`;
-  const actionText = entry?.action ? String(entry.action) : "-";
+  // Satuan koin (sellPrice/profit sudah dalam koin); kolom sempit → tanpa sufiks, satuan di judul kolom.
+  const sellText = formatNumber(typeof entry?.sellPrice === "number" ? entry.sellPrice : 0, 2);
+  const profitText = formatSignedKoinNumber(profitVal);
+  const actionText = entry?.action ? historyActionLabel(entry.action) : "–";
   return {
     timeText,
     waitText,
@@ -89,11 +105,14 @@ export function formatHistoryRowData(entry: HistoryEntry | null | undefined) {
 }
 
 const LOSS_ACTIONS = new Set(["dimakan", "putus", "lepas", "batal", "buang"]);
-const ACTION_COLORS: Record<string, string> = { jual: "#4ade80", simpan: "#60a5fa", umpan: "#c084fc", makan: "#fbbf24" };
 
-export function getHistoryActionColor(action: unknown, isLoss = false): string {
+/** Jenis aksi riwayat untuk gaya kolom Action (`data-act`); warna dipetakan ke token di hud-styles. */
+export type HistoryActionKind = "sold" | "kept" | "bait" | "eaten" | "loss" | "neutral";
+const ACTION_KINDS: Record<string, HistoryActionKind> = { jual: "sold", simpan: "kept", umpan: "bait", makan: "eaten" };
+
+export function getHistoryActionKind(action: unknown, isLoss = false): HistoryActionKind {
   const key = String(action || "").toLowerCase().trim();
-  return ACTION_COLORS[key] ?? (LOSS_ACTIONS.has(key) || isLoss ? "#f87171" : "#9ca3af");
+  return ACTION_KINDS[key] ?? (LOSS_ACTIONS.has(key) || isLoss ? "loss" : "neutral");
 }
 
 export interface CastState {
@@ -157,13 +176,13 @@ export function formatAutopilotLiveStatus(spot: AutopilotSpot | null | undefined
   const bars = typeof spot?.bars === "number"
     ? spot.bars
     : spot?.isFiveBar ? 5 : Math.max(1, Math.min(5, Math.round((spot?.rame ?? spot?.kaya ?? 0) * 5)));
-  const crowdLabel = spot?.isRamai ? "Ramai" : (spot?.rame || 0) >= 0.4 ? "Lumayan" : "Sepi";
-  const targetSummary = spot?.isSyntheticDepthPoint ? `${depthM}m Air Terbuka` : `${depthM}m ${crowdLabel} ${bars}/5`;
+  const crowd = spot?.isRamai ? "Ramai" : (spot?.rame || 0) >= 0.4 ? "Lumayan" : "Sepi";
+  const targetSummary = spot?.isSyntheticDepthPoint ? `${depthM}m open water` : `${depthM}m ${crowdLabel(crowd).toLowerCase()} ${bars}/5`;
   const title = detouringPier
-    ? `⚓ Hindari Dermaga · Go to ${targetSummary}`
-    : avoidingWall ? `↩️ Hindari Batas · Go to ${targetSummary}` : `🧭 Go to ${targetSummary}`;
+    ? `Avoiding the pier · heading to ${targetSummary}`
+    : avoidingWall ? `Avoiding the boundary · heading to ${targetSummary}` : `Heading to ${targetSummary}`;
   const detail = detouringPier
-    ? `${distM}m to go · Memutar utara dermaga · Arah ${degOff}°`
-    : spot?.isSyntheticDepthPoint ? `${distM}m to go · Arah ${degOff}° (aman batas)` : `${distM}m to go · Arah ${degOff}°`;
-  return { title, detail, targetSummary, distM, depthM, bars, crowdLabel };
+    ? `${distM}m to go · going around the north side of the pier · ${degOff}° off course`
+    : spot?.isSyntheticDepthPoint ? `${distM}m to go · ${degOff}° off course (clear of limits)` : `${distM}m to go · ${degOff}° off course`;
+  return { title, detail, targetSummary, distM, depthM, bars, crowdLabel: crowd };
 }

@@ -22,7 +22,8 @@ import {
   type AirsoftSnapshot3d,
   type DocumentLike
 } from "./engine.ts";
-import { createAirsoftHud, type AirsoftHudController } from "./hud.ts";
+import { MESSAGE } from "../../shared/ui-text.ts";
+import { AIRSOFT_TEXT, createAirsoftHud, type AirsoftHudController } from "./hud.ts";
 
 const SETTINGS_KEY = "ks_airsoft_helper_v1";
 const HISTORY_KEY = "ks_airsoft_history_v1";
@@ -128,7 +129,7 @@ export function start(): () => void {
       let on = false;
       stopTitleTimer = life.interval(() => {
         on = !on;
-        document.title = on ? `🔔 ${msg}` : (baseTitle ?? "");
+        document.title = on ? msg : (baseTitle ?? "");
       }, 1000);
     }
 
@@ -148,10 +149,14 @@ export function start(): () => void {
         const data: unknown = await res.json().catch(() => null);
         if (life.disposed) return;
         if (!res.ok) {
-          const errMsg = isObject(data) && isObject(data.error) && typeof data.error.message === "string"
+          // Pesan error dari server = konten game (ditampilkan apa adanya); kode HTTP hanya ke console.
+          const serverMsg = isObject(data) && isObject(data.error) && typeof data.error.message === "string"
             ? data.error.message
-            : `HTTP ${res.status}`;
-          loketErr = errMsg;
+            : null;
+          console.warn(`[Airsoft] Loket fetch failed: HTTP ${res.status}`, serverMsg ?? "");
+          loketErr = res.status === 401
+            ? MESSAGE.signInRequired
+            : serverMsg ? AIRSOFT_TEXT.loketServerError(serverMsg) : AIRSOFT_TEXT.loketLoadFailed;
           return;
         }
         if (isObject(data)) {
@@ -161,7 +166,8 @@ export function start(): () => void {
         loketErr = null;
       } catch (e) {
         if (!life.disposed) {
-          loketErr = String(e instanceof Error ? e.message : e);
+          console.warn("[Airsoft] Loket fetch failed:", e);
+          loketErr = AIRSOFT_TEXT.loketLoadFailed;
         }
       }
     }
@@ -227,8 +233,11 @@ export function start(): () => void {
           onRefresh() {
             void pollLoket(true).then(() => renderHud());
           },
+          historyIdentity() {
+            return { count: history.length, key: `${history.length}:${history[0]?.t ?? 0}` };
+          },
           onResetHistory() {
-            if (!window.confirm("Hapus riwayat laga airsoft di browser ini?")) return;
+            // Dipanggil hanya setelah armed confirm di HUD (tekan kedua dalam jendela waktu).
             history = [];
             saveHistory();
             renderHud();
@@ -301,7 +310,7 @@ export function start(): () => void {
           snap.mulaiDetik <= 10 &&
           (lastMulai == null || lastMulai > 10)
         ) {
-          alertUser("Laga airsoft segera mulai");
+          alertUser(AIRSOFT_TEXT.matchStartingAlert);
         }
         lastMulai = snap.mulaiDetik;
         if (snap.akhir) {
@@ -334,7 +343,7 @@ export function start(): () => void {
       }
       if (sum && ticketId && ticketAlertDue(sum.tiketSisaMs, cfg.warnMinutes, warnedTicketId === ticketId)) {
         warnedTicketId = ticketId;
-        alertUser(`Tiket airsoft sisa ${sum.tiketSisaMenit} menit`);
+        alertUser(AIRSOFT_TEXT.ticketExpiringAlert(sum.tiketSisaMenit));
       }
       renderHud(snap);
     }

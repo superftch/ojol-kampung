@@ -76,8 +76,8 @@ test("futsal snapshot: mode & setelan sinkron divalidasi per kolom", () => {
 });
 
 test("futsal snapshot: baris skor & level stamina", () => {
-  assert.equal(formatScoreLine({ skor: [2, 1], sisa: 125.7 }), "Skor 2 - 1 · 2:05");
-  assert.equal(formatScoreLine({ skor: [0, 0], sisa: null }), "Skor 0 - 0 · 0:00");
+  assert.equal(formatScoreLine({ skor: [2, 1], sisa: 125.7 }), "Score 2 - 1 · 2:05");
+  assert.equal(formatScoreLine({ skor: [0, 0], sisa: null }), "Score 0 - 0 · 0:00");
   assert.deepEqual([10, 30, 49, 50].map(staminaLevel), ["crit", "warn", "warn", "ok"]);
 });
 

@@ -2,6 +2,8 @@
 // GET /api/daily, POST /api/daily/sell). createKulkasStore() memiliki state inventory dan aksi
 // jual/makan/pindah/ambil; I/O (fetch, jam, render, sinkron profil) disuntikkan sehingga modul
 // ini tanpa DOM/chrome dan bisa diuji lewat import. Endpoint & payload sama dengan sebelum dipisah.
+import { formatKoinDelta } from "../../shared/format.ts";
+import type { Tone } from "../../shared/hud-shell.ts";
 
 export interface TasFish {
   lemparId?: unknown;
@@ -51,7 +53,8 @@ export interface KulkasState {
   lastSync: number;
   busy: boolean;
   statusText: string;
-  statusColor: string;
+  /** Tone baris status aksi (ikon + warna di panel); null = netral. */
+  statusTone: Tone | null;
   selectedTasIds: Set<string>;
   selectedKulkasBahans: Set<string>;
   /** Server menjawab rumah tanpa kulkas: auto-pindah berhenti sampai diaktifkan ulang. */
@@ -77,19 +80,37 @@ export const createKulkasState = (): KulkasState => ({
   lastSync: 0,
   busy: false,
   statusText: "",
-  statusColor: "#9ca3af",
+  statusTone: null,
   selectedTasIds: new Set(),
   selectedKulkasBahans: new Set(),
   noFridge: false
 });
 
 const SYNC_TTL_MS = 15000;
+const NO_FRIDGE_MESSAGE = "No Kulkas at home yet. Place one via Tata Rumah.";
 const BATCH_GAP_MS = 260;
 
 export function extractApiError(body: unknown, status: number): string {
-  const b = body as { error?: { message?: string }; message?: string } | null | undefined;
-  return b?.error?.message || b?.message || `HTTP ${status}`;
+  return serverMessage(body) || `HTTP ${status}`;
 }
+
+/** Pesan galat dari server game (konten game, ditampilkan apa adanya), atau "" bila tidak ada. */
+export function serverMessage(body: unknown): string {
+  const b = body as { error?: { message?: unknown } | unknown; message?: unknown } | null | undefined;
+  const nested = b && typeof b.error === "object" && b.error ? (b.error as { message?: unknown }).message : undefined;
+  const text = typeof nested === "string" ? nested : typeof b?.error === "string" ? b.error : typeof b?.message === "string" ? b.message : "";
+  return text.trim();
+}
+
+/** Galat dengan teks dari server; `failMessage` menampilkan teks itu, bukan kode HTTP. */
+class ServerError extends Error {
+  readonly serverText: string;
+  constructor(serverText: string, detail: string) {
+    super(detail);
+    this.serverText = serverText;
+  }
+}
+const serverError = (body: unknown, status: number): ServerError => new ServerError(serverMessage(body), extractApiError(body, status));
 
 /** ID aksi habiskan (lemparId) sebagai string; "" bila belum ada (tas.isi dari /api/pancing tidak membawanya). */
 export function getTasFishId(item: unknown): string {
@@ -135,7 +156,14 @@ export interface KulkasDeps {
   requestId(): string;
 }
 
-const errorMessage = (e: unknown, fallback: string): string => (e instanceof Error && e.message) || fallback;
+/** Pesan UI untuk aksi gagal: detail teknis/server hanya ke console (Diagnostics), bukan ke HUD. */
+const failMessage = (e: unknown, message: string): string => {
+  console.warn(`[AutoMancing] ${message}`, e);
+  // Teks penolakan dari server game ditampilkan apa adanya (CONTENT-GUIDELINES §1.7); kode HTTP tidak.
+  if (e instanceof ServerError && e.serverText) return e.serverText;
+  if (e instanceof Error && e.message === NO_FRIDGE_MESSAGE) return NO_FRIDGE_MESSAGE;
+  return message;
+};
 
 export function createKulkasStore(deps: KulkasDeps) {
   const state = createKulkasState();
@@ -149,7 +177,7 @@ export function createKulkasStore(deps: KulkasDeps) {
 
   async function readOk(res: FetchResponse): Promise<Record<string, unknown> | null> {
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok) throw new Error(extractApiError(body, res.status));
+    if (!res.ok) throw serverError(body, res.status);
     return body;
   }
 
@@ -195,11 +223,11 @@ export function createKulkasStore(deps: KulkasDeps) {
             .then(async (res) => {
               if (!res.ok) {
                 const errBody = await res.json().catch(() => null);
-                throw new Error(extractApiError(errBody, res.status));
+                throw serverError(errBody, res.status);
               }
               applyKulkasPayload(await res.json());
             })
-            .catch((e: unknown) => { state.error = errorMessage(e, "Gagal memuat kulkas"); })
+            .catch((e: unknown) => { state.error = failMessage(e, "Couldn't load Kulkas. Press Refresh to try again."); })
         : Promise.resolve();
 
       const dailyPromise = needDaily
@@ -207,7 +235,7 @@ export function createKulkasStore(deps: KulkasDeps) {
             .then(async (res) => {
               if (!res.ok) {
                 const errBody = await res.json().catch(() => null);
-                throw new Error(extractApiError(errBody, res.status));
+                throw serverError(errBody, res.status);
               }
               const data = (await res.json().catch(() => null)) as { bag?: unknown; ikanLaut?: unknown } | null;
               const bagList = Array.isArray(data?.bag) ? (data.bag as Array<BagItem | null>) : [];
@@ -223,7 +251,7 @@ export function createKulkasStore(deps: KulkasDeps) {
               state.dailyError = null;
               state.lastDailySync = deps.now();
             })
-            .catch((e: unknown) => { state.dailyError = errorMessage(e, "Gagal memuat daftar ikan harian"); })
+            .catch((e: unknown) => { state.dailyError = failMessage(e, "Couldn't load Tas fish IDs."); })
         : Promise.resolve();
 
       await Promise.all([kulkasPromise, dailyPromise]);
@@ -236,36 +264,36 @@ export function createKulkasStore(deps: KulkasDeps) {
   }
 
   async function moveTasToKulkas(qtyOverride: number | null = null): Promise<{ ok: boolean; moved?: number; error?: string }> {
-    if (state.busy) return { ok: false, error: "Sedang memproses aksi lain" };
+    if (state.busy) return { ok: false, error: "Another action is in progress." };
     state.busy = true;
-    state.statusText = "Memindahkan ikan ke Kulkas...";
-    state.statusColor = "#67e8f9";
+    state.statusText = "Moving fish to Kulkas…";
+    state.statusTone = "wait";
     deps.render();
     try {
       const k = await fetchKulkasData(true, false);
       if (!k.kulkas) {
         state.noFridge = true;
-        throw new Error("Kulkas belum terpasang di rumah.");
+        throw new Error(NO_FRIDGE_MESSAGE);
       }
       const availableLaut = k.sumberLaut;
       if (availableLaut <= 0) {
-        state.statusText = "Tidak ada ikan laut di Tas untuk dipindah.";
-        state.statusColor = "#9ca3af";
+        state.statusText = "No sea fish in Tas to move.";
+        state.statusTone = "info";
         return { ok: true, moved: 0 };
       }
       const moveQty = qtyOverride != null ? Math.min(availableLaut, Math.max(1, qtyOverride)) : availableLaut;
       const body = await readOk(await post("/api/rumah/kulkas", { aksi: "masuk", sumber: "laut", bahan: "ikan", qty: moveQty }));
       if (body?.kulkas) applyKulkasPayload(body.kulkas);
       state.selectedTasIds.clear();
-      state.statusText = `✅ ${moveQty} ikan laut dipindah ke Kulkas (awet ${state.awetHari} hari).`;
-      state.statusColor = "#4ade80";
+      state.statusText = `Moved ${moveQty} sea fish to Kulkas (keeps ${state.awetHari} days).`;
+      state.statusTone = "ok";
       await Promise.all([deps.fetchPancingData(true), fetchKulkasData(true, true)]);
       return { ok: true, moved: moveQty };
     } catch (e) {
-      const message = e instanceof Error ? e.message : undefined;
-      state.statusText = `⚠️ ${message || "Gagal pindah ke kulkas"}`;
-      state.statusColor = "#f87171";
-      return { ok: false, ...(message !== undefined ? { error: message } : {}) };
+      const message = state.noFridge ? NO_FRIDGE_MESSAGE : failMessage(e, "Couldn't move fish to Kulkas. Try again.");
+      state.statusText = message;
+      state.statusTone = "fail";
+      return { ok: false, error: message };
     } finally {
       state.busy = false;
       deps.render();
@@ -277,8 +305,8 @@ export function createKulkasStore(deps: KulkasDeps) {
     if (state.busy || !Array.isArray(items) || items.length === 0) return;
     const actionable = sortTasIkanByPriceDesc(items).filter((item) => getTasFishId(item) !== "");
     if (actionable.length === 0) {
-      state.statusText = "⚠️ ID ikan belum termuat. Klik Refresh lalu coba lagi.";
-      state.statusColor = "#f59e0b";
+      state.statusText = "Fish IDs aren't loaded yet. Press Refresh, then try again.";
+      state.statusTone = "warn";
       deps.render();
       return;
     }
@@ -295,17 +323,18 @@ export function createKulkasStore(deps: KulkasDeps) {
         const fishId = getTasFishId(item);
         if (!fishId) continue;
         if (isSell && profile.jualHariIni >= profile.jualMaks) {
-          stoppedReason = `Jatah jual harian penuh (${profile.jualMaks}/${profile.jualMaks})`;
+          stoppedReason = `Daily sell quota used (${profile.jualMaks}/${profile.jualMaks})`;
           break;
         }
-        state.statusText = `${isSell ? "Menjual" : "Memakan"} ${i + 1}/${actionable.length}: ${item.nama}...`;
-        state.statusColor = "#38bdf8";
+        state.statusText = `${isSell ? "Selling" : "Eating"} ${i + 1}/${actionable.length}: ${item.nama}…`;
+        state.statusTone = "wait";
         deps.render();
 
         const res = await post("/api/pancing", { aksi: "habiskan", id: item.lemparId, pilihan });
         const body = (await res.json().catch(() => null)) as { hargaMilli?: unknown; makan?: unknown } | null;
         if (!res.ok) {
-          stoppedReason = extractApiError(body, res.status);
+          console.warn(`[AutoMancing] ${pilihan} ditolak server:`, extractApiError(body, res.status));
+          stoppedReason = serverMessage(body).replace(/\.$/, "") || (isSell ? "The game refused the sale" : "The game refused to eat this fish");
           break;
         }
         doneCount++;
@@ -321,16 +350,16 @@ export function createKulkasStore(deps: KulkasDeps) {
       }
       await Promise.all([deps.fetchPancingData(true), fetchKulkasData(true, true)]);
       if (doneCount > 0) {
-        const detail = isSell ? `+${totalKoin.toFixed(2)} koin` : (totalMakan > 0 ? `Makan +${totalMakan}` : "selesai");
-        state.statusText = `✅ ${doneCount} ikan ${isSell ? "terjual" : "dimakan"} (${detail})${stoppedReason ? ` · ${stoppedReason}` : ""}`;
-        state.statusColor = "#4ade80";
+        const detail = isSell ? formatKoinDelta(totalKoin) : (totalMakan > 0 ? `Makan +${totalMakan}` : "done");
+        state.statusText = `${isSell ? "Sold" : "Ate"} ${doneCount} fish (${detail})${stoppedReason ? ` · ${stoppedReason}.` : ""}`;
+        state.statusTone = "ok";
       } else if (stoppedReason) {
-        state.statusText = `⚠️ ${stoppedReason}`;
-        state.statusColor = "#f59e0b";
+        state.statusText = `${stoppedReason}.`;
+        state.statusTone = "warn";
       }
     } catch (e) {
-      state.statusText = `⚠️ ${errorMessage(e, "Gagal memproses ikan")}`;
-      state.statusColor = "#f87171";
+      state.statusText = failMessage(e, `Couldn't ${isSell ? "sell" : "eat"} fish. Try again.`);
+      state.statusTone = "fail";
     } finally {
       state.busy = false;
       deps.render();
@@ -340,15 +369,15 @@ export function createKulkasStore(deps: KulkasDeps) {
   async function runKulkasAction(aksi: "buang" | "ambil", bahanList: Array<{ bahan: string; qty: number }> = []): Promise<void> {
     if (state.busy) return;
     state.busy = true;
-    state.statusText = aksi === "buang" ? "Membuang bahan basi..." : "Mengambil dari Kulkas ke Tas Harian...";
-    state.statusColor = "#38bdf8";
+    state.statusText = aksi === "buang" ? "Discarding spoiled items…" : "Taking items from Kulkas to Tas Harian…";
+    state.statusTone = "wait";
     deps.render();
     try {
       if (aksi === "buang") {
         const body = await readOk(await post("/api/rumah/kulkas", { aksi: "buang" }));
         if (body?.kulkas) applyKulkasPayload(body.kulkas);
-        state.statusText = `✅ ${body?.dibuang || 0} bahan basi dibuang.`;
-        state.statusColor = "#4ade80";
+        state.statusText = `Discarded ${body?.dibuang || 0} spoiled items.`;
+        state.statusTone = "ok";
       } else if (aksi === "ambil") {
         let totalTaken = 0;
         for (const entry of bahanList) {
@@ -359,12 +388,12 @@ export function createKulkasStore(deps: KulkasDeps) {
           state.selectedKulkasBahans.delete(entry.bahan);
         }
         await fetchKulkasData(true, true);
-        state.statusText = `✅ ${totalTaken} item diambil ke Tas Harian.`;
-        state.statusColor = "#4ade80";
+        state.statusText = `Took ${totalTaken} items to Tas Harian.`;
+        state.statusTone = "ok";
       }
     } catch (e) {
-      state.statusText = `⚠️ ${errorMessage(e, "Aksi kulkas gagal")}`;
-      state.statusColor = "#f87171";
+      state.statusText = failMessage(e, aksi === "buang" ? "Couldn't discard spoiled items. Try again." : "Couldn't take items from Kulkas. Try again.");
+      state.statusTone = "fail";
     } finally {
       state.busy = false;
       deps.render();
@@ -374,18 +403,18 @@ export function createKulkasStore(deps: KulkasDeps) {
   async function sellDailyBagIkan(qty: number): Promise<void> {
     if (state.busy || !qty || qty <= 0) return;
     state.busy = true;
-    state.statusText = `Menjual ${qty} ikan dari Tas Harian...`;
-    state.statusColor = "#38bdf8";
+    state.statusText = `Selling ${qty} fish from Tas Harian…`;
+    state.statusTone = "wait";
     deps.render();
     try {
       await readOk(await post("/api/daily/sell", { item: "ikan", qty, requestId: deps.requestId() }));
       await fetchKulkasData(true, true);
       await deps.fetchPancingData(true);
-      state.statusText = `✅ ${qty} ikan di Tas Harian terjual.`;
-      state.statusColor = "#4ade80";
+      state.statusText = `Sold ${qty} fish from Tas Harian.`;
+      state.statusTone = "ok";
     } catch (e) {
-      state.statusText = `⚠️ ${errorMessage(e, "Gagal jual ikan harian")}`;
-      state.statusColor = "#f87171";
+      state.statusText = failMessage(e, "Couldn't sell Tas Harian fish. Try again.");
+      state.statusTone = "fail";
     } finally {
       state.busy = false;
       deps.render();

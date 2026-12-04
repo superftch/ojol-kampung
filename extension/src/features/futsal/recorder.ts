@@ -143,12 +143,15 @@ export const UPLOAD_RETRY_DELAYS_MS = [5000, 20000] as const;
  * Upload gagal yang layak dicoba ulang: gangguan jaringan, timeout, 5xx, atau 429. Penolakan 4xx lain
  * (payload ditolak, terlalu besar) tidak akan berubah bila dikirim ulang.
  */
+/** Pesan error unggahan (background → Diagnostics); juga penanda "jangan dicoba lagi". */
+export const UPLOAD_ERROR_TOO_LARGE = "Log too large";
+
 export function uploadRetryDelayMs(error: string, attempt: number): number | null {
   const delay = UPLOAD_RETRY_DELAYS_MS[attempt];
   if (delay === undefined) return null;
   const code = /^HTTP (\d{3})/.exec(error)?.[1];
   if (code && code !== "429" && code.startsWith("4")) return null;
-  if (error === "Log terlalu besar") return null;
+  if (error === UPLOAD_ERROR_TOO_LARGE) return null;
   return delay;
 }
 

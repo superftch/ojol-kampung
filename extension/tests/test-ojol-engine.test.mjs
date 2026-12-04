@@ -581,9 +581,9 @@ test("parser data tak tepercaya: config/stats localStorage, /api/ojol, dan detai
   assert.deepEqual(parseNavTick({ hasRoute: "yes", distToFinal: NaN }), { hasRoute: false, distToFinal: null });
   assert.deepEqual(parseNavTick({ hasRoute: true, distToFinal: 12.4 }), { hasRoute: true, distToFinal: 12.4 });
 
-  assert.equal(describeRemaining({ hasRoute: true, distToFinal: 12.4 }, "x"), "(sisa 12 petak)");
-  assert.equal(describeRemaining(null, "Jemput: Pasar · sisa 9 petak"), "(sisa 9 petak)");
-  assert.equal(describeRemaining(null, "Jemput"), "(mengikuti rute)");
+  assert.equal(describeRemaining({ hasRoute: true, distToFinal: 12.4 }, "x"), "(12 tiles left)");
+  assert.equal(describeRemaining(null, "Jemput: Pasar · sisa 9 petak"), "(9 tiles left)");
+  assert.equal(describeRemaining(null, "Jemput"), "(following the route)");
   assert.equal(describeRemaining(null, null), "");
 });
 
@@ -733,7 +733,7 @@ test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak mema
   assert.equal(saved.autoOjol, true);
   assert.equal(saved.autoKebutuhan, false);
   assert.equal(saved.minBensin, 20);
-  assert.equal(btn.textContent, "⏹ Berhenti");
+  assert.equal(btn.textContent, "Stop");
   btn.onclick();
   assert.equal(JSON.stringify(env.dispatched.at(-1).detail), JSON.stringify({ action: "stop" }), "berhenti mematikan autopilot");
   stop();
@@ -768,8 +768,10 @@ test("ojol/content.ts: kode cek pengemudi tidak dibaca, diisi, maupun dikirim; A
   assert.ok(!fetches.some((u) => u.includes("/api/ojol/cek")), "gambar kode cek tidak diambil");
   assert.equal(cekInput.value, "", "input kode cek tidak diisi");
   assert.deepEqual(clicks, [], "tidak ada event ke elemen verifikasi");
-  assert.match(env.byId.get("ks-ojol-status-text").textContent, /Kode cek muncul/, "status HUD meminta pemain menyelesaikan kode cek");
+  const statusEl = env.byId.get("ks-ojol-status-text");
+  assert.match(statusEl.innerHTML, /Driver check code shown/, "status HUD meminta pemain menyelesaikan kode cek");
+  assert.equal(statusEl.dataset.tone, "warn", "status menunggu pemain bertanda peringatan (bukan hanya warna)");
   const log = env.byId.get("ks-ojol-log");
-  assert.ok(!log || (log.innerHTML.match(/Kode cek pengemudi muncul/g) || []).length <= 1, "pemberitahuan ditulis sekali");
+  assert.ok(!log || (log.innerHTML.match(/Driver check code appeared/g) || []).length <= 1, "pemberitahuan ditulis sekali");
   stop();
 });

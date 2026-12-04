@@ -142,7 +142,7 @@ const HOOK_POLA: readonly [string, (v: unknown) => boolean][] = [
   ["kartu", (v) => typeof v === "boolean"],
   ["cerita", (v) => typeof v === "boolean"],
   ["keluar", (v) => typeof v === "boolean"],
-  ["jam server", (v) => isFiniteNum(v)],
+  ["server clock", (v) => isFiniteNum(v)],
   ["terdekat", (v) => v === null || (isObj(v) && typeof v.id === "string")],
   ["jeda", (v) => v === null || isFiniteNum(v)],
   ["sudah", isStrArr],
@@ -175,7 +175,7 @@ export function tpuStateFromComponent(node: Obj): TpuFiberState {
   }
   for (let i = 0; i < HOOK_POLA.length; i++) {
     const [nama, cek] = HOOK_POLA[i] ?? ["?", () => false];
-    if (i >= states.length || !cek(states[i])) return { ...base, alasan: `hook #${i} (${nama}) tidak sesuai bundle` };
+    if (i >= states.length || !cek(states[i])) return { ...base, alasan: `hook #${i} (${nama}) doesn't match the game version` };
   }
   const [, , , , , w, , , , , , B, N, L, $, _] = states;
   return {
@@ -389,7 +389,7 @@ export function installTpuGaris(life: Lifecycle): void {
     const ctors = scene ? threeCtorsFrom(scene) : null;
     matType = ctors?.matType ?? "";
     if (!scene || !ctors) {
-      report(false, 0, scene ? "mesh/material Three.js tidak ditemukan di scene" : "scene TPU belum siap");
+      report(false, 0, scene ? "line material not found in the scene" : "TPU scene isn't ready yet");
       return;
     }
     for (const item of items) {
@@ -430,14 +430,14 @@ export function installTpuGaris(life: Lifecycle): void {
       stopFollow = life.interval(follow, 33);
     }
     const tampil = meshes.filter((m) => !m.glow && m.mesh.visible).length;
-    report(meshes.length > 0 && tampil > 0, meshes.length / 2, meshes.length === 0 ? "gagal membuat mesh garis" : tampil ? null : "posisi pemain belum terbaca");
+    report(meshes.length > 0 && tampil > 0, meshes.length / 2, meshes.length === 0 ? "couldn't create the lines" : tampil ? null : "player position not read yet");
   };
 
   life.listen<CustomEvent<unknown>>(window, "ks_tpu_garis", (e) => {
     const { on, items } = parseTpuGaris(e.detail);
     const inst = getInstance("tpu");
     if (!on || !isObj(inst) || items.length === 0) {
-      if (on && items.length > 0) report(false, 0, "scene TPU belum tertangkap");
+      if (on && items.length > 0) report(false, 0, "TPU scene not captured yet");
       clear();
       return;
     }

@@ -169,6 +169,6 @@ test("futsal recorder: upload dicoba ulang hanya untuk gangguan sementara", () =
   assert.equal(uploadRetryDelayMs("HTTP 429: Terlalu banyak upload", 0), 5000);
   assert.equal(uploadRetryDelayMs("HTTP 400: schemaVersion harus 2", 0), null);
   assert.equal(uploadRetryDelayMs("HTTP 413", 0), null);
-  assert.equal(uploadRetryDelayMs("Log terlalu besar", 0), null);
+  assert.equal(uploadRetryDelayMs("Log too large", 0), null);
   assert.equal(uploadRetryDelayMs("HTTP 503", 2), null, "maksimal dua kali ulang");
 });

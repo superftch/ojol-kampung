@@ -59,7 +59,8 @@ test("toko umpan: stok habis & tidak boleh beli -> berhenti dengan notice, tidak
     isTernakMode: false, preferPack5: false, apiStock: () => 0
   });
   assert.equal(res.kind, "stopped");
-  assert.match(res.notice.title, /Umpan Habis/);
+  assert.match(res.notice.title, /Out of Umpan/);
+  assert.equal(res.notice.state, "stopped");
   assert.deepEqual(clicks, ["tutup"]);
 });
 

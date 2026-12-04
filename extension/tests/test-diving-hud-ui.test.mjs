@@ -6,12 +6,16 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 // Menjalankan diving/content.ts asli di vm dengan DOM tiruan dan jam palsu, lalu memicu event
-// dari inject.js. Tujuannya: tombol Auto Jalan/STOP benar-benar berubah, dan tidak ada
+// dari inject.js. Tujuannya: tombol Start/Stop autopilot benar-benar berubah, dan tidak ada
 // ReferenceError di penanganan event (mis. variabel rantai yang belum didefinisikan).
 
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 import { runModule } from "./helpers/bundle.mjs";
 const read = (f) => fs.readFileSync(path.join(dir, f), "utf-8");
+
+/** Teks terlihat elemen tiruan: innerHTML (ikon/tone dipasang lewat markup) tanpa tag, atau textContent. */
+const shown = (el) => (el.innerHTML ? el.innerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "") : el.textContent);
+const EMOJI = /\p{Extended_Pictographic}/u;
 
 function makeEnv(initialStorage = {}, { initialClock = Date.UTC(2026, 10, 26, 3), getConfig, random = Math.random } = {}) {
   let clock = initialClock;
@@ -149,7 +153,7 @@ test("HUD diving: kontrol berburu ikan, rute 3D, dan teleport ikut dirender", ()
   for (const id of ids) assert.ok(env.get(id), `#${id} tidak ada di HUD`);
 });
 
-test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
+test("HUD diving: tombol Start / Stop autopilot", async (t) => {
   await t.test("HUD tidak menyuntik <script>; diving/open.ts dimuat lewat entrypoint dunia halaman", () => {
     const env = makeEnv();
     assert.equal(env.appended.filter((e) => e.tag === "script").length, 0);
@@ -157,12 +161,14 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     // esbuild di test-diving-hunt.
   });
 
-  await t.test("awal: tombol biru 'Auto Jalan', tanpa animasi", () => {
+  await t.test("awal: tombol biru 'Start', tanpa animasi", () => {
     const env = makeEnv();
     const btn = env.get("ks-hud-autopilot-btn");
     assert.ok(btn, "tombol HUD harus ada");
     assert.equal(btn.dataset.apMode, "idle");
-    assert.match(btn.textContent, /Auto Jalan/);
+    assert.equal(shown(btn), "Start");
+    assert.match(btn.innerHTML, /^<svg class="kp-icon[^"]*"/, "ikon start dipasang di presentasi");
+    // Teks awal pil/aksi live ada di markup (test-ui-r2-diving); DOM tiruan tidak mengurai teks innerHTML.
   });
 
   function startRun(env) {
@@ -176,18 +182,22 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     return cmd.target;
   }
 
-  await t.test("jalan: tombol merah berdenyut 'STOP', beda jelas dari idle", () => {
+  await t.test("jalan: tombol merah berdenyut 'Stop', beda jelas dari idle", () => {
     const env = makeEnv();
     startRun(env);
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "run");
-    assert.match(btn.textContent, /STOP/);
+    assert.equal(shown(btn), "Stop");
     const radar = env.get("ks-radar-autopilot-btn");
-    assert.match(radar.textContent, /Batalkan/);
+    assert.equal(shown(radar), "Stop autopilot");
+    env.send("ks_diving_tick", { liveAction: "🏊 Swimming to Kerang #1 (3.0 m)" });
+    assert.equal(env.get("ks-diving-live-pill").textContent, "Running");
+    assert.equal(env.get("ks-diving-live-pill").dataset.live, "true");
+    assert.equal(env.get("ks-compass-badge").textContent, "Running");
     assert.equal(radar.dataset.apMode, "run");
   });
 
-  await t.test("klik STOP: kirim stop, lalu tombol kembali ke 'Auto Jalan' dan judul memberi tahu", () => {
+  await t.test("klik Stop: kirim stop, lalu tombol kembali ke 'Start' dan judul memberi tahu", () => {
     const env = makeEnv();
     const target = startRun(env);
     env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
@@ -196,11 +206,13 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.frame();
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "idle");
-    assert.match(btn.textContent, /Auto Jalan/);
-    assert.match(env.get("ks-compass-title").textContent, /dihentikan manual/);
+    assert.equal(shown(btn), "Start");
+    const title = env.get("ks-compass-title");
+    assert.equal(shown(title), "Stopped: stopped manually");
+    assert.equal(title.dataset.tone, "warn", "status berhenti bertone warn (ikon dari tone, bukan emoji)");
   });
 
-  await t.test("jeda rantai: tombol kuning 'STOP (jeda)', klik membatalkan rantai", () => {
+  await t.test("jeda rantai: tombol kuning 'Stop (waiting)', klik membatalkan rantai", () => {
     const env = makeEnv();
     const target = startRun(env);
     env.send("ks_autopilot_status", { active: false, reason: "arrived", target });
@@ -208,8 +220,13 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.frame();
     const btn = env.get("ks-hud-autopilot-btn");
     assert.equal(btn.dataset.apMode, "wait");
-    assert.match(btn.textContent, /STOP \(jeda\)/);
-    assert.match(env.get("ks-compass-title").textContent, /lanjut \d+ dtk/);
+    assert.equal(shown(btn), "Stop (waiting)");
+    env.send("ks_diving_tick", { liveAction: "Ready. Press Start." });
+    assert.equal(env.get("ks-diving-live-pill").textContent, "Waiting");
+    assert.equal(env.get("ks-diving-live-action").textContent, "Ready. Press Start.");
+    assert.match(shown(env.get("ks-compass-title")), /^Kerang #\d+ opened · next in \d+s \(press Stop to cancel\)$/);
+    assert.equal(env.get("ks-compass-title").dataset.tone, "wait");
+    assert.equal(env.get("ks-compass-hud").dataset.frame, "wait");
 
     const before = env.commands.length;
     btn.onclick({ stopPropagation() {} });
@@ -257,15 +274,18 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.send("ks_autopilot_shark", { mode: "flee", dist: 42.3, depth: 31 });
     env.frame();
     const title = env.get("ks-compass-title");
-    assert.match(title.textContent, /HIU! Kabur naik/);
-    assert.match(title.textContent, /42 m/);
-    assert.equal(title.style.color, "#ef4444");
+    assert.match(shown(title), /^Shark! Swimming up/);
+    assert.match(shown(title), /42 m/);
+    assert.equal(title.dataset.tone, "fail");
+    assert.equal(env.get("ks-compass-hud").dataset.frame, "shark");
     env.send("ks_autopilot_shark", { mode: "hide", dist: 60, depth: 4.4 });
     env.frame();
-    assert.match(title.textContent, /menunggu hiu pergi/);
+    assert.match(shown(title), /waiting for the shark to leave/);
+    assert.equal(title.dataset.tone, "warn");
     env.send("ks_autopilot_shark", { mode: "clear" });
     env.frame();
-    assert.doesNotMatch(title.textContent, /hiu/i);
+    assert.doesNotMatch(shown(title), /shark/i);
+    assert.doesNotMatch(shown(title), EMOJI);
   });
 
   // Kerang yang dipilih rantai otomatis setelah kerang pertama terbuka (filter "Semua").
@@ -322,12 +342,12 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     const env = makeEnv();
     let copied = null;
     env.win.navigator.clipboard = { writeText: (t) => { copied = t; return Promise.resolve(); } };
-    env.win.addEventListener("ks_diving_dump", () => env.send("ks_diving_dump_result", { text: "LOG-ISI" }));
+    env.win.addEventListener("ks_diving_dump", () => env.send("ks_diving_dump_result", { text: "LOG-ISI\nBARIS-2" }));
     env.get("ks-copy-log-btn").onclick();
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(copied, "LOG-ISI");
-    assert.match(env.get("ks-copy-log-btn").textContent, /tersalin/);
+    assert.equal(copied, "LOG-ISI\nBARIS-2");
+    assert.equal(env.get("ks-copy-log-btn").textContent, "2 lines copied");
   });
 
   await t.test("toggle humanize: default aktif, bisa dinonaktifkan dan disimpan", () => {
@@ -373,7 +393,7 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     // Pilih mode Prioritas 300
     env.get("ks-filter-priority").onclick();
     assert.equal(env.storage.get("ks_diving_route_mode"), "prioritas_300");
-    assert.match(env.get("ks-route-summary").innerHTML, /Prioritas 300/);
+    assert.match(env.get("ks-route-summary").innerHTML, /300 first/);
 
     env.get("ks-pick-nearest").onclick();
     env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
@@ -387,7 +407,7 @@ test("HUD diving: tombol Auto Jalan / STOP", async (t) => {
     env.frame();
     env.get("ks-filter-potensial").onclick();
     assert.equal(env.storage.get("ks_diving_route_mode"), "potensial");
-    assert.match(env.get("ks-route-summary").innerHTML, /Semua Terdekat/);
+    assert.match(env.get("ks-route-summary").innerHTML, /Nearest 100\/300/);
   });
 });
 
@@ -405,8 +425,8 @@ test("HUD: #36 di lokasi yang dilaporkan langsung dilewati dan Auto Jalan memili
   const env = makeEnv({}, { initialClock: REPORT_CLOCK });
   showShells(env, [BLOCKED_SHELL, NEXT_SHELL]);
   assert.equal(env.get("ks-item-36").tag, "div");
-  assert.match(env.get("ks-stat-skipped").textContent, /Dilewati: 1/);
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  assert.match(env.get("ks-stat-skipped").textContent, /Skipped: 1 Kerang/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/2/);
   env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
   assert.equal(env.commands.at(-1).target.i, 51);
 
@@ -430,14 +450,15 @@ test("HUD: skip manual #36 bertahan saat reload dan bisa dibatalkan per kerang",
   showShells(env, [REPORT_SHELL, NEXT_SHELL]);
   env.get("ks-item-36").onclick();
   env.get("ks-skip-shell").onclick();
-  assert.match(env.get("ks-stat-skipped").textContent, /Dilewati: 1/);
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  assert.match(env.get("ks-stat-skipped").textContent, /Skipped: 1 Kerang/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/2/);
   assert.match(env.get("ks-route-summary").innerHTML, /<b>1<\/b>/);
   assert.equal(env.commands.length, 0);
 
   const reload = makeEnv(Object.fromEntries(env.storage), { initialClock: REPORT_CLOCK });
   showShells(reload, [REPORT_SHELL, NEXT_SHELL]);
-  assert.equal(reload.get("ks-retry-shell-36").textContent, "Coba Lagi");
+  assert.equal(reload.get("ks-retry-shell-36").textContent, "Retry");
+  assert.equal(reload.get("ks-retry-shell-36").ariaLabel, "Retry Kerang #36");
   reload.get("ks-retry-shell-36").onclick();
   assert.equal(reload.get("ks-retry-shell-36"), undefined);
   assert.match(reload.get("ks-target-title").textContent, /#36/);
@@ -506,9 +527,9 @@ test("HUD: layout WIB baru tidak mewarisi skip untuk ID #36 yang berganti lokasi
 test("HUD: fallback 72 kerang dan status buka dihitung dari ID unik yang terlihat", () => {
   const history = [...Array.from({ length: 70 }, (_, i) => i + 1), 1, 99, "0", null];
   const env = makeEnv({ [`ks_opened_kerang_${REPORT_DAY}`]: JSON.stringify(history) }, { initialClock: REPORT_CLOCK });
-  assert.match(env.get("ks-stat-total-opened").textContent, /70 \/ 72/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /70\/72/);
   showShells(env, [REPORT_SHELL, NEXT_SHELL, NEXT_SHELL, { i: 71, x: -49.5, z: -127.2, d: 7, dibuka: true }]);
-  assert.match(env.get("ks-stat-total-opened").textContent, /3 \/ 3/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /3\/3/);
   assert.match(env.get("ks-route-summary").innerHTML, /<b>0<\/b>/);
 });
 
@@ -516,22 +537,22 @@ test("HUD: config OTA mengubah daftar fallback dan scene mengambil alih jumlah",
   let resolve;
   const config = new Promise(done => { resolve = done; });
   const env = makeEnv({}, { getConfig: () => config });
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 72/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/72/);
   resolve({ schemaVersion: 1, shellCount: 64 });
   await new Promise(setImmediate);
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 64/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/64/);
   showShells(env, [REPORT_SHELL, NEXT_SHELL]);
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/2/);
 });
 
 test("HUD: respons OTA yang datang terlambat tidak menimpa scene game", async () => {
   const env = makeEnv({}, { getConfig: async () => ({ schemaVersion: 1, shellCount: 64 }) });
   showShells(env, [REPORT_SHELL, NEXT_SHELL]);
   await new Promise(setImmediate);
-  assert.match(env.get("ks-stat-total-opened").textContent, /0 \/ 2/);
+  assert.match(env.get("ks-stat-total-opened").textContent, /0\/2/);
 });
 
-test("HUD: tombol ESP 2D dan Chams 3D ikan default OFF dan mengirim ks_fish_wallhack_config saat diklik", () => {
+test("HUD: tombol ESP dan Chams ikan default Disabled dan mengirim ks_fish_wallhack_config saat diklik", () => {
   const env = makeEnv({});
   const wallhackEvents = [];
   env.win.addEventListener("ks_fish_wallhack_config", (ev) => wallhackEvents.push(ev.detail));
@@ -542,15 +563,17 @@ test("HUD: tombol ESP 2D dan Chams 3D ikan default OFF dan mengirim ks_fish_wall
   assert.ok(btnChams, "tombol Chams 3D harus ada di HUD");
   assert.equal(btnEsp.ariaPressed, "false");
   assert.equal(btnChams.ariaPressed, "false");
+  assert.equal(btnEsp.textContent, "Fish ESP · Disabled");
+  assert.equal(btnChams.textContent, "Fish Chams · Disabled");
 
   btnEsp.onclick();
   assert.equal(btnEsp.ariaPressed, "true");
-  assert.match(btnEsp.textContent, /ESP 2D: ON/);
+  assert.equal(btnEsp.textContent, "Fish ESP · Enabled");
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: false, filter: "all" });
 
   btnChams.onclick();
   assert.equal(btnChams.ariaPressed, "true");
-  assert.match(btnChams.textContent, /Chams 3D: ON/);
+  assert.equal(btnChams.textContent, "Fish Chams · Enabled");
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "all" });
 
   const btnMahal = env.get("ks-fish-wh-flt-mahal");
@@ -561,7 +584,7 @@ test("HUD: tombol ESP 2D dan Chams 3D ikan default OFF dan mengirim ks_fish_wall
   assert.deepEqual({ ...wallhackEvents.at(-1) }, { esp2d: true, chams3d: true, filter: "mahal" });
 });
 
-test("HUD: tombol ESP kerang default OFF dan mengirim ks_shell_wallhack_config saat diklik", () => {
+test("HUD: tombol ESP kerang default Disabled dan mengirim ks_shell_wallhack_config saat diklik", () => {
   const env = makeEnv({});
   const shellEvents = [];
   env.win.addEventListener("ks_shell_wallhack_config", (ev) => shellEvents.push(ev.detail));
@@ -569,9 +592,10 @@ test("HUD: tombol ESP kerang default OFF dan mengirim ks_shell_wallhack_config s
   const btn = env.get("ks-shell-esp2d");
   assert.ok(btn, "tombol #ks-shell-esp2d harus ada di HUD");
   assert.equal(btn.ariaPressed, "false");
+  assert.equal(btn.textContent, "Kerang ESP · Disabled");
   btn.onclick();
   assert.equal(btn.ariaPressed, "true");
-  assert.match(btn.textContent, /ESP Kerang: ON/);
+  assert.equal(btn.textContent, "Kerang ESP · Enabled");
   assert.deepEqual({ ...shellEvents.at(-1) }, { esp2d: true });
 });
 
@@ -641,4 +665,73 @@ test("HUD diving: stop() saat jeda rantai & salin log tertunda tidak meninggalka
   assert.equal((env.listeners.ks_diving_dump_result ?? []).length, 0);
   env.advance(20000);
   assert.equal(env.commands.length, before, "rantai tidak berjalan setelah stop()");
+});
+
+test("HUD diving: Reset Kerang memakai armed confirm (tanpa confirm()), jeda minimum, kedaluwarsa, dan konfirmasi ulang bila isi berubah", () => {
+  const env = makeEnv();
+  env.win.confirm = () => { throw new Error("confirm() tidak boleh dipakai"); };
+  const btn = env.get("ks-reset-opened-btn");
+  const markNearest = () => {
+    env.get("ks-pick-nearest").onclick();
+    env.get("ks-mark-opened").onclick();
+  };
+  env.get("ks-filter-all").onclick();
+  assert.equal(btn.disabled, true, "tidak ada kerang terbuka = tidak ada yang direset");
+  markNearest();
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, "Reset Kerang");
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 1\//);
+
+  // Tekan pertama mempersenjatai dan menampilkan konsekuensi; tidak menghapus apa pun.
+  btn.onclick();
+  assert.equal(btn.textContent, "Confirm: clear 1 opened Kerang");
+  assert.equal(btn.dataset.armed, "true");
+  assert.equal(btn.title, "Press again to confirm");
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 1\//);
+  // Klik ganda cepat (< 400 ms) diabaikan, tetap armed.
+  env.advance(100);
+  btn.onclick();
+  assert.equal(btn.dataset.armed, "true");
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 1\//);
+  // Kedaluwarsa: tombol kembali normal, tekan berikutnya hanya mempersenjatai lagi.
+  env.advance(4100);
+  assert.equal(btn.textContent, "Reset Kerang");
+  assert.equal(btn.dataset.armed, "false");
+  btn.onclick();
+  assert.equal(btn.dataset.armed, "true");
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 1\//);
+  // Isi berubah saat armed (kerang lain terbuka) = konfirmasi ulang dengan jumlah baru.
+  env.advance(500);
+  markNearest();
+  assert.equal(btn.dataset.armed, "false", "isi berubah membatalkan armed");
+  btn.onclick();
+  assert.equal(btn.textContent, "Confirm: clear 2 opened Kerang");
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 2\//);
+  // Tekan kedua dalam jendela setelah jeda minimum menjalankan reset.
+  env.advance(500);
+  btn.onclick();
+  assert.match(env.get("ks-stat-total-opened").textContent, /^Opened: 0\//);
+  assert.equal(btn.textContent, "Reset Kerang");
+  assert.equal(btn.dataset.armed, "false");
+  assert.equal(btn.disabled, true);
+});
+
+test("HUD diving: status, daftar kerang, dan riwayat tanpa emoji; warna lewat data-* bukan style inline", () => {
+  const env = makeEnv();
+  env.get("ks-filter-all").onclick();
+  env.get("ks-pick-nearest").onclick();
+  env.frame();
+  const compass = env.get("ks-compass-hud");
+  assert.ok(["langka", "biasa", "kosong", "near"].includes(compass.dataset.arrow));
+  assert.equal(compass.style.borderColor, undefined);
+  for (const id of ["ks-compass-title", "ks-compass-dist", "ks-compass-depth", "ks-hud-autopilot-btn", "ks-radar-autopilot-btn",
+    "ks-route-summary", "ks-filter-all"]) {
+    assert.doesNotMatch(shown(env.get(id)), EMOJI, id);
+  }
+  const item = env.appended.find((e) => /^ks-item-/.test(e.id));
+  assert.ok(item, "baris kerang dirender");
+  assert.ok(["selected", "open", "opened", "skipped"].includes(item.dataset.state));
+  assert.equal(item.style.cssText, undefined, "tanpa style inline warna");
+  assert.doesNotMatch(item.innerHTML, EMOJI);
+  assert.doesNotMatch(item.innerHTML, /style=/);
 });

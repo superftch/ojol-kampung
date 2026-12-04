@@ -1,10 +1,18 @@
-// Popup extension: switch HUD/presence, tombol buka fitur, setelan Futsal, dan kartu status harian.
+// Popup extension (docs/UX-GUIDELINES.md §3.2): Home (Stay online, peluncur, aksi sekunder,
+// opsi latihan Futsal terlipat, status harian), HUD (visibilitas + status eksekusi + reset posisi
+// per panel), Settings (About).
 // Logika status (parser, teks) ada di ./status.ts; file ini hanya menyambungkan DOM & chrome.*.
 import {
   DAILY_STATUS_CACHE_KEY, DAILY_STATUS_PATHS, describeDailyStatus, fetchKampungJson, formatTpuAngkerStatus,
   formatWibResetCountdown, isDailyStatusPayload, shouldCacheDailyStatus,
-  type DailyStatusPayload, type StatusLine
+  type DailyStatusPayload, type StatusLine, type StatusRow
 } from "./status.ts";
+import { hydrateIcons, icon } from "../../shared/icons/icon.ts";
+import { isDevBuild } from "../../shared/build-info.ts";
+import { HUD_PANELS, RESET_HUD_POSITIONS, type HudPanel } from "../../shared/hud-registry.ts";
+import { mergeRunStates, parseRunStates, RUN_FEATURES, RUN_STATE_REQUEST, type RunStates } from "../../shared/run-state.ts";
+import { applyTabSelection, bindTabKeyboard, type TabElement } from "../../shared/tabs.ts";
+import { CONFIG_LABEL, EXECUTION_LABEL, UI_TEXT, VISIBILITY_LABEL, type ExecutionState } from "../../shared/ui-text.ts";
 
 export const GAME_URL = "https://www.kampungsebelah.com";
 
@@ -12,14 +20,12 @@ export interface SwitchSpec { id: string; key: string; defaultOn?: boolean; on?:
 
 /** Switch popup ↔ kunci chrome.storage.local yang dibaca content script fitur. */
 export const POPUP_SWITCHES: readonly SwitchSpec[] = [
-  // Tetap Online: presence polling GET /api/chat?toa=0 di semua fitur (default aktif).
-  { id: "btn-toggle-presence", key: "ks_presence_toa_enabled", defaultOn: true, on: "Aktif", off: "Mati" },
-  { id: "btn-toggle-kerja-hud", key: "ks_kerja_hud_visible" },
-  { id: "btn-toggle-minigame-hud", key: "ks_minigame_hud_visible" },
-  { id: "btn-toggle-kebutuhan-hud", key: "ks_kebutuhan_hud_visible" },
-  { id: "btn-toggle-ojol-hud", key: "ks_ojol_hud_visible" },
-  // Asisten Airsoft: HUD tampil secara default di /airsoft.
-  { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true }
+  // Stay online: presence polling GET /api/chat?toa=0 di semua fitur (default aktif). Setelan, bukan state koneksi.
+  { id: "btn-toggle-presence", key: "ks_presence_toa_enabled", defaultOn: true, on: CONFIG_LABEL.enabled, off: CONFIG_LABEL.disabled },
+  // Visibilitas panel persisten (tab HUD); id DOM lama `btn-toggle-<id>-hud` dipertahankan.
+  ...HUD_PANELS.filter((p) => p.visibilityKey).map((p): SwitchSpec => ({
+    id: `btn-toggle-${p.id}-hud`, key: p.visibilityKey!, ...(p.defaultVisible ? { defaultOn: true } : {})
+  }))
 ];
 
 /** Tombol yang membuka halaman game di tab baru. */
@@ -45,13 +51,18 @@ export function mergeFutsalSettings(saved: unknown): FutsalSettings {
   };
 }
 
-const POPUP_TABS = ["quick", "panels"] as const;
-type PopupTab = (typeof POPUP_TABS)[number];
+/**
+ * Nilai tab = nilai tersimpan `ks_popup_active_tab` (kompatibel dengan versi sebelumnya):
+ * quick = Home, panels = HUD, settings = Settings.
+ */
+export const POPUP_TABS = ["quick", "panels", "settings"] as const;
+export const POPUP_TAB_STORAGE_KEY = "ks_popup_active_tab";
+export type PopupTab = (typeof POPUP_TABS)[number];
 const isPopupTab = (v: unknown): v is PopupTab => typeof v === "string" && (POPUP_TABS as readonly string[]).includes(v);
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string): T | null => document.getElementById(id) as T | null;
 
-function bindSwitch({ id, key, defaultOn = false, on = "Tampil", off = "Sembunyi" }: SwitchSpec): void {
+function bindSwitch({ id, key, defaultOn = false, on = VISIBILITY_LABEL.visible, off = VISIBILITY_LABEL.hidden }: SwitchSpec): void {
   const el = byId(id);
   if (!el || !chrome.storage?.local) return;
   const read = (res: Record<string, unknown> | undefined): boolean => (defaultOn ? res?.[key] !== false : Boolean(res?.[key]));
@@ -155,34 +166,49 @@ function bindFutsal(): void {
   }
 }
 
-function bindTabs(): void {
-  const switchTab = (tabId: PopupTab): void => {
-    try { localStorage.setItem("ks_popup_active_tab", tabId); } catch { /* storage diblokir */ }
-    for (const id of POPUP_TABS) {
-      const btn = byId(`popup-tab-${id}`);
-      const panel = byId(`popup-panel-${id}`);
-      const active = id === tabId;
-      if (btn) {
-        btn.setAttribute("aria-selected", String(active));
-        btn.tabIndex = active ? 0 : -1;
-      }
-      if (panel) panel.hidden = !active;
-    }
-  };
-  for (const id of POPUP_TABS) {
-    const btn = byId(`popup-tab-${id}`);
-    if (btn) btn.onclick = () => switchTab(id);
-  }
-  try {
-    const saved = localStorage.getItem("ks_popup_active_tab");
-    if (isPopupTab(saved)) switchTab(saved);
-  } catch { /* storage diblokir */ }
+export interface PopupTabDeps {
+  /** Elemen tab (`popup-tab-*`) dan panel (`popup-panel-*`) menurut id DOM. */
+  byId(id: string): (TabElement & { onclick: (() => void) | null; hidden?: boolean }) | null;
+  storage: Pick<Storage, "getItem" | "setItem"> | null;
+  /** Dipanggil setiap tab dipilih (mis. menyegarkan status saat tab HUD dibuka). */
+  onSelect?(tabId: PopupTab): void;
 }
 
+/** Tab popup: klik, panah/Home/End (roving tabindex), dan tab terakhir disimpan. */
+export function bindPopupTabs(deps: PopupTabDeps): (tabId: PopupTab) => void {
+  const tab = (id: PopupTab) => deps.byId(`popup-tab-${id}`);
+  const switchTab = (tabId: PopupTab): void => {
+    try { deps.storage?.setItem(POPUP_TAB_STORAGE_KEY, tabId); } catch { /* storage diblokir */ }
+    applyTabSelection(POPUP_TABS, tabId, tab);
+    for (const id of POPUP_TABS) {
+      const panel = deps.byId(`popup-panel-${id}`);
+      if (panel) panel.hidden = id !== tabId;
+    }
+    deps.onSelect?.(tabId);
+  };
+  for (const id of POPUP_TABS) {
+    const btn = tab(id);
+    if (btn) btn.onclick = () => switchTab(id);
+  }
+  bindTabKeyboard({ ids: POPUP_TABS, tab, panelId: (id) => `popup-panel-${id}`, select: switchTab });
+  let saved: string | null = null;
+  try { saved = deps.storage?.getItem(POPUP_TAB_STORAGE_KEY) ?? null; } catch { /* storage diblokir */ }
+  switchTab(isPopupTab(saved) ? saved : "quick");
+  return switchTab;
+}
+
+function bindTabs(onSelect: (tabId: PopupTab) => void): void {
+  let storage: Storage | null = null;
+  try { storage = localStorage; } catch { /* storage diblokir */ }
+  bindPopupTabs({ byId: (id) => byId(id) as unknown as ReturnType<PopupTabDeps["byId"]>, storage, onSelect });
+}
+
+/** Nilai kartu Today. Tone "warn" juga diberi ikon peringatan (tidak hanya warna). */
 function setStatusVal(el: HTMLElement | null, line: StatusLine): void {
   if (!el) return;
   el.className = line.tone ? `status-val ${line.tone}` : "status-val";
-  el.textContent = line.text;
+  el.innerHTML = line.tone === "warn" ? icon("warning", { size: "sm" }) : "";
+  el.append(line.text);
 }
 
 function setSubText(el: HTMLElement | null, text: string): void {
@@ -191,6 +217,28 @@ function setSubText(el: HTMLElement | null, text: string): void {
   const span = document.createElement("span");
   span.textContent = text;
   el.appendChild(span);
+}
+
+export const STATUS_ITEMS = ["berburu", "mutiara", "mancing", "tpu", "ojol", "kebutuhan", "kerja"] as const;
+export type StatusItem = (typeof STATUS_ITEMS)[number];
+
+/**
+ * Urutan kartu "Today": yang perlu perhatian dulu (tone "warn": bensin/kebutuhan rendah), lalu
+ * yang masih bisa dikerjakan hari ini (tone "ok": jatah tersisa, Jam Angker aktif), lalu sisanya
+ * dalam urutan bawaan. Stabil.
+ */
+export function orderStatusItems(tones: Partial<Record<StatusItem, StatusLine["tone"]>>): StatusItem[] {
+  const rank = (id: StatusItem): number => (tones[id] === "warn" ? 0 : tones[id] === "ok" ? 1 : 2);
+  return [...STATUS_ITEMS].sort((a, b) => rank(a) - rank(b));
+}
+
+function applyStatusOrder(tones: Partial<Record<StatusItem, StatusLine["tone"]>>): void {
+  const list = byId("status-list");
+  if (!list) return;
+  for (const id of orderStatusItems(tones)) {
+    const item = list.querySelector(`[data-status-item="${id}"]`);
+    if (item) list.append(item);
+  }
 }
 
 function bindDailyStatus(): void {
@@ -206,11 +254,16 @@ function bindDailyStatus(): void {
     mancingSub: byId("status-mancing-sub"),
     tpu: byId("status-tpu-angker"),
     tpuSub: byId("status-tpu-sub"),
-    aktivitas: byId("status-aktivitas-summary"),
-    aktivitasSub: byId("status-aktivitas-sub")
+    ojol: byId("status-ojol"),
+    ojolSub: byId("status-ojol-sub"),
+    kebutuhan: byId("status-kebutuhan"),
+    kebutuhanSub: byId("status-kebutuhan-sub"),
+    kerja: byId("status-kerja"),
+    kerjaSub: byId("status-kerja-sub")
   };
   const refreshBtn = byId<HTMLButtonElement>("btn-refresh-daily-status");
   let clockOffsetMs = 0;
+  const tones: Partial<Record<StatusItem, StatusLine["tone"]>> = {};
 
   const updateTimeBasedLabels = (): void => {
     const now = Date.now() + clockOffsetMs;
@@ -218,6 +271,10 @@ function bindDailyStatus(): void {
     const tpu = formatTpuAngkerStatus(now);
     setStatusVal(el.tpu, { text: tpu.label, tone: tpu.active ? "ok" : "empty" });
     setSubText(el.tpuSub, tpu.sub);
+    if (tones.tpu !== (tpu.active ? "ok" : "empty")) {
+      tones.tpu = tpu.active ? "ok" : "empty";
+      applyStatusOrder(tones);
+    }
   };
 
   const render = (payload: DailyStatusPayload): void => {
@@ -231,12 +288,28 @@ function bindDailyStatus(): void {
     setSubText(el.mutiaraSub, view.mutiaraSub);
     setStatusVal(el.mancing, view.mancing);
     setSubText(el.mancingSub, view.mancingSub);
-    setStatusVal(el.aktivitas, view.aktivitas);
-    setSubText(el.aktivitasSub, view.aktivitasSub);
+    const row = (val: HTMLElement | null, sub: HTMLElement | null, r: StatusRow): void => {
+      setStatusVal(val, r.line);
+      setSubText(sub, r.sub);
+      if (sub) sub.hidden = !r.sub;
+    };
+    row(el.ojol, el.ojolSub, view.ojol);
+    row(el.kebutuhan, el.kebutuhanSub, view.kebutuhan);
+    const kerjaItem = el.kerja?.closest<HTMLElement>("[data-status-item]");
+    if (kerjaItem) kerjaItem.hidden = !view.kerja;
+    if (view.kerja) row(el.kerja, el.kerjaSub, view.kerja);
+    Object.assign(tones, {
+      berburu: view.berburuJatah.tone, mutiara: view.mutiara.tone, mancing: view.mancing.tone,
+      ojol: view.ojol.line.tone, kebutuhan: view.kebutuhan.line.tone, kerja: view.kerja?.line.tone
+    });
+    applyStatusOrder(tones);
   };
 
   const refresh = async (): Promise<void> => {
-    if (refreshBtn) refreshBtn.disabled = true;
+    // Busy: tombol tetap fokusabel (aria-disabled), klik ganda diabaikan.
+    if (refreshBtn?.getAttribute("aria-busy") === "true") return;
+    refreshBtn?.setAttribute("aria-busy", "true");
+    refreshBtn?.setAttribute("aria-disabled", "true");
     try {
       const entries = await Promise.all(
         Object.entries(DAILY_STATUS_PATHS).map(async ([key, path]) => [key, await fetchKampungJson(path)] as const)
@@ -245,7 +318,8 @@ function bindDailyStatus(): void {
       render(payload);
       if (chrome.storage?.local && shouldCacheDailyStatus(payload)) void chrome.storage.local.set({ [DAILY_STATUS_CACHE_KEY]: payload });
     } finally {
-      if (refreshBtn) refreshBtn.disabled = false;
+      refreshBtn?.removeAttribute("aria-busy");
+      refreshBtn?.removeAttribute("aria-disabled");
     }
   };
 
@@ -261,15 +335,224 @@ function bindDailyStatus(): void {
   setInterval(updateTimeBasedLabels, 30000);
 }
 
+/** Tab game yang ditanyai status eksekusinya (sama dengan pola URL tombol Latihan Bot). */
+export const GAME_TAB_URLS = [`${GAME_URL}/*`, "https://kampungsebelah.com/*"];
+
+export interface RunBadge { text: string; tone: "ok" | "warn" | "" }
+
+/**
+ * Lencana status eksekusi di baris visibilitas panel. Ready/tidak diketahui tidak ditampilkan
+ * (tidak menambah kebisingan); status lain selalu tampil, terlepas dari panel Visible/Hidden.
+ */
+export function runBadge(state: ExecutionState | undefined): RunBadge | null {
+  if (!state || state === "ready") return null;
+  const tone = state === "running" || state === "completed" ? "ok" : state === "waiting" || state === "paused" ? "warn" : "";
+  return { text: EXECUTION_LABEL[state], tone };
+}
+
+interface RunTabsApi {
+  query(info: { url: string[] }): Promise<Array<{ id?: number }>>;
+  sendMessage(tabId: number, message: unknown): Promise<unknown>;
+}
+
+export interface RunStateReport {
+  states: RunStates;
+  /** Jumlah tab game yang menjawab. 0 = status tidak tersedia (bukan berarti Stopped). */
+  reachable: number;
+}
+
+/** Tanya semua tab game; tab tanpa content script (atau galat) tidak dihitung. */
+export async function collectRunStates(tabs: RunTabsApi): Promise<RunStateReport> {
+  let list: Array<{ id?: number }> = [];
+  try { list = await tabs.query({ url: GAME_TAB_URLS }); } catch { return { states: {}, reachable: 0 }; }
+  const replies = await Promise.all(list.map(async (tab): Promise<RunStates | null> => {
+    if (tab.id === undefined) return null;
+    try { return parseRunStates(await tabs.sendMessage(tab.id, { type: RUN_STATE_REQUEST })); } catch { return null; }
+  }));
+  const answered = replies.filter((r): r is RunStates => r !== null);
+  return { states: mergeRunStates(answered), reachable: answered.length };
+}
+
+interface RunBadgeElement { hidden: boolean | string; textContent: string | null; dataset: Record<string, string | undefined> }
+
+export function renderRunStates(report: RunStateReport, byIdFn: (id: string) => RunBadgeElement | null): void {
+  for (const feature of RUN_FEATURES) {
+    const el = byIdFn(`run-state-${feature}`);
+    if (!el) continue;
+    const badge = runBadge(report.states[feature]);
+    el.hidden = !badge;
+    el.textContent = badge?.text ?? "";
+    el.dataset.tone = badge?.tone ?? "";
+  }
+  // Tanpa tab game yang menjawab, status eksekusi tidak diketahui: katakan itu secara eksplisit.
+  const note = byIdFn("run-state-note");
+  if (note) note.hidden = report.reachable > 0;
+}
+
+/**
+ * Status eksekusi dibaca saat popup dibuka dan saat tab HUD dipilih (tanpa polling latar). Popup
+ * berumur pendek; membuka ulang popup atau berpindah tab menyegarkan status.
+ */
+function bindRunStates(tabs: RunTabsApi | null): () => void {
+  if (!tabs) return () => {};
+  const refresh = (): void => {
+    void collectRunStates(tabs).then((report) => renderRunStates(report, (id) => byId(id)));
+  };
+  refresh();
+  return refresh;
+}
+
+// --- Tab HUD: baris panel dari registri ---------------------------------------------------------
+
+/** Bagian DOM yang dipakai pembuat baris (dipalsukan di tes). */
+export interface RowElement {
+  className: string;
+  id: string;
+  textContent: string | null;
+  hidden: boolean;
+  setAttribute(name: string, value: string): void;
+  append(...nodes: RowElement[]): void;
+}
+export interface RowDocument { createElement(tag: string): RowElement }
+
+/**
+ * Satu baris panel. Persisten: switch Visible/Hidden + lencana status eksekusi (bila fitur
+ * melaporkannya) + reset posisi. Kontekstual: nama + tempat muncul + reset posisi; tanpa toggle
+ * visibilitas dan tanpa status eksekusi rekaan (§3.4).
+ */
+export function buildHudPanelRow(doc: RowDocument, panel: HudPanel): RowElement {
+  const make = (tag: string, className: string, text?: string): RowElement => {
+    const node = doc.createElement(tag);
+    node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const row = make("div", "panel-row");
+  /** Nama panel: ikon dekoratif (diisi hydrateIcons) + label teks. */
+  const nameEl = (): RowElement => {
+    const wrap = make("span", "kp-with-icon");
+    const mark = make("span", "");
+    mark.setAttribute("data-icon", panel.icon);
+    mark.setAttribute("aria-hidden", "true");
+    wrap.append(mark, make("span", "", panel.label));
+    return wrap;
+  };
+  if (panel.kind === "persistent") {
+    const sw = make("button", "switch-row");
+    sw.id = `btn-toggle-${panel.id}-hud`;
+    sw.setAttribute("type", "button");
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", String(Boolean(panel.defaultVisible)));
+    sw.setAttribute("aria-label", UI_TEXT.panelSwitch(panel.label));
+    const label = nameEl();
+    label.setAttribute("aria-hidden", "true");
+    sw.append(label);
+    if (panel.runFeature) {
+      const run = make("span", "run");
+      run.id = `run-state-${panel.runFeature}`;
+      run.hidden = true;
+      sw.setAttribute("aria-describedby", run.id);
+      sw.append(run);
+    }
+    const knob = make("span", "switch");
+    knob.setAttribute("aria-hidden", "true");
+    sw.append(make("span", "state", panel.defaultVisible ? VISIBILITY_LABEL.visible : VISIBILITY_LABEL.hidden), knob);
+    row.append(sw);
+  } else {
+    const info = make("div", "panel-info");
+    info.append(nameEl(), make("span", "where", panel.where ?? ""));
+    row.append(info);
+  }
+  const reset = make("button", "icon-btn");
+  const resetMark = make("span", "");
+  resetMark.setAttribute("data-icon", "reset");
+  reset.append(resetMark);
+  const resetLabel = UI_TEXT.resetPanelPosition(panel.label);
+  reset.setAttribute("type", "button");
+  reset.setAttribute("data-reset-panel", panel.id);
+  reset.setAttribute("aria-label", resetLabel);
+  reset.setAttribute("title", resetLabel);
+  row.append(reset);
+  return row;
+}
+
+export interface ResetReport { reached: number; moved: number }
+
+/** Kirim reset posisi ke semua tab game (posisi disimpan di localStorage halaman game). */
+export async function resetPanelPositions(tabs: RunTabsApi, keys: readonly string[]): Promise<ResetReport> {
+  let list: Array<{ id?: number }> = [];
+  try { list = await tabs.query({ url: GAME_TAB_URLS }); } catch { return { reached: 0, moved: 0 }; }
+  const replies = await Promise.all(list.map(async (tab) => {
+    if (tab.id === undefined) return null;
+    try { return await tabs.sendMessage(tab.id, { type: RESET_HUD_POSITIONS, keys: [...keys] }); } catch { return null; }
+  }));
+  let reached = 0;
+  let moved = 0;
+  for (const reply of replies) {
+    const n = (reply as { moved?: unknown } | null)?.moved;
+    if (typeof n !== "number") continue;
+    reached++;
+    moved += n;
+  }
+  return { reached, moved };
+}
+
+export function resetStatusText(report: ResetReport): string {
+  if (report.reached === 0) return UI_TEXT.resetNoGameTab;
+  return report.moved > 0 ? UI_TEXT.resetDone : UI_TEXT.resetDeferred;
+}
+
+function bindHudTab(tabs: RunTabsApi | null): void {
+  const persistent = byId("hud-persistent-list");
+  const contextual = byId("hud-contextual-list");
+  for (const panel of HUD_PANELS) {
+    const row = buildHudPanelRow(document as unknown as RowDocument, panel) as unknown as HTMLElement;
+    (panel.kind === "persistent" ? persistent : contextual)?.append(row);
+  }
+  const statusEl = byId("hud-reset-status");
+  const run = async (keys: readonly string[]): Promise<void> => {
+    if (!tabs) return;
+    const report = await resetPanelPositions(tabs, keys);
+    if (statusEl) statusEl.textContent = resetStatusText(report);
+  };
+  for (const list of [persistent, contextual]) {
+    list?.addEventListener("click", (e) => {
+      const btn = (e.target as Element | null)?.closest?.("[data-reset-panel]");
+      const panel = HUD_PANELS.find((p) => p.id === btn?.getAttribute("data-reset-panel"));
+      if (panel) void run(panel.posKeys);
+    });
+  }
+  const all = byId("btn-reset-all-positions");
+  if (all) all.onclick = () => void run(HUD_PANELS.flatMap((p) => p.posKeys));
+}
+
+// --- Settings: About ------------------------------------------------------------------------------
+
+function bindAbout(): void {
+  const version = chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : "";
+  const versionEl = byId("popup-version");
+  if (versionEl && version) versionEl.textContent = `v${version}`;
+  const aboutVersion = byId("about-version");
+  if (aboutVersion && version) aboutVersion.textContent = version;
+  const build = byId("about-build");
+  if (build) build.textContent = isDevBuild() ? "Development" : "Release";
+}
+
 /** Pasang semua kontrol popup (dipanggil sekali saat popup.html dimuat). */
 export function startPopup(): void {
+  const tabs: RunTabsApi | null = chrome.tabs?.query ? {
+    query: (info) => chrome.tabs.query(info),
+    sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message)
+  } : null;
+  bindHudTab(tabs);
   for (const spec of POPUP_SWITCHES) bindSwitch(spec);
-  const versionEl = byId("popup-version");
-  if (versionEl && chrome.runtime?.getManifest) versionEl.textContent = `v${chrome.runtime.getManifest().version}`;
+  bindAbout();
   bindLinks();
   bindFutsal();
-  bindTabs();
+  const refreshRunStates = bindRunStates(tabs);
+  bindTabs((tabId) => { if (tabId === "panels") refreshRunStates(); });
   bindDailyStatus();
+  hydrateIcons(document);
 }
 
 if (typeof document !== "undefined") startPopup();

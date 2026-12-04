@@ -81,6 +81,25 @@ function placeAt(element: HTMLElement, pos: Point): void {
   element.style.transform = "none";
 }
 
+/** Fungsi reset posisi HUD yang sedang terpasang, per kunci posisi (lihat resetHudPositions). */
+const positionResetters = new Map<string, Set<() => boolean>>();
+
+/**
+ * Kembalikan HUD ke posisi bawaan/dock, sama dengan dobel-klik header: kunci posisi dihapus (HUD yang
+ * belum terpasang ikut kembali ke bawaan saat muncul berikutnya) dan HUD yang terpasang dipindahkan
+ * sekarang. Ukuran dan status lipat tidak diubah. Mengembalikan jumlah HUD terpasang yang dipindahkan.
+ */
+export function resetHudPositions(keys: readonly string[]): number {
+  let moved = 0;
+  for (const key of keys) {
+    try { localStorage.removeItem(key); } catch { /* storage diblokir */ }
+    for (const reset of positionResetters.get(key) ?? []) {
+      if (reset()) moved++;
+    }
+  }
+  return moved;
+}
+
 const isNoDragTarget = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(NO_DRAG_SELECTOR) !== null;
 
@@ -160,7 +179,33 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     handle.addEventListener(type, fn as EventListener);
     handleListeners.push([type, fn as EventListener]);
   };
+  const resetPosition = (): void => {
+    if (storageKey) {
+      try { localStorage.removeItem(storageKey); } catch { /* abaikan */ }
+    }
+    element.style.left = initial.left;
+    element.style.top = initial.top;
+    element.style.right = initial.right;
+    element.style.bottom = initial.bottom;
+    element.style.transform = initial.transform;
+    enterDock();
+  };
+  // HUD yang dibuat ulang setelah navigasi SPA tanpa release(): elemen lama dilepas dari registri.
+  const externalReset = (): boolean => {
+    if (!element.isConnected) {
+      if (storageKey) positionResetters.get(storageKey)?.delete(externalReset);
+      return false;
+    }
+    resetPosition();
+    return true;
+  };
+  if (storageKey) {
+    const set = positionResetters.get(storageKey) ?? new Set<() => boolean>();
+    set.add(externalReset);
+    positionResetters.set(storageKey, set);
+  }
   const release = (): void => {
+    if (storageKey) positionResetters.get(storageKey)?.delete(externalReset);
     window.removeEventListener("resize", onResize);
     for (const [type, fn] of handleListeners) handle.removeEventListener(type, fn);
     handleListeners.length = 0;
@@ -179,15 +224,7 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
 
   onHandle<MouseEvent>("dblclick", (e) => {
     if (isNoDragTarget(e.target)) return;
-    if (storageKey) {
-      try { localStorage.removeItem(storageKey); } catch { /* abaikan */ }
-    }
-    element.style.left = initial.left;
-    element.style.top = initial.top;
-    element.style.right = initial.right;
-    element.style.bottom = initial.bottom;
-    element.style.transform = initial.transform;
-    enterDock();
+    resetPosition();
   });
 
   onHandle<PointerEvent>("pointerdown", (e) => {

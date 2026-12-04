@@ -1,9 +1,11 @@
-// KampungSebelah - Auto-Kebutuhan HUD (presentasi & adapter DOM)
+// KampungSebelah - Kebutuhan HUD (presentasi & adapter DOM)
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, syncHideButton, type LogItem, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
+import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
+import { EXECUTION_LABEL, MESSAGE, UI_TEXT, type ExecutionState } from "../../shared/ui-text.ts";
 import {
   ALL_NEEDS,
   CHARACTER_NEEDS,
@@ -18,6 +20,20 @@ import {
   type OjolBars
 } from "./engine.ts";
 
+/** Teks khusus panel Kebutuhan (CONTENT-GUIDELINES). Nama kebutuhan tetap dari NEED_META. */
+export const KEBUTUHAN_TEXT = {
+  title: "Kebutuhan",
+  /** Kelompok Bensin/Mesin/Kuota (enabledNeeds), terpisah dari opsi Ojol "Refill between orders". */
+  vehicleNeeds: "Vehicle needs",
+  characterNeeds: "Character needs",
+  refillBelow: "Refill below (%)",
+  refillNeed: (label: string): string => `Refill ${label} automatically`,
+  runNow: "Check and refill now",
+  activityLog: "Activity log",
+  startButton: "Start",
+  stopButton: "Stop"
+} as const;
+
 export const KEBUTUHAN_HUD_ID = "ks-kebutuhan-hud";
 export const HUD_POS_STORAGE_KEY = "ks_hud_pos_kebutuhan";
 
@@ -31,7 +47,10 @@ export interface KebutuhanHudHandlers {
 
 export interface KebutuhanHudState {
   readonly config: KebutuhanConfig;
+  /** Status eksekusi yang sama dengan yang dilaporkan ke popup (trackRunState). */
+  readonly runState: ExecutionState;
   readonly statusMessage: string;
+  readonly statusTone?: Tone;
   readonly needs: NeedValues;
   readonly ojolBars: OjolBars;
 }
@@ -40,7 +59,7 @@ export interface KebutuhanHudController {
   readonly element: HTMLElement;
   setVisible(visible: boolean): void;
   update(state: KebutuhanHudState): void;
-  renderLogs(logs: readonly string[]): void;
+  renderLogs(logs: readonly LogItem[]): void;
 }
 
 function renderMeterRows(keys: readonly NeedKey[]): string {
@@ -49,8 +68,8 @@ function renderMeterRows(keys: readonly NeedKey[]): string {
       const meta = NEED_META[k];
       return `
           <div class="ks-hud__meter ks-keb-meter" data-level="none">
-            <label class="ks-hud__meter-label"><input type="checkbox" id="ks-keb-chk-${k}" title="Isi otomatis ${meta.label}" /> ${meta.icon} ${meta.label}</label>
-            <span id="ks-keb-val-${k}" class="ks-hud__meter-value">--%</span>
+            <label class="ks-hud__meter-label"><input type="checkbox" id="ks-keb-chk-${k}" title="${escapeHtml(KEBUTUHAN_TEXT.refillNeed(meta.label))}" /> ${meta.label}</label>
+            <span id="ks-keb-val-${k}" class="ks-hud__meter-value">–</span>
             <div class="ks-hud__meter-track"><div id="ks-keb-bar-${k}" class="ks-hud__meter-fill"></div></div>
           </div>
         `;
@@ -68,39 +87,39 @@ export function createKebutuhanHud(
   const hud = document.createElement("div");
   hud.id = KEBUTUHAN_HUD_ID;
   hud.className = "ks-hud";
+  hud.dataset.activity = "kebutuhan";
   hud.setAttribute("aria-labelledby", "ks-kebutuhan-hud-title");
   hud.setAttribute("role", "region");
-  hud.style.cssText =
-    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:288px;display:none;";
+  Object.assign(hud.style, { position: "fixed", top: "var(--hud-top, 76px)", right: "var(--hud-gutter, 16px)", width: "288px", display: "none" });
 
   hud.innerHTML = `
         <header id="ks-keb-header" class="ks-hud__header">
           <div class="ks-hud__heading">
-            <h2 id="ks-kebutuhan-hud-title" class="ks-hud__title">Auto Kebutuhan</h2>
-            <span id="ks-keb-badge" class="ks-hud__badge">Nonaktif</span>
+            <h2 id="ks-kebutuhan-hud-title" class="ks-hud__title kp-with-icon">${icon("kebutuhan", { size: "lg" })}${KEBUTUHAN_TEXT.title}</h2>
+            <span id="ks-keb-badge" class="ks-hud__badge">${EXECUTION_LABEL.ready}</span>
           </div>
           <div class="ks-hud__tools">
-            <button id="ks-keb-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-keb-body" aria-expanded="true"></button>
-            <button id="ks-keb-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
+            <button id="ks-keb-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-keb-body" aria-expanded="true"></button>
+            <button id="ks-keb-close" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.hidePanel}" title="${UI_TEXT.hidePanel}">${icon("close")}</button>
           </div>
         </header>
         <div id="ks-keb-body" class="ks-hud__body ks-hud__stack">
-          <div id="ks-keb-status" class="ks-hud__status" role="status">Siap pantau kebutuhan</div>
-          <div class="ks-hud__section ks-hud__meters" aria-label="Kebutuhan ojol">
+          <div id="ks-keb-status" class="ks-hud__status" role="status">${MESSAGE.readyPressStart}</div>
+          <div class="ks-hud__section ks-hud__meters" aria-label="${KEBUTUHAN_TEXT.vehicleNeeds}">
             ${renderMeterRows(OJOL_NEEDS)}
           </div>
-          <div class="ks-hud__section ks-hud__meters" aria-label="Kebutuhan karakter">
+          <div class="ks-hud__section ks-hud__meters" aria-label="${KEBUTUHAN_TEXT.characterNeeds}">
             ${renderMeterRows(CHARACTER_NEEDS)}
-            <label class="ks-hud__field" for="ks-keb-thr">Isi saat di bawah (%)
+            <label class="ks-hud__field" for="ks-keb-thr">${KEBUTUHAN_TEXT.refillBelow}
               <input id="ks-keb-thr" type="number" min="10" max="95" value="${escapeHtml(config.defaultCharThreshold)}" class="ks-hud__num" />
             </label>
           </div>
           <div class="ks-hud__actions ks-hud__actions--tools ks-hud__actions--pair">
-            <button type="button" id="ks-keb-btn-start" class="ks-hud__primary">▶ Mulai Pantau</button>
-            <button type="button" id="ks-keb-btn-now" class="ks-hud__icon-btn" title="Cek & penuhi sekarang" aria-label="Cek dan penuhi sekarang">🔄</button>
+            <button type="button" id="ks-keb-btn-start" class="ks-hud__primary">${KEBUTUHAN_TEXT.startButton}</button>
+            <button type="button" id="ks-keb-btn-now" class="ks-hud__icon-btn" title="${KEBUTUHAN_TEXT.runNow}" aria-label="${KEBUTUHAN_TEXT.runNow}">${icon("refresh")}</button>
           </div>
-          <div id="ks-keb-log-list" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite">
-            <div>[Sistem] Auto-Kebutuhan siap.</div>
+          <div id="ks-keb-log-list" class="ks-hud__log" aria-label="${KEBUTUHAN_TEXT.activityLog}" aria-live="polite">
+            <span>${MESSAGE.noActivityYet}</span>
           </div>
         </div>
       `;
@@ -137,7 +156,7 @@ export function createKebutuhanHud(
   const badge = q("ks-keb-badge");
   const statusText = q("ks-keb-status");
   // Log memuat teks dari server (nama toko, pesan error): renderer selalu meng-escape.
-  const renderLogs = createLogRenderer(q("ks-keb-log-list"));
+  const renderLogs = createLogRenderer(q("ks-keb-log-list"), { emptyText: MESSAGE.noActivityYet });
 
   return {
     element: hud,
@@ -146,17 +165,18 @@ export function createKebutuhanHud(
       refreshDock();
     },
     update(state) {
+      syncHideButton(closeBtn, state.config.enabled);
       const on = state.config.enabled;
       if (badge) {
-        badge.textContent = on ? "Aktif" : "Nonaktif";
+        badge.textContent = EXECUTION_LABEL[state.runState];
         badge.dataset.live = String(on);
       }
       if (btnStart) {
-        btnStart.textContent = on ? "⏹ Berhenti" : "▶ Mulai Pantau";
+        btnStart.textContent = on ? KEBUTUHAN_TEXT.stopButton : KEBUTUHAN_TEXT.startButton;
         btnStart.dataset.action = on ? "stop" : "";
       }
       hud.dataset.run = on ? "on" : "off";
-      if (statusText) statusText.textContent = state.statusMessage;
+      setToneText(statusText, state.statusMessage, state.statusTone);
 
       for (const k of ALL_NEEDS) {
         const chk = q<HTMLInputElement>(`ks-keb-chk-${k}`);
@@ -168,7 +188,7 @@ export function createKebutuhanHud(
         if (!valEl || !barEl) continue;
         const meter = barEl.closest<HTMLElement>(".ks-hud__meter");
         if (typeof val !== "number") {
-          valEl.textContent = "--%";
+          valEl.textContent = "–";
           barEl.style.width = "0%";
           if (meter) meter.dataset.level = "none";
           continue;

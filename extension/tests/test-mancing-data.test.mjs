@@ -84,18 +84,18 @@ test("catch-rules: notifikasi game & klasifikasi kehilangan umpan", () => {
 
   const base = { reason: "dimakan", noticeHint: "", source: "", berhasil: undefined, hiddenHint: false, message: "" };
   const cls = (over) => catchRules.classifyBaitLoss({ ...base, ...over });
-  assert.deepEqual(cls({ reason: "putus" }), { name: "Tali Putus", action: "Putus" });
-  assert.deepEqual(cls({ noticeHint: "kendur" }), { name: "Ikan Lepas (Kendur)", action: "Lepas" });
-  assert.deepEqual(cls({ noticeHint: "telat_sentak", hiddenHint: true }), { name: "Ikan Lepas (Tab Tidur)", action: "Lepas" });
-  assert.deepEqual(cls({ reason: "telat" }), { name: "Ikan Lepas (Telat Sentak)", action: "Lepas" });
-  assert.deepEqual(cls({ source: "cek", reason: "lain" }), { name: "Ikan Lepas (Cek Telat)", action: "Lepas" });
-  assert.deepEqual(cls({ source: "cek", reason: "dimakan" }), { name: "Umpan Dimakan", action: "Dimakan" }, "cek + dimakan tetap Dimakan");
-  assert.deepEqual(cls({ source: "tarik", berhasil: true }), { name: "Ikan Lepas (Server)", action: "Lepas" });
-  assert.deepEqual(cls({ reason: "gagal" }), { name: "Ikan Lepas", action: "Lepas" });
-  assert.deepEqual(cls({ reason: "batal" }), { name: "Tarik Kail", action: "Batal" });
+  assert.deepEqual(cls({ reason: "putus" }), { name: "Line snapped", action: "Putus" });
+  assert.deepEqual(cls({ noticeHint: "kendur" }), { name: "Fish escaped (slack line)", action: "Lepas" });
+  assert.deepEqual(cls({ noticeHint: "telat_sentak", hiddenHint: true }), { name: "Fish escaped (tab asleep)", action: "Lepas" });
+  assert.deepEqual(cls({ reason: "telat" }), { name: "Fish escaped (late Sentak)", action: "Lepas" });
+  assert.deepEqual(cls({ source: "cek", reason: "lain" }), { name: "Fish escaped (late check)", action: "Lepas" });
+  assert.deepEqual(cls({ source: "cek", reason: "dimakan" }), { name: "Umpan eaten", action: "Dimakan" }, "cek + dimakan tetap Dimakan");
+  assert.deepEqual(cls({ source: "tarik", berhasil: true }), { name: "Fish escaped (server)", action: "Lepas" });
+  assert.deepEqual(cls({ reason: "gagal" }), { name: "Fish escaped", action: "Lepas" });
+  assert.deepEqual(cls({ reason: "batal" }), { name: "Hook pulled in", action: "Batal" });
   assert.deepEqual(cls({ message: "Umpan dicuri kepiting" }), { name: "Umpan dicuri kepiting", action: "Dimakan" });
-  assert.deepEqual(cls({ message: "x".repeat(29) }), { name: "Umpan Dimakan", action: "Dimakan" });
-  assert.deepEqual(cls({ reason: "" }), { name: "Umpan Dimakan", action: "Dimakan" }, "alasan kosong = dimakan");
+  assert.deepEqual(cls({ message: "x".repeat(29) }), { name: "Umpan eaten", action: "Dimakan" });
+  assert.deepEqual(cls({ reason: "" }), { name: "Umpan eaten", action: "Dimakan" }, "alasan kosong = dimakan");
 });
 
 test("catch-rules: detail event bait_lost & cast_started divalidasi", () => {

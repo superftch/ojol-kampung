@@ -5,6 +5,8 @@
 // terlihat di sini dan tes bisa memuat engine fitur tanpa efek samping. startAll mengisolasi
 // kegagalan per fitur; stop gabungan tidak dipanggil di produksi (content script hidup selama halaman).
 import { startAll } from "../shared/lifecycle.ts";
+import { startHudResetResponder } from "../shared/hud-reset.ts";
+import { startRunStateResponder } from "../shared/run-state.ts";
 import { start as startPresence } from "../features/presence/content.ts";
 import { start as startDivingHud } from "../features/diving/content.ts";
 import { start as startMancing } from "../features/mancing/content.ts";
@@ -18,6 +20,8 @@ import { start as startFutsal } from "../features/futsal/content.ts";
 import { start as startAirsoft } from "../features/airsoft/content.ts";
 
 startAll([
+  ["run-state", () => startRunStateResponder()],
+  ["hud-reset", () => startHudResetResponder()],
   ["presence", startPresence],
   ["diving", startDivingHud],
   ["mancing", startMancing],

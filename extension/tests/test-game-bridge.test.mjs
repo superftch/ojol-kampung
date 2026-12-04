@@ -153,13 +153,13 @@ test("diving-scene: jarak jalur A* ke ikan di-cache dan Infinity bila terkurung"
 test("diving-scene: teks aksi live", () => {
   const base = { pos: { x: 0, y: -5, z: 0 }, tertangkap: false, kunci: false, sharkMode: "clear", active: true, phase: "swim",
     target: null, opener: null, now: 1000, fishTarget: null, antiRugiActive: false, teleport: false, swimSpeedMult: 2 };
-  assert.match(scene.computeLiveAction({ ...base, pos: null }), /Menunggu scene/);
-  assert.match(scene.computeLiveAction({ ...base, sharkMode: "flee" }), /Kabur dari hiu/);
+  assert.match(scene.computeLiveAction({ ...base, pos: null }), /Waiting for the Diving scene/);
+  assert.match(scene.computeLiveAction({ ...base, sharkMode: "flee" }), /Fleeing the shark/);
   const target = scene.parseAutopilotTarget({ i: 3, x: 0, z: 10, d: 5 });
-  assert.equal(scene.computeLiveAction({ ...base, target }), "⚡ 2x ke Kerang #3 (10.0 m)");
-  assert.match(scene.computeLiveAction({ ...base, target, phase: "open", opener: { state: "settle", settleUntil: 3500 } }), /Jeda tempuh 3 dtk/);
+  assert.equal(scene.computeLiveAction({ ...base, target }), "Swimming 2x to Kerang #3 (10.0 m)");
+  assert.match(scene.computeLiveAction({ ...base, target, phase: "open", opener: { state: "settle", settleUntil: 3500 } }), /Waiting 3s before opening Kerang #3/);
   assert.match(scene.computeLiveAction({ ...base, fishTarget: { x: 0, y: -5, z: 2, cara: "tangan", nama: "Udang" }, antiRugiActive: true }),
-    /Anti Rugi: Menangkap Udang \(2\.0 m\)/);
+    /No-loss: Catching Udang \(2\.0 m\)/);
 });
 
 test("diving-scene: ambil-alih manual menjeda lalu lanjut setelah tombol dilepas", () => {
@@ -196,9 +196,9 @@ test("diving-scene: ambil-alih manual menjeda lalu lanjut setelah tombol dilepas
   const base = { pos: { x: 0, y: -5, z: 0 }, tertangkap: false, kunci: false, sharkMode: "clear", active: true, phase: "swim",
     target: scene.parseAutopilotTarget({ i: 3, x: 0, z: 10, d: 5 }), opener: null, now: 0, fishTarget: null,
     antiRugiActive: false, teleport: false, swimSpeedMult: 1 };
-  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: true, resumeInMs: 1500 } }), /Kendali manual \(lepas tombol/);
-  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: false, resumeInMs: 800 } }), /lanjut otomatis 0\.8 dtk/);
-  assert.match(scene.computeLiveAction({ ...base, manual: { paused: false, held: false, resumeInMs: 0 } }), /ke Kerang #3/);
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: true, resumeInMs: 1500 } }), /Manual control \(release keys/);
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: true, held: false, resumeInMs: 800 } }), /Autopilot resumes in 0\.8s/);
+  assert.match(scene.computeLiveAction({ ...base, manual: { paused: false, held: false, resumeInMs: 0 } }), /to Kerang #3/);
 });
 
 test("ojol-autopilot: langkah navigasi mengikuti jalan, tiba, dan dorong saat macet", () => {

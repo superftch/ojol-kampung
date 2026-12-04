@@ -3,7 +3,10 @@
 //
 // planLogUpdate murni agar bisa diuji langsung.
 import { refreshDock } from "./hud-dock.ts";
+import { formatLogTime } from "./format.ts";
 import { escapeHtml } from "./html.ts";
+import { icon, type IconName } from "./icons/icon.ts";
+import { UI_TEXT } from "./ui-text.ts";
 
 // --- Lipat / buka -------------------------------------------------------------------------------
 
@@ -49,8 +52,15 @@ export function bindMinimize(options: MinimizeOptions): MinimizeControl {
     }
     if (button) {
       button.setAttribute?.("aria-expanded", String(!minimized));
-      button.setAttribute?.("aria-label", minimized ? "Buka panel" : "Lipat panel");
-      button.title = minimized ? "Buka panel" : "Lipat panel";
+      const label = minimized ? UI_TEXT.expandPanel : UI_TEXT.collapsePanel;
+      button.setAttribute?.("aria-label", label);
+      button.title = label;
+      // Ikon chevron (bukan glyph CSS); hanya ditulis bila berubah agar tidak membangun ulang DOM.
+      const glyph = minimized ? "expand" : "collapse";
+      if (button.dataset && button.dataset.glyph !== glyph) {
+        button.dataset.glyph = glyph;
+        button.innerHTML = icon(glyph);
+      }
     }
     refreshDock();
   };
@@ -69,7 +79,65 @@ export function bindMinimize(options: MinimizeOptions): MinimizeControl {
   return control;
 }
 
+// --- Sembunyikan ------------------------------------------------------------------------------
+
+/** Label tombol × : beri tahu bahwa menyembunyikan panel tidak menghentikan otomasi yang berjalan. */
+export const hidePanelLabel = (running: boolean): string => (running ? UI_TEXT.hidePanelWhileRunning : UI_TEXT.hidePanel);
+
+/** Sinkronkan aria-label & title tombol × dengan status eksekusi. */
+export function syncHideButton(button: Pick<HTMLElement, "title" | "setAttribute"> | null, running: boolean): void {
+  if (!button) return;
+  const label = hidePanelLabel(running);
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
 // --- Log ----------------------------------------------------------------------------------------
+
+/** Tone baris log/status. Ikon dipilih di presentasi dari tone, tidak pernah dari isi teks. */
+export type Tone = "info" | "ok" | "warn" | "fail" | "wait";
+
+export const TONE_ICON: Readonly<Record<Tone, IconName>> = {
+  info: "info",
+  ok: "success",
+  warn: "warning",
+  fail: "failure",
+  wait: "waiting"
+};
+
+/** Entri log bertipe. Objek dibuat sekali lalu dibandingkan per identitas (render bertahap). */
+export interface LogEntry {
+  readonly time: string;
+  readonly text: string;
+  readonly tone?: Tone;
+}
+
+/** String polos (format lama "[HH:MM:SS] pesan") tetap diterima. */
+export type LogItem = string | LogEntry;
+
+export const logEntry = (text: string, tone?: Tone, time: string = formatLogTime()): LogEntry =>
+  tone ? { time, text, tone } : { time, text };
+
+/** Teks polos satu baris (salin/ekspor/tes): "[HH:MM:SS] pesan". */
+export const logText = (item: LogItem): string => (typeof item === "string" ? item : `[${item.time}] ${item.text}`);
+
+/** HTML status bertone: ikon tone (dekoratif) + teks ter-escape. Tanpa tone = teks saja. */
+export const toneHtml = (text: string, tone?: Tone): string =>
+  `${tone ? icon(TONE_ICON[tone], { size: "sm" }) : ""}<span>${escapeHtml(text)}</span>`;
+
+/**
+ * Tulis baris status bertone ke elemen: `data-tone` untuk warna, ikon untuk makna non-warna.
+ * Tidak menyentuh DOM bila teks & tone sama (dipanggil dari loop update).
+ */
+export function setToneText(el: HTMLElement | null, text: string, tone?: Tone): void {
+  if (!el) return;
+  const key = `${tone ?? ""}|${text}`;
+  if (el.dataset.toneText === key) return;
+  el.dataset.toneText = key;
+  if (tone) el.dataset.tone = tone;
+  else delete el.dataset.tone;
+  el.innerHTML = toneHtml(text, tone);
+}
 
 export type LogPlan =
   | { kind: "same" }
@@ -81,7 +149,7 @@ export type LogPlan =
  * belakang): sama persis, tambah `added` baris di depan lalu buang `removeTail` di belakang,
  * atau render ulang penuh.
  */
-export function planLogUpdate(prev: readonly string[], next: readonly string[]): LogPlan {
+export function planLogUpdate(prev: readonly LogItem[], next: readonly LogItem[]): LogPlan {
   if (prev.length === next.length && prev.every((v, i) => v === next[i])) return { kind: "same" };
   if (prev.length === 0) return { kind: "full" };
   for (let added = 1; added <= next.length; added++) {
@@ -97,10 +165,18 @@ export function planLogUpdate(prev: readonly string[], next: readonly string[]):
   return { kind: "full" };
 }
 
+/** HTML satu baris log; semua teks di-escape, ikon statis dari tone. */
+export function logRowHtml(item: LogItem): string {
+  if (typeof item === "string") return `<div class="kp-log-row"><span>${escapeHtml(item)}</span></div>`;
+  const tone = item.tone ? ` data-tone="${item.tone}"` : "";
+  const mark = item.tone ? icon(TONE_ICON[item.tone], { size: "xs" }) : "";
+  return `<div class="kp-log-row"${tone}><time>${escapeHtml(item.time)}</time>${mark}<span>${escapeHtml(item.text)}</span></div>`;
+}
+
 /** HTML penuh daftar log (setiap baris di-escape); `emptyText` ditampilkan bila log kosong. */
-export function logsHtml(logs: readonly string[], emptyText?: string): string {
+export function logsHtml(logs: readonly LogItem[], emptyText?: string): string {
   if (logs.length === 0 && emptyText) return `<span>${escapeHtml(emptyText)}</span>`;
-  return logs.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
+  return logs.map(logRowHtml).join("");
 }
 
 export interface LogRendererOptions {
@@ -109,12 +185,13 @@ export interface LogRendererOptions {
 }
 
 /**
- * Renderer log untuk satu elemen daftar. Isi log selalu dipasang lewat textContent / escapeHtml
- * (teks dari server & halaman tidak tepercaya).
+ * Renderer log untuk satu elemen daftar. Isi log selalu di-escape (teks dari server & halaman
+ * tidak tepercaya). Baris baru disisipkan di depan tanpa membangun ulang daftar, sehingga scroll
+ * dan seleksi teks tidak meloncat.
  */
-export function createLogRenderer(list: HTMLElement | null, options: LogRendererOptions = {}): (logs: readonly string[]) => void {
-  let rendered: string[] | null = null;
-  const fullHtml = (logs: readonly string[]): string => logsHtml(logs, options.emptyText);
+export function createLogRenderer(list: HTMLElement | null, options: LogRendererOptions = {}): (logs: readonly LogItem[]) => void {
+  let rendered: LogItem[] | null = null;
+  const fullHtml = (logs: readonly LogItem[]): string => logsHtml(logs, options.emptyText);
 
   return (logs) => {
     if (!list) return;
@@ -122,12 +199,9 @@ export function createLogRenderer(list: HTMLElement | null, options: LogRenderer
     if (plan.kind === "same") return;
     const canPatch = typeof list.prepend === "function" && typeof document.createElement === "function";
     if (plan.kind === "prepend" && canPatch && list.childElementCount === rendered?.length) {
-      const nodes = logs.slice(0, plan.added).map((line) => {
-        const row = document.createElement("div");
-        row.textContent = line;
-        return row;
-      });
-      list.prepend(...nodes);
+      const tpl = document.createElement("template");
+      tpl.innerHTML = logs.slice(0, plan.added).map(logRowHtml).join("");
+      list.prepend(tpl.content);
       for (let i = 0; i < plan.removeTail; i++) list.lastElementChild?.remove();
     } else {
       list.innerHTML = fullHtml(logs);

@@ -7,6 +7,7 @@
 //   - "potensial"     : semua kerang potensi terdekat (100 & 300 optimal 1 sesi)
 //   - "all"           : semua kerang terdekat (termasuk dangkal/kosong)
 
+import { formatDuration } from "../../shared/format.ts";
 import { GERAK, PLAYER_R, SURFACE_Y, horizSpeed, swimTime } from "./physics.ts";
 
 /** Titik rute: x/z dunia, kedalaman dari `d` atau `kedalaman`. Field hilang dianggap 0. */
@@ -880,7 +881,7 @@ const api = (function () {
     const measuredSpeedMps = measured > 0.4 ? measured : null;
 
     if (shellCount === 0 && totalDist <= 0) {
-      return { seconds: 0, text: "0d", effectiveSpeedMps: 0 };
+      return { seconds: 0, text: formatDuration(0), effectiveSpeedMps: 0 };
     }
 
     const totalTime = Math.max(0, finiteOr(o.totalTime, 0));
@@ -893,13 +894,8 @@ const api = (function () {
     const openSeconds = shellCount * 4.5;
     const seconds = Math.max(0, Math.round(swimSeconds + openSeconds));
 
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    const text = mins >= 60
-      ? `${Math.floor(mins / 60)}j ${mins % 60}m`
-      : mins > 0
-        ? `${mins}m ${secs}d`
-        : `${secs}d`;
+    // "45s" / "3m 05s" / "1h 20m" (CONTENT-GUIDELINES §4).
+    const text = formatDuration(seconds * 1000);
 
     return {
       seconds,

@@ -14,8 +14,89 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   lalu commit perbaikannya hanya menyentuh `tests/`, target menjadi `none` dan perubahan extension/app
   dari commit sebelumnya tidak pernah dideploy (kasus 3.7.0 yang tertahan di 3.6.3). Bila tidak ada
   deploy sukses yang bisa dibandingkan, target jatuh ke `all`.
+- **Extension — tab bisa dipakai dengan keyboard**: tab popup dan Diving Radar kini mendukung
+  ←/→/Home/End dengan roving tabindex; sebelumnya tab popup yang tidak aktif tidak bisa dicapai
+  dengan keyboard. Tombol panah pada tab Diving tidak lagi diteruskan ke game.
+- **Mancing — konfirmasi Jual Semua / Makan Semua**: tekan pertama menampilkan jumlah ikan yang akan
+  terkena, tekan kedua dalam 4 detik menjalankan. Aksi "Dipilih", Kulkas, dan buang bahan basi tetap
+  satu klik.
+- **Ojol — tautan Dashboard developer**: tautan `localhost:6080` hanya muncul di build dev
+  (`npm run dev`), tidak lagi di build rilis.
+- **Popup — status otomasi untuk panel tersembunyi**: tab HUD menampilkan lencana Running/Paused
+  untuk Ojol, Kerja, Kebutuhan, dan Minigame walau panelnya disembunyikan; tombol × menjelaskan
+  bahwa otomasi tetap berjalan. Menyembunyikan panel tetap tidak menghentikan otomasi. Status dibaca
+  saat popup dibuka dan saat tab HUD dipilih (tanpa polling), dihapus saat fitur berhenti sehingga
+  tidak pernah basi, dan tanpa tab game popup menulis "Run status is unavailable" alih-alih Stopped.
+- **Diving & Berburu — panah/Space di panel HUD bukan kemudi manual**: menavigasi tab HUD Diving
+  dengan panah atau menekan tombol HUD dengan Space tidak lagi menjeda autopilot/auto-buru. Esc
+  tetap menghentikan; pintasan game tidak ditekan.
+- **Mancing — konfirmasi lebih aman**: klik ganda cepat pada Jual/Makan Semua tidak langsung
+  menjalankan, isi Tas yang berubah (ikan lain berjumlah sama) memaksa konfirmasi ulang, dan tekan
+  saat penjualan masih berjalan diabaikan.
+
+### Added
+- **Popup — Home / HUD / Settings**: tab baru menggantikan "Main"/"Panel HUD" (tab terakhir tetap
+  dipulihkan). Home: Stay online, 7 peluncur (Futsal masuk grid), aksi langsung "Mancing mini window"
+  dan "Futsal bot practice" (setelan terakhir), "Futsal training options" terlipat, dan kartu Today
+  yang menaikkan item yang masih bisa dikerjakan. HUD: semua 10 panel; panel persisten dengan switch
+  Visible/Hidden + status eksekusi, panel kontekstual (Mancing, Diving, Berburu, TPU, Futsal) dengan
+  tempat munculnya; tombol ↺ per panel dan "Reset all panel positions" (sama dengan dobel-klik header,
+  bekerja di tab game yang terbuka). Settings: About (versi, build).
 
 ### Changed
+- **Extension — fondasi UI bersama (R3)**: popup dan semua HUD memakai satu set token `--kp-*` di
+  `public/hud.css` (tema Cream; struktur siap untuk tema Night yang belum dikirim). Popup kini
+  menautkan `hud.css` alih-alih menyalin token sendiri. Gaya paralel Mancing (`hud-styles.ts`)
+  dimigrasi ke token dan komponen bersama; tombol, badge, tab, baris status, log, empty state, dan
+  armed confirm punya gaya tunggal dengan semua state (hover, pressed, focus-visible, disabled,
+  busy). Tab yang tidak terpilih tampil datar. Kontras teks diukur ≥ 4.5:1.
+- **Extension — ikon SVG menggantikan emoji**: emoji dan glyph dekoratif dihapus dari seluruh UI
+  extension (label, status, log, toast, teks kanvas). Ikon memakai Lucide 1.87.0 yang di-bundle
+  lokal (tanpa CDN, font, atau library runtime), dengan ID semantik, `currentColor`, dan
+  `aria-hidden`; tombol ikon-saja punya `aria-label` dan tooltip. Lisensi ikut di paket sebagai
+  `THIRD_PARTY_NOTICES.txt`. Baris log = waktu + ikon tone opsional + pesan; salin/ekspor tetap
+  teks polos.
+- **Popup — kartu Today dirapikan**: Ojol, Kebutuhan, dan Kerja Malam kini baris sendiri (tidak
+  lagi satu baris gabungan), item yang butuh perhatian (mis. "Needs fuel") naik ke atas, tanpa kartu
+  bersarang. Refresh berupa tombol ikon berlabel dengan state memuat (`aria-busy`).
+- **Mancing — "Ready" tidak lagi ganda**: badge header satu-satunya status eksekusi; judul saat
+  idle "Press Start to begin."
+- **HUD — tanpa animasi denyut**: alert Berburu tidak lagi berdenyut dan tombol tidak lagi mengecil
+  saat ditekan; transisi 80–140 ms dan dimatikan bila `prefers-reduced-motion`.
+- **Extension — lint desain**: `npm run lint` juga menolak emoji/glyph, literal warna, `style="…"`
+  warna/font/spasi, `filter`/`backdrop-filter`, ID ikon tak dikenal, tombol ikon-saja tanpa nama,
+  dan teks < 11 px di `hud.css`. Pengecualian kanvas/ESP ditandai `design-allow:` per baris.
+- **Diving & Airsoft — konfirmasi tanpa dialog browser**: "Reset Kerang" dan "Clear history" kini
+  memakai armed confirm (tekan pertama menampilkan konsekuensinya, tekan kedua menjalankan) alih-alih
+  `confirm()` yang memblokir halaman game.
+- **Extension — teks UI berbahasa Inggris**: popup (kartu Today) dan seluruh 11 HUD kini memakai
+  English yang konsisten; nama aktivitas, tempat, item, dan mekanik game (Mancing, Tas, Kulkas,
+  Kerang, Jam Angker, kebutuhan Makan/Bensin/…) tetap. Judul HUD = nama aktivitas; tab per aktivitas
+  Overview/Fish/Kerang/Lobby/History/Setup. Status memakai satu model: Ready/Running/Waiting/Paused/
+  Stopped/Completed/Failed untuk otomasi (lencana HUD = status yang sama di tab HUD popup; Kerja kini
+  menampilkan Paused/Waiting/Completed/Failed yang sebenarnya), Enabled/Disabled untuk setelan, dan
+  label tetap + state untuk toggle (mis. "〰️ Lines · Enabled"). Istilah: Last One → "Finish current
+  catch", Zero-Loss → "line protection", Smart Tas → "Keep 1 Tas slot free", Anti Sleep → "Keep
+  awake", Anti Reload → "No tab discard"; refill Ojol "Refill between orders" terpisah dari "Vehicle
+  needs" Kebutuhan. Galat menyebut apa yang gagal dan langkah berikutnya tanpa path API/kode HTTP
+  (detail di console); teks dari server game tetap ditampilkan apa adanya. Nilai riwayat tersimpan
+  tidak dimigrasi, hanya diterjemahkan saat tampil.
+- **Extension — format angka & waktu seragam** (`shared/format.ts`): koin `1,234.56 koin` sesuai
+  satuan sumber yang diverifikasi (milli-koin vs koin; estimasi Berburu "+44.5k" ternyata 44.5 koin,
+  kini "44.5 koin"), delta `+12.50`/`−3.00 koin`, durasi `2m 05s`, jam server `14:05 WIB` (selalu
+  Asia/Jakarta), stempel log `[HH:MM:SS]` di semua HUD, nilai tidak diketahui `–`. Countdown jeda TPU
+  kini dibulatkan ke bawah per detik.
+- **Extension — lint teks UI**: `npm run lint` menjalankan `scripts/check-ui-text.ts` (Indonesian
+  tak sengaja, kata state terlarang, path API/kode HTTP bocor, format log/koin ad-hoc) pada literal
+  yang bisa tampil ke pengguna dan markup popup.
+- **HUD — tab tidak terpotong**: kolom tab mengikuti lebar label sehingga label English tidak patah
+  di tengah kata (Diving 364 px); jarak label–state pil proteksi Mancing diperbaiki.
+- **HUD — Advanced & Diagnostics terlipat**: Mancing › Pengaturan menampilkan Batas Berhenti, Metode
+  Jual, dan Joran; otomatisasi inti serta belanja & kapal di "Advanced". Diving › Setelan: Visual
+  (ESP/Chams) di "Advanced", salin log di "Diagnostics". Futsal: unduh log/telemetri dan kirim log laga
+  di "Diagnostics". Salin log kru Mancing di "Diagnostics". "Opsi" Kerja menjadi "Advanced". Tombol
+  Start/Stop tidak pernah dilipat.
+- **Futsal — label mode sama di popup & HUD**: "Solo dribble", "Team (pass & shoot)", "Radar only".
 - **HUD — dock bersama**: HUD yang belum pernah digeser (Ojol, Kerja, Kebutuhan, Minigame, Airsoft,
   Futsal di kanan; TPU di kiri) kini disusun bertumpuk otomatis di satu sisi layar dan pindah ke kolom
   baru bila layar penuh, sehingga tidak saling menimpa. Menggeser HUD mengeluarkannya dari dock (posisi
@@ -23,7 +104,7 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   bukan pojok kanan-bawah.
 - **HUD — status lipat tersimpan**: status lipat/buka setiap HUD (termasuk Mancing, Diving, Berburu)
   disimpan di `localStorage` (`<kunci posisi>__min`) dan dipulihkan setelah navigasi atau muat ulang.
-  Tombol lipat kini berlabel "Lipat panel"/"Buka panel" sesuai keadaannya.
+  Tombol lipat kini berlabel "Collapse panel"/"Expand panel" sesuai keadaannya.
 - **HUD — log bertahap**: log aktivitas hanya menambah baris baru di depan dan memangkas baris lama,
   jadi posisi scroll dan seleksi teks tidak lagi meloncat setiap pembaruan.
 - **HUD — tampilan konsisten**: z-index semua HUD disatukan di `hud.css` (`.ks-hud--top` untuk halaman

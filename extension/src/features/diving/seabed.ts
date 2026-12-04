@@ -67,18 +67,17 @@ export type ShellKategori = "langka" | "biasa" | "kosong";
 export type DescribedShell<T extends ShellPosition = ShellPosition> = T & {
   kategori: ShellKategori;
   labelKategori: string;
-  badgeColor: string;
 };
 
 /** Kategori mutiara dari kedalaman kerang (aturan game: >=40 m langka, >=18 m biasa). */
 export function describeShell<T extends ShellPosition>(k: T): DescribedShell<T> {
   if (k.d >= MUTIARA_RULES.dalam_min_langka) {
-    return { ...k, kategori: "langka", labelKategori: "Palung (≥40m) - Mutiara Langka 300 Koin!", badgeColor: "#b794f4" };
+    return { ...k, kategori: "langka", labelKategori: "Trench (≥40 m) · rare Mutiara, 300 koin" };
   }
   if (k.d >= MUTIARA_RULES.dalam_min_biasa) {
-    return { ...k, kategori: "biasa", labelKategori: "Dalam (≥18m) - Mutiara Biasa 100 Koin", badgeColor: "#ecc94b" };
+    return { ...k, kategori: "biasa", labelKategori: "Deep (≥18 m) · Mutiara, 100 koin" };
   }
-  return { ...k, kategori: "kosong", labelKategori: "Cetek (<18m) - Pasti Kosong", badgeColor: "#718096" };
+  return { ...k, kategori: "kosong", labelKategori: "Shallow (<18 m) · always empty" };
 }
 
 /** Tata letak kerang cadangan untuk `hari` (deterministik; sama untuk semua pemain). */

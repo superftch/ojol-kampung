@@ -28,28 +28,43 @@ export interface BaitLossInput {
 }
 
 export interface BaitLossLabel {
+  /** Label riwayat (English, buatan extension) atau pesan game pendek apa adanya. */
   name: string;
+  /** Kunci aksi riwayat yang disimpan (nilai lama dipertahankan; label tampil di MANCING_TEXT). */
   action: "Dimakan" | "Putus" | "Lepas" | "Batal";
 }
+
+/** Label kehilangan umpan buatan extension (tampil di Riwayat). */
+export const LOSS_NAMES = {
+  lineSnapped: "Line snapped",
+  slack: "Fish escaped (slack line)",
+  tabAsleep: "Fish escaped (tab asleep)",
+  lateSentak: "Fish escaped (late Sentak)",
+  lateCheck: "Fish escaped (late check)",
+  server: "Fish escaped (server)",
+  escaped: "Fish escaped",
+  pulledIn: "Hook pulled in",
+  umpanEaten: "Umpan eaten"
+} as const;
 
 export function classifyBaitLoss(input: BaitLossInput): BaitLossLabel {
   const reasonKey = (input.reason || "dimakan").toLowerCase();
   const { noticeHint, source, hiddenHint, message } = input;
-  if (reasonKey.includes("putus") || noticeHint === "putus") return { name: "Tali Putus", action: "Putus" };
-  if (noticeHint === "kendur" || reasonKey.includes("kendur")) return { name: "Ikan Lepas (Kendur)", action: "Lepas" };
+  if (reasonKey.includes("putus") || noticeHint === "putus") return { name: LOSS_NAMES.lineSnapped, action: "Putus" };
+  if (noticeHint === "kendur" || reasonKey.includes("kendur")) return { name: LOSS_NAMES.slack, action: "Lepas" };
   if (noticeHint === "telat_sentak" || reasonKey.includes("telat")) {
-    return { name: hiddenHint ? "Ikan Lepas (Tab Tidur)" : "Ikan Lepas (Telat Sentak)", action: "Lepas" };
+    return { name: hiddenHint ? LOSS_NAMES.tabAsleep : LOSS_NAMES.lateSentak, action: "Lepas" };
   }
   if (noticeHint === "lepas_cek" || reasonKey === "lepas_cek" || (source === "cek" && reasonKey !== "dimakan" && reasonKey !== "kosong")) {
-    return { name: hiddenHint ? "Ikan Lepas (Tab Tidur)" : "Ikan Lepas (Cek Telat)", action: "Lepas" };
+    return { name: hiddenHint ? LOSS_NAMES.tabAsleep : LOSS_NAMES.lateCheck, action: "Lepas" };
   }
-  if (noticeHint === "lepas_server" || (source === "tarik" && input.berhasil === true)) return { name: "Ikan Lepas (Server)", action: "Lepas" };
+  if (noticeHint === "lepas_server" || (source === "tarik" && input.berhasil === true)) return { name: LOSS_NAMES.server, action: "Lepas" };
   if (reasonKey.includes("lepas") || reasonKey.includes("gagal")) {
-    return { name: hiddenHint ? "Ikan Lepas (Tab Tidur)" : "Ikan Lepas", action: "Lepas" };
+    return { name: hiddenHint ? LOSS_NAMES.tabAsleep : LOSS_NAMES.escaped, action: "Lepas" };
   }
-  if (reasonKey.includes("batal")) return { name: "Tarik Kail", action: "Batal" };
-  if (message && message.length <= 28) return { name: message, action: "Dimakan" };
-  return { name: "Umpan Dimakan", action: "Dimakan" };
+  if (reasonKey.includes("batal")) return { name: LOSS_NAMES.pulledIn, action: "Batal" };
+  if (message && message.length <= 28) return { name: message, action: "Dimakan" }; // ui-text-allow: game notice text
+  return { name: LOSS_NAMES.umpanEaten, action: "Dimakan" };
 }
 
 /** Detail event `ks_mancing_bait_lost` dari game-bridge (tidak tepercaya). */

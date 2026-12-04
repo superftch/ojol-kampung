@@ -1,20 +1,23 @@
 // KampungSebelah - Auto-Mancing Pro Content Script
 // Fitur: Gerakan Natural Manusiawi (Human-like Jitter & Rhythm), Zero-Loss Reel Guard (Anti-Putus & Anti-Lepas), Auto-Loot Profit Optimizer
 import { escapeHtml } from "../../shared/html.ts";
+import { formatKoin, formatKoinDelta, formatMilliKoin } from "../../shared/format.ts";
+import { EXECUTION_LABEL, MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import { startFeature, type Disposer, type Lifecycle } from "../../shared/lifecycle.ts";
 import { createGameApi } from "./game-api.ts";
 import { createKulkasStore, getCheapestTasFish, getTasFishId, type TasFish } from "./kulkas.ts";
 import { bindIkanPanel, renderIkanPanel as renderIkanPanelView } from "./kulkas-panel.ts";
 import { makeDraggable, makeResizable } from "../../shared/draggable.ts";
-import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
+import { applyTabSelection, bindTabKeyboard } from "../../shared/tabs.ts";
 import { ensureMancingHudStyles } from "./hud-styles.ts";
-import { MANCING_HUD_TABS, renderMancingHudMarkup } from "./hud.ts";
+import { MANCING_HUD_TABS, MANCING_TEXT, actionButtonHtml, renderMancingHudMarkup, MANCING_HUD_POS_KEY, crowdLabel, stopRuleOptionLabel, templateLabel } from "./hud.ts";
 import { renderPlanHtml, renderPlanPendingHtml } from "./plan.ts";
 import { createProtectionSync } from "./protection.ts";
 import { buildCrewPanel, parseKruView, type KruView } from "./crew-panel.ts";
 import { createBoatToolsGuard, isNightFromJamText } from "./boat-tools.ts";
 import { GAME_SEL, formatSonarText, getOpenSheetElement, isVisibleModalElement, readSonar, readUmpanStok } from "./game-dom.ts";
-import { runAutoUpgrade, runBaitShop, switchRod, type SheetActionDeps } from "./sheet-actions.ts";
+import { BAIT_LABELS, IKAN_KECIL_NOT_SOLD, runAutoUpgrade, runBaitShop, switchRod, type SheetActionDeps } from "./sheet-actions.ts";
 import {
   LAUT_LEPAS_KAPAL_LABEL, LAUT_LEPAS_MIN_LEPAS_M, LAUT_LEPAS_TARGET_DEPTH, NON_KARANG_ROD_PRIORITY, castRodCount,
   desiredRodCount, formatBaitWithRods, lautLepasBait, lautLepasReadiness, normalizeUmpanType, readActiveRodCount,
@@ -55,7 +58,7 @@ import {
 import { LOBBY_WS_PORT } from "../../core/messaging/contract.ts";
 import {
   getTodayWibKey, formatCatchClockFull, formatWaitMinutes, formatWaitMmSs, formatDurationCompact,
-  formatHistoryRowData, getHistoryActionColor, extractCastTiming, computeMancingTimeStats, formatAutopilotLiveStatus, type AutopilotSpot
+  formatHistoryRowData, formatSignedKoinNumber, getHistoryActionKind, extractCastTiming, computeMancingTimeStats, formatAutopilotLiveStatus, type AutopilotSpot
 } from "./report.ts";
 import {
   SETTINGS_KEY, MANCING_TEMPLATES, createDefaultMancingConfig, describePlanChange, VALID_JUSTGO_UMPAN, VALID_CAST_MODES, VALID_TERNAK_MODES, VALID_STOP_RULES,
@@ -134,14 +137,25 @@ interface NavSpot extends SeaSpot, AutopilotSpot {
 interface ReelState {
   tension: number;
   progress: number;
-  color: string;
+  /** Zona ketegangan tali: ok (aman), warn (kuning), fail (merah). */
+  tone: Tone;
 }
 
 interface StopStatus {
   title: string;
   detail: string;
-  color: string;
+  tone: Tone;
+  /** Status eksekusi setelah berhenti (badge); tanpa nilai = Ready. */
+  state?: ExecutionState;
 }
+
+/** Berhenti setelah "Finish current catch" selesai. */
+const FINISHED_CATCH_STATUS: StopStatus = {
+  title: "Finished current catch",
+  detail: "Mancing stopped after the last catch.",
+  tone: "ok",
+  state: "completed"
+};
 
 type LootClickAction = "jual" | "simpan" | "lepas" | "buang" | "makan" | "umpan";
 
@@ -154,6 +168,24 @@ function hudEl<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`HUD mancing: #${id} tidak ditemukan`);
   return el as T;
+}
+
+type MancingTab = (typeof MANCING_HUD_TABS)[number];
+
+/** Nada teks bersama (.ks-hud__tone-*); null = warna teks bawaan. Arti juga terbaca dari teksnya. */
+type ToneClass = "ok" | "warn" | "danger" | "muted" | "accent";
+const TONE_CLASSES: readonly ToneClass[] = ["ok", "warn", "danger", "muted", "accent"];
+function setToneClass(el: HTMLElement | null, tone: ToneClass | null): void {
+  if (!el?.classList) return;
+  for (const t of TONE_CLASSES) el.classList.toggle(`ks-hud__tone-${t}`, t === tone);
+}
+
+/** Label tombol Start/Stop (+ ikon dekoratif); DOM hanya ditulis bila label/ikon berubah. */
+function setStartButton(btn: HTMLElement, label: string, iconName?: "start" | "stop" | "refresh"): void {
+  const key = `${iconName ?? ""}|${label}`;
+  if (btn.dataset.label === key) return;
+  btn.dataset.label = key;
+  btn.innerHTML = actionButtonHtml(label, iconName);
 }
 
 /** Elemen HUD opsional (bisa belum dirender). */
@@ -263,11 +295,13 @@ function boot(life: Lifecycle): void {
         } catch (err) {
           // Jangan tampil sebagai "tidak ada teman": tunjukkan galatnya di panel kru.
           crewState.teman = [];
-          crewState.error = `Daftar teman gagal dimuat: ${errorMessage(err, "galat tidak diketahui")}`;
+          console.warn("[AutoMancing] daftar teman gagal dimuat:", errorMessage(err, "?"));
+          crewState.error = "Couldn't load your friends list. Try again.";
         }
       }
     } catch (err) {
-      crewState.error = errorMessage(err, "Gagal memuat kru");
+      console.warn("[AutoMancing] kru gagal dimuat:", errorMessage(err, "?"));
+      crewState.error = "Couldn't load crew. Try again.";
     } finally {
       crewState.loading = false;
       renderCrewPanel();
@@ -325,23 +359,25 @@ function boot(life: Lifecycle): void {
       if (action?.type === "search") {
         boatFriendAttempts[normName(action.nickname)] = nowF;
         if ([...action.nickname].length < 2) return;
+        // ui-text-allow: API path (request, not UI text)
         const found = await friendApi(`/api/teman/cari?q=${encodeURIComponent(action.nickname)}`);
         action = pickFriendSearchAction(parseFriendSearch(found), action.nickname);
       }
       if (action?.type === "accept") {
         await friendApi(`/api/teman/${encodeURIComponent(action.id)}`, { action: "terima" });
-        crewState.friendNote = `🤝 ${action.nickname} sekarang temanmu.`;
+        crewState.friendNote = `${action.nickname} is now your friend.`;
         fetchCrewState(true);
       } else if (action?.type === "add") {
         const r = await friendApi("/api/teman", { plotId: action.plotId });
         const becameFriends = rec(r)?.state === "friends";
         crewState.friendNote = becameFriends
-          ? `🤝 ${action.nickname} sekarang temanmu.`
-          : `🤝 Permintaan teman terkirim ke ${action.nickname}.`;
+          ? `${action.nickname} is now your friend.`
+          : `Friend request sent to ${action.nickname}.`;
         if (becameFriends) fetchCrewState(true);
       }
     } catch (err) {
-      crewState.friendNote = `🤝 Gagal sinkron teman: ${errorMessage(err, "error")}`;
+      console.warn("[AutoMancing] sinkron teman gagal:", errorMessage(err, "?"));
+      crewState.friendNote = "Couldn't sync friends. Try again.";
     } finally {
       boatFriendBusy = false;
       crewState.sig = "";
@@ -361,7 +397,7 @@ function boot(life: Lifecycle): void {
     const t = pickPinnedReinvite(crewState.kru, crewState.teman, mancingConfig.pinnedCrew, pinnedInviteAt, nowPin, pinnedAbsentSince, visible, pinnedLastSeen);
     if (!t) return;
     pinnedInviteAt[t.id] = Date.now();
-    updateStatusMsg("📌 Ajak Ulang Kru", `${t.nama} tidak di kapal · mengirim ajakan lagi...`, "#5eead4");
+    updateStatusMsg("Re-inviting crew", `${t.nama} isn't aboard · sending the invite again…`, "info");
     crewAction(`ajak:${t.id}`, { aksi: "ajak", teman: t.id });
   }
 
@@ -397,7 +433,8 @@ function boot(life: Lifecycle): void {
       await gameApi.post("/api/pancing/kru", { ...body });
       crewState.error = null;
     } catch (err) {
-      crewState.error = errorMessage(err, "Aksi kru gagal");
+      console.warn("[AutoMancing] aksi kru gagal:", errorMessage(err, "?"));
+      crewState.error = "Couldn't complete the crew action. Try again.";
     } finally {
       crewState.busyId = null;
       await fetchCrewState(true);
@@ -422,7 +459,7 @@ function boot(life: Lifecycle): void {
     if (nowAjak - lastAjakanNaikTime <= 4000) return true;
     lastAjakanNaikTime = nowAjak;
     extKruLogPush("ext-terima-ajakan", { dari: st.pengajak || null });
-    updateStatusMsg("🚣 Naik Kapal Teman!", `Menerima ajakan ${st.pengajak || "teman"}...`, "#22c55e");
+    updateStatusMsg("Boarding a friend's boat", `Accepting ${st.pengajak ? `${st.pengajak}'s` : "a friend's"} invite…`, "ok");
     naturalClick(st.btnNaik);
     life.timeout(() => fetchCrewState(true), 1500);
     return true;
@@ -458,10 +495,7 @@ function boot(life: Lifecycle): void {
     });
     if (pilotPanel) pilotPanel.style.display = view.showPilotPanel ? "block" : "none";
     if (numpangPanel) numpangPanel.style.display = view.showNumpangPanel ? "block" : "none";
-    if (badge) {
-      badge.textContent = view.badgeText;
-      badge.style.color = view.badgeColor;
-    }
+    setToneText(badge, view.badgeText, view.badgeTone);
     const target = document.getElementById(view.targetId);
     if (target && crewState.sig !== `${mancingConfig.crewMode}|${view.html}`) {
       crewState.sig = `${mancingConfig.crewMode}|${view.html}`;
@@ -491,8 +525,8 @@ function boot(life: Lifecycle): void {
 
   function lobbyNotify(notice: LobbyNotice): void {
     lobbyChime();
-    const title = notice.kind === "seat" ? "🪑 Kursi Lobby Didapat" : notice.kind === "invited" ? "📨 Undangan Lobby" : "👋 Tamu Lobby Baru";
-    updateStatusMsg(title, notice.message, "#5eead4");
+    const title = notice.kind === "seat" ? "Lobby seat confirmed" : notice.kind === "invited" ? "Lobby invite" : "New lobby guest";
+    updateStatusMsg(title, notice.message, "info");
   }
 
   const lobbyCtl = createLobbyController({
@@ -529,7 +563,7 @@ function boot(life: Lifecycle): void {
     isLobbyMemberVerified: (m) => isLobbyMemberVerified(m),
     renderLobbyPanel: () => renderLobbyPanel(),
     renderCrewPanel: () => renderCrewPanel(),
-    updateStatusMsg: (title, detail, color) => updateStatusMsg(title, detail, color),
+    updateStatusMsg: (title, detail, tone) => updateStatusMsg(title, detail, tone),
     saveMancingSettings: () => saveMancingSettings(),
     storageError: (err) => storageError(err),
     cruiseSpeed: () => cruiseTracker.value(),
@@ -884,7 +918,7 @@ function boot(life: Lifecycle): void {
     mancingStats.losses++;
     mancingStats.totalLoss = roundCoin(mancingStats.totalLoss + baitCost);
     mancingStats.totalProfit = roundCoin(mancingStats.totalProfit + lossProfit);
-    mancingStats.lastFish = `${name} (${baitLabel}) ➔ Profit: ${lossProfit.toFixed(2)} koin`;
+    mancingStats.lastFish = `${name} (${baitLabel}) → profit ${formatKoinDelta(lossProfit)}`;
     mancingStats.history.unshift({
       name,
       bait: baitLabel,
@@ -980,7 +1014,7 @@ function boot(life: Lifecycle): void {
     const fishNameEl = hasilCard.querySelector('[class*="judulBesar"], .O26Avq_judulBesar');
     const fishWeightEl = hasilCard.querySelector('[class*="berat"], .O26Avq_berat');
     const fishClassEl = hasilCard.querySelector('[class*="kelas"], .O26Avq_kelas');
-    const fishName = fishNameEl ? (fishNameEl.textContent || "").trim() : "Ikan";
+    const fishName = fishNameEl ? (fishNameEl.textContent || "").trim() : "Fish";
     const fishWeight = fishWeightEl ? (fishWeightEl.textContent || "").trim() : "";
     const fishClass = fishClassEl ? (fishClassEl.textContent || "").trim().toLowerCase() : "";
     const key = `${fishName}-${fishWeight}`;
@@ -999,27 +1033,14 @@ function boot(life: Lifecycle): void {
     if (unconsumedApiCast) unconsumedApiCast.consumed = true;
     const baitCost = roundCoin(getUmpanCostByType(activeBaitType) * castRods);
     const profit = roundCoin(sellPrice - baitCost);
-    const profitSign = profit >= 0 ? "+" : "";
-    const profitText = `${profitSign}${profit.toFixed(2)} koin`;
+    const profitText = formatKoinDelta(profit);
 
     // Pasang badge profit langsung di sebelah/dalam kartu ikan
     let profitBadge = hasilCard.querySelector<HTMLElement>('#ks-hasil-profit-badge');
 
     if (!profitBadge) {
       profitBadge = document.createElement('div');
-      profitBadge.id = 'ks-hasil-profit-badge';
-      profitBadge.style.cssText = `
-        margin-top: 6px;
-        margin-bottom: 6px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        font-size: 11px;
-        font-weight: bold;
-        text-align: center;
-        background: ${profit >= 0 ? 'rgba(34, 197, 94, 0.22)' : 'rgba(239, 68, 68, 0.22)'};
-        border: 1px solid ${profit >= 0 ? '#22c55e' : '#ef4444'};
-        color: ${profit >= 0 ? '#4ade80' : '#f87171'};
-      `;
+      profitBadge.id = 'ks-hasil-profit-badge'; // gaya: MANCING_GAME_CARD_CSS (./hud-styles.ts)
       const anchor = hasilCard.querySelector('[class*="kecil"]') || hasilCard.firstChild;
       if (anchor && anchor.parentNode) {
         anchor.parentNode.insertBefore(profitBadge, anchor.nextSibling);
@@ -1028,7 +1049,8 @@ function boot(life: Lifecycle): void {
       }
     }
     const baitRodSuffix = castRods > 1 ? ` (${castRods}×)` : "";
-    profitBadge.innerHTML = `💰 Jual: <b>${sellPrice.toFixed(2)} koin</b> | Umpan: <b>${baitCost.toFixed(2)}</b>${baitRodSuffix} ➔ Laba: <b style="color: ${profit >= 0 ? '#86efac' : '#fca5a5'};">${profitText}</b>`;
+    profitBadge.dataset.sign = profit > 0 ? "up" : profit < 0 ? "down" : "zero";
+    profitBadge.innerHTML = `Sell: <b>${formatKoin(sellPrice)}</b> | Umpan: <b>${formatKoin(baitCost)}</b>${baitRodSuffix} → Profit: <b>${profitText}</b>`;
 
     // Tandai kartu DOM ini agar tidak pernah tercatat 2x saat POST /api/pancing { aksi: "habiskan" } sedang in-flight
     if (hasilCard.dataset) hasilCard.dataset.ksHandled = "1";
@@ -1048,7 +1070,7 @@ function boot(life: Lifecycle): void {
         mancingStats.totalLoss = roundCoin(mancingStats.totalLoss + baitCost);
       }
       mancingStats.totalProfit = roundCoin(mancingStats.totalProfit + profit);
-      mancingStats.lastFish = `${fishName} (${fishWeight}) ➔ Profit: ${profitText} (Jual: ${sellPrice.toFixed(2)} koin)`;
+      mancingStats.lastFish = `${fishName} (${fishWeight}) → profit ${profitText} (sell price ${formatKoin(sellPrice)})`;
       mancingStats.history.unshift({
         name: fishName,
         bait: formatBaitWithRods(activeBaitType, castRods),
@@ -1085,11 +1107,7 @@ function boot(life: Lifecycle): void {
           postLootCooldownMs = mancingConfig.modeNatural ? humanJitter(1600, 2600) : 1100;
           lootPending = false;
           if (stopAfterCatch && mancingConfig.autoMancing) {
-            toggleAutoMancing(false, {
-              title: "Selesai (Last One)",
-              detail: "Tangkapan terakhir selesai diproses. Auto-Mancing berhenti otomatis.",
-              color: "#2dd4bf"
-            });
+            toggleAutoMancing(false, FINISHED_CATCH_STATUS);
           }
           return;
         }
@@ -1098,8 +1116,8 @@ function boot(life: Lifecycle): void {
       life.timeout(pollDismiss, 120);
     }
 
-    function executeLootClick(btn: HTMLButtonElement | null, actionType: LootClickAction, statusTitle: string, statusDetail: string, color: string, actionBadge = "") {
-      if (statusTitle) updateStatusMsg(statusTitle, statusDetail, color || "#38bdf8");
+    function executeLootClick(btn: HTMLButtonElement | null, actionType: LootClickAction, statusTitle: string, statusDetail: string, tone: Tone | undefined, actionBadge = "") {
+      if (statusTitle) updateStatusMsg(statusTitle, statusDetail, tone);
       naturalClick(btn, (clicked) => {
         if (clicked) {
           const latest = mancingStats.history[0];
@@ -1202,29 +1220,29 @@ function boot(life: Lifecycle): void {
         executeLootClick(
           btnUmpanIkan,
           "lepas",
-          "🐟 Jadi Umpan Hidup!",
-          `${fishName} dijadikan umpan-ikan (2.3× ikan besar)`,
-          "#22c55e",
+          "Made into Umpan",
+          `${fishName} became fish Umpan (2.3× for big fish)`,
+          "ok",
           "Umpan"
         );
         return;
       }
 
       if (decision === "BUANG") {
-        executeLootClick(btnBuang, "buang", "🗑️ Sampah Laut", `Membuang ${fishName} ke tempat sampah`, "#94a3b8");
+        executeLootClick(btnBuang, "buang", "Sea trash", `Discarding ${fishName}`, "info");
         return;
       }
       if (decision === "JUAL_SAMPAH") {
-        executeLootClick(btnJual, "buang", "🗑️ Sampah Laut", `Menjual ${fishName} otomatis`, "#94a3b8");
+        executeLootClick(btnJual, "buang", "Sea trash", `Selling ${fishName}`, "info");
         return;
       }
       if (decision === "LEPAS") {
         executeLootClick(
           btnLepas,
           "lepas",
-          "💎 Selektif Max Cuan",
-          `Lepas ${fishName} (${sellPrice.toFixed(2)} koin) agar slot diisi ikan mahal`,
-          "#c084fc",
+          "Releasing a cheap fish",
+          `Releasing ${fishName} (${formatKoin(sellPrice)}) to keep the slot for pricier fish`,
+          "info",
           ""
         );
         return;
@@ -1233,28 +1251,28 @@ function boot(life: Lifecycle): void {
         executeLootClick(
           btnJual,
           "jual",
-          "💰 Jual Ikan Mahal",
-          `${fishName} (${sellPrice.toFixed(2)} koin) · Sisa jual ${Math.max(0, sisaJual - 1)}/${pancingProfile.jualMaks}`,
-          "#22c55e"
+          "Selling fish",
+          `${fishName} (${formatKoin(sellPrice)}) · sells left ${Math.max(0, sisaJual - 1)}/${pancingProfile.jualMaks}`,
+          "ok"
         );
         return;
       }
       if (decision === "SIMPAN") {
-        const reason = sisaJual === 0 ? "Jatah jual habis, simpan untuk besok" : "Hemat kuota jual untuk ikan besar";
-        executeLootClick(btnSimpan, "simpan", "🎒 Simpan ke Tas", `${fishName} · ${reason}`, "#38bdf8");
+        const reason = sisaJual === 0 ? "sell quota used, keeping it for tomorrow" : "saving sell quota for bigger fish";
+        executeLootClick(btnSimpan, "simpan", "Keeping in Tas", `${fishName} · ${reason}`, "info");
         return;
       }
       if (decision === "JUAL_TAS_PENUH") {
-        executeLootClick(btnJual, "jual", "🎒 Tas Penuh!", `Menjual ${fishName} (Zero-Loss)`, "#eab308");
+        executeLootClick(btnJual, "jual", "Tas full", `Selling ${fishName} so it isn't lost`, "warn");
         return;
       }
       if (decision === "MAKAN") {
-        executeLootClick(btnMakan, "makan", "🍽️ Makan Ikan", `Memakan ${fishName} (+Makan)`, "#38bdf8");
+        executeLootClick(btnMakan, "makan", "Eating fish", `Eating ${fishName} (+Makan)`, "info");
         return;
       }
 
       // Jika semua tombol aksi nonaktif/tidak ditemukan -> tunggu dengan jeda aman agar tidak spam klik
-      updateStatusMsg("⚠️ Aksi Tangkapan Tertahan", "Tombol buang/simpan/jual tidak tersedia", "#ef4444");
+      updateStatusMsg("Catch action on hold", "The game's catch buttons aren't available yet. Retrying shortly.", "fail");
       life.timeout(() => {
         lootPending = false;
       }, 3000);
@@ -1358,7 +1376,7 @@ function boot(life: Lifecycle): void {
       }
     } catch (e) {
       pancingProfile.loading = false;
-      pancingProfile.loadError = errorMessage(e, "Gagal mengambil status mancing");
+      pancingProfile.loadError = "Couldn't load Mancing status. Press Refresh to try again.";
       console.warn("[AutoMancing] Gagal sinkronisasi data profil pancing:", e);
       updateMancingUI();
     }
@@ -1408,12 +1426,12 @@ function boot(life: Lifecycle): void {
         const r = await moveTasToKulkas();
         if (r.ok && r.moved && r.moved > 0) {
           updateStatusMsg(
-            "🧊 Pindah ke Kulkas",
-            `${r.moved} ikan laut dipindah otomatis ke Kulkas (Tas kosong kembali).`,
-            "#67e8f9"
+            "Moved to Kulkas",
+            `Moved ${r.moved} sea fish to Kulkas automatically.`,
+            "info"
           );
         } else if (!r.ok && kulkasState.noFridge) {
-          updateStatusMsg("⚠️ Kulkas Belum Ada", "Pasang kulkas di rumah agar Auto Pindah Kulkas bekerja.", "#f59e0b");
+          updateStatusMsg("No Kulkas yet", "Place a Kulkas at home so Auto move to Kulkas can work.", "warn");
         }
       } finally {
         autoKulkasPending = false;
@@ -1445,9 +1463,9 @@ function boot(life: Lifecycle): void {
           if (kRes?.ok && kRes.moved && kRes.moved > 0) {
             lastSmartTasAttempt = 0;
             updateStatusMsg(
-              "🧊 Smart Tas → Kulkas",
-              `${kRes.moved} ikan dipindah ke Kulkas (Tas lega kembali).`,
-              "#67e8f9"
+              "Tas slot freed",
+              `Moved ${kRes.moved} fish to Kulkas.`,
+              "info"
             );
             return;
           }
@@ -1467,11 +1485,11 @@ function boot(life: Lifecycle): void {
           lastSmartTasAttempt = 0;
           kulkasState.ikanLaut = (kulkasState.ikanLaut || []).filter(f => getTasFishId(f) !== fishId);
           pancingProfile.tasIkan = Math.max(0, pancingProfile.tasIkan - 1);
-          const koinStr = (Number(cheapest.hargaMilli || 0) / 1000).toFixed(2);
+          const priceText = formatMilliKoin(Number(cheapest.hargaMilli || 0));
           updateStatusMsg(
-            "🔥 Smart Tas",
-            `Makan ${cheapest.nama} (${koinStr} koin) — sisakan 1 slot tas untuk ikan lebih mahal.`,
-            "#fbbf24"
+            "Tas slot freed",
+            `Ate ${cheapest.nama} (${priceText}) to keep 1 Tas slot free for pricier fish.`,
+            "warn"
           );
           await fetchPancingData(true);
         }
@@ -1501,7 +1519,7 @@ function boot(life: Lifecycle): void {
 
     const spots = cachedTitik.length > 0 ? cachedTitik : liveShipData.titik;
     if (!pancingProfile.loaded && (!spots || spots.length === 0)) {
-      el.innerHTML = `<span style="color: #9ca3af;">Ramai: Memuat peta...</span>`;
+      el.innerHTML = `<span class="ks-hud__tone-muted">Busy spots: ${MESSAGE.loading}</span>`;
       lastRamaiSpotsSig = "";
       return;
     }
@@ -1516,7 +1534,7 @@ function boot(life: Lifecycle): void {
     if (el.dataset) el.dataset.ksRendered = "1";
 
     if (displaySpots.length === 0) {
-      el.innerHTML = `<span style="color: #9ca3af;">Ramai: <b style="color: #fbbf24;">Tidak ada di jangkauan kapal</b></span>`;
+      el.innerHTML = `<span class="ks-hud__tone-muted">Busy spots: <b class="ks-hud__tone-warn">none in your boat's range</b></span>`;
       return;
     }
 
@@ -1524,32 +1542,18 @@ function boot(life: Lifecycle): void {
       const isDeep30 = s.depthM >= 30;
       const isDeep25 = s.depthM >= 25;
       const distTxt = liveShipData.synced
-        ? ` · jarak ${Math.round(Math.hypot(s.x - liveShipData.x, s.z - liveShipData.z))}m`
+        ? ` · ${Math.round(Math.hypot(s.x - liveShipData.x, s.z - liveShipData.z))}m away`
         : "";
       const tierTxt = isDeep30 ? "≥30m (Kuwe GT)" : isDeep25 ? "25–29m (Barakuda)" : "<25m";
-      const tip = `${s.depthM}m · ${s.bars}/5 bar · ${tierTxt} (${Math.round(s.kaya * 100)}% kaya)${distTxt}`;
-      const bg = isDeep30
-        ? "rgba(74, 222, 128, 0.16)"
-        : isDeep25
-        ? "rgba(45, 212, 191, 0.15)"
-        : "rgba(255, 255, 255, 0.06)";
-      const border = isDeep30
-        ? "rgba(74, 222, 128, 0.42)"
-        : isDeep25
-        ? "rgba(45, 212, 191, 0.38)"
-        : "rgba(255, 255, 255, 0.14)";
-      const color = isDeep30
-        ? "#86efac"
-        : isDeep25
-        ? "#5eead4"
-        : "#d1d5db";
-      return `<span title="${escapeHtml(tip)}" style="display:inline-flex;align-items:center;padding:1px 6px;border-radius:5px;background:${bg};border:1px solid ${border};color:${color};font-size:9.5px;font-weight:700;line-height:1.35;white-space:nowrap;">${s.depthM}m · ${s.bars}/5</span>`;
+      const tip = `${s.depthM}m · ${s.bars}/5 bars · ${tierTxt} (${Math.round(s.kaya * 100)}% rich)${distTxt}`;
+      const tier = isDeep30 ? "deep30" : isDeep25 ? "deep25" : "shallow";
+      return `<span class="ks-spot-chip" data-tier="${tier}" title="${escapeHtml(tip)}">${s.depthM}m · ${s.bars}/5</span>`;
     }).join("");
 
     el.innerHTML =
-      `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;" title="Hijau: ≥30m (Kuwe GT) · Teal: 25–29m (Barakuda) · Abu: <25m">` +
-        `<span style="color:#9ca3af;font-size:9.5px;font-weight:700;flex-shrink:0;">Ramai</span>` +
-        `<div style="display:flex;flex-wrap:wrap;gap:4px;flex:1;min-width:0;">${chipsHtml}</div>` +
+      `<div class="ks-spots" title="Green: ≥30m (Kuwe GT) · Blue: 25–29m (Barakuda) · Plain: under 25m">` +
+        `<span class="ks-spots-lbl">Busy spots</span>` +
+        `<div class="ks-spots-list">${chipsHtml}</div>` +
       `</div>`;
   }
 
@@ -1692,7 +1696,7 @@ function boot(life: Lifecycle): void {
       detouringPier: step.detouringPier,
       avoidingWall: step.avoidingWall
     });
-    updateStatusMsg(apLive.title, apLive.detail, "#2dd4bf");
+    updateStatusMsg(apLive.title, apLive.detail, "info");
   }
 
   // ---- Titik jemput Naik bareng (kapten & penumpang berkumpul agar saling terlihat di realtime) ----
@@ -1765,18 +1769,18 @@ function boot(life: Lifecycle): void {
       { id: "titik-jemput", x: target.x, z: target.z, r: PICKUP_ARRIVE_M, kaya: 0, isRamai: false, depth: 0 },
       liveShipData.x, liveShipData.z, liveShipData.h, liveShipData.laju || 0
     );
-    updateStatusMsg(`🚏 Menuju Titik Jemput · ${Math.round(d)}m`, detail, "#38bdf8");
+    updateStatusMsg(`Heading to pickup point · ${Math.round(d)}m`, detail, "info");
     return "sailing";
   }
 
   // Tamu dengan titik temu dari Host: melaju ke titik itu (Host datang dari arah berlawanan).
   function sailToGuestMeet(meet: Point) {
-    const res = sailToPickup(`Bertemu Host di tengah · titik temu (${Math.round(meet.x)}, ${Math.round(meet.z)})`, meet);
+    const res = sailToPickup(`Meeting the Host halfway · meeting point (${Math.round(meet.x)}, ${Math.round(meet.z)})`, meet);
     if (res === "sailing") {
       const d = Math.round(Math.hypot(meet.x - liveShipData.x, meet.z - liveShipData.z));
-      updateStatusMsg(`🎯 Menuju Titik Temu · ${d}m`, "Host juga melaju ke titik ini · ajakan in-game diterima otomatis begitu kapalnya terlihat.", "#5eead4");
+      updateStatusMsg(`Heading to meeting point · ${d}m`, "The Host is heading here too · their in-game invite is accepted automatically once their boat is in view.", "info");
     } else if (res === "arrived") {
-      updateStatusMsg("🎯 Di Titik Temu", "Menunggu kapal Host tiba & ajakan in-game...", "#5eead4");
+      updateStatusMsg("At the meeting point", "Waiting for the Host's boat and in-game invite…", "info");
     }
     return res;
   }
@@ -1823,9 +1827,9 @@ function boot(life: Lifecycle): void {
       clearHostMeet();
       pilotPickup.arrivedAt = 0;
       updateStatusMsg(
-        `📨 Menunggu ACC In-Game · ${awaitingInGame.map(m => m.name).join(", ")}`,
-        "Ajakan naik sudah terkirim · tahan posisi sampai tamu naik atau ajakan kedaluwarsa",
-        "#38bdf8"
+        `Waiting for in-game accept · ${awaitingInGame.map(m => m.name).join(", ")}`,
+        "Boarding invite sent · holding position until the guest boards or the invite expires.",
+        "wait"
       );
       return true;
     }
@@ -1854,13 +1858,13 @@ function boot(life: Lifecycle): void {
       const plan = planHostMeet(pendingLobbyGuests);
       if (hostMeet) {
         const eta = hostMeet.etaSec !== null ? ` · ±${hostMeet.etaSec}s` : "";
-        res = sailToPickup(`Bertemu ${hostMeet.name} di tengah (dibagi sesuai kecepatan kapal)${eta}`, hostMeet);
+        res = sailToPickup(`Meeting ${hostMeet.name} halfway (split by boat speed)${eta}`, hostMeet);
       } else {
         const target = plan ? { x: plan.x, z: plan.z, name: plan.name } : getHostPickupTarget(pendingLobbyGuests);
         res = sailToPickup(
           target.name
-            ? `Menuju posisi ${target.name} (kapal harus saling terlihat agar bisa diajak in-game)`
-            : `Menjemput kru lobby ${names} di titik jemput (posisi tamu belum diketahui)`,
+            ? `Heading to ${target.name} (boats must see each other to send the in-game invite)`
+            : `Picking up lobby crew ${names} at the pickup point (guest position unknown)`,
           target
         );
       }
@@ -1878,9 +1882,9 @@ function boot(life: Lifecycle): void {
         return false;
       }
       updateStatusMsg(
-        nearLobbyGuests.length ? `📨 Mengajak Kru · ${nearLobbyGuests.map(m => m.name).join(", ")}` : "🚏 Menunggu Kru di Titik Jemput",
-        nearLobbyGuests.length ? `Kru terlihat dekat · menunggu naik in-game (${left}s)` : `${names} belum terlihat · tunggu ${left}s lalu lanjut mancing`,
-        "#38bdf8"
+        nearLobbyGuests.length ? `Inviting crew · ${nearLobbyGuests.map(m => m.name).join(", ")}` : "Waiting for crew at the pickup point",
+        nearLobbyGuests.length ? `Crew nearby · waiting for them to board (${left}s)` : `${names} not in view yet · waiting ${left}s, then fishing resumes`,
+        "info"
       );
     }
     return true;
@@ -1894,7 +1898,7 @@ function boot(life: Lifecycle): void {
       releaseKeyboardSteer();
       steerShip(0, 0);
       if (reasonMsg) {
-        updateStatusMsg("🎯 Tiba di Spot Ramai!", reasonMsg, "#22c55e");
+        updateStatusMsg("Spot reached", reasonMsg, "ok");
       }
     }
   }
@@ -1906,7 +1910,7 @@ function boot(life: Lifecycle): void {
     click: (el) => naturalClick(el),
     pause: () => new Promise<void>((r) => { life.timeout(r, getActionDelay(0)); }),
     sleep: (ms) => new Promise<void>((r) => { life.timeout(r, ms); }),
-    status: (title, detail, color) => updateStatusMsg(title, detail, color)
+    status: (title, detail, tone) => updateStatusMsg(title, detail, tone)
   };
 
   function reportFlowError(where: string, err: unknown) {
@@ -1919,9 +1923,9 @@ function boot(life: Lifecycle): void {
     autoUmpanPending = true;
 
     updateStatusMsg(
-      allowBuy ? "🛒 Cek / Beli Umpan..." : "🪱 Ganti Umpan...",
-      allowBuy ? "Membuka toko umpan..." : "Membuka daftar umpan milikmu...",
-      "#38bdf8"
+      allowBuy ? "Checking or buying Umpan…" : "Switching Umpan…",
+      allowBuy ? "Opening the Umpan shop…" : "Opening your Umpan list…",
+      "info"
     );
 
     const isTernakMode = mancingConfig.strategiUmpan === "ternak-ikan";
@@ -1996,7 +2000,7 @@ function boot(life: Lifecycle): void {
     if (!document.querySelector(GAME_SEL.bukaKapal)) return false;
 
     ternakRodSwitchPending = true;
-    updateStatusMsg("🎣 Ganti Joran Ternak...", "Mengganti Joran karang ke joran terbaik non-karang...", "#22c55e");
+    updateStatusMsg("Switching Joran for Bait farm…", "Replacing Joran karang with your best other Joran…", "ok");
     void switchRod(sheetDeps, NON_KARANG_ROD_PRIORITY)
       .then((chosen) => {
         if (!chosen) return;
@@ -2007,8 +2011,8 @@ function boot(life: Lifecycle): void {
         } catch (err) {
           console.debug("[AutoMancing] simpan joran ke localStorage gagal:", err);
         }
-        ternakRodSwitchNotice = `✓ Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`;
-        updateStatusMsg("🎣 Joran Ternak Diganti", `Joran karang diganti ke ${chosen.nama} (terbaik non-karang).`, "#22c55e");
+        ternakRodSwitchNotice = `Switched Joran karang to ${chosen.nama} (best other Joran).`;
+        updateStatusMsg("Joran switched", `Switched Joran karang to ${chosen.nama} (best other Joran).`, "ok");
       })
       .catch((err: unknown) => reportFlowError("Ganti joran ternak", err))
       .finally(() => {
@@ -2064,15 +2068,16 @@ function boot(life: Lifecycle): void {
       autoKulkasPending = false;
       pendingBlockedSince = 0;
       lemparPhaseSince = 0;
-      updateStatusMsg("🔄 Sinkronisasi Data...", "Mengambil data mancing hari ini...", "#38bdf8");
+      updateStatusMsg("Syncing…", "Loading today's Mancing data…", "wait");
       await fetchPancingData(true);
 
       if (!pancingProfile.loaded) {
         mancingConfig.autoMancing = false;
         stopStatusOverride = {
-          title: "⚠️ Status Mancing Belum Siap",
-          detail: pancingProfile.loadError || "Gagal mengambil data /api/pancing. Muat ulang sebelum menyalakan fitur.",
-          color: "#f59e0b"
+          title: "Mancing status not ready",
+          detail: pancingProfile.loadError || "Couldn't load Mancing status. Press Refresh, then Start again.",
+          tone: "warn",
+          state: "failed"
         };
         updateMancingUI();
         return;
@@ -2081,9 +2086,9 @@ function boot(life: Lifecycle): void {
       if (!mancingConfig.strategiUmpan) {
         mancingConfig.autoMancing = false;
         stopStatusOverride = {
-          title: "⚠️ Pilih Strategi Dulu",
-          detail: "Pilih strategi umpan di dropdown sebelum mulai memancing.",
-          color: "#f59e0b"
+          title: "Choose a template first",
+          detail: "Choose a template before pressing Start.",
+          tone: "warn"
         };
         updateMancingUI();
         return;
@@ -2094,13 +2099,14 @@ function boot(life: Lifecycle): void {
         if (!readiness.ready) {
           mancingConfig.autoMancing = false;
           const missing = [
-            !readiness.kapalOk ? `${LAUT_LEPAS_KAPAL_LABEL} (laut lepas ≥${LAUT_LEPAS_MIN_LEPAS_M}m, sekarang ${readiness.kapalNama || "kapal"} ${readiness.lepasM}m)` : "",
-            !readiness.joranOk ? "Joran samudra terpasang" : ""
-          ].filter(Boolean).join(" & ");
+            !readiness.kapalOk ? `${LAUT_LEPAS_KAPAL_LABEL} (offshore range ≥${LAUT_LEPAS_MIN_LEPAS_M}m; ${readiness.kapalNama || "your boat"} has ${readiness.lepasM}m)` : "",
+            !readiness.joranOk ? "Joran samudra equipped" : ""
+          ].filter(Boolean).join(" and ");
           stopStatusOverride = {
-            title: "⚠️ Syarat Laut Lepas Belum Lengkap",
-            detail: `Butuh ${missing}. Pakai kapal & joran itu di game lalu muat ulang status.`,
-            color: "#f59e0b"
+            title: "Laut Lepas requirements not met",
+            detail: `Needs ${missing}. Equip them in the game, then press Start again.`,
+            tone: "warn",
+            state: "stopped"
           };
           updateMancingUI();
           return;
@@ -2116,9 +2122,11 @@ function boot(life: Lifecycle): void {
         const umpanIkanStokNow = getOwnedBaitStock("umpan-ikan");
         if (targetVal > 0 && umpanIkanStokNow >= targetVal) {
           toggleAutoMancing(false, {
-            title: `🏆 Target ${umpanIkanStokNow}/${targetVal} Umpan Ikan Tercapai!`,
-            detail: `Stok Ikan Kecil Hidup sudah mencapai target (${umpanIkanStokNow}). Auto-Mancing berhenti otomatis.`,
-            color: "#22c55e"
+            title: `Fish Umpan target reached (${umpanIkanStokNow}/${targetVal})`,
+            // ui-text-allow: game item name
+            detail: `You have ${umpanIkanStokNow} Ikan Kecil Hidup. Mancing stopped.`,
+            tone: "ok",
+            state: "completed"
           });
           return;
         }
@@ -2126,18 +2134,18 @@ function boot(life: Lifecycle): void {
       const stopReason = isTernakAgresif ? null : evaluateStopRule(mancingConfig.stopRule, pancingProfile);
 
       if (stopReason) {
-        stopStatusOverride = { ...stopReason, color: "#f59e0b" };
+        stopStatusOverride = { ...stopReason, tone: "warn" };
         mancingConfig.autoMancing = false;
         updateMancingUI();
         return;
       }
 
       if (sisaJual === 0) {
-        updateStatusMsg(`ℹ️ Jatah Jual Habis (${pancingProfile.jualMaks}/${pancingProfile.jualMaks})`, `Tas: ${pancingProfile.tasIkan}/${pancingProfile.tasMaks}. Sisa ikan disimpan di tas untuk besok.`, "#f59e0b");
+        updateStatusMsg(`Sell quota used (${pancingProfile.jualMaks}/${pancingProfile.jualMaks})`, `Tas: ${pancingProfile.tasIkan}/${pancingProfile.tasMaks}. Other fish are kept in Tas for tomorrow.`, "warn");
       } else if (sisaTas === 0) {
-        updateStatusMsg(`⚠️ Tas Penuh (${pancingProfile.tasMaks}/${pancingProfile.tasMaks})!`, `Sisa kuota jual BUMDes: ${sisaJual} ekor. Ikan akan langsung dijual.`, "#eab308");
+        updateStatusMsg(`Tas full (${pancingProfile.tasMaks}/${pancingProfile.tasMaks})`, `${sisaJual} sells left today. Fish are sold right away.`, "warn");
       } else {
-        updateStatusMsg("✅ Siap Memancing!", `Hari ini: ${pancingProfile.lempar} celup. Sisa jual: ${sisaJual}, sisa tas: ${sisaTas}.`, "#22c55e");
+        updateStatusMsg("Started", `Today: ${pancingProfile.lempar} casts · sells left: ${sisaJual} · Tas slots left: ${sisaTas}.`, "ok");
       }
     } else {
       stopStatusOverride = customStopStatus;
@@ -2162,6 +2170,7 @@ function boot(life: Lifecycle): void {
     const hud = document.createElement("div");
     hud.id = "ks-mancing-hud";
     hud.className = "ks-hud";
+    hud.dataset.activity = "mancing";
     hud.role = "region";
     hud.setAttribute("aria-labelledby", "ks-mancing-title");
 
@@ -2172,11 +2181,11 @@ function boot(life: Lifecycle): void {
 
     life.add(makeDraggable(hud, {
       handle: byId("ks-mancing-header") ?? undefined,
-      storageKey: "ks_hud_pos_mancing"
+      storageKey: MANCING_HUD_POS_KEY
     }));
     makeResizable(hud, {
       storageKey: "ks_hud_size_mancing",
-      posStorageKey: "ks_hud_pos_mancing",
+      posStorageKey: MANCING_HUD_POS_KEY,
       minWidth: 320,
       minHeight: 280
     });
@@ -2186,15 +2195,10 @@ function boot(life: Lifecycle): void {
     function setActiveHudTab(tabKey: string, persist = true) {
       const nextTab = VALID_TABS.has(tabKey) ? tabKey : "main";
       mancingConfig.activeTab = nextTab;
+      applyTabSelection(hudTabs, nextTab as MancingTab, (key) => document.getElementById(`ks-tab-${key}`));
       hudTabs.forEach((key) => {
-        const tabBtn = document.getElementById(`ks-tab-${key}`);
         const panel = document.getElementById(`ks-panel-${key}`);
-        const isActive = key === nextTab;
-        if (tabBtn) {
-          tabBtn.ariaSelected = String(isActive);
-          tabBtn.tabIndex = isActive ? 0 : -1;
-        }
-        if (panel) panel.style.display = isActive ? (key === "history" ? "flex" : "block") : "none";
+        if (panel) panel.style.display = key === nextTab ? (key === "history" ? "flex" : "block") : "none";
       });
       if (nextTab === "lobby") {
         scanServerLobbies();
@@ -2207,24 +2211,15 @@ function boot(life: Lifecycle): void {
 
     hudTabs.forEach((key) => {
       const tabBtn = document.getElementById(`ks-tab-${key}`);
-      if (!tabBtn) return;
-      tabBtn.onclick = () => setActiveHudTab(key);
-      tabBtn.onkeydown = (event) => {
-        const index = hudTabs.indexOf(key);
-        const last = hudTabs.length - 1;
-        const nextIndex = {
-          ArrowLeft: (index + last) % hudTabs.length,
-          ArrowRight: (index + 1) % hudTabs.length,
-          Home: 0,
-          End: last
-        }[event.key];
-        if (nextIndex === undefined) return;
-        event.preventDefault();
-        const nextKey = hudTabs[nextIndex] ?? "main";
-        setActiveHudTab(nextKey);
-        hudEl(`ks-tab-${nextKey}`).focus();
-      };
+      if (tabBtn) tabBtn.onclick = () => setActiveHudTab(key);
     });
+    // Navigasi ←/→/Home/End bersama (ARIA penuh); listener ikut hilang bersama elemen HUD.
+    life.add(bindTabKeyboard({
+      ids: hudTabs,
+      tab: (key) => document.getElementById(`ks-tab-${key}`),
+      panelId: (key) => `ks-panel-${key}`,
+      select: (key) => setActiveHudTab(key)
+    }));
 
     const mainProfitRow = document.getElementById("ks-main-profit-row");
     if (mainProfitRow) {
@@ -2244,7 +2239,7 @@ function boot(life: Lifecycle): void {
     const minimize = bindMinimize({
       button: hudEl("ks-mancing-toggle"),
       body: hudEl("ks-mancing-content"),
-      storageKey: minimizeStorageKey("ks_hud_pos_mancing"),
+      storageKey: minimizeStorageKey(MANCING_HUD_POS_KEY),
       shownDisplay: "flex",
       onChange: applyHudHeight
     });
@@ -2259,7 +2254,7 @@ function boot(life: Lifecycle): void {
           "popup=yes,width=460,height=680,left=40,top=40"
         );
         if (!popupWin) {
-          updateStatusMsg("⚠️ Popup Diblokir", "Izinkan pop-up atau klik 'Mancing Mini Window' di icon ekstensi.", "#f59e0b");
+          updateStatusMsg("Pop-up blocked", "Allow pop-ups for this site, or open the Mancing mini window from the extension popup.", "warn");
         }
       };
     }
@@ -2293,11 +2288,11 @@ function boot(life: Lifecycle): void {
             (activeCastState && !activeCastState.closed)
           );
           updateStatusMsg(
-            "Last One Aktif",
+            "Finishing current catch",
             stopAfterCatchSawCast
-              ? "Menyelesaikan tangkapan ini lalu berhenti otomatis..."
-              : "Menyelesaikan 1 tangkapan lagi lalu berhenti otomatis...",
-            "#fbbf24"
+              ? "Mancing stops after this catch."
+              : "Mancing stops after one more catch.",
+            "warn"
           );
         } else {
           stopAfterCatchSawCast = false;
@@ -2331,7 +2326,7 @@ function boot(life: Lifecycle): void {
       setChk("ks-opt-jual-penuh", mancingConfig.autoJualTasPenuh || mancingConfig.autoJualSampah);
 
       const modePill = document.getElementById("ks-mode-pill");
-      if (modePill) modePill.textContent = mancingConfig.modeNatural ? "Natural" : "Cepat";
+      if (modePill) modePill.textContent = mancingConfig.modeNatural ? MANCING_TEXT.speedModes.natural : MANCING_TEXT.speedModes.fast;
       setActiveHudTab(mancingConfig.activeTab, false);
     }
 
@@ -2368,7 +2363,7 @@ function boot(life: Lifecycle): void {
       mancingConfig.zeroLossGuard = true;
       mancingConfig.lootMode = "jual-semua";
       const modePill = document.getElementById("ks-mode-pill");
-      if (modePill) modePill.textContent = mancingConfig.modeNatural ? "Natural" : "Cepat";
+      if (modePill) modePill.textContent = mancingConfig.modeNatural ? MANCING_TEXT.speedModes.natural : MANCING_TEXT.speedModes.fast;
       saveMancingSettings();
       updateMancingUI();
     }
@@ -2444,7 +2439,7 @@ function boot(life: Lifecycle): void {
         const all = [...pageEntries.map((e): JsonRecord => ({ src: "game", ...e })), ...extKruLog]
           .sort((a, b) => String(a.t).localeCompare(String(b.t)));
         const text = `KS Kru log | ${new Date().toISOString()} | mode ${mancingConfig.crewMode}\n` + all.map(e => JSON.stringify(e)).join("\n");
-        const done = (ok: boolean) => { if (btnLog) { btnLog.textContent = ok ? `✅ ${all.length} baris disalin` : "⚠️ Gagal menyalin"; life.timeout(() => { btnLog.textContent = "📋 Salin log kru"; }, 2500); } };
+        const done = (ok: boolean) => { if (btnLog) { btnLog.innerHTML = actionButtonHtml(ok ? MESSAGE.copiedLines(all.length) : MESSAGE.copyFailed, ok ? "success" : "failure"); life.timeout(() => { btnLog.innerHTML = actionButtonHtml(MANCING_TEXT.crewLogCopy, "copy"); }, 2500); } };
         try {
           navigator.clipboard.writeText(text).then(() => done(true), () => { console.log(text); done(false); });
         } catch (_) { console.log(text); done(false); }
@@ -2526,6 +2521,7 @@ function boot(life: Lifecycle): void {
       if (rejectInv) {
         const code = rejectInv.dataset.lobbyRejectInvite;
         if (code) {
+          // ui-text-allow: API path (request, not UI text)
           await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(code)}/leave`, "POST", { role: "guest", name: getMyCrewName() });
           scanServerLobbies();
         }
@@ -2715,7 +2711,8 @@ function boot(life: Lifecycle): void {
       runTasBatchAction,
       moveTasToKulkas,
       runKulkasAction,
-      sellDailyBagIkan
+      sellDailyBagIkan,
+      schedule: (fn, ms) => { life.timeout(fn, ms); }
     });
     hudEl("ks-opt-auto-navigasi").onchange = (e) => {
       mancingConfig.autoNavigasi = formField(e).checked;
@@ -2769,18 +2766,18 @@ function boot(life: Lifecycle): void {
       }
       if (statTasEl) {
         statTasEl.textContent = `${pancingProfile.tasIkan}/${pancingProfile.tasMaks}`;
-        statTasEl.style.color = pancingProfile.tasIkan >= pancingProfile.tasMaks ? "#ef4444" : "#4ade80";
+        setToneClass(statTasEl, pancingProfile.tasIkan >= pancingProfile.tasMaks ? "danger" : null);
       }
       if (statJualEl) {
         const sisaJual = Math.max(0, pancingProfile.jualMaks - pancingProfile.jualHariIni);
         statJualEl.textContent = `${pancingProfile.jualHariIni}/${pancingProfile.jualMaks}`;
-        statJualEl.style.color = sisaJual === 0 ? "#f59e0b" : "#fbbf24";
+        setToneClass(statJualEl, sisaJual === 0 ? "warn" : null);
       }
       if (statSaldoEl) {
-        statSaldoEl.textContent = `${pancingProfile.saldoKoin.toFixed(2)} koin`;
+        statSaldoEl.textContent = formatKoin(pancingProfile.saldoKoin);
       }
       if (statKapalEl) {
-        const jarakText = pancingProfile.lepasM > 0 ? `+${pancingProfile.lepasM}m lepas` : "Teluk (0m lepas)";
+        const jarakText = pancingProfile.lepasM > 0 ? `+${pancingProfile.lepasM}m offshore range` : "Bay only (no offshore range)";
         statKapalEl.textContent = `${pancingProfile.kapalNama} · ${jarakText}`;
       }
       if (statFiturKapalEl) {
@@ -2790,21 +2787,16 @@ function boot(life: Lifecycle): void {
         const jaringText = pancingProfile.hasJaring
           ? `Jaring ${pancingProfile.jaringSisa}/${pancingProfile.jaringHarian}`
           : "";
-        const lampuText = pancingProfile.hasLampu ? "Lampu Ada" : "";
-        statFiturKapalEl.textContent = [jaringText, lampuText].filter(Boolean).join(" · ") || "Tanpa Fitur";
-        statFiturKapalEl.style.color = hasAnyFeature ? "#4ade80" : "#94a3b8";
+        const lampuText = pancingProfile.hasLampu ? "Light" : "";
+        statFiturKapalEl.textContent = [jaringText, lampuText].filter(Boolean).join(" · ") || "None";
+        setToneClass(statFiturKapalEl, hasAnyFeature ? null : "muted");
       }
       if (statJoranEl) {
         statJoranEl.textContent = pancingProfile.joranNama || pancingProfile.joranId;
       }
       if (statUmpanEl) {
         const activeType = getEquippedUmpanType();
-        const labelMap: Record<string, string> = {
-          "umpan-ikan": "Ikan Kecil Hidup",
-          "umpan-cumi": "Potongan Cumi",
-          "umpan-udang": "Udang Hidup",
-          "umpan-cacing": "Cacing Laut"
-        };
+        const labelMap: Record<string, string> = BAIT_LABELS;
         const apiEntry = Array.isArray(pancingProfile.umpanList)
           ? pancingProfile.umpanList.find(u => u.id === activeType)
           : null;
@@ -2812,7 +2804,7 @@ function boot(life: Lifecycle): void {
         const stok = domStok >= 0 ? domStok : (apiEntry?.stok ?? 0);
         const nama = apiEntry?.nama || labelMap[activeType] || activeType;
         statUmpanEl.textContent = `${nama} (${stok})`;
-        statUmpanEl.style.color = stok <= 0 ? "#f87171" : "#f3f4f6";
+        setToneClass(statUmpanEl, stok <= 0 ? "danger" : null);
       }
     }
 
@@ -2933,53 +2925,43 @@ function boot(life: Lifecycle): void {
       const tplDesc = document.getElementById("ks-tpl-desc");
       if (tplBadge) {
         if (!mancingConfig.strategiUmpan) {
-          tplBadge.textContent = "Wajib pilih";
-          tplBadge.style.color = "#f59e0b";
+          tplBadge.textContent = "Required";
+          setToneClass(tplBadge, "warn");
         } else {
-          const baseName = mancingConfig.strategiUmpan === "just-go"
-            ? "Gas Aja"
-            : mancingConfig.strategiUmpan === "cumi"
-            ? "Cumi"
-            : mancingConfig.strategiUmpan === "laut-lepas"
-            ? "Laut Lepas"
-            : mancingConfig.strategiUmpan === "numpang"
-            ? "Numpang"
-            : mancingConfig.ternakMode === "agresif"
-            ? "Ternak Agresif"
-            : "Ternak Umpan";
-          tplBadge.textContent = mancingConfig.templateCustom ? `${baseName} · Custom` : `${baseName} ✓`;
-          tplBadge.style.color = mancingConfig.templateCustom ? "#fbbf24" : "#4ade80";
+          const baseName = templateLabel(mancingConfig.strategiUmpan, mancingConfig.ternakMode);
+          tplBadge.textContent = mancingConfig.templateCustom ? `${baseName} · Custom` : baseName;
+          setToneClass(tplBadge, mancingConfig.templateCustom ? "warn" : "ok");
         }
       }
       if (tplDesc) {
         if (mancingConfig.strategiUmpan === "just-go") {
           const baitLabel = umpanShortName(mancingConfig.justGoUmpan);
           const castLabel = mancingConfig.justGoCastMode === "lempar" ? "Lempar" : "Celup";
-          tplDesc.textContent = `↳ ${baitLabel} · ${castLabel} · Jual Semua (> modal umpan).`;
+          tplDesc.textContent = `${baitLabel} · ${castLabel} · sell all (above Umpan cost).`;
         } else if (mancingConfig.strategiUmpan === "cumi") {
-          tplDesc.textContent = "↳ Langsung pakai Cumi ke ≥25m (Celup · Jual Semua).";
+          tplDesc.textContent = "Cumi straight to ≥25m (Celup · sell all).";
         } else if (mancingConfig.strategiUmpan === "ternak-ikan") {
           const tVal = Math.max(0, Math.round(Number(mancingConfig.ternakTarget) || 0));
           tplDesc.textContent = mancingConfig.ternakMode === "agresif"
             ? (tVal > 0
-              ? `↳ Cacing dangkal (2–10m) ➔ kumpul ${tVal} umpan-ikan lalu stop; non-umpan ikut Metode Jual.`
-              : "↳ Cacing dangkal (2–10m) ➔ terus kumpul umpan-ikan; non-umpan ikut Metode Jual.")
-            : `↳ Cacing dangkal (2–10m) ➔ kumpul ${getTernakBatchTarget()} umpan-ikan ➔ ≥25m (2.3×).`;
+              ? `Cacing in shallow water (2–10m) → collect ${tVal} fish Umpan, then stop; other fish follow Selling.`
+              : "Cacing in shallow water (2–10m) → keep collecting fish Umpan; other fish follow Selling.")
+            : `Cacing in shallow water (2–10m) → collect ${getTernakBatchTarget()} fish Umpan → ≥25m (2.3×).`;
         } else if (mancingConfig.strategiUmpan === "numpang") {
           const st = readNumpangState();
           tplDesc.textContent = st.aboard
-            ? `↳ Ikut kapal ${st.kaptenNama || "teman"} · Umpan-ikan/Cumi · Celup · kemudi oleh kapten.`
-            : "↳ Tunggu ajakan teman ➔ auto Naik ➔ Celup di kapalnya (tidak melempar dari perahu sendiri).";
+            ? `Aboard ${st.kaptenNama ? `${st.kaptenNama}'s` : "a friend's"} boat · fish Umpan/Cumi · Celup · the captain steers.`
+            : "Wait for a friend's invite → board automatically → Celup on their boat (no casting from your own boat).";
         } else if (mancingConfig.strategiUmpan === "laut-lepas") {
           const ready = getLautLepasReadiness();
           const syarat = ready.isNumpang
-            ? "Numpang kapal kapten"
+            ? "riding the captain's boat"
             : ready.ready
-            ? `${ready.kapalNama || "Kapal"} & Joran Samudra siap`
-            : `Kurang: ${[!ready.kapalOk ? LAUT_LEPAS_KAPAL_LABEL : "", !ready.joranOk ? "Joran samudra" : ""].filter(Boolean).join(" + ")}`;
-          tplDesc.textContent = `↳ Umpan-ikan ➔ fallback Cumi · laut lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/layaran/tuna) · ${syarat}.`;
+            ? `${ready.kapalNama || "Boat"} and Joran samudra ready`
+            : `Missing: ${[!ready.kapalOk ? LAUT_LEPAS_KAPAL_LABEL : "", !ready.joranOk ? "Joran samudra" : ""].filter(Boolean).join(" + ")}`;
+          tplDesc.textContent = `Fish Umpan → falls back to Cumi · Laut Lepas ≥${LAUT_LEPAS_TARGET_DEPTH}m (marlin/sailfish/tuna) · ${syarat}.`;
         } else {
-          tplDesc.textContent = "Pilih template di atas untuk langsung mengisi Settings.";
+          tplDesc.textContent = "Choose a template above to fill in Setup.";
         }
       }
 
@@ -2989,21 +2971,22 @@ function boot(life: Lifecycle): void {
       if (stopRuleSel) {
         const optAll = stopRuleSel.querySelector('option[value="all-full"]');
         const optSell = stopRuleSel.querySelector('option[value="sell-full"]');
-        if (optAll) optAll.textContent = `Jual + Tas Penuh (${maxTotal}/${maxTotal})`;
-        if (optSell) optSell.textContent = `Jatah Jual Habis (${maxSell}/${maxSell})`;
+        const maxTas = maxTotal - maxSell;
+        if (optAll) optAll.textContent = stopRuleOptionLabel("all-full", maxSell, maxTas);
+        if (optSell) optSell.textContent = stopRuleOptionLabel("sell-full", maxSell, maxTas);
       }
 
       const summaryEl = document.getElementById("ks-settings-summary");
       if (summaryEl) {
-        const minStr = roundCoin(mancingConfig.sellMinPrice).toFixed(2);
+        const minStr = formatKoin(roundCoin(mancingConfig.sellMinPrice));
         const lootText = mancingConfig.sellMethod === "above-min"
-          ? `Jual ikan >= ${minStr} koin, sisanya Simpan`
-          : "Jadikan umpan bila ada, selain itu Jual semua";
+          ? `Sell fish ≥${minStr}, keep the rest`
+          : "Make Umpan when possible, otherwise sell all";
         const stopText = mancingConfig.stopRule === "sell-full"
-          ? `stop ${maxSell}/${maxSell} jual`
+          ? `stop at ${maxSell}/${maxSell} sold`
           : mancingConfig.stopRule === "bait-empty"
-          ? "lanjut sampai umpan habis"
-          : `stop ${maxTotal}/${maxTotal} penuh`;
+          ? "continue until Umpan runs out"
+          : `stop at ${maxTotal}/${maxTotal} full`;
         summaryEl.textContent = `${lootText} · ${stopText}.`;
       }
 
@@ -3013,10 +2996,10 @@ function boot(life: Lifecycle): void {
           ? "Cacing Laut"
           : umpanShortName(getActiveSelectedBait());
         autoUmpanWrap.title = isTernakAgresifMode()
-          ? "Terkunci Aktif: mode Ternak Agresif selalu mengaktifkan Auto Umpan untuk membeli Cacing Laut saat stok habis."
+          ? "Always on for Bait farm · Aggressive: buys Cacing Laut when you run out."
           : mancingConfig.strategiUmpan === "ternak-ikan"
-          ? "Opt-in (default mati): khusus mode Ternak selalu membeli Cacing Laut saat stok habis."
-          : `Opt-in (default mati): otomatis membeli umpan terpilih (${buyBaitName}) saat stok habis.`;
+          ? "Off by default. In Bait farm, buys Cacing Laut when you run out."
+          : `Off by default. Buys the selected Umpan (${buyBaitName}) when you run out.`;
       }
     }
 
@@ -3025,50 +3008,32 @@ function boot(life: Lifecycle): void {
       if (!pancingProfile.loaded) {
         if (pancingProfile.loading) {
           btn.disabled = true;
-          btn.textContent = "Memuat...";
-
-
-
-          updateStatusMsg("Mengambil Status...", "Membaca data /api/pancing sebelum fitur aktif...", "#2dd4bf");
+          setStartButton(btn, MESSAGE.loading);
+          updateStatusMsg(MESSAGE.loading, "Reading your Mancing status…", "wait");
         } else if (pancingProfile.loadError) {
           btn.disabled = false;
-          btn.textContent = "Muat Ulang";
-
-
-
-          updateStatusMsg("Gagal Memuat Status", pancingProfile.loadError, "#fbbf24");
+          setStartButton(btn, MANCING_TEXT.refresh, "refresh");
+          // Badge eksekusi sudah "Failed"; judul menyebut apa yang gagal (tanpa mengulang state).
+          updateStatusMsg("Couldn't load Mancing status", pancingProfile.loadError, "fail");
         } else {
           btn.disabled = true;
-          btn.textContent = "Menunggu...";
-
-
-
+          setStartButton(btn, MESSAGE.loading);
         }
       } else if (!mancingConfig.strategiUmpan && !mancingConfig.autoMancing) {
         btn.disabled = true;
-        btn.textContent = "Pilih Preset";
-
-
-
-        updateStatusMsg("Pilih Template Mancing", "Klik template Gas Aja, Cumi, atau Ternak sebelum mulai.", "#fbbf24");
+        setStartButton(btn, MANCING_TEXT.chooseTemplate);
+        updateStatusMsg(MANCING_TEXT.chooseTemplate, "Choose Just go, Cumi, Bait farm or Laut Lepas before starting.", "warn");
       } else if (mancingConfig.autoMancing) {
         btn.disabled = false;
-
-        btn.textContent = "Stop";
-
-
-
+        setStartButton(btn, MANCING_TEXT.stop, "stop");
       } else {
         btn.disabled = false;
-
-        btn.textContent = "Mulai";
-
-
-
+        setStartButton(btn, MANCING_TEXT.start, "start");
         if (stopStatusOverride) {
-          updateStatusMsg(stopStatusOverride.title, stopStatusOverride.detail, stopStatusOverride.color);
+          updateStatusMsg(stopStatusOverride.title, stopStatusOverride.detail, stopStatusOverride.tone);
         } else if (statusEl) {
-          updateStatusMsg("Siap Memancing", "Status terhubung. Tekan Mulai untuk otomatisasi.", "#2dd4bf");
+          // Satu indikator eksekusi: badge "Ready" di sebelahnya. Judul status memberi langkah berikutnya.
+          updateStatusMsg(MANCING_TEXT.pressStart, "", undefined, null, true);
         }
       }
     }
@@ -3077,7 +3042,8 @@ function boot(life: Lifecycle): void {
     if (lastOneBtn) {
       lastOneBtn.style.display = mancingConfig.autoMancing ? "inline-flex" : "none";
       lastOneBtn.setAttribute("data-armed", stopAfterCatch ? "true" : "false");
-      lastOneBtn.textContent = stopAfterCatch ? "Last One ✓" : "Last One";
+      lastOneBtn.textContent = stopAfterCatch ? MANCING_TEXT.finishCatchArmed : MANCING_TEXT.finishCatch;
+      lastOneBtn.setAttribute("aria-pressed", stopAfterCatch ? "true" : "false");
     }
 
     const planAlertEl = document.getElementById("ks-plan-change-alert");
@@ -3109,41 +3075,45 @@ function boot(life: Lifecycle): void {
     const liveBadge = document.getElementById("ks-mancing-live-badge");
     if (liveBadge) {
       const isLastOne = Boolean(mancingConfig.autoMancing && stopAfterCatch);
-      liveBadge.textContent = isLastOne ? "● LAST ONE" : mancingConfig.autoMancing ? "● LIVE" : "IDLE";
+      const execState: ExecutionState = mancingConfig.autoMancing
+        ? "running"
+        : stopStatusOverride?.state ?? (pancingProfile.loadError && !pancingProfile.loaded ? "failed" : "ready");
+      liveBadge.textContent = isLastOne ? `${EXECUTION_LABEL.running} · last catch` : EXECUTION_LABEL[execState];
       liveBadge.setAttribute("data-live", mancingConfig.autoMancing && !isLastOne ? "true" : "false");
       liveBadge.setAttribute("data-last-one", isLastOne ? "true" : "false");
     }
 
     const modePill = document.getElementById("ks-mode-pill");
     if (modePill) {
-      modePill.textContent = mancingConfig.modeNatural ? "Natural" : "Cepat";
+      modePill.textContent = mancingConfig.modeNatural ? MANCING_TEXT.speedModes.natural : MANCING_TEXT.speedModes.fast;
     }
 
     const tabHistBtn = document.getElementById("ks-tab-history");
     if (tabHistBtn) {
       tabHistBtn.textContent = mancingStats.history.length > 0
-        ? `Riwayat (${mancingStats.history.length})`
-        : "Riwayat";
+        ? `${MANCING_TEXT.tabs.history} (${mancingStats.history.length})`
+        : MANCING_TEXT.tabs.history;
     }
     const tabIkanBtn = document.getElementById("ks-tab-ikan");
     if (tabIkanBtn) {
       tabIkanBtn.textContent = pancingProfile.tasIkan > 0
-        ? `Ikan (${pancingProfile.tasIkan})`
-        : "Ikan";
+        ? `${MANCING_TEXT.tabs.ikan} (${pancingProfile.tasIkan})`
+        : MANCING_TEXT.tabs.ikan;
     }
     if (mancingConfig.activeTab === "ikan" && typeof renderIkanPanel === "function") {
       renderIkanPanel();
     }
     const tabSetBtn = document.getElementById("ks-tab-settings");
     if (tabSetBtn) {
-      tabSetBtn.textContent = mancingConfig.templateCustom ? "Pengaturan •" : "Pengaturan";
+      tabSetBtn.textContent = mancingConfig.templateCustom ? `${MANCING_TEXT.tabs.settings} *` : MANCING_TEXT.tabs.settings;
+      tabSetBtn.title = mancingConfig.templateCustom ? "Setup differs from the template" : "";
     }
 
     const todayCatches = pancingProfile.loaded
       ? Math.max(pancingProfile.dapat || 0, mancingStats.catches)
       : mancingStats.catches;
     if (countEl) {
-      countEl.textContent = `${todayCatches} ekor`;
+      countEl.textContent = `${todayCatches} caught`;
     }
     const histCatchesEl = document.getElementById("ks-hist-catches");
     if (histCatchesEl) histCatchesEl.textContent = `${todayCatches}`;
@@ -3152,12 +3122,12 @@ function boot(life: Lifecycle): void {
 
     const timeStats = computeMancingTimeStats(mancingStats.history);
     const primaryAvgMs = timeStats.avgWaitMs !== null ? timeStats.avgWaitMs : timeStats.avgDurationMs;
-    const avgWaitMmSs = primaryAvgMs !== null ? formatWaitMmSs(primaryAvgMs) : "-";
-    const avgTotalMmSs = timeStats.avgDurationMs !== null ? formatWaitMmSs(timeStats.avgDurationMs) : "-";
+    const avgWaitMmSs = primaryAvgMs !== null ? formatWaitMmSs(primaryAvgMs) : "–";
+    const avgTotalMmSs = timeStats.avgDurationMs !== null ? formatWaitMmSs(timeStats.avgDurationMs) : "–";
     const totalTimeLabel = timeStats.totalDurationMs > 0 ? formatDurationCompact(timeStats.totalDurationMs) : "";
     const avgTooltip = timeStats.sampleCount > 0
-      ? `Rata-rata durasi tunggu: ${avgWaitMmSs} · Rata-rata total (+ adu tarik): ${avgTotalMmSs} · Total aktif hari ini: ${totalTimeLabel} (${timeStats.sampleCount} sampel)`
-      : "Rata-rata durasi mancing akan muncul setelah tangkapan tercatat.";
+      ? `Avg wait: ${avgWaitMmSs} · Avg total (incl. reeling): ${avgTotalMmSs} · Active today: ${totalTimeLabel} (${timeStats.sampleCount} ${timeStats.sampleCount === 1 ? "catch" : "catches"})`
+      : "Average times appear after your first catch.";
 
     const mainAvgEl = document.getElementById("ks-main-avg-time");
     if (mainAvgEl) {
@@ -3177,22 +3147,22 @@ function boot(life: Lifecycle): void {
       if (mancingStats.history.length > 0) {
         const itemsHtml = mancingStats.history.map((entry) => {
           if (typeof entry === "string") {
-            return `<tr class="ks-hist-item"><td colspan="8" style="color:#e5e7eb;">${escapeHtml(entry)}</td></tr>`;
+            return `<tr class="ks-hist-item"><td colspan="8" class="ks-hist-note">${escapeHtml(entry)}</td></tr>`;
           }
           if (entry && entry.text) {
-            return `<tr class="ks-hist-item"><td colspan="8" style="color:#e5e7eb;">${escapeHtml(entry.text)}</td></tr>`;
+            return `<tr class="ks-hist-item"><td colspan="8" class="ks-hist-note">${escapeHtml(entry.text)}</td></tr>`;
           }
           const row = formatHistoryRowData(entry);
           const isNeutralZero = row.profitVal === 0 && (entry.action === "Simpan" || !entry.isLoss);
-          const profitColor = isNeutralZero ? "#9ca3af" : row.profitVal > 0 ? "#4ade80" : "#f87171";
-          const actionColor = getHistoryActionColor(row.actionText, Boolean(entry.isLoss));
+          const profitSign = isNeutralZero ? "zero" : row.profitVal > 0 ? "up" : "down";
+          const actionKind = getHistoryActionKind(String(entry.action || ""), Boolean(entry.isLoss));
 
           const catchClockFull = formatCatchClockFull(entry.caughtAt);
           const waitMinText = formatWaitMinutes(entry.waitMs);
           const durCompact = typeof entry.durationMs === "number" ? formatDurationCompact(entry.durationMs) : "";
           const tipParts = [row.lineText];
-          if (catchClockFull) tipParts.push(`Waktu: ${catchClockFull}`);
-          if (waitMinText) tipParts.push(`Durasi: ${waitMinText}`);
+          if (catchClockFull) tipParts.push(`Time: ${catchClockFull}`);
+          if (waitMinText) tipParts.push(`Wait: ${waitMinText}`);
           if (durCompact) tipParts.push(`Total: ${durCompact}`);
           const rowTip = tipParts.join(" · ");
 
@@ -3203,49 +3173,49 @@ function boot(life: Lifecycle): void {
             `<td class="ks-h-name">${escapeHtml(row.nameText)}</td>` +
             `<td class="ks-h-weight">${escapeHtml(row.weightText)}</td>` +
             `<td class="ks-h-sell">${row.sellText}</td>` +
-            `<td class="ks-h-profit" style="color:${profitColor};">${row.profitText}</td>` +
-            `<td class="ks-h-act" style="color:${actionColor};">${escapeHtml(row.actionText)}</td>` +
+            `<td class="ks-h-profit" data-sign="${profitSign}">${row.profitText}</td>` +
+            `<td class="ks-h-act" data-act="${actionKind}">${escapeHtml(row.actionText)}</td>` +
           `</tr>`;
         }).join("");
         const totalBadge = totalTimeLabel
-          ? `<span title="Total waktu aktif mancing hari ini (menunggu + adu tarik)" style="color:#fde68a;font-size:9.5px;font-weight:700;">Total aktif ${escapeHtml(totalTimeLabel)}</span>`
+          ? `<span class="ks-hist-total" title="Total active Mancing time today (waiting + reeling)">Active ${escapeHtml(totalTimeLabel)}</span>`
           : "";
         const histHeadHtml =
           `<thead class="ks-hist-head"><tr>` +
-            `<th class="ks-h-time">Jam</th>` +
-            `<th class="ks-h-wait">Durasi</th>` +
+            `<th class="ks-h-time">Time</th>` +
+            `<th class="ks-h-wait">Wait</th>` +
             `<th class="ks-h-bait">Umpan</th>` +
-            `<th class="ks-h-name">Hasil</th>` +
-            `<th class="ks-h-weight">Berat</th>` +
-            `<th class="ks-h-sell">Jual</th>` +
-            `<th class="ks-h-profit">Laba</th>` +
-            `<th class="ks-h-act">Aksi</th>` +
+            `<th class="ks-h-name">Catch</th>` +
+            `<th class="ks-h-weight">Weight</th>` +
+            `<th class="ks-h-sell" title="Sell price (koin)">Sell</th>` +
+            `<th class="ks-h-profit" title="Profit (koin)">Profit</th>` +
+            `<th class="ks-h-act">Action</th>` +
           `</tr></thead>`;
         lastEl.innerHTML =
-          `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;flex-shrink:0;">` +
-            `<span style="color: #9ca3af; font-weight: 800; font-size: 10px;">Riwayat Hari Ini (${mancingStats.history.length})</span>` +
+          `<div class="ks-hist-top">` +
+            `<span class="ks-hist-title">Today's history (${mancingStats.history.length})</span>` +
             totalBadge +
           `</div>` +
           `<div class="ks-hist-scroll ks-scroll">` +
             `<table class="ks-hist-table">${histHeadHtml}<tbody>${itemsHtml}</tbody></table>` +
           `</div>`;
       } else {
-        lastEl.innerHTML = `<div style="color: #9ca3af; font-weight: 600; font-size: 10.5px; text-align: center; padding: 14px 0;">Belum ada riwayat tangkapan hari ini</div>`;
+        lastEl.innerHTML = `<div class="ks-hist-empty">No catches yet today. Press Start to begin.</div>`;
       }
     }
 
     const profitEl = document.getElementById("ks-mancing-profit");
     const histProfitEl = document.getElementById("ks-hist-profit");
     const p = mancingStats.totalProfit;
-    const sign = p >= 0 ? "+" : "";
-    const pColor = p >= 0 ? "#4ade80" : "#f87171";
+    const pTone = p >= 0 ? "ok" : "danger";
     if (profitEl) {
-      profitEl.textContent = `${sign}${p.toFixed(2)}`;
-      profitEl.style.color = pColor;
+      profitEl.textContent = formatSignedKoinNumber(p);
+      profitEl.title = `Profit today: ${formatKoinDelta(p)}`;
+      setToneClass(profitEl, pTone);
     }
     if (histProfitEl) {
-      histProfitEl.textContent = `${sign}${p.toFixed(2)}`;
-      histProfitEl.style.color = pColor;
+      histProfitEl.textContent = formatKoinDelta(p);
+      setToneClass(histProfitEl, pTone);
     }
   }
 
@@ -3292,25 +3262,26 @@ function boot(life: Lifecycle): void {
     if (wrap.style.display !== "block") wrap.style.display = "block";
     const tVal = Math.max(0, Math.min(100, Number(reelState.tension) || 0));
     const pVal = Math.max(0, Math.min(100, Number(reelState.progress) || 0));
-    const tColor = reelState.color || "#22c55e";
+    const tTone = reelState.tone;
     const tBar = document.getElementById("ks-reel-tension-bar");
     const tTxt = document.getElementById("ks-reel-tension-val");
     const pBar = document.getElementById("ks-reel-progress-bar");
     const pTxt = document.getElementById("ks-reel-progress-val");
-    if (tBar) { tBar.style.width = `${tVal.toFixed(0)}%`; tBar.style.backgroundColor = tColor; }
-    if (tTxt) { tTxt.textContent = `${tVal.toFixed(0)}%`; tTxt.style.color = tColor; }
+    if (tBar) { tBar.style.width = `${tVal.toFixed(0)}%`; tBar.dataset.tone = tTone; }
+    if (tTxt) { tTxt.textContent = `${tVal.toFixed(0)}%`; setToneClass(tTxt, tTone === "fail" ? "danger" : tTone === "warn" ? "warn" : "ok"); }
     if (pBar) { pBar.style.width = `${pVal.toFixed(0)}%`; }
     if (pTxt) { pTxt.textContent = `${pVal.toFixed(0)}%`; }
   }
 
-  function updateStatusMsg(title: string, detail: string, color = "#2dd4bf", reelState: ReelState | null = null) {
+  /**
+   * Judul + detail status HUD. Tone dipilih tiap pemanggil (ikon + warna lewat setToneText), tidak
+   * pernah diturunkan dari teks. Detail kosong mempertahankan detail sebelumnya kecuali `clearDetail`.
+   */
+  function updateStatusMsg(title: string, detail: string, tone?: Tone, reelState: ReelState | null = null, clearDetail = false) {
     const statusEl = document.getElementById("ks-mancing-status");
     const detailEl = document.getElementById("ks-mancing-detail");
-    if (statusEl) {
-      statusEl.textContent = title;
-      statusEl.style.color = color;
-    }
-    if (detailEl && detail) {
+    setToneText(statusEl, title, tone);
+    if (detailEl && (detail || clearDetail) && detailEl.textContent !== detail) {
       detailEl.textContent = detail;
     }
     updateReelMiniBars(reelState);
@@ -3329,7 +3300,7 @@ function boot(life: Lifecycle): void {
     desiredRods: () => getDesiredRodCount(),
     readActiveRods: (btn) => readActiveRodCount(btn),
     readBoatMaxRods: (btn, fallback) => readBoatMaxRodCount(btn, fallback),
-    status: (title, detail, color) => updateStatusMsg(title, detail, color),
+    status: (title, detail, tone) => updateStatusMsg(title, detail, tone),
     click: (btn) => naturalClick(btn),
     onJaringUsed: () => { mancingStats.jaringUsed++; },
     now: () => performance.now()
@@ -3397,11 +3368,11 @@ function boot(life: Lifecycle): void {
           sailToGuestMeet(myMeet);
         } else if (!naikOtomatis && acceptedGuest && mancingConfig.autoNavigasi && guestShouldWaitForHost()) {
           stopAutopilot();
-          updateStatusMsg("🛟 Host Menuju Posisimu", "Host sedang menjemput & sudah dekat · diam di tempat sampai ajakan in-game muncul...", "#38bdf8");
+          updateStatusMsg("Host coming to you", "The Host is close · staying put until their in-game invite appears…", "info");
         } else if (!naikOtomatis && acceptedGuest && mancingConfig.autoNavigasi) {
-          const res = sailToPickup("Dapat kursi: menuju titik jemput (tepi utara teluk) supaya kapal Host terlihat.");
+          const res = sailToPickup("Seat confirmed · heading to the pickup point (north edge of the bay) so the Host can see your boat.");
           if (res === "arrived") {
-            updateStatusMsg("🚏 Menunggu Host di Titik Jemput", "Sudah di titik jemput · menunggu kapal Host & ajakan in-game...", "#38bdf8");
+            updateStatusMsg("Waiting for the Host at the pickup point", "At the pickup point · waiting for the Host's boat and in-game invite…", "wait");
           }
         }
       }
@@ -3485,7 +3456,7 @@ function boot(life: Lifecycle): void {
       releaseGulung();
       resetReelCycle();
       stopAutopilot();
-      updateStatusMsg("🎉 Ikan Tertangkap!", "Menyimpan ke tas atau menjual...", "#22c55e");
+      updateStatusMsg("Fish caught", "Keeping it in Tas or selling it…", "ok");
       if (hasilCard) {
         handleCatch(hasilCard);
       }
@@ -3497,7 +3468,7 @@ function boot(life: Lifecycle): void {
       releaseGulung();
       resetReelCycle();
       stopAutopilot();
-      updateStatusMsg("⚡ DISAMBAR!", "Menyentak kail alami...", "#f59e0b");
+      updateStatusMsg("Bite", "Setting the hook…", "warn");
       if (mancingConfig.autoSentak) {
         scheduleNaturalSentak();
       }
@@ -3570,19 +3541,19 @@ function boot(life: Lifecycle): void {
           }
         }
 
-        const color = isRed ? "#ef4444" : isYellow ? "#eab308" : "#22c55e";
+        const tone: Tone = isRed ? "fail" : isYellow ? "warn" : "ok";
         const stateText = isRed
-          ? "(BAHAYA: Melepas)"
+          ? "(danger: easing off)"
           : slackGuardTriggered
-          ? "(ANTI-KENDUR: Gulung!)"
+          ? "(slack line: reeling in)"
           : reelCoolingDown
-          ? `(Melepas ➔ ${reelTargetMin}%)`
-          : `(Tahan Panjang ➔ ${effectiveMax}%)`;
+          ? `(easing off → ${reelTargetMin}%)`
+          : `(holding → ${effectiveMax}%)`;
         updateStatusMsg(
-          `🔄 Adu Tarik: Ikan ${progress.toFixed(0)}%`,
-          `Tegangan: ${tension.toFixed(0)}% ${stateText}`,
-          color,
-          { tension, progress, color }
+          `Reeling · fish ${progress.toFixed(0)}%`,
+          `Tension: ${tension.toFixed(0)}% ${stateText}`,
+          tone,
+          { tension, progress, tone }
         );
       }
       return;
@@ -3616,8 +3587,8 @@ function boot(life: Lifecycle): void {
           const sheetName =
             openSheetEl.getAttribute?.("aria-label") ||
             openSheetEl.getAttribute?.("data-testid") ||
-            "panel game";
-          updateStatusMsg("⏸ Menunggu Panel Game...", `Tutup ${sheetName} untuk lanjut memancing otomatis.`, "#f59e0b");
+            "the game panel";
+          updateStatusMsg("Waiting for a game panel", `Close ${sheetName} to continue Mancing.`, "wait");
         }
         return;
       }
@@ -3642,19 +3613,19 @@ function boot(life: Lifecycle): void {
           pendingBlockedSince = 0;
         } else if (blockedMs > 3000) {
           const activeOp = lootPending
-            ? "proses hasil ikan"
+            ? "handling the catch"
             : castScheduler.isPending()
-            ? "melempar kail"
+            ? "casting"
             : autoUmpanPending
-            ? "mengatur umpan"
+            ? "setting up Umpan"
             : autoUpgradePending
-            ? "cek upgrade"
+            ? "checking upgrades"
             : ternakRodSwitchPending
-            ? "mengganti joran ternak"
+            ? "switching Joran"
             : smartTasPending
-            ? "merapikan Smart Tas"
-            : "pindah ke kulkas";
-          updateStatusMsg("⏳ Menunggu Aksi...", `Menyelesaikan ${activeOp}...`, "#38bdf8");
+            ? "freeing a Tas slot"
+            : "moving fish to Kulkas";
+          updateStatusMsg("Waiting for an action", `Finishing ${activeOp}…`, "wait");
         }
         return;
       }
@@ -3674,11 +3645,7 @@ function boot(life: Lifecycle): void {
 
       // 4b-1. Last One Guard: selesai 1 tangkapan/lemparan terakhir -> berhenti otomatis sebelum celup lagi
       if (stopAfterCatch && stopAfterCatchSawCast) {
-        toggleAutoMancing(false, {
-          title: "Selesai (Last One)",
-          detail: "Tangkapan terakhir selesai. Auto-Mancing berhenti otomatis.",
-          color: "#2dd4bf"
-        });
+        toggleAutoMancing(false, FINISHED_CATCH_STATUS);
         return;
       }
 
@@ -3690,9 +3657,11 @@ function boot(life: Lifecycle): void {
         const umpanIkanStokNow = getOwnedBaitStock("umpan-ikan");
         if (targetVal > 0 && umpanIkanStokNow >= targetVal) {
           toggleAutoMancing(false, {
-            title: `🏆 Target ${umpanIkanStokNow}/${targetVal} Umpan Ikan Tercapai!`,
-            detail: `Stok Ikan Kecil Hidup sudah mencapai target (${umpanIkanStokNow}). Auto-Mancing berhenti otomatis.`,
-            color: "#22c55e"
+            title: `Fish Umpan target reached (${umpanIkanStokNow}/${targetVal})`,
+            // ui-text-allow: game item name
+            detail: `You have ${umpanIkanStokNow} Ikan Kecil Hidup. Mancing stopped.`,
+            tone: "ok",
+            state: "completed"
           });
           return;
         }
@@ -3705,7 +3674,7 @@ function boot(life: Lifecycle): void {
 
       if (document.hidden) {
         stopAutopilot();
-        updateStatusMsg("⏸ Menunggu Tab Mancing", "Buka kembali tab untuk melanjutkan lemparan otomatis.", "#f59e0b");
+        updateStatusMsg("Waiting for the Mancing tab", "Switch back to this tab to keep casting.", "wait");
         return;
       }
 
@@ -3735,22 +3704,22 @@ function boot(life: Lifecycle): void {
           const hostPhaseAware = lob && (lob.status === "jemput" || lob.status === "menuju-spot" || lob.status === "mancing");
           if (hostPhaseAware && (!kaptenKey || kaptenKey === hostKey) && lob.status !== "mancing") {
             const why = lob.status === "jemput"
-              ? `Kapten ${lob.hostName} masih menjemput kru lain`
-              : `Kapten ${lob.hostName} masih menuju spot`;
-            updateStatusMsg("⛵ Ikut Kapal · Belum Sampai", `${why} · lempar setelah kapten mulai mancing.`, "#38bdf8");
+              ? `Captain ${lob.hostName} is still picking up crew`
+              : `Captain ${lob.hostName} is still heading to the spot`;
+            updateStatusMsg("Riding along · not there yet", `${why} · casting starts once the captain starts fishing.`, "info");
             return;
           }
           const stab = evaluateBoatStability(shipMotionSamples, performance.now());
           if (!stab.stable) {
             const waitSec = Math.max(0, Math.ceil((NUMPANG_STABLE_WINDOW_MS - stab.stillMs) / 1000));
             updateStatusMsg(
-              "⏳ Menunggu Kapal Stabil...",
+              "Waiting for the boat to settle",
               stab.reason === "no-data"
-                ? `Ikut kapal ${numpang.kaptenNama || "teman"} · menunggu data posisi kapal...`
+                ? `Aboard ${numpang.kaptenNama ? `${numpang.kaptenNama}'s` : "a friend's"} boat · waiting for the boat position…`
                 : stab.stillMs < 500
-                ? `Kapten ${numpang.kaptenNama || ""} masih berlayar · lempar setelah kapal diam ${NUMPANG_STABLE_WINDOW_MS / 1000} dtk.`
-                : `Kapal mulai diam · lempar dalam ${waitSec} dtk...`,
-              "#38bdf8"
+                ? `Captain ${numpang.kaptenNama || ""} is still sailing · casting once the boat stays still for ${NUMPANG_STABLE_WINDOW_MS / 1000}s.`
+                : `Boat is settling · casting in ${waitSec}s…`,
+              "wait"
             );
             return;
           }
@@ -3762,9 +3731,9 @@ function boot(life: Lifecycle): void {
             if (!myMem?.accepted) {
               stopAutopilot();
               if (myMem?.waiting) {
-                updateStatusMsg(`⏳ Antre Kursi #${Number(myMem.queuePos) || "?"}`, "Kapal Host penuh · otomatis dapat kursi saat ada tamu yang turun.", "#fbbf24");
+                updateStatusMsg(`Seat queue #${Number(myMem.queuePos) || "?"}`, "The Host's boat is full · you get a seat automatically when a guest leaves.", "wait");
               } else {
-                updateStatusMsg("⏳ Mengambil Kursi Lobby", "Menunggu konfirmasi kursi dari server lobby...", "#fbbf24");
+                updateStatusMsg("Taking a lobby seat", "Waiting for the lobby server to confirm your seat…", "wait");
               }
               return;
             }
@@ -3777,28 +3746,28 @@ function boot(life: Lifecycle): void {
           }
           if (guestShouldWaitForHost()) {
             stopAutopilot();
-            updateStatusMsg("🛟 Host Menuju Posisimu", "Host sedang menjemput & sudah dekat · diam di tempat sampai ajakan in-game muncul...", "#38bdf8");
+            updateStatusMsg("Host coming to you", "The Host is close · staying put until their in-game invite appears…", "info");
             return;
           }
           const pengajakJauh = numpang.hasAjakan
-            ? `Ajakan ${numpang.pengajak || "kapten"} ada, tapi kapalnya belum terlihat · `
+            ? `Invite from ${numpang.pengajak || "the captain"} received, but their boat isn't in view · `
             : "";
-          const res = sailToPickup(`${pengajakJauh}Numpang: kumpul di titik jemput (tepi utara teluk) supaya kapal kapten terlihat.`);
+          const res = sailToPickup(`${pengajakJauh}Ride along: meeting at the pickup point (north edge of the bay) so the captain can see your boat.`);
           if (res === "sailing") return;
           if (res === "arrived") {
             updateStatusMsg(
-              numpang.hasAjakan ? "🚏 Menunggu Kapal Kapten Mendekat" : "🚏 Menunggu Ajakan di Titik Jemput",
+              numpang.hasAjakan ? "Waiting for the captain's boat" : "Waiting for an invite at the pickup point",
               numpang.hasAjakan
-                ? `${numpang.pengajak || "Kapten"} belum terlihat · ajakan diterima otomatis begitu kapalnya dekat.`
-                : "Profil Numpang: menunggu kapten menjemput & mengajak. Tidak melempar dari perahu sendiri.",
-              "#38bdf8"
+                ? `${numpang.pengajak || "The captain"} isn't in view yet · the invite is accepted automatically once their boat is close.`
+                : "Ride along: waiting for the captain to pick you up and invite you. No casting from your own boat.",
+              "wait"
             );
             return;
           }
           updateStatusMsg(
-            "🚣 Menunggu Ajakan Kapal...",
-            "Profil Numpang: minta teman mengajakmu naik kapalnya. Tidak melempar dari perahu sendiri.",
-            "#38bdf8"
+            "Waiting for a boat invite",
+            "Ride along: ask a friend to invite you aboard. No casting from your own boat.",
+            "wait"
           );
           return;
         }
@@ -3815,7 +3784,7 @@ function boot(life: Lifecycle): void {
         // supaya ikan terakhir tetap diselesaikan sampai selesai (sentak -> gulung -> jual/simpan) baru berhenti.
         if (castScheduler.lastCastAt() > 0 && performance.now() - castScheduler.lastCastAt() < 3000) {
           stopAutopilot();
-          updateStatusMsg("🎣 Umpan Terakhir...", "Menunggu lemparan terakhir masuk ke air...", "#38bdf8");
+          updateStatusMsg("Last Umpan", "Waiting for the last cast to land…", "info");
           return;
         }
         stopAutopilot();
@@ -3831,9 +3800,11 @@ function boot(life: Lifecycle): void {
           }
           if (selectedBait === "umpan-ikan") {
             toggleAutoMancing(false, {
-              title: "⚠️ Stok Umpan Ikan Habis!",
-              detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Gas Aja atau pakai template Ternak.",
-              color: "#f59e0b"
+              title: "Out of fish Umpan",
+              // ui-text-allow: game item names
+              detail: "Ikan Kecil Hidup can't be bought in the shop. Choose Cacing, Udang or Cumi in Just go, or use the Bait farm template.",
+              tone: "warn",
+              state: "stopped"
             });
             return;
           }
@@ -3873,9 +3844,10 @@ function boot(life: Lifecycle): void {
         }
 
         toggleAutoMancing(false, {
-          title: "⚠️ Umpan Habis!",
-          detail: `Umpan terakhir selesai & stok ${umpanShortName(selectedBait)} 0. Aktifkan Auto Umpan atau beli manual di toko.`,
-          color: "#f59e0b"
+          title: "Out of Umpan",
+          detail: `No ${umpanShortName(selectedBait)} left. Turn on Auto Umpan or buy more in the shop.`,
+          tone: "warn",
+          state: "stopped"
         });
         return;
       }
@@ -3888,18 +3860,19 @@ function boot(life: Lifecycle): void {
           stopAutopilot();
           const desiredStok = getOwnedBaitStock(desiredBait);
           if (desiredStok > 0) {
-            updateStatusMsg("🪱 Ganti Umpan Terpilih...", `Memasang ${umpanShortName(desiredBait)} (${desiredStok})...`, "#22c55e");
+            updateStatusMsg("Switching Umpan…", `Equipping ${umpanShortName(desiredBait)} (${desiredStok})…`, "ok");
             scheduleSwitchOwnedBait(desiredBait);
           } else if (mancingConfig.autoUmpan && desiredBait !== "umpan-ikan") {
-            updateStatusMsg("🛒 Beli Umpan Terpilih...", `Membeli ${umpanShortName(desiredBait)}...`, "#22c55e");
+            updateStatusMsg("Buying Umpan…", `Buying ${umpanShortName(desiredBait)}…`, "ok");
             scheduleAutoBuyUmpan(desiredBait);
           } else {
             toggleAutoMancing(false, {
-              title: `⚠️ Stok ${umpanShortName(desiredBait)} Kosong!`,
+              title: `Out of ${umpanShortName(desiredBait)}`,
               detail: desiredBait === "umpan-ikan"
-                ? "Ikan Kecil Hidup kosong & tidak dijual di toko. Pilih umpan lain atau pakai template Ternak."
-                : `Aktifkan Auto Umpan atau beli ${umpanShortName(desiredBait)} manual di toko.`,
-              color: "#f59e0b"
+                ? IKAN_KECIL_NOT_SOLD
+                : `Turn on Auto Umpan or buy ${umpanShortName(desiredBait)} in the shop.`,
+              tone: "warn",
+              state: "stopped"
             });
           }
           return;
@@ -3919,16 +3892,17 @@ function boot(life: Lifecycle): void {
           if (equippedNow !== "umpan-cacing") {
             stopAutopilot();
             if (cacingStok > 0) {
-              updateStatusMsg("🪱 Mode Ternak Agresif...", `Memasang Cacing Laut (${cacingStok}) untuk ternak umpan-ikan...`, "#22c55e");
+              updateStatusMsg("Bait farm · Aggressive", `Equipping Cacing Laut (${cacingStok}) to farm fish Umpan…`, "ok");
               scheduleSwitchOwnedBait("umpan-cacing");
             } else if (mancingConfig.autoUmpan) {
-              updateStatusMsg("🛒 Mode Ternak Agresif...", "Membeli Cacing Laut untuk ternak umpan-ikan...", "#22c55e");
+              updateStatusMsg("Bait farm · Aggressive", "Buying Cacing Laut to farm fish Umpan…", "ok");
               scheduleAutoBuyUmpan("umpan-cacing");
             } else {
               toggleAutoMancing(false, {
-                title: "⚠️ Stok Cacing Kosong!",
-                detail: "Mode Ternak Agresif memakai Cacing Laut. Aktifkan Auto Umpan atau beli Cacing manual di toko.",
-                color: "#f59e0b"
+                title: "Out of Cacing",
+                detail: "Bait farm · Aggressive uses Cacing Laut. Turn on Auto Umpan or buy Cacing in the shop.",
+                tone: "warn",
+                state: "stopped"
               });
             }
             return;
@@ -3937,26 +3911,27 @@ function boot(life: Lifecycle): void {
           if (equippedNow !== "umpan-ikan" && equippedNow !== "umpan-cacing") {
             stopAutopilot();
             if (umpanIkanStok >= batchTarget || (cacingStok <= 0 && umpanIkanStok > 0)) {
-              updateStatusMsg("🐟 Mode Ternak Umpan...", `Memasang ${umpanIkanStok} umpan-ikan milikmu...`, "#22c55e");
+              updateStatusMsg("Bait farm", `Equipping your ${umpanIkanStok} fish Umpan…`, "ok");
               scheduleSwitchOwnedBait("umpan-ikan");
             } else if (cacingStok > 0) {
-              updateStatusMsg("🪱 Mode Ternak Umpan...", `Memasang Cacing Laut (${cacingStok}) untuk ternak umpan-ikan...`, "#22c55e");
+              updateStatusMsg("Bait farm", `Equipping Cacing Laut (${cacingStok}) to farm fish Umpan…`, "ok");
               scheduleSwitchOwnedBait("umpan-cacing");
             } else if (mancingConfig.autoUmpan) {
-              updateStatusMsg("🛒 Mode Ternak Umpan...", "Membeli Cacing Laut untuk ternak umpan-ikan...", "#22c55e");
+              updateStatusMsg("Bait farm", "Buying Cacing Laut to farm fish Umpan…", "ok");
               scheduleAutoBuyUmpan();
             } else {
               toggleAutoMancing(false, {
-                title: "⚠️ Stok Cacing & Umpan Ikan Kosong!",
-                detail: "Aktifkan Auto Beli Umpan atau beli Cacing Laut manual di toko untuk menjalankan mode Ternak Umpan Ikan.",
-                color: "#f59e0b"
+                title: "Out of Cacing and fish Umpan",
+                detail: "Turn on Auto Umpan or buy Cacing Laut in the shop to run Bait farm.",
+                tone: "warn",
+                state: "stopped"
               });
             }
             return;
           }
           if (equippedNow === "umpan-cacing" && umpanIkanStok >= batchTarget) {
             stopAutopilot();
-            updateStatusMsg("🐟 Batch Umpan Siap!", `${umpanIkanStok} umpan-ikan terkumpul — ganti umpan & berlayar ke ≥25m...`, "#22c55e");
+            updateStatusMsg("Fish Umpan ready", `Collected ${umpanIkanStok} fish Umpan · switching Umpan and sailing to ≥25m…`, "ok");
             scheduleSwitchOwnedBait("umpan-ikan");
             return;
           }
@@ -3970,7 +3945,7 @@ function boot(life: Lifecycle): void {
         return;
       }
 
-      // 4d-2. Pilot: jemput kru 📌 yang hilang di titik jemput (bila jauh tidak saling terlihat di realtime)
+      // 4d-2. Pilot: jemput kru tersemat yang hilang di titik jemput (bila jauh tidak saling terlihat di realtime)
       if (pilotPickupStep()) return;
 
       // 4e. Autopilot Navigasi Kapal ke Spot Laut Dalam Paling Ramai (hanya jika bukan penumpang Numpang)
@@ -4072,9 +4047,9 @@ function boot(life: Lifecycle): void {
             if (tooCloseToPlayer) {
               const apLive = formatAutopilotLiveStatus(navSteerSpot, dist, 0);
               updateStatusMsg(
-                `↔️ Geser Sedikit (Ada Pemain) · ${apLive.targetSummary}`,
-                `${apLive.distM}m to go · Menjauh dari perahu (${Math.round(nearestPlayerDist)}m)`,
-                "#2dd4bf"
+                `Moving away from a player · ${apLive.targetSummary}`,
+                `${apLive.distM}m to go · nearest boat ${Math.round(nearestPlayerDist)}m away`,
+                "info"
               );
             }
             // Watchdog berbasis progres: jangan potong pelayaran jauh jukung (550m @ 5.57 m/s ≈ 100 dtk) di 60 dtk!
@@ -4082,7 +4057,7 @@ function boot(life: Lifecycle): void {
             const stuckNoProgress = navLastProgressTime > 0 && (nowNav - navLastProgressTime > 25000);
             const hitHardCap = (nowNav - navStartTime > 180000);
             if (stuckNoProgress || hitHardCap) {
-              stopAutopilot(`Spot dicapai: ${formatSonarText(sonar)}`);
+              stopAutopilot(`Spot reached: ${formatSonarText(sonar)}`);
             }
             return;
           }
@@ -4090,10 +4065,10 @@ function boot(life: Lifecycle): void {
           if (isNavigating) {
             stopAutopilot(
               reachedFiveBars
-                ? `Sinyal 5/5 Penuh: ${formatSonarText(sonar)}!`
+                ? `Full 5/5 signal: ${formatSonarText(sonar)}`
                 : reachedSyntheticDepth
-                ? `Kedalaman Target Tercapai: ${formatSonarText(sonar)}!`
-                : `Inti Spot Dicapai: ${formatSonarText(sonar)}!`
+                ? `Target depth reached: ${formatSonarText(sonar)}`
+                : `Spot centre reached: ${formatSonarText(sonar)}`
             );
             return;
           }
@@ -4101,14 +4076,14 @@ function boot(life: Lifecycle): void {
           // Fallback navigasi jika telemetri/titik belum sinkron: hormati toast batas agar tidak menabrak terus
           const boundaryToast = readBoundaryToastState();
           if (boundaryToast === "north_ship_limit") {
-            stopAutopilot(`Batas laut lepas kapal tercapai (${formatSonarText(sonar)})`);
+            stopAutopilot(`Reached your boat's offshore limit (${formatSonarText(sonar)})`);
           } else if (boundaryToast === "area_limit") {
             if (!isNavigating) {
               isNavigating = true;
               navStartTime = performance.now();
             }
             steerShip(-0.25, 0.9 * steer.navTurnSign);
-            updateStatusMsg("↩️ Putar Balik dari Batas...", "Menjauh dari batas area mancing...", "#f59e0b");
+            updateStatusMsg("Turning back from the boundary", "Moving away from the edge of the fishing area…", "warn");
             return;
           } else if (!inDepthRange && sonar.depth < target.minDepth) {
             if (!isNavigating) {
@@ -4116,10 +4091,10 @@ function boot(life: Lifecycle): void {
               navStartTime = performance.now();
             }
             steerShip(0.65, 0);
-            updateStatusMsg("🧭 Menuju Laut Dalam...", `Kedalaman ${sonar.depth}m ➔ target ≥${target.minDepth}m`, "#00e5ff");
+            updateStatusMsg("Heading to deep water", `Depth ${sonar.depth}m → target ≥${target.minDepth}m`, "info");
             return;
           } else if (isNavigating) {
-            stopAutopilot(`Kedalaman ${sonar.depth}m (${sonar.crowd}) tercapai`);
+            stopAutopilot(`Reached ${sonar.depth}m (${crowdLabel(sonar.crowd)})`);
             return;
           }
         }
@@ -4144,17 +4119,17 @@ function boot(life: Lifecycle): void {
           lastCastRecoveryAttempt = nowDisabled;
           window.dispatchEvent(new CustomEvent("ks_mancing_recover_cast"));
           updateStatusMsg(
-            `🔧 Memulihkan ${btnName}...`,
-            "Melepas animasi lempar macet otomatis tanpa refresh (F5)...",
-            "#38bdf8"
+            `Recovering ${btnName}…`,
+            "Clearing a stuck cast animation without reloading…",
+            "info"
           );
           return;
         }
         if (disabledMs >= 15000) {
           updateStatusMsg(
-            `⚠️ Tombol ${btnName} Macet (⏳)`,
-            `Tombol ${btnName} game terkunci >15 detik. Refresh halaman (F5) untuk pulihkan.`,
-            "#f59e0b"
+            `${btnName} button stuck`,
+            `The game's ${btnName} button has been locked for over 15s. Reload the page (F5) to recover.`,
+            "warn"
           );
           return;
         }
@@ -4164,16 +4139,16 @@ function boot(life: Lifecycle): void {
 
       updateStatusMsg(
         useLemparForTernak
-          ? "🎣 Lempar Cacing (Cari Ikan Kecil)..."
+          ? "Lempar with Cacing (small fish)…"
           : useLemparForJustGo
-          ? `🎣 Melempar Kail (${umpanShortName(getActiveSelectedBait())})...`
-          : "⬇️ Menurunkan Kail (Celup)...",
+          ? `Lempar (${umpanShortName(getActiveSelectedBait())})…`
+          : "Celup…",
         useLemparForTernak
-          ? "Mencari ikan kecil untuk umpan-ikan 2.3×..."
+          ? "Catching small fish to make fish Umpan (2.3×)…"
           : useLemparForJustGo
-          ? "Mode Gas Aja · Lempar kail alami..."
-          : "Jeda alami mencelupkan kail ke laut dalam...",
-        "#2dd4bf"
+          ? "Just go · casting with a natural delay…"
+          : "Lowering the hook with a natural delay…",
+        "info"
       );
       if (mancingConfig.autoCelup) {
         castScheduler.schedule(useLempar);
@@ -4194,9 +4169,9 @@ function boot(life: Lifecycle): void {
           : 0;
       const waitDetail =
         elapsedWaitMs >= 1000
-          ? `Pelampung di air · Menunggu ${formatWaitMmSs(elapsedWaitMs)}`
-          : "Pelampung di air, siap menyentak!";
-      updateStatusMsg("⏳ Menunggu Sambaran...", waitDetail, "#2dd4bf");
+          ? `Float in the water · waiting ${formatWaitMmSs(elapsedWaitMs)}`
+          : "Float in the water · ready to set the hook";
+      updateStatusMsg("Waiting for a bite", waitDetail, "wait");
       return;
     }
 
@@ -4207,13 +4182,13 @@ function boot(life: Lifecycle): void {
       if (nowLempar - lemparPhaseSince >= 5000 && nowLempar - lastCastRecoveryAttempt >= 4000) {
         lastCastRecoveryAttempt = nowLempar;
         window.dispatchEvent(new CustomEvent("ks_mancing_recover_cast"));
-        updateStatusMsg("🔧 Memulihkan Lemparan...", "Animasi lempar tertahan >5 dtk, melepas otomatis...", "#38bdf8");
+        updateStatusMsg("Recovering the cast…", "The cast animation has been stuck for over 5s · clearing it…", "info");
       } else {
-        updateStatusMsg("🎣 Melempar Kail...", "Menunggu pelampung masuk ke air...", "#2dd4bf");
+        updateStatusMsg("Casting…", "Waiting for the float to land…", "info");
       }
       return;
     }
 
-    updateStatusMsg(`⏸ Menunggu Fase (${fase})...`, "Belum berada di fase siap mancing.", "#f59e0b");
+    updateStatusMsg(`Waiting for the game (${fase})`, "Mancing isn't ready to cast yet.", "wait");
   }
 }

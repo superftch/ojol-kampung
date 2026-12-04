@@ -3,6 +3,7 @@
 // sheet ditunggu sampai muncul (waitFor), dan sheet selalu ditutup di akhir. Keputusan (umpan mana,
 // joran mana) ada di fungsi plan* murni; state & efek samping dimiliki pemanggil (content.ts).
 
+import type { Tone } from "../../shared/hud-shell.ts";
 import { GAME_SEL } from "./game-dom.ts";
 
 export interface SheetActionDeps {
@@ -14,10 +15,11 @@ export interface SheetActionDeps {
   pause(): Promise<void>;
   /** Tunggu ms milidetik. */
   sleep(ms: number): Promise<void>;
-  status(title: string, detail: string, color: string): void;
+  /** Status HUD; tone dipilih pemanggil (tidak pernah diturunkan dari teks). */
+  status(title: string, detail: string, tone?: Tone): void;
 }
 
-export type StopNotice = { title: string; detail: string; color: string };
+export type StopNotice = { title: string; detail: string; tone: Tone; state?: "stopped" | "completed" | "failed" };
 
 const WAIT_POLL_MS = 100;
 const WAIT_TIMEOUT_MS = 1500;
@@ -64,6 +66,11 @@ async function openSheet(deps: SheetActionDeps, sheetSel: string, openerSel: str
 // Toko umpan
 // ---------------------------------------------------------------------------
 
+/** Pesan saat stok umpan ikan kecil habis (tidak dijual di toko game). */
+// ui-text-allow: game item names
+export const IKAN_KECIL_NOT_SOLD = "Ikan Kecil Hidup isn't sold in the shop. Pick Cacing, Udang or Cumi in Just go, or use Bait farm.";
+
+/** Nama item umpan game (teks game, tidak diterjemahkan). */
 export const BAIT_LABELS: Readonly<Record<string, string>> = {
   "umpan-ikan": "Ikan Kecil Hidup",
   "umpan-cacing": "Cacing Laut",
@@ -108,7 +115,7 @@ export async function runBaitShop(deps: SheetActionDeps, input: BaitShopInput): 
   for (const baitId of input.ownedOrder) {
     const info = readShopBaitStock(sheet, baitId, input.apiStock);
     if (enabled(info.btn) && info.stok > 0) {
-      deps.status("🪱 Pakai Umpan Tersedia!", `Memasang ${BAIT_LABELS[baitId] || baitId} (${info.stok}) tanpa beli baru...`, "#22c55e");
+      deps.status("Using Umpan you own", `Equipping ${BAIT_LABELS[baitId] || baitId} (${info.stok}) without buying more…`, "ok");
       deps.click(info.btn);
       await closeSheet(deps, sheet);
       return { kind: "equipped", baitId };
@@ -120,9 +127,10 @@ export async function runBaitShop(deps: SheetActionDeps, input: BaitShopInput): 
     return {
       kind: "stopped",
       notice: {
-        title: "⚠️ Umpan Habis!",
-        detail: `Stok ${BAIT_LABELS[input.selectedBait] || "umpan"} habis & Auto Umpan mati. Aktifkan Auto Umpan atau beli manual di toko.`,
-        color: "#f59e0b"
+        title: "Out of Umpan",
+        detail: `You have no ${BAIT_LABELS[input.selectedBait] || "Umpan"} left and Auto Umpan is disabled. Enable Auto Umpan or buy more in the shop.`,
+        tone: "warn",
+        state: "stopped"
       }
     };
   }
@@ -133,9 +141,11 @@ export async function runBaitShop(deps: SheetActionDeps, input: BaitShopInput): 
     return {
       kind: "stopped",
       notice: {
-        title: "⚠️ Stok Umpan Ikan Habis!",
-        detail: "Ikan Kecil Hidup tidak bisa dibeli di toko. Pilih Cacing/Udang/Cumi di Gas Aja atau gunakan template Ternak.",
-        color: "#f59e0b"
+        // ui-text-allow: game item name (Ikan Kecil Hidup)
+        title: "Out of Ikan Kecil Hidup",
+        detail: IKAN_KECIL_NOT_SOLD,
+        tone: "warn",
+        state: "stopped"
       }
     };
   }
@@ -154,19 +164,19 @@ export async function runBaitShop(deps: SheetActionDeps, input: BaitShopInput): 
     await closeSheet(deps, sheet);
     return {
       kind: "stopped",
-      notice: { title: "⚠️ Saldo Koin Kurang!", detail: "Tidak cukup koin untuk beli umpan otomatis.", color: "#ef4444" }
+      notice: { title: "Not enough koin", detail: "Not enough koin to buy Umpan automatically. Top up or buy Umpan yourself.", tone: "fail", state: "stopped" }
     };
   }
   const nama = input.buyTarget === "umpan-cacing" && input.isTernakMode
-    ? "Cacing Laut (Ternak Umpan Ikan)"
+    ? "Cacing Laut (Bait farm)"
     : BAIT_LABELS[input.buyTarget] || "Umpan";
-  deps.status("🛒 Beli Umpan...", `Membeli ${nama}...`, "#22c55e");
+  deps.status("Buying Umpan…", `Buying ${nama}…`, "wait");
   deps.click(btnBeli);
 
   // Pasang umpan yang baru dibeli.
   await deps.pause();
   deps.click(sheet.querySelector<HTMLButtonElement>(GAME_SEL.pilihUmpan(input.buyTarget)));
-  deps.status("✅ Umpan Terpasang!", `${nama} siap digunakan`, "#22c55e");
+  deps.status("Umpan equipped", `${nama} is ready.`, "ok");
   await closeSheet(deps, sheet);
   return { kind: "bought", baitId: input.buyTarget, qty: input.preferPack5 ? 5 : 10 };
 }
@@ -211,6 +221,7 @@ export async function switchRod(deps: SheetActionDeps, candidates: ReadonlyArray
 /** Joran yang layak dibeli, urut nilai tertinggi: Samudra -> Tonda -> Karang (bukan saat Ternak). */
 export const UPGRADE_RODS: ReadonlyArray<RodCandidate & { ternakOk: boolean }> = [
   { id: "joran-samudra", nama: "Joran Samudra (2x Ikan Raksasa)", ternakOk: true },
+  // ui-text-allow: game item name
   { id: "joran-tonda", nama: "Joran Tonda (1.8x Ikan Cepat)", ternakOk: true },
   { id: "joran-karang", nama: "Joran Karang (1.8x Ikan Karang)", ternakOk: false }
 ];
@@ -247,7 +258,7 @@ export function equipBestOwnedRod(deps: Pick<SheetActionDeps, "click">, sheet: P
 
 /** Beli joran paling bernilai yang terjangkau, atau pastikan joran terbaik aktif lalu beli pendingin. */
 export async function runAutoUpgrade(deps: SheetActionDeps, input: UpgradeInput): Promise<UpgradeResult | null> {
-  deps.status("⚓ Cek Upgrade...", "Membuka katalog joran...", "#a855f7");
+  deps.status("Checking upgrades…", "Opening the Joran catalog…", "wait");
   const sheet = await openRodTab(deps);
   if (!sheet) return null;
   const result: UpgradeResult = { installed: [], failedId: null, refetch: false };
@@ -259,7 +270,7 @@ export async function runAutoUpgrade(deps: SheetActionDeps, input: UpgradeInput)
   );
 
   if (target) {
-    deps.status("✨ Auto-Upgrade!", `Membeli ${target.nama}...`, "#a855f7");
+    deps.status("Auto upgrade", `Buying ${target.nama}…`, "info");
     deps.click(sheet.querySelector<HTMLButtonElement>(GAME_SEL.joranBeli(target.id)));
     await deps.pause();
     const btnPilih = enabled(sheet.querySelector<HTMLButtonElement>(GAME_SEL.joranPilih(target.id)));
@@ -286,7 +297,7 @@ export async function runAutoUpgrade(deps: SheetActionDeps, input: UpgradeInput)
     await deps.pause();
     const btnPendingin = enabled(sheet.querySelector<HTMLButtonElement>(GAME_SEL.beliPendingin));
     if (btnPendingin) {
-      deps.status("❄️ Upgrade Pendingin!", "Menambah kapasitas tas ikan...", "#a855f7");
+      deps.status("Cooler box upgrade", "Adding Tas slots…", "info");
       deps.click(btnPendingin);
       result.installed.push("pendingin");
     }

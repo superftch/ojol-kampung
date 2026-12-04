@@ -56,13 +56,15 @@ const baseInput = (over = {}) => ({
 });
 
 test("lobby-panel: status server & mode koneksi", () => {
-  assert.deepEqual(lobbyPanel.serverBadge(baseState(), false), { text: "⚪ Belum cek", color: "#9ca3af" });
-  assert.equal(lobbyPanel.serverBadge(baseState({ serverStatus: "checking" }), false).text, "⏳ Checking...");
-  assert.equal(lobbyPanel.serverBadge(baseState({ serverStatus: "disconnected" }), false).text, "🔴 Disconnected");
-  // Lobby aktif & socket terbuka tetap "Connected" walau scan terakhir gagal
-  assert.equal(lobbyPanel.serverBadge(baseState({ serverStatus: "disconnected", active: true }), true).text, "🟢 Connected");
-  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), true).text, "⚡ realtime");
-  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), false).text, "🔁 rest");
+  assert.deepEqual(lobbyPanel.serverBadge(baseState(), false), { text: "Not checked" });
+  assert.deepEqual(lobbyPanel.serverBadge(baseState({ serverStatus: "checking" }), false), { text: "Connecting", tone: "wait" });
+  assert.deepEqual(lobbyPanel.serverBadge(baseState({ serverStatus: "disconnected" }), false), { text: "Offline", tone: "fail" });
+  // Lobby aktif & socket terbuka tetap "Online" walau scan terakhir gagal
+  assert.deepEqual(lobbyPanel.serverBadge(baseState({ serverStatus: "disconnected", active: true }), true), { text: "Online", tone: "ok" });
+  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), true).text, "Live");
+  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), true).tone, "ok");
+  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), false).text, "Polling");
+  assert.equal(lobbyPanel.connModeView(baseState({ active: true }), false).tone, "warn");
   assert.equal(lobbyPanel.connModeView(baseState(), false).visible, false);
 });
 
@@ -84,22 +86,22 @@ test("lobby-panel: panel Host menggabungkan status tamu dengan kru in-game & men
     busyId: "turunkan:p1"
   });
   const html = lobbyPanel.renderHostInfoHtml(input, lobby);
-  assert.match(html, /Kode: <span[^>]*>K1<\/span> · Tamu \(4\) · Kursi 1\/2/);
-  assert.match(html, /data-crew-action="turunkan" data-crew-id="p1"[^>]* disabled>⏳<\/button>/, "tombol kru sedang sibuk");
-  assert.match(html, /&lt;b&gt;Bob&lt;\/b&gt;<\/b> · minta gabung/);
+  assert.match(html, /Code: <span[^>]*>K1<\/span> · Guests \(4\) · Seats 1\/2/);
+  assert.match(html, /data-crew-action="turunkan" data-crew-id="p1"[^>]* aria-busy="true" disabled><svg[^>]*data-icon="loading"[^]*?<\/svg>Drop off<\/button>/, "tombol kru sedang sibuk: ikon memuat + label tetap");
+  assert.match(html, /&lt;b&gt;Bob&lt;\/b&gt;<\/b> · wants to join/);
   assert.doesNotMatch(html, /<b><b>Bob/);
-  assert.match(html, /antre #1/);
-  assert.match(html, /data-lobby-name="Dedi"[^>]*title="Batalkan undangan"/);
+  assert.match(html, /queued #1/);
+  assert.match(html, /data-lobby-name="Dedi"[^>]*title="Cancel lobby invite"/);
   // Kandidat undang: unik, bukan diri sendiri, belum anggota lobby
   assert.deepEqual(lobbyPanel.inviteCandidates(input.seaNames, "Saya", lobby.members), ["Eko"]);
-  assert.match(html, /<option value="Eko">Eko \(di laut · teman\)<\/option>/);
+  assert.match(html, /<option value="Eko">Eko \(at sea · friend\)<\/option>/);
 });
 
 test("lobby-panel: kapal penuh menonaktifkan ACC dan menyembunyikan undang", () => {
   const lobby = lobbyPanel.parseLobbyView({ code: "K2", maxSeats: 2, members: [{ name: "Ani", accepted: true }, { name: "Bob" }] });
   const html = lobbyPanel.renderHostInfoHtml(baseInput({ state: baseState({ active: true, role: "host", code: "K2", lobby }), seaNames: ["Eko"] }), lobby);
-  assert.match(html, /🚫 Kapal penuh \(1\/1 kursi tamu\)/);
-  assert.match(html, /disabled title="Kapal penuh"/);
+  assert.match(html, /data-tone="warn"><svg[^]*?<\/svg><span>Boat full \(1\/1 guest seats\)/);
+  assert.match(html, /disabled aria-label="Boat full" title="Boat full"/);
   assert.doesNotMatch(html, /ks-lobby-invite-select/);
 });
 
@@ -115,31 +117,39 @@ test("lobby-panel: tampilan tamu, undangan masuk, dan daftar lobby", () => {
 
   const list = lobbyPanel.guestInfoView(baseInput({ state: baseState({ scanned }) }));
   assert.ok("html" in list);
-  assert.match(list.html, /Daftar Lobby \(2\)/);
-  assert.match(list.html, /&lt;i&gt;X&lt;\/i&gt;.*data-lobby-pick="B2"[^>]*title="Kapal penuh/);
+  assert.match(list.html, /Lobbies \(2\)/);
+  assert.match(list.html, /&lt;i&gt;X&lt;\/i&gt;.*data-lobby-pick="B2"[^>]*title="Boat full/);
 
   const joined = lobbyPanel.parseLobbyView({ code: "A1", hostName: "Budi", status: "jemput", members: [{ name: "Saya", waiting: true, queuePos: 3 }] });
   const guest = lobbyPanel.guestInfoView(baseInput({ state: baseState({ active: true, role: "guest", lobby: joined }) }));
-  assert.match(guest.html, /kamu antre #3/);
-  assert.match(guest.html, /\(kamu\)/);
-  assert.match(guest.html, /Pilih preset/, "pengingat preset saat Auto-Mancing belum jalan");
+  assert.match(guest.html, /you're #3 in the queue/);
+  assert.match(guest.html, /\(you\)/);
+  assert.match(guest.html, /Choose a template/, "pengingat preset saat Auto-Mancing belum jalan");
 
-  assert.deepEqual(lobbyPanel.guestInfoView(baseInput({ state: baseState({ serverStatus: "connected" }) })), { text: "Daftar Lobby: belum ada lobby aktif saat ini." });
-  assert.deepEqual(lobbyPanel.guestInfoView(baseInput()), { text: "Daftar Lobby: klik 🔄 untuk cek server." });
-  assert.match(lobbyPanel.guestInfoView(baseInput({ state: baseState({ error: "<x>" }) })).html, /⚠️ &lt;x&gt;/);
+  assert.deepEqual(lobbyPanel.guestInfoView(baseInput({ state: baseState({ serverStatus: "connected" }) })), { text: "No open lobbies yet. Create one or check back later." });
+  assert.deepEqual(lobbyPanel.guestInfoView(baseInput()), { text: "Lobbies not loaded yet. Press Refresh." });
+  assert.match(lobbyPanel.guestInfoView(baseInput({ state: baseState({ error: "<x>" }) })).html, /data-tone="fail">.*<span>&lt;x&gt;<\/span>/);
 });
 
 test("lobby-panel: renderLobbyPanel menerapkan tampilan ke elemen yang ada", () => {
   const els = new Map();
-  const mk = () => ({ textContent: "", innerHTML: "", title: "", disabled: false, style: { display: "", color: "", background: "", opacity: "" } });
+  const mk = () => {
+    const classes = {};
+    return { textContent: "", innerHTML: "", title: "", disabled: false, dataset: {}, classes, style: { display: "" },
+      classList: { toggle: (token, force) => (classes[token] = Boolean(force)) } };
+  };
   for (const id of ["ks-lobby-server-status", "ks-lobby-conn-mode", "ks-lobby-host-btn", "ks-lobby-host-info", "ks-lobby-join-btn", "ks-lobby-guest-info", "ks-lobby-invites"]) els.set(id, mk());
   const root = { getElementById: (id) => els.get(id) ?? null };
   const lobby = lobbyPanel.parseLobbyView({ code: "K9", maxSeats: 4, members: [] });
   lobbyPanel.renderLobbyPanel(root, baseInput({ state: baseState({ active: true, role: "host", code: "K9", lobby, serverStatus: "connected" }), socketOpen: true }));
-  assert.equal(els.get("ks-lobby-host-btn").textContent, "🔴 Tutup Lobby (K9)");
-  assert.equal(els.get("ks-lobby-conn-mode").textContent, "⚡ realtime");
+  assert.equal(els.get("ks-lobby-host-btn").textContent, "Close lobby (K9)");
+  assert.deepEqual(els.get("ks-lobby-host-btn").classes, { "kp-btn--danger": true, "ks-hud__primary": false }, "lobby terbuka: tombol destruktif");
+  assert.equal(els.get("ks-lobby-conn-mode").dataset.tone, "ok");
+  assert.match(els.get("ks-lobby-conn-mode").innerHTML, /<span>Live<\/span>$/);
+  assert.equal(els.get("ks-lobby-server-status").dataset.tone, "ok");
+  assert.match(els.get("ks-lobby-server-status").innerHTML, /<span>Online<\/span>$/);
   assert.equal(els.get("ks-lobby-guest-info").style.display, "none", "Host tidak melihat daftar lobby lain");
-  assert.match(els.get("ks-lobby-host-info").innerHTML, /Belum ada tamu/);
+  assert.match(els.get("ks-lobby-host-info").innerHTML, /No guests yet/);
   assert.equal(els.get("ks-lobby-invites").style.display, "none");
 
   lobbyPanel.renderLobbyPanel(root, baseInput({ state: baseState({ versionMismatch: true }) }));
@@ -169,15 +179,16 @@ test("crew-panel: Pilot menampilkan penumpang & ajakan kecuali tamu lobby, denga
   const kru = crewPanel.parseKruView({ kursi: 3, penumpang: [{ id: "p1", nama: "<Ani>" }, { id: "p2", nama: "Lobi" }], terkirim: [{ id: "t1", nama: "Bob" }] });
   const view = crewPanel.buildCrewPanel(crewInput({ kru, busyId: "batal:t1", lobbyNames: new Set(["lobi"]), friendNote: "🤝 ok" }));
   assert.equal(view.targetId, "ks-crew-list");
-  assert.equal(view.badgeText, "Kru 3/3");
+  assert.equal(view.badgeText, "Crew 3/3");
   assert.equal(view.showPilotPanel, true);
-  assert.match(view.html, /🪑 &lt;Ani&gt;/);
+  assert.match(view.html, /data-tone="ok">[^]*?<b>&lt;Ani&gt;<\/b> <span class="ks-hud__tone-muted">aboard/);
   assert.doesNotMatch(view.html, /Lobi/, "tamu lobby tidak diulang");
-  assert.match(view.html, /data-crew-action="batal" data-crew-id="t1"[^>]* disabled>⏳/);
-  assert.match(view.html, /🤝 ok<\/div>$/);
+  assert.match(view.html, /data-crew-action="batal" data-crew-id="t1"[^>]* aria-busy="true" disabled>/);
+  assert.match(view.html, /data-crew-action="turunkan" data-crew-id="p1"[^>]* disabled>Drop off</, "tombol lain nonaktif selama ada aksi kru");
+  assert.match(view.html, /<span>🤝 ok<\/span><\/div>$/, "catatan teman dari content script ditampilkan apa adanya");
 
   const numpangOnPilot = crewPanel.buildCrewPanel(crewInput({ kru: crewPanel.parseKruView({ kapten: { nama: "Budi" } }) }));
-  assert.equal(numpangOnPilot.badgeText, "Sedang numpang");
+  assert.equal(numpangOnPilot.badgeText, "Riding along");
   assert.match(numpangOnPilot.html, /data-crew-action="turun-self"/);
 
   const empty = crewPanel.buildCrewPanel(crewInput({ kru: crewPanel.parseKruView({ kursi: 2 }), error: "<gagal>" }));
@@ -196,15 +207,15 @@ test("crew-panel: Numpang menampilkan kapal teman, ajakan masuk, atau kosong", (
   }));
   assert.equal(reads, 1);
   assert.equal(aboard.targetId, "ks-crew-numpang-status");
-  assert.equal(aboard.badgeText, "Di kapal teman");
-  assert.equal(aboard.badgeColor, "#38bdf8");
-  assert.match(aboard.html, /✓ Ikut kapal nelayan milik Budi · kursi 2/);
-  assert.match(aboard.html, /Juga di kapal: Ani/);
-  assert.match(aboard.html, /⏳ Turun ke perahuku/);
+  assert.equal(aboard.badgeText, "On a friend's boat");
+  assert.equal(aboard.badgeTone, "info");
+  assert.match(aboard.html, /data-tone="ok">[^]*?<b>Aboard Budi's Kapal NELAYAN · seat 2<\/b>/);
+  assert.match(aboard.html, /Also aboard: Ani/);
+  assert.match(aboard.html, /data-crew-action="turun-self"[^>]* aria-busy="true"><svg[^]*?<\/svg>Back to my boat<\/button>/);
 
   const invited = crewPanel.buildCrewPanel(crewInput({ crewMode: "numpang", readNumpang: numpang({ hasAjakan: true, pengajak: "<Cici>" }) }));
-  assert.equal(invited.badgeText, "Ada ajakan");
-  assert.match(invited.html, /Ajakan in-game dari &lt;Cici&gt;/);
+  assert.equal(invited.badgeText, "Invite received");
+  assert.match(invited.html, /In-game invite from &lt;Cici&gt;/);
 
   const idle = crewPanel.buildCrewPanel(crewInput({ crewMode: "numpang" }));
   assert.deepEqual([idle.html, idle.showNumpangPanel, idle.showPilotPanel], ["", false, false]);
@@ -271,29 +282,30 @@ const planInput = (over = {}) => ({
   readiness: () => ({ ready: true, isNumpang: false, joranOk: true, kapalOk: true, kapalNama: "Kapal nelayan" }),
   ...over
 });
-const steps = (html) => [...html.matchAll(/(✓|›|·)<\/span> (\d)\./g)].map((m) => `${m[2]}${m[1]}`);
+const STEP_MARK = { done: "✓", active: "›", todo: "·" };
+const steps = (html) => [...html.matchAll(/data-step="(done|active|todo)">.*?<\/span> (\d)\./g)].map((m) => `${m[2]}${STEP_MARK[m[1]]}`);
 
 test("plan: status memuat & template belum dipilih", () => {
-  assert.equal(plan.renderPlanHtml(planInput({ loaded: false })), "<b>Plan:</b> Memuat status `/api/pancing`...");
-  assert.match(plan.renderPlanHtml(planInput({ strategi: "" })), /Pilih template/);
+  assert.equal(plan.renderPlanHtml(planInput({ loaded: false })), "<b>Plan:</b> Loading…");
+  assert.match(plan.renderPlanHtml(planInput({ strategi: "" })), /Choose a template first/);
 });
 
 test("plan: langkah aktif mengikuti stok umpan, kedalaman, dan keramaian sonar", () => {
-  assert.deepEqual(steps(plan.renderPlanHtml(planInput())), ["1✓", "2›", "3·"], "Cumi siap, belum ≥25m");
+  assert.deepEqual(steps(plan.renderPlanHtml(planInput())), ["1✓", "2›", "3·"], "Cumi ready, not yet ≥25m");
   assert.deepEqual(steps(plan.renderPlanHtml(planInput({ sonar: { depth: 30, crowd: "Ramai" } }))), ["1✓", "2✓", "3›"]);
   assert.deepEqual(steps(plan.renderPlanHtml(planInput({ stok: 0 }))), ["1›", "2·", "3·"]);
-  assert.match(plan.renderPlanHtml(planInput({ sellMethod: "above-min", sellMinPrice: 1.234 })), /Jual >=1\.23 \/ Simpan/);
+  assert.match(plan.renderPlanHtml(planInput({ sellMethod: "above-min", sellMinPrice: 1.234 })), /sell ≥1\.23 koin, keep the rest/);
 
   const ternak = plan.renderPlanHtml(planInput({ strategi: "ternak-ikan", equipped: "umpan-cacing", autoUmpan: true, ternakNotice: "<ok>" }));
-  assert.match(ternak, /Plan Ternak Umpan/);
-  assert.match(ternak, /1\. Pakai\/Beli Cacing/);
-  assert.match(ternak, /Kumpul Ikan \(4\/10\)/);
+  assert.match(ternak, /Plan: Bait farm</);
+  assert.match(ternak, /1\. Use or buy Cacing/);
+  assert.match(ternak, /Collect fish Umpan \(4\/10\)/);
   assert.match(ternak, /&lt;ok&gt;/);
-  assert.match(plan.renderPlanHtml(planInput({ strategi: "ternak-ikan", ternakMode: "agresif", ternakTarget: 12 })), /Jadi Umpan \(4\/12\)/);
+  assert.match(plan.renderPlanHtml(planInput({ strategi: "ternak-ikan", ternakMode: "agresif", ternakTarget: 12 })), /make Umpan \(4\/12\)/);
 
   const justGo = plan.renderPlanHtml(planInput({ strategi: "just-go", justGoCastMode: "lempar", target: { minDepth: 2, maxDepth: 15 } }));
-  assert.match(justGo, /Plan Gas Aja \(Cumi · Lempar\)/);
-  assert.match(justGo, /2\. Area 2–15m/);
+  assert.match(justGo, /Plan: Just go \(Cumi · Lempar\)/);
+  assert.match(justGo, /2\. Go to 2–15m/);
 });
 
 test("plan: Numpang & Laut Lepas hanya membaca status yang relevan", () => {
@@ -301,11 +313,11 @@ test("plan: Numpang & Laut Lepas hanya membaca status yang relevan", () => {
     strategi: "numpang", readiness: () => assert.fail("readiness tidak dibaca untuk Numpang"),
     numpang: () => ({ aboard: false, kaptenNama: "", hasAjakan: true, pengajak: "<Budi>" })
   }));
-  assert.match(html, /Naik ajakan &lt;Budi&gt;/);
-  assert.match(html, /kemudi oleh kapten/);
+  assert.match(html, /Accept &lt;Budi&gt;'s invite/);
+  assert.match(html, /captain steers/);
 
   const laut = plan.renderPlanHtml(planInput({ strategi: "laut-lepas", numpang: () => assert.fail("numpang tidak dibaca"), sonar: { depth: 60, crowd: "Lumayan" }, target: { minDepth: 50 } }));
-  assert.match(laut, /Plan Laut Lepas \(Endgame · 2 joran\)/);
+  assert.match(laut, /Plan: Laut Lepas \(Endgame · 2 rods\)/);
   assert.match(laut, /1\. Kapal nelayan \+ Joran samudra/);
   assert.deepEqual(steps(laut), ["1✓", "2✓", "3✓", "4›"]);
   const notReady = plan.renderPlanHtml(planInput({ strategi: "laut-lepas", readiness: () => ({ ready: false, isNumpang: false, joranOk: false, kapalOk: false, kapalNama: "" }) }));
@@ -335,10 +347,10 @@ test("lobby-panel: render ulang tidak mereset pilihan Undang & titik temu tampil
   lobbyPanel.renderLobbyPanel(root, { ...input, state: baseState({ active: true, role: "host", code: "K9", lobby: lobby2 }) });
   assert.equal(writes, 2);
   assert.equal(select.value, "Budi");
-  assert.match(html, /Titik temu dengan <b>Cici<\/b> · \(3, -4\)/);
+  assert.match(html, /Meeting point with <b>Cici<\/b> · \(3, -4\)/);
 
   const guest = lobbyPanel.renderJoinedGuestHtml(baseInput({ myName: "cici" }), lobbyPanel.parseLobbyView({
     code: "K9", hostName: "Kapten", maxSeats: 6, members: [{ name: "Cici", accepted: true }], meet: { x: 3, z: -4, name: "Cici" }
   }));
-  assert.match(guest, /Bertemu Host di tengah · titik temu \(3, -4\)/);
+  assert.match(guest, /Meeting the Host halfway at \(3, -4\)/);
 });

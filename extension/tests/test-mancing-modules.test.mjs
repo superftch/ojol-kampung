@@ -49,13 +49,13 @@ test("report: jam WIB, durasi, dan baris riwayat dari entri lama/rusak", () => {
   assert.equal(report.getTodayWibKey(ts), "2026-12-04");
   assert.equal(report.formatCatchClockFull(ts), "00:05:09 WIB");
   assert.equal(report.formatCatchClock("x"), "");
-  assert.equal(report.formatDurationCompact(3_725_000), "1j 2m");
-  assert.equal(report.formatDurationCompact(-1), "-");
+  assert.equal(report.formatDurationCompact(3_725_000), "1h 2m");
+  assert.equal(report.formatDurationCompact(-1), "–");
   const row = report.formatHistoryRowData({ name: 42, sellPrice: "mahal", profit: 1.5, action: "jual" });
-  assert.equal(row.lineText, "--:-- | --:-- | - | 42 | - | 0.00 | +1.50 | jual");
-  assert.equal(report.formatHistoryRowData(null).nameText, "Ikan");
-  assert.equal(report.getHistoryActionColor("JUAL", true), "#4ade80");
-  assert.equal(report.getHistoryActionColor("aneh", true), "#f87171");
+  assert.equal(row.lineText, "--:-- | --:-- | – | 42 | – | 0.00 | +1.50 | Sold");
+  assert.equal(report.formatHistoryRowData(null).nameText, "Fish");
+  assert.equal(report.getHistoryActionKind("JUAL", true), "sold");
+  assert.equal(report.getHistoryActionKind("aneh", true), "loss");
   assert.deepEqual(report.computeMancingTimeStats("bukan array"),
     { sampleCount: 0, waitSampleCount: 0, avgDurationMs: null, avgWaitMs: null, totalDurationMs: 0 });
 });

@@ -37,23 +37,30 @@ export function esbuildOptions(overrides: BuildOptions = {}): BuildOptions {
     legalComments: "none",
     // Tidak di-minify: kode bisa dibaca/diaudit apa adanya dan stack trace tetap berguna.
     minify: false,
-    define: { __EXTENSION_VERSION__: JSON.stringify(pkg.version) },
+    // __DEV_BUILD__: true hanya untuk build --watch (dist-dev/); build produksi/rilis selalu false.
+    define: { __EXTENSION_VERSION__: JSON.stringify(pkg.version), __DEV_BUILD__: "false" },
     logLevel: "warning",
     ...overrides
   };
 }
 
+/** Pemberitahuan lisensi aset pihak ketiga di root paket. */
+export const THIRD_PARTY_NOTICES = "THIRD_PARTY_NOTICES.txt";
+
 function writeStaticFiles(outDir: string): void {
   cpSync(path.join(root, "public"), outDir, { recursive: true });
   cpSync(path.join(root, "src/entrypoints/popup/index.html"), path.join(outDir, OUTPUT.popupHtml));
+  // Ikon Lucide di-vendor ke bundle: lisensinya (ISC + MIT Feather) wajib ikut paket.
+  cpSync(path.join(root, "src/shared/icons/LICENSE-lucide.txt"), path.join(outDir, THIRD_PARTY_NOTICES));
   writeFileSync(path.join(outDir, "manifest.json"), `${JSON.stringify(createManifest(pkg.version), null, 2)}\n`);
 }
 
-function buildOptions(outDir: string, sourcemap: BuildOptions["sourcemap"]): BuildOptions {
+function buildOptions(outDir: string, sourcemap: BuildOptions["sourcemap"], devBuild = false): BuildOptions {
   return esbuildOptions({
     entryPoints: Object.entries(ENTRYPOINTS).map(([out, input]) => ({ in: input, out: out.replace(/\.js$/, "") })),
     outdir: outDir,
-    sourcemap
+    sourcemap,
+    define: { __EXTENSION_VERSION__: JSON.stringify(pkg.version), __DEV_BUILD__: String(devBuild) }
   });
 }
 
@@ -87,6 +94,8 @@ export function verifyPackage(outDir: string): string[] {
   for (const icon of Object.values((manifest.action?.default_icon ?? {}) as Record<string, string>)) add(icon);
   for (const cs of manifest.content_scripts ?? []) [...(cs.js ?? []), ...(cs.css ?? [])].forEach(add);
   add(OUTPUT.popupJs); // dimuat oleh popup.html
+  add(OUTPUT.contentCss); // juga di-link popup.html (token & komponen bersama)
+  add(THIRD_PARTY_NOTICES); // lisensi aset pihak ketiga (Lucide)
 
   const problems: string[] = [];
   for (const file of referenced) if (!files.includes(file)) problems.push(`hilang: ${file}`);
@@ -106,7 +115,7 @@ async function main(): Promise<void> {
     rmSync(devDist, { recursive: true, force: true });
     mkdirSync(devDist, { recursive: true });
     writeStaticFiles(devDist);
-    const ctx = await context(buildOptions(devDist, "inline"));
+    const ctx = await context(buildOptions(devDist, "inline", true));
     await ctx.watch();
     console.log(`Memantau perubahan; "Load unpacked" dari ${path.relative(root, devDist)}/ (public/ & manifest disalin sekali).`);
     return;

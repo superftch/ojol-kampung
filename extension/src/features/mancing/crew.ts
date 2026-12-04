@@ -298,7 +298,7 @@ export function summarizeCrew(kru: KruData | null | undefined, teman: unknown) {
   const taken = new Set([...penumpang, ...terkirim].map((p) => p?.nama));
   const friends = asArray<Teman | null>(teman)
     .filter((t): t is Teman => !!t && !!t.id && !taken.has(t.nama))
-    .map((t) => ({ ...t, statusLabel: t.diLaut ? "Sedang mancing" : t.online ? "Online" : "Offline" }))
+    .map((t) => ({ ...t, statusLabel: t.diLaut ? "Fishing" : t.online ? "Online" : "Offline" }))
     .sort((a, b) => (Number(!!b.diLaut) - Number(!!a.diLaut)) || (Number(!!b.online) - Number(!!a.online)) ||
       String(a.nama).localeCompare(String(b.nama)));
   return {

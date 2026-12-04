@@ -37,14 +37,17 @@ export function parseFishWallhackConfig(v: unknown): FishWallhackConfig {
   return out;
 }
 
-/** Warna kotak ESP ikan: merah kabur, hijau target, lalu per jenis. */
+/**
+ * Warna kotak ESP ikan: merah kabur, hijau target, lalu per jenis. Kanvas overlay di atas adegan
+ * 3D gelap (bukan HUD krem), jadi warna terang ini fungsional dan tidak memakai token HUD.
+ */
 export function fishEspColor(kaburT: unknown, jenisId: unknown, isTarget: boolean): string {
-  if (typeof kaburT === "number" && kaburT > 0) return "#ef4444";
-  if (isTarget) return "#4ade80";
-  if (jenisId === "barakuda") return "#f97316";
-  if (jenisId === "kerapu" || jenisId === "udang") return "#facc15";
-  if (jenisId === "kakap" || jenisId === "baronang" || jenisId === "kepiting") return "#22d3ee";
-  return "#c084fc";
+  if (typeof kaburT === "number" && kaburT > 0) return "#ef4444"; // design-allow: warna ESP kanvas (ikan kabur)
+  if (isTarget) return "#4ade80"; // design-allow: warna ESP kanvas (target)
+  if (jenisId === "barakuda") return "#f97316"; // design-allow: warna ESP kanvas per jenis ikan
+  if (jenisId === "kerapu" || jenisId === "udang") return "#facc15"; // design-allow: warna ESP kanvas per jenis ikan
+  if (jenisId === "kakap" || jenisId === "baronang" || jenisId === "kepiting") return "#22d3ee"; // design-allow: warna ESP kanvas per jenis ikan
+  return "#c084fc"; // design-allow: warna ESP kanvas per jenis ikan
 }
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -105,7 +108,7 @@ function drawLabel(ctx: CanvasRenderingContext2D, label: string, anchorX: number
   const tw = ctx.measureText(label).width;
   const lx = anchorX - tw / 2 - 4;
   const ly = boxTop - 17;
-  ctx.fillStyle = "rgba(6, 17, 26, 0.78)";
+  ctx.fillStyle = "rgba(6, 17, 26, 0.78)"; // design-allow: latar label ESP kanvas di atas adegan 3D
   ctx.fillRect(lx, ly, tw + 8, 15);
   ctx.fillStyle = color;
   ctx.fillText(label, lx + 4, ly + 11);
@@ -134,6 +137,7 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
     } else {
       canvas = document.createElement("canvas");
       canvas.id = OVERLAY_ID;
+      // design-allow: kanvas overlay ESP fungsional; hanya tata letak (posisi, lapisan, tampil).
       canvas.style.cssText = ["position:fixed", "pointer-events:none", "z-index:2147483639", "display:none"].join(";");
       document.body.appendChild(canvas);
     }
@@ -198,12 +202,15 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       const isTarget = activeShellId !== null && activeShellId === k.i;
       const isUnreachable = reachMap ? reachMap.get(k.i) === false : false;
 
-      let color = "#64748b";
-      let icon = "🐚";
-      if (isUnreachable) color = "#ef4444";
-      else if (isTarget) color = "#38bdf8";
-      else if (d >= 40) { color = "#c084fc"; icon = "💎"; }
-      else if (d >= 18) { color = "#facc15"; icon = "🟡"; }
+      // Label kanvas teks polos: nilai mutiara per kategori kedalaman (bukan ikon/emoji).
+      let color = "#64748b"; // design-allow: warna ESP kanvas (kerang dangkal)
+      let reward = "";
+      if (d >= 40) reward = " · 300";
+      else if (d >= 18) reward = " · 100";
+      if (isUnreachable) color = "#ef4444"; // design-allow: warna ESP kanvas (tak terjangkau)
+      else if (isTarget) color = "#38bdf8"; // design-allow: warna ESP kanvas (target)
+      else if (d >= 40) color = "#c084fc"; // design-allow: warna ESP kanvas (kerang langka)
+      else if (d >= 18) color = "#facc15"; // design-allow: warna ESP kanvas (kerang biasa)
 
       const boxH = pCenter && pTop
         ? Math.max(16, Math.min(120, Math.abs(pCenter.y - pTop.y) * 2.1))
@@ -215,13 +222,13 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
       ctx.lineWidth = isTarget ? 2.2 : 1.5;
       ctx.strokeRect(anchor.x - boxW / 2, by, boxW, boxH);
 
-      ctx.fillStyle = isUnreachable ? "#ef4444" : (dist <= 3.2 ? "#4ade80" : color);
+      ctx.fillStyle = isUnreachable ? "#ef4444" : (dist <= 3.2 ? "#4ade80" : color); // design-allow: titik ESP kanvas (jangkauan)
       ctx.beginPath();
       ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
       ctx.fill();
 
-      const suffix = isUnreachable ? " [BATU]" : isTarget ? " [TARGET]" : "";
-      drawLabel(ctx, `${icon} #${String(k.i)} · ${dist}m${suffix}`, anchor.x, by, color);
+      const suffix = isUnreachable ? " [blocked]" : isTarget ? " [target]" : "";
+      drawLabel(ctx, `#${String(k.i)}${reward} · ${dist}m${suffix}`, anchor.x, by, color);
     }
   }
 
@@ -281,14 +288,14 @@ export function createDivingWallhack(life: Lifecycle, deps: WallhackDeps) {
 
       // Dot tengah: hijau jika dalam jangkauan tangkap, merah jika kabur, kuning jika di luar jangkauan
       const reachM = e.j.cara === "tangan" ? 2.2 : 7.0;
-      ctx.fillStyle = isFleeing ? "#ef4444" : (dist <= reachM ? "#4ade80" : "#fbbf24");
+      ctx.fillStyle = isFleeing ? "#ef4444" : (dist <= reachM ? "#4ade80" : "#fbbf24"); // design-allow: titik ESP kanvas (jangkauan tangkap)
       ctx.beginPath();
       ctx.arc(anchor.x, anchor.y, 3, 0, Math.PI * 2);
       ctx.fill();
 
-      const icon = e.j.cara === "tangan" ? "✋" : "🐟";
-      const statusSuffix = isFleeing ? " [KABUR]" : isTarget ? " [TARGET]" : "";
-      drawLabel(ctx, `${icon} ${String(e.j.nama || e.j.id)} ${dist}m${statusSuffix}`, anchor.x, by, color);
+      const method = e.j.cara === "tangan" ? " [hand]" : "";
+      const statusSuffix = isFleeing ? " [fleeing]" : isTarget ? " [target]" : "";
+      drawLabel(ctx, `${String(e.j.nama || e.j.id)} ${dist}m${method}${statusSuffix}`, anchor.x, by, color);
     }
   }
 

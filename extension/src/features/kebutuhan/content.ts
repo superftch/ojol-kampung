@@ -3,6 +3,10 @@
 // dan Kebutuhan Ojol (Bensin/SPBU, Kondisi Mesin/Bengkel, Kuota HP/Konter).
 // Logika murni di engine.ts, eksekutor API di actions.ts, HUD di hud.ts; modul ini orkestrasi runtime.
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
+import { formatDuration } from "../../shared/format.ts";
+import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import { fulfillCharacterNeed, fulfillOjolNeed, type ApiResult, type KebutuhanDeps } from "./actions.ts";
 import {
   clampCharThreshold,
@@ -21,6 +25,27 @@ import { createKebutuhanHud, type KebutuhanHudController } from "./hud.ts";
 const CONFIG_STORAGE_KEY = "ks_kebutuhan_config";
 const HUD_VISIBLE_KEY = "ks_kebutuhan_hud_visible";
 const POLL_INTERVAL_MS = 15000;
+
+/** Teks status/log Kebutuhan (CONTENT-GUIDELINES §3). `name` = label NEED_META (istilah game). */
+export const KEBUTUHAN_STATUS = {
+  asleep: "Character is asleep. Waiting until they wake up.",
+  allGood: "All needs are above their thresholds.",
+  refilling: (name: string, current: number): string => `Refilling ${name} (${current}%)…`,
+  refillLog: (name: string, current: number, threshold: number): string =>
+    `${name} is at ${current}% (threshold ${threshold}%). Refilling…`,
+  refilled: (name: string): string => `${name} refilled`,
+  refilledLog: (name: string, detail: string): string => `${name} refilled: ${detail}`,
+  failed: (name: string, error: string): string => `${name}: ${error}`,
+  cycleError: "Couldn't check needs. Try again.",
+  started: `Started. Checking needs every ${formatDuration(POLL_INTERVAL_MS)}.`,
+  stopped: "Stopped."
+} as const;
+
+/** Status eksekusi Kebutuhan: menunggu saat karakter tidur. */
+export function kebutuhanRunState(enabled: boolean, asleep: boolean): ExecutionState {
+  if (!enabled) return "ready";
+  return asleep ? "waiting" : "running";
+}
 
 /** Halaman tempat Auto-Kebutuhan aktif (bukan halaman minigame berat). */
 export function isKebutuhanPage(pathname: string): boolean {
@@ -67,6 +92,7 @@ export function start(): () => void {
   if (!isKebutuhanPage(window.location.pathname)) return () => {};
 
   return startFeature((life) => {
+    const reportRun = trackRunState(life, "kebutuhan");
     const deps = createDeps(life);
 
     let savedRaw: unknown = null;
@@ -78,8 +104,10 @@ export function start(): () => void {
     let needs: NeedValues = {};
     let ojolBars: OjolBars = { bensin: null, kendaraan: null, kuota: null };
     let vehicle = "motor";
-    let statusMessage = "Siap pantau kebutuhan karakter & ojol";
-    const logs: string[] = [];
+    let statusMessage: string = MESSAGE.readyPressStart;
+    let statusTone: Tone | undefined;
+    let asleep = false;
+    const logs: LogEntry[] = [];
     let isProcessing = false;
     let hud: KebutuhanHudController | null = null;
 
@@ -90,14 +118,20 @@ export function start(): () => void {
     }
 
     function updateHUDView(): void {
-      hud?.update({ config: kebConfig, statusMessage, needs, ojolBars });
+      const runState = kebutuhanRunState(kebConfig.enabled, asleep);
+      reportRun(runState);
+      hud?.update({ config: kebConfig, runState, statusMessage, statusTone, needs, ojolBars });
     }
 
-    function addLog(msg: string): void {
-      const time = new Date().toLocaleTimeString("id-ID", { hour12: false });
-      logs.unshift(`[${time}] ${msg}`);
+    function addLog(msg: string, tone?: Tone): void {
+      logs.unshift(logEntry(msg, tone));
       if (logs.length > 20) logs.pop();
       hud?.renderLogs(logs);
+    }
+
+    function setStatus(msg: string, tone?: Tone): void {
+      statusMessage = msg;
+      statusTone = tone;
     }
 
     async function refreshStatus(): Promise<{ charData: ParsedCharacter | null; ojolData: ParsedOjol | null }> {
@@ -105,7 +139,10 @@ export function start(): () => void {
       const charData = kebRes.ok ? parseKebutuhanResponse(kebRes.data) : null;
       const ojolData = ojolRes.ok ? parseOjolBarsResponse(ojolRes.data) : null;
       if (life.disposed) return { charData, ojolData };
-      if (charData) needs = charData.needs;
+      if (charData) {
+        needs = charData.needs;
+        asleep = charData.asleep;
+      }
       if (ojolData) {
         ojolBars = ojolData.bars;
         vehicle = ojolData.vehicle;
@@ -123,18 +160,18 @@ export function start(): () => void {
         const { charData, ojolData } = await refreshStatus();
         if (life.disposed) return;
         if (charData?.asleep) {
-          statusMessage = "😴 Karakter sedang tidur (jeda otomatis)";
+          setStatus(KEBUTUHAN_STATUS.asleep, "wait");
           return;
         }
 
         const target = evaluateAllKebutuhan(charData, ojolData, kebConfig)[0];
         if (!target) {
-          statusMessage = "✅ Semua kebutuhan aman";
+          setStatus(KEBUTUHAN_STATUS.allGood, "ok");
           return;
         }
 
-        statusMessage = `⏳ Memenuhi ${target.name} (${target.current}%)...`;
-        addLog(`⏳ Memproses ${target.name} (${target.current}% <= ${target.threshold}%)`);
+        setStatus(KEBUTUHAN_STATUS.refilling(target.name, target.current));
+        addLog(KEBUTUHAN_STATUS.refillLog(target.name, target.current, target.threshold));
         updateHUDView();
 
         const resource = target.resource;
@@ -144,15 +181,17 @@ export function start(): () => void {
         if (life.disposed) return;
 
         if (result.success) {
-          addLog(`✅ ${target.name} terpenuhi: ${result.detail}`);
-          statusMessage = `✅ ${target.name} terpenuhi`;
+          addLog(KEBUTUHAN_STATUS.refilledLog(target.name, result.detail), "ok");
+          setStatus(KEBUTUHAN_STATUS.refilled(target.name), "ok");
           await refreshStatus();
         } else {
-          addLog(`⚠️ ${target.name}: ${result.error}`);
-          statusMessage = `⚠️ ${target.name}: ${result.error}`;
+          addLog(KEBUTUHAN_STATUS.failed(target.name, result.error), "warn");
+          setStatus(KEBUTUHAN_STATUS.failed(target.name, result.error), "warn");
         }
       } catch (err) {
-        addLog(`❌ Error: ${err instanceof Error ? err.message : String(err)}`);
+        console.warn("[AutoKebutuhan] need cycle failed:", err);
+        addLog(KEBUTUHAN_STATUS.cycleError, "fail");
+        setStatus(KEBUTUHAN_STATUS.cycleError, "fail");
       } finally {
         isProcessing = false;
         updateHUDView();
@@ -183,7 +222,8 @@ export function start(): () => void {
           onStartStop() {
             kebConfig.enabled = !kebConfig.enabled;
             saveSettings();
-            addLog(kebConfig.enabled ? "▶ Auto-Kebutuhan diaktifkan" : "⏹ Auto-Kebutuhan dihentikan");
+            addLog(kebConfig.enabled ? KEBUTUHAN_STATUS.started : KEBUTUHAN_STATUS.stopped, "info");
+            if (!kebConfig.enabled) setStatus(MESSAGE.readyPressStart);
             updateHUDView();
             if (kebConfig.enabled) void runNeedCycle(true);
           },

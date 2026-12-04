@@ -183,7 +183,7 @@ test("diving-route: estimateRouteEtaSeconds menghitung estimasi selesai dinamis 
 
   const empty = R.estimateRouteEtaSeconds({ totalDist: 0, shellCount: 0 });
   assert.equal(empty.seconds, 0);
-  assert.equal(empty.text, "0d");
+  assert.equal(empty.text, "0s");
 });
 
 test("diving-route: urutan memakai waktu renang game, bukan jarak lurus", () => {

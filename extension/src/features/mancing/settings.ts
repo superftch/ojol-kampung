@@ -2,6 +2,7 @@
 // pemulihan dari data tersimpan (bisa versi lama, rusak, atau diubah halaman), dan serialisasi.
 // Murni: pembacaan/penulisan localStorage tetap di content script.
 import { normalizePinnedCrew, type PinnedCrew } from "./crew.ts";
+import { MANCING_TEXT } from "./hud.ts";
 import { roundCoin } from "./loot.ts";
 
 export const SETTINGS_KEY = "ks_mancing_settings_v1";
@@ -323,17 +324,17 @@ export interface PlanChange {
  */
 export function describePlanChange(pending: PlanChange | null | undefined, currentConfig: MancingSettings, ownedStock: number | null = null) {
   if (!pending) return null;
-  const tplNames: Record<string, string> = { "just-go": "Gas Aja", cumi: "Cumi", "ternak-ikan": "Ternak", "laut-lepas": "Laut Lepas", numpang: "Numpang" };
+  const tplNames = MANCING_TEXT.templates;
   const baitNames: Record<string, string> = {
-    "umpan-ikan": "Ikan",
-    "umpan-cumi": "Cumi",
-    "umpan-udang": "Udang",
-    "umpan-cacing": "Cacing"
+    "umpan-ikan": "Ikan Kecil Hidup", // ui-text-allow: game item names
+    "umpan-cumi": "Potongan Cumi",
+    "umpan-udang": "Udang Hidup",
+    "umpan-cacing": "Cacing Laut"
   };
   let label = "";
   let targetBait = "";
   if (pending.type === "template") {
-    label = `Template ${tplNames[pending.value] || pending.value}`;
+    label = `the ${tplNames[pending.value] || pending.value} template`;
     targetBait =
       pending.value === "ternak-ikan"
         ? "umpan-cacing"
@@ -341,13 +342,13 @@ export function describePlanChange(pending: PlanChange | null | undefined, curre
         ? "umpan-cumi"
         : currentConfig.justGoUmpan || "umpan-cumi";
   } else if (pending.type === "bait") {
-    label = `Umpan ${baitNames[pending.value] || pending.value}`;
+    label = baitNames[pending.value] || pending.value;
     targetBait = pending.value;
   } else if (pending.type === "castMode") {
-    label = `Mode ${pending.value === "lempar" ? "Lempar" : "Celup"}`;
+    label = pending.value === "lempar" ? "Lempar" : "Celup";
     targetBait = currentConfig.justGoUmpan || "umpan-cumi";
   } else if (pending.type === "ternakMode") {
-    label = `Mode Ternak ${pending.value === "agresif" ? "Agresif" : "Normal"}`;
+    label = `${tplNames["ternak-ikan"]} · ${MANCING_TEXT.ternakModes[pending.value === "agresif" ? "agresif" : "normal"]}`;
     targetBait = "umpan-cacing";
   }
   const willBecomeTernakAgresif =
@@ -358,7 +359,7 @@ export function describePlanChange(pending: PlanChange | null | undefined, curre
   const baitEmptyRisk = !willBecomeTernakAgresif && stockNum !== null && stockNum <= 0 && (!currentConfig.autoUmpan || willResetAutoUmpan);
   const baitLabel = baitNames[targetBait] || targetBait;
   const detail = baitEmptyRisk
-    ? `Sedang mancing & stok ${baitLabel} 0 — mengganti ke ${label} bisa menghentikan otomatis.`
-    : `Auto-Mancing sedang berjalan. Yakin ganti plan ke ${label}?`;
+    ? `Mancing is running and you have 0 ${baitLabel}. Switching to ${label} may stop the run.`
+    : `Mancing is running. Switch the plan to ${label}?`;
   return { label, targetBait, baitEmptyRisk, detail };
 }

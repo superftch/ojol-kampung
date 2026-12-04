@@ -46,9 +46,13 @@ test("build produksi: hanya artefak yang dirujuk manifest, tanpa sourcemap/kunci
   try {
     const files = await buildExtension(out);
     assert.deepEqual(files, [
+      // Lisensi ikon Lucide yang di-vendor (ISC + MIT Feather) wajib ikut paket.
+      "THIRD_PARTY_NOTICES.txt",
       "background.js", "content.js", "hud.css", "icons/icon128.png", "icons/icon16.png", "icons/icon48.png",
       "main-world.js", "manifest.json", "popup.html", "popup.js"
     ]);
+    assert.match(fs.readFileSync(path.join(out, "THIRD_PARTY_NOTICES.txt"), "utf8"), /ISC License[\s\S]*Feather/);
+    assert.match(fs.readFileSync(path.join(out, "popup.html"), "utf8"), /<link rel="stylesheet" href="hud.css">/, "popup memakai token bersama");
     const built = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
     assert.deepEqual(built, JSON.parse(JSON.stringify(manifest)), "manifest di paket = createManifest(versi package.json)");
     assert.equal(built.minimum_chrome_version, "120");

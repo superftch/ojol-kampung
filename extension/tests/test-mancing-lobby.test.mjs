@@ -86,8 +86,8 @@ test("mancing-lobby: balasan heartbeat Host/tamu & scan ditafsirkan sesuai kode 
   assert.deepEqual(rules.interpretHostHeartbeat({ ok: true, status: 200, data: { lobby, hostToken: "h" } }),
     { kind: "ok", code: "AB12", hostToken: "h", lobby });
   assert.equal(rules.interpretHostHeartbeat({ ok: false, status: 426, data: { detail: "update" } }).kind, "version-rejected");
-  assert.deepEqual(rules.interpretHostHeartbeat({ ok: false, status: 403, data: null }), { kind: "code-taken", error: "HTTP 403" });
-  assert.deepEqual(rules.interpretHostHeartbeat({ ok: false, status: 0, error: "offline" }), { kind: "error", error: "offline" });
+  assert.deepEqual(rules.interpretHostHeartbeat({ ok: false, status: 403, data: null }), { kind: "code-taken", error: rules.LOBBY_UNREACHABLE }, "kode HTTP tidak tampil di HUD");
+  assert.deepEqual(rules.interpretHostHeartbeat({ ok: false, status: 0, error: "offline" }), { kind: "error", error: rules.LOBBY_UNREACHABLE }, "galat transport tidak tampil di HUD");
 
   const now = 100000;
   assert.equal(rules.interpretGuestHeartbeat({ ok: true, status: 200, data: { lobby, memberToken: "m" } }, 5, now).memberToken, "m");
@@ -99,8 +99,8 @@ test("mancing-lobby: balasan heartbeat Host/tamu & scan ditafsirkan sesuai kode 
   const waiting = rules.interpretGuestHeartbeat({ ok: false, status: 404 }, 0, now);
   assert.equal(waiting.kind, "waiting-host");
   assert.equal(waiting.reconnectSince, now);
-  assert.match(waiting.message, /\(30 dtk\)/);
-  assert.match(rules.interpretGuestHeartbeat({ ok: false, status: 404 }, now, now + 12500).message, /\(18 dtk\)/);
+  assert.match(waiting.message, /\(30s\)/);
+  assert.match(rules.interpretGuestHeartbeat({ ok: false, status: 404 }, now, now + 12500).message, /\(18s\)/);
   assert.equal(rules.interpretGuestHeartbeat({ ok: false, status: 404 }, now, now + rules.LOBBY_GUEST_GRACE_MS + 1).kind, "leave");
   assert.deepEqual(rules.interpretGuestHeartbeat({ ok: false, status: 502, data: { detail: "gateway" } }, 0, now), { kind: "error", error: "gateway" });
 
@@ -109,7 +109,7 @@ test("mancing-lobby: balasan heartbeat Host/tamu & scan ditafsirkan sesuai kode 
     { kind: "ok", lobbies: [lobby] });
   assert.equal(rules.interpretLobbyScan({ ok: true, status: 200, data: { lobbies: [], minProtocol: p + 1 } }, p, "3.0.0").kind, "version-rejected");
   assert.equal(rules.interpretLobbyScan({ ok: true, status: 200, data: { lobbies: [], versionOk: false } }, p, "3.0.0").kind, "version-rejected");
-  assert.deepEqual(rules.interpretLobbyScan({ ok: false, status: 0, error: "x" }, p, "3.0.0"), { kind: "disconnected", error: "x" });
+  assert.deepEqual(rules.interpretLobbyScan({ ok: false, status: 0, error: "x" }, p, "3.0.0"), { kind: "disconnected", error: rules.LOBBY_UNREACHABLE });
 });
 
 test("mancing-lobby: klien REST meneruskan ke background dan berhenti saat konteks extension hilang", async () => {
@@ -333,7 +333,7 @@ test("mancing-lobby: urutan snapshot, jadwal heartbeat, dan notifikasi", () => {
   const prev = { code: "K", members: [{ name: "Ani", waiting: true }] };
   const next = { code: "K", members: [{ name: "Ani", accepted: true }, { name: "Budi" }, { name: "Cici", invitedByHost: true }] };
   assert.deepEqual(rules.lobbyNotices(prev, next, "guest", "ani").map((n) => n.kind), ["seat"]);
-  assert.deepEqual(rules.lobbyNotices(prev, next, "host", "Kapten").map((n) => n.message), ["Budi minta gabung lobby"]);
+  assert.deepEqual(rules.lobbyNotices(prev, next, "host", "Kapten").map((n) => n.message), ["Budi wants to join the lobby."]);
   assert.deepEqual(rules.lobbyNotices(null, next, "guest", "Ani"), [], "snapshot pertama tidak berbunyi");
   assert.deepEqual(rules.lobbyNotices({ ...prev, code: "Z" }, next, "guest", "Ani"), [], "lobby berganti");
   assert.deepEqual(rules.newInviteCodes(new Set(["A"]), [{ code: "A" }, { code: "B" }]), ["B"]);

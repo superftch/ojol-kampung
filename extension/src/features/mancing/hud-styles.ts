@@ -1,5 +1,6 @@
-// Gaya HUD Auto-Mancing (Slate Carbon + Seafoam Mint). Presentasi saja: tanpa state dan tanpa
-// logika fitur. Dipasang sekali per dokumen.
+// Gaya HUD Auto-Mancing di atas komponen & token `--kp-*` bersama (public/hud.css, tema cream).
+// Presentasi saja: tanpa state dan tanpa logika fitur; tanpa literal warna (semua token). Tab memakai
+// `.ks-hud__tabs`/`.ks-hud__tab` bersama. Dipasang sekali per dokumen.
 export const MANCING_HUD_STYLE_ID = "ks-mancing-hud-style";
 
 export const MANCING_HUD_CSS = `
@@ -15,13 +16,12 @@ export const MANCING_HUD_CSS = `
   }
   #ks-mancing-hud .ks-hero {
     padding: 8px 12px;
-    background: rgba(255, 255, 255, 0.015);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid var(--kp-line);
     flex-shrink: 0;
   }
   #ks-mancing-hud .ks-status-card {
-    background: var(--hud-surface);
-    border: 1px solid transparent;
+    background: var(--kp-surface);
+    border: 1px solid var(--kp-line);
     border-radius: 10px;
     padding: 7px 9px;
   }
@@ -41,9 +41,11 @@ export const MANCING_HUD_CSS = `
     gap: 4px;
     margin-top: 6px;
   }
-  #ks-mancing-hud .ks-protection-status [data-state="active"] { color: #4ade80; }
-  #ks-mancing-hud .ks-protection-status [data-state="failed"] { color: #fca5a5; }
-  #ks-mancing-hud .ks-protection-status [data-state="pending"] { color: #fde68a; }
+  /* Badge inline-flex membuang spasi antara label dan state; beri jarak eksplisit. */
+  #ks-mancing-hud .ks-protection-status .ks-hud__badge { gap: 4px; }
+  #ks-mancing-hud .ks-protection-status [data-state="active"] { color: var(--kp-run-text); }
+  #ks-mancing-hud .ks-protection-status [data-state="failed"] { color: var(--kp-stop-text); }
+  #ks-mancing-hud .ks-protection-status [data-state="pending"] { color: var(--kp-wait-text); }
   #ks-mancing-hud .ks-hero-actions {
     display: flex;
     align-items: center;
@@ -53,35 +55,38 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-lastone-btn {
     display: none;
     padding: 7px 10px;
-    border: 1px solid rgba(251, 191, 36, 0.45);
-    background: rgba(251, 191, 36, 0.12);
-    color: #fde68a;
+    border: 1px solid var(--kp-wait);
+    background: var(--kp-raised);
+    color: var(--kp-wait-text);
     border-radius: 8px;
     cursor: pointer;
     font-size: 12px;
     font-weight: 800;
-    white-space: nowrap;
+    line-height: 1.2;
+    max-width: 96px;
+    text-align: center;
     flex-shrink: 0;
-
   }
-  #ks-mancing-hud .ks-lastone-btn:hover {
-    background: rgba(251, 191, 36, 0.22);
-    border-color: #fbbf24;
+  #ks-mancing-hud .ks-lastone-btn:not(:disabled):hover {
+    background: var(--kp-wait-bg);
+    border-color: var(--kp-wait);
   }
-  #ks-mancing-hud .ks-lastone-btn[data-armed="true"] {
-    background: var(--hud-warning-bg);
-    border-color: var(--hud-warning);
-    color: var(--hud-warning);
-
+  /* Armed: isi tinted + garis tebal (bukan hanya warna; label juga berubah). */
+  #ks-mancing-hud .ks-lastone-btn[data-armed="true"],
+  #ks-mancing-hud .ks-ikan-btn[data-armed="true"] {
+    background: var(--kp-wait-bg);
+    border-color: var(--kp-wait);
+    box-shadow: inset 0 0 0 1px var(--kp-wait);
+    color: var(--kp-wait-text);
   }
   #ks-mancing-hud .ks-plan-alert {
     display: none;
     margin-top: 6px;
     padding: 6px 8px;
     border-radius: 8px;
-    background: rgba(251, 191, 36, 0.12);
-    border: 1px solid rgba(251, 191, 36, 0.4);
-    color: #fde68a;
+    background: var(--kp-wait-bg);
+    border: 1px solid var(--kp-wait);
+    color: var(--kp-wait-text);
     font-size: 12px;
     line-height: 1.35;
   }
@@ -94,30 +99,31 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-bar-track {
     height: 6px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--kp-inset);
     overflow: hidden;
   }
   #ks-mancing-hud .ks-bar-fill {
     height: 100%;
     width: 0%;
     border-radius: 999px;
-
+    background: var(--kp-info);
   }
+  #ks-mancing-hud .ks-bar-fill[data-tone="ok"] { background: var(--kp-run); }
+  #ks-mancing-hud .ks-bar-fill[data-tone="warn"] { background: var(--kp-wait); }
+  #ks-mancing-hud .ks-bar-fill[data-tone="fail"] { background: var(--kp-stop); }
   #ks-mancing-hud .ks-tabs-wrap {
     padding: 7px 11px;
-    background: var(--hud-ground);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: var(--kp-screen);
+    border-bottom: 1px solid var(--kp-line);
     flex-shrink: 0;
   }
-  #ks-mancing-hud .ks-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 3px;
-    padding: 3px;
-    border-radius: 10px;
-    background: var(--hud-surface);
-    border: 1px solid transparent;
+  /* Tablist bersama (.ks-hud__tabs); lima kolom sama lebar agar label tidak meloncat saat hitungan berubah. */
+  #ks-mancing-hud .ks-hud__tabs {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin-bottom: 0;
   }
+  #ks-mancing-hud .ks-hud__tab { padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; }
   #ks-mancing-hud .ks-ikan-list {
     max-height: 145px;
     overflow-y: auto;
@@ -133,13 +139,13 @@ export const MANCING_HUD_CSS = `
     gap: 6px;
     padding: 4px 6px;
     border-radius: 6px;
-    background: var(--hud-surface);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: var(--kp-raised);
+    border: 1px solid var(--kp-line);
     font-size: 12px;
     cursor: pointer;
   }
   #ks-mancing-hud .ks-ikan-row:hover {
-    border-color: var(--hud-control);
+    border-color: var(--kp-line-strong);
   }
   #ks-mancing-hud .ks-ikan-actions {
     display: grid;
@@ -155,8 +161,8 @@ export const MANCING_HUD_CSS = `
     flex-direction: column;
   }
   #ks-mancing-hud .ks-card {
-    background: var(--hud-surface);
-    border: 1px solid transparent;
+    background: var(--kp-surface);
+    border: 1px solid var(--kp-line);
     border-radius: 10px;
     padding: 6px 8px;
     margin-bottom: 6px;
@@ -167,9 +173,7 @@ export const MANCING_HUD_CSS = `
     align-items: center;
     font-size: 12px;
     font-weight: 800;
-    color: var(--hud-muted);
-
-
+    color: var(--kp-text-muted);
     margin-bottom: 5px;
   }
   #ks-mancing-hud .ks-kpi-grid {
@@ -185,23 +189,20 @@ export const MANCING_HUD_CSS = `
     margin-bottom: 6px;
   }
   #ks-mancing-hud .ks-kpi {
-    background: var(--hud-surface);
-    border: 1px solid transparent;
+    background: var(--kp-surface);
+    border: 1px solid var(--kp-line);
     border-radius: 8px;
     padding: 5px 6px;
     text-align: center;
   }
-  #ks-mancing-hud .ks-kpi-clickable {
-    cursor: pointer;
-
-  }
+  #ks-mancing-hud .ks-kpi-clickable { cursor: pointer; }
   #ks-mancing-hud .ks-kpi-clickable:hover {
-    border-color: var(--hud-control);
-    background: var(--hud-hover);
+    border-color: var(--kp-line-strong);
+    background: var(--kp-hover);
   }
   #ks-mancing-hud .ks-kpi-lbl {
     font-size: 12px;
-    color: var(--hud-muted);
+    color: var(--kp-text-muted);
     display: block;
     margin-bottom: 1px;
     font-weight: 600;
@@ -214,7 +215,7 @@ export const MANCING_HUD_CSS = `
   }
   #ks-mancing-hud .ks-kpi-sub {
     font-size: 12px;
-    color: var(--hud-muted);
+    color: var(--kp-text-muted);
     font-weight: 600;
     margin-left: 3px;
   }
@@ -244,11 +245,11 @@ export const MANCING_HUD_CSS = `
     min-width: 0;
   }
   #ks-mancing-hud .ks-info-lbl {
-    color: var(--hud-muted);
+    color: var(--kp-text-muted);
     flex-shrink: 0;
   }
   #ks-mancing-hud .ks-info-val {
-    color: #f3f4f6;
+    color: var(--kp-text);
     font-weight: 700;
     text-align: right;
     overflow-wrap: anywhere;
@@ -261,21 +262,20 @@ export const MANCING_HUD_CSS = `
     margin-top: 7px;
     padding: 6px 8px;
     border-radius: 8px;
-    background: var(--hud-surface);
-    border: 1px solid transparent;
+    background: var(--kp-surface);
+    border: 1px solid var(--kp-line);
     cursor: pointer;
-
   }
   #ks-mancing-hud .ks-today-strip:hover {
-    border-color: var(--hud-control);
-    background: var(--hud-hover);
+    border-color: var(--kp-line-strong);
+    background: var(--kp-hover);
   }
   #ks-mancing-hud .ks-chk-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px 8px;
     font-size: 12px;
-    color: #e5e7eb;
+    color: var(--kp-text);
   }
   #ks-mancing-hud .ks-chk {
     display: flex;
@@ -284,19 +284,14 @@ export const MANCING_HUD_CSS = `
     cursor: pointer;
     padding: 4px 6px;
     border-radius: 6px;
-    background: var(--hud-surface);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-
+    background: var(--kp-raised);
+    border: 1px solid var(--kp-line);
   }
   #ks-mancing-hud .ks-chk:hover {
-    background: var(--hud-hover);
-    border-color: var(--hud-control);
+    background: var(--kp-hover);
+    border-color: var(--kp-line-strong);
   }
-  #ks-mancing-hud .ks-chk input {
-    margin: 0;
-    accent-color: #e4e4e4;
-    cursor: pointer;
-  }
+  #ks-mancing-hud .ks-chk input { cursor: pointer; }
   #ks-mancing-hud .ks-hist-scroll {
     flex: 1;
     min-height: 150px;
@@ -309,74 +304,62 @@ export const MANCING_HUD_CSS = `
     font-size: 12px;
     line-height: 1.3;
     white-space: nowrap;
-    color: #f3f4f6;
+    color: var(--kp-text);
   }
   #ks-mancing-hud .ks-hist-head th {
     position: sticky;
     top: 0;
     z-index: 2;
     padding: 3px 6px 4px;
-    background: var(--hud-surface);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--kp-surface);
+    border-bottom: 1px solid var(--kp-line);
     font-size: 12px;
     font-weight: 700;
-
-
-    color: var(--hud-muted);
+    color: var(--kp-text-muted);
     user-select: none;
     text-align: left;
   }
   #ks-mancing-hud .ks-hist-head th:not(:last-child),
   #ks-mancing-hud .ks-hist-item td:not(:last-child) {
-    border-right: 1px solid rgba(255, 255, 255, 0.1);
+    border-right: 1px solid var(--kp-line);
   }
   #ks-mancing-hud .ks-hist-item td {
     padding: 3px 6px;
-    background: var(--hud-surface);
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: var(--kp-raised);
+    border-top: 1px solid var(--kp-line);
+    border-bottom: 1px solid var(--kp-line);
   }
   #ks-mancing-hud .ks-hist-item td:first-child {
-    border-left: 1px solid rgba(255, 255, 255, 0.06);
+    border-left: 1px solid var(--kp-line);
     border-radius: 6px 0 0 6px;
   }
   #ks-mancing-hud .ks-hist-item td:last-child {
-    border-right: 1px solid rgba(255, 255, 255, 0.06);
+    border-right: 1px solid var(--kp-line);
     border-radius: 0 6px 6px 0;
   }
-  #ks-mancing-hud .ks-hist-item[data-loss="true"] td {
-    background: rgba(248, 113, 113, 0.08);
-    border-top-color: rgba(248, 113, 113, 0.2);
-    border-bottom-color: rgba(248, 113, 113, 0.2);
-  }
-  #ks-mancing-hud .ks-hist-item[data-loss="true"] td:first-child {
-    border-left-color: rgba(248, 113, 113, 0.2);
-  }
-  #ks-mancing-hud .ks-hist-item[data-loss="true"] td:last-child {
-    border-right-color: rgba(248, 113, 113, 0.2);
-  }
+  #ks-mancing-hud .ks-hist-item[data-loss="true"] td { background: var(--kp-stop-bg); }
   #ks-mancing-hud .ks-h-time {
-    color: #99f6e4;
+    color: var(--kp-info-text);
     font-weight: 600;
     text-align: center;
   }
   #ks-mancing-hud .ks-h-wait {
-    color: #fde68a;
+    color: var(--kp-wait-text);
     font-weight: 600;
     text-align: center;
   }
   #ks-mancing-hud .ks-h-bait {
-    color: #d1d5db;
+    color: var(--kp-text);
   }
   #ks-mancing-hud .ks-h-name {
     font-weight: 700;
   }
   #ks-mancing-hud .ks-h-weight {
-    color: var(--hud-muted);
+    color: var(--kp-text-muted);
     text-align: right;
   }
   #ks-mancing-hud .ks-h-sell {
-    color: #fbbf24;
+    color: var(--kp-currency);
     text-align: right;
   }
   #ks-mancing-hud .ks-h-profit {
@@ -386,7 +369,17 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-h-act {
     font-weight: 700;
     text-align: right;
+    color: var(--kp-text-muted);
   }
+  /* Profit & aksi riwayat: tone dari data (bukan warna JS); arti tetap terbaca dari tanda +/− & label. */
+  #ks-mancing-hud .ks-h-profit[data-sign="up"] { color: var(--kp-run-text); }
+  #ks-mancing-hud .ks-h-profit[data-sign="down"] { color: var(--kp-stop-text); }
+  #ks-mancing-hud .ks-h-profit[data-sign="zero"] { color: var(--kp-text-muted); }
+  #ks-mancing-hud .ks-h-act[data-act="sold"] { color: var(--kp-run-text); }
+  #ks-mancing-hud .ks-h-act[data-act="kept"] { color: var(--kp-info-text); }
+  #ks-mancing-hud .ks-h-act[data-act="bait"] { color: var(--kp-activity); }
+  #ks-mancing-hud .ks-h-act[data-act="eaten"] { color: var(--kp-wait-text); }
+  #ks-mancing-hud .ks-h-act[data-act="loss"] { color: var(--kp-stop-text); }
   #ks-mancing-hud .ks-hist-head th.ks-h-time,
   #ks-mancing-hud .ks-hist-head th.ks-h-wait {
     text-align: center;
@@ -423,49 +416,35 @@ export const MANCING_HUD_CSS = `
     bottom: 3px;
     width: 7px;
     height: 7px;
-    border-right: 2px solid rgba(156, 163, 175, 0.45);
-    border-bottom: 2px solid rgba(156, 163, 175, 0.45);
+    border-right: 2px solid var(--kp-line-strong);
+    border-bottom: 2px solid var(--kp-line-strong);
     border-radius: 0 0 2px 0;
   }
   #ks-mancing-hud .ks-resize-se:hover::after {
-    border-color: #2dd4bf;
+    border-color: var(--kp-activity);
   }
   #ks-mancing-hud .ks-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
-  #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.03); }
-  #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: rgba(45, 212, 191, 0.28); border-radius: 999px; }
+  #ks-mancing-hud .ks-scroll::-webkit-scrollbar-track { background: transparent; }
+  #ks-mancing-hud .ks-scroll::-webkit-scrollbar-thumb { background: var(--kp-line-strong); border-radius: 999px; }
   #ks-mancing-hud .ks-scroll::-webkit-scrollbar-corner { background: transparent; }
-  #ks-mancing-hud .ks-live-pill[data-last-one="true"] { color: var(--hud-warning); }
-  #ks-mancing-hud .ks-tab-btn {
-    background: transparent;
-    border-color: transparent;
-    color: var(--hud-muted);
-    padding-inline: 4px;
-  }
-  #ks-mancing-hud .ks-tab-btn:hover { background: var(--hud-hover); }
-  #ks-mancing-hud .ks-tab-btn[aria-selected="true"] {
-    background: var(--hud-raised);
-    color: var(--hud-text);
+  #ks-mancing-hud .ks-live-pill[data-last-one="true"] {
+    background: var(--kp-wait-bg);
+    border-color: var(--kp-wait);
+    color: var(--kp-wait-text);
   }
   #ks-mancing-hud .ks-hero-row { flex-wrap: wrap; }
   #ks-mancing-hud .ks-hero-info { flex-basis: 172px; }
   #ks-mancing-hud .ks-scroll { overscroll-behavior: contain; }
 
-  /* Token warna khusus Mancing (aksen Seafoam Mint) di atas token --hud-* bersama. */
-  #ks-mancing-hud {
-    --mancing-teal: #2dd4bf;
-    --mancing-mint: #5eead4;
-    --mancing-ice: #67e8f9;
-    --mancing-soft: #d1d5db;
-    --mancing-ok-soft: #86efac;
-    --mancing-warn-soft: #fde68a;
-    --mancing-sky: #60a5fa;
-    --mancing-sky-soft: #93c5fd;
-    --mancing-loss: #f87171;
-  }
 
   /* Tata letak markup HUD (pengganti inline style). */
   #ks-mancing-hud .ks-content { display: flex; flex-direction: column; overflow: hidden; flex: 1; }
-  #ks-mancing-hud .ks-tabs--5 { grid-template-columns: repeat(5, 1fr); }
+  /* Lipatan Advanced/Diagnostics (progressive disclosure, docs/UX-GUIDELINES.md §3.5). */
+  #ks-mancing-hud details.ks-disclosure { margin-top: 6px; }
+  #ks-mancing-hud details.ks-disclosure > summary { cursor: pointer; padding: 4px 2px; font-size: 11px; font-weight: 700; color: var(--kp-text-muted); list-style-position: inside; }
+  #ks-mancing-hud details.ks-disclosure[open] > summary { margin-bottom: 6px; }
+  #ks-mancing-hud details.ks-disclosure--card { margin: 0 0 8px; }
+  #ks-mancing-hud details.ks-disclosure--card > .ks-card { margin-bottom: 6px; }
   #ks-mancing-hud .ks-panel-fill { flex-direction: column; flex: 1; min-height: 0; }
   #ks-mancing-hud .ks-hrow { display: flex; align-items: center; gap: 6px; }
   #ks-mancing-hud .ks-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
@@ -487,74 +466,103 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-mt-5 { margin-top: 5px; }
   #ks-mancing-hud .ks-mt-8 { margin-top: 8px; }
   #ks-mancing-hud .ks-mb-6 { margin-bottom: 6px; }
-  #ks-mancing-hud .ks-rule { padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
-  #ks-mancing-hud .ks-rule-sm { margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+  #ks-mancing-hud .ks-rule { padding-top: 6px; border-top: 1px solid var(--kp-line); }
+  #ks-mancing-hud .ks-rule-sm { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--kp-line); }
 
   /* Tipografi berulang. */
   #ks-mancing-hud .ks-fs-12 { font-size: 12px; }
   #ks-mancing-hud .ks-sec-title {
     font-weight: 800;
-    color: var(--mancing-mint);
+    color: var(--kp-text-muted);
     font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 0.4px;
   }
-  #ks-mancing-hud .ks-status-title { font-size: 12px; font-weight: 800; color: var(--mancing-teal); overflow-wrap: anywhere; }
-  #ks-mancing-hud .ks-status-detail { font-size: 12px; color: var(--hud-muted); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
-  #ks-mancing-hud .ks-reel-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--hud-muted); margin-bottom: 3px; }
-  #ks-mancing-hud .ks-aux { font-size: 12px; color: var(--hud-muted); }
+  #ks-mancing-hud .ks-status-title { font-size: 12px; font-weight: 800; color: var(--kp-text); overflow-wrap: anywhere; }
+  #ks-mancing-hud .ks-status-detail { font-size: 12px; color: var(--kp-text-muted); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
+  #ks-mancing-hud .ks-status-detail:empty { display: none; }
+  #ks-mancing-hud .ks-reel-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--kp-text-muted); margin-bottom: 3px; }
+  #ks-mancing-hud .ks-aux { font-size: 12px; color: var(--kp-text-muted); }
   #ks-mancing-hud .ks-aux--semibold { font-weight: 600; }
   #ks-mancing-hud .ks-aux--bold { font-weight: 700; }
-  #ks-mancing-hud .ks-note { font-size: 12px; color: var(--hud-muted); line-height: 1.35; }
-  #ks-mancing-hud .ks-plan-line { margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.07); line-height: 1.4; }
-  #ks-mancing-hud .ks-soft { font-size: 12px; color: var(--mancing-soft); }
-  #ks-mancing-hud .ks-kv-val { color: var(--hud-text); font-size: 12px; text-align: right; }
+  #ks-mancing-hud .ks-note { font-size: 12px; color: var(--kp-text-muted); line-height: 1.35; }
+  #ks-mancing-hud .ks-plan-line { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--kp-line); line-height: 1.4; }
+  #ks-mancing-hud .ks-plan-head { color: var(--kp-text); }
+  #ks-mancing-hud .ks-plan-mark { display: inline-flex; vertical-align: -0.1em; font-weight: 800; }
+  #ks-mancing-hud .ks-plan-mark[data-step="done"] { color: var(--kp-run-text); }
+  #ks-mancing-hud .ks-plan-mark[data-step="active"] { color: var(--kp-activity); }
+  #ks-mancing-hud .ks-plan-mark[data-step="todo"] { color: var(--kp-text-muted); font-weight: 600; }
+  #ks-mancing-hud .ks-soft { font-size: 12px; color: var(--kp-text); }
+  #ks-mancing-hud .ks-kv-val { color: var(--kp-text); font-size: 12px; text-align: right; }
   #ks-mancing-hud .ks-mini-tag { font-size: 11px; font-weight: 700; }
   #ks-mancing-hud .ks-mini-tag--light { font-weight: 600; }
-  #ks-mancing-hud .ks-sep-bar { color: var(--hud-muted); opacity: 0.6; font-size: 12px; }
-  #ks-mancing-hud .ks-empty { color: var(--hud-muted); font-size: 12px; text-align: center; padding: 8px 0; }
-  #ks-mancing-hud .ks-chk-hint { font-size: 12px; color: var(--mancing-mint); opacity: 0.9; }
-  #ks-mancing-hud .ks-footer-hint { font-size: 12px; color: var(--hud-muted); opacity: 0.75; text-align: center; padding-top: 2px; }
+  #ks-mancing-hud .ks-sep-bar { color: var(--kp-text-muted); font-size: 12px; }
+  #ks-mancing-hud .ks-empty { color: var(--kp-text-muted); font-size: 12px; text-align: center; padding: 8px 0; }
+  #ks-mancing-hud .ks-chk-hint { font-size: 12px; color: var(--kp-text-muted); }
+  #ks-mancing-hud .ks-footer-hint { font-size: 12px; color: var(--kp-text-muted); text-align: center; padding-top: 2px; }
   #ks-mancing-hud .ks-action-status {
     font-size: 12px;
     font-weight: 700;
     margin-bottom: 6px;
     padding: 5px 7px;
     border-radius: 7px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--kp-raised);
+    border: 1px solid var(--kp-line);
   }
 
   /* Kontrol. */
   #ks-mancing-hud .ks-btn-seg { padding: 5px 8px; font-size: 12px; }
   #ks-mancing-hud .ks-btn-compact { padding: 3px 8px; font-size: 12px; }
   #ks-mancing-hud .ks-btn-xs { padding: 2px 6px; font-size: 11px; }
-  #ks-mancing-hud .ks-btn-solid { color: #fff; font-weight: 700; padding: 4px 8px; font-size: 11px; }
-  #ks-mancing-hud .ks-btn-solid--host { background: #0284c7; }
-  #ks-mancing-hud .ks-btn-solid--join { background: #059669; }
-  #ks-mancing-hud .ks-btn-ghost-wide { margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 11px; opacity: 0.75; }
+  #ks-mancing-hud .ks-btn-ghost-wide { margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 11px; justify-content: center; }
   #ks-mancing-hud .ks-code-input { flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px; text-transform: uppercase; }
   #ks-mancing-hud .ks-num-sm { width: 52px; text-align: right; padding: 3px 5px; font-size: 12px; }
   #ks-mancing-hud .ks-num-md { width: 68px; text-align: right; }
   #ks-mancing-hud .ks-select-full { width: 100%; margin-bottom: 4px; }
-  #ks-mancing-hud .ks-bar-fill--ok { background: var(--hud-success); }
-  #ks-mancing-hud .ks-bar-fill--teal { background: var(--mancing-teal); }
 
-  /* Nada warna (setelah aturan komponen agar menang pada spesifisitas sama; JS boleh menimpa inline). */
-  #ks-mancing-hud .ks-tone-text { color: var(--hud-text); }
-  #ks-mancing-hud .ks-tone-soft { color: var(--mancing-soft); }
-  #ks-mancing-hud .ks-tone-muted { color: var(--hud-muted); }
-  #ks-mancing-hud .ks-tone-ok { color: var(--hud-success); }
-  #ks-mancing-hud .ks-tone-ok-soft { color: var(--mancing-ok-soft); }
-  #ks-mancing-hud .ks-tone-warn { color: var(--hud-warning); }
-  #ks-mancing-hud .ks-tone-warn-soft { color: var(--mancing-warn-soft); }
-  #ks-mancing-hud .ks-tone-danger { color: var(--hud-danger); }
-  #ks-mancing-hud .ks-tone-loss { color: var(--mancing-loss); }
-  #ks-mancing-hud .ks-tone-teal { color: var(--mancing-teal); }
-  #ks-mancing-hud .ks-tone-mint { color: var(--mancing-mint); }
-  #ks-mancing-hud .ks-tone-ice { color: var(--mancing-ice); }
-  #ks-mancing-hud .ks-tone-sky { color: var(--mancing-sky); }
-  #ks-mancing-hud .ks-tone-sky-soft { color: var(--mancing-sky-soft); }
+  /* Chip spot ramai di kartu Sonar: tingkat kedalaman lewat data-tier + teks "30m · 5/5". */
+  #ks-mancing-hud .ks-spots { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  #ks-mancing-hud .ks-spots-lbl { color: var(--kp-text-muted); font-size: 11px; font-weight: 700; flex-shrink: 0; }
+  #ks-mancing-hud .ks-spots-list { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+  #ks-mancing-hud .ks-spot-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--kp-line);
+    background: var(--kp-raised);
+    color: var(--kp-text-muted);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  #ks-mancing-hud .ks-spot-chip[data-tier="deep30"] { background: var(--kp-run-bg); border-color: var(--kp-run); color: var(--kp-run-text); }
+  #ks-mancing-hud .ks-spot-chip[data-tier="deep25"] { background: var(--kp-info-bg); border-color: var(--kp-info); color: var(--kp-info-text); }
+
+  /* Kepala riwayat (judul + total waktu aktif). */
+  #ks-mancing-hud .ks-hist-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; flex-shrink: 0; }
+  #ks-mancing-hud .ks-hist-title { color: var(--kp-text-muted); font-weight: 800; font-size: 11px; }
+  #ks-mancing-hud .ks-hist-total { color: var(--kp-wait-text); font-size: 11px; font-weight: 700; }
+  #ks-mancing-hud .ks-hist-empty { color: var(--kp-text-muted); font-weight: 600; font-size: 12px; text-align: center; padding: 14px 0; }
+  #ks-mancing-hud .ks-hist-item > td.ks-hist-note { color: var(--kp-text); }
+`;
+
+/**
+ * Badge profit yang disisipkan ke kartu hasil tangkapan GAME (di luar .ks-hud, jadi token --kp-*
+ * tidak tersedia): warisi warna teks game, bingkai `currentColor`; untung/rugi terbaca dari tanda
+ * +/− dan kata "Profit", bukan warna.
+ */
+export const MANCING_GAME_CARD_CSS = `
+  #ks-hasil-profit-badge {
+    margin: 6px 0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid currentColor;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+  }
 `;
 
 /** Pasang <style> HUD sekali per dokumen. */
@@ -562,6 +570,6 @@ export function ensureMancingHudStyles(doc: Document = document): void {
   if (doc.getElementById(MANCING_HUD_STYLE_ID)) return;
   const style = doc.createElement("style");
   style.id = MANCING_HUD_STYLE_ID;
-  style.textContent = MANCING_HUD_CSS;
+  style.textContent = MANCING_HUD_CSS + MANCING_GAME_CARD_CSS;
   doc.head.appendChild(style);
 }

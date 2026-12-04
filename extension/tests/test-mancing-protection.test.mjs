@@ -84,8 +84,8 @@ test("Auto Mancing holds the display awake until the last protected tab stops", 
 });
 
 test("HUD displays separate outcomes and ignores a response from a stopped session", async () => {
-  const sleep = { dataset: { state: "idle" }, textContent: "Nonaktif" };
-  const reload = { dataset: { state: "idle" }, textContent: "Nonaktif" };
+  const sleep = { dataset: { state: "idle" }, textContent: "Inactive" };
+  const reload = { dataset: { state: "idle" }, textContent: "Inactive" };
   const indicators = { "ks-mancing-anti-sleep": sleep, "ks-mancing-anti-reload": reload };
   const replies = [];
   const sent = [];
@@ -96,15 +96,15 @@ test("HUD displays separate outcomes and ignores a response from a stopped sessi
 
   const labels = () => [sleep.textContent, reload.textContent];
   const started = protection.sync(true);
-  assert.deepEqual(labels(), ["Memeriksa…", "Memeriksa…"]);
+  assert.deepEqual(labels(), ["Checking…", "Checking…"]);
   assert.equal(sent.at(-1), true);
   replies.shift()({ antiSleep: false, antiReload: true });
   await started;
-  assert.deepEqual(labels(), ["Gagal", "Aktif"]);
+  assert.deepEqual(labels(), ["Failed", "Active"]);
   assert.equal(sleep.dataset.state, "failed");
 
   const stopped = protection.sync(false);
-  assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
+  assert.deepEqual(labels(), ["Inactive", "Inactive"]);
   replies.shift()();
   await stopped;
 
@@ -113,7 +113,7 @@ test("HUD displays separate outcomes and ignores a response from a stopped sessi
   replies.shift()({ antiSleep: true, antiReload: true });
   replies.shift()();
   await Promise.all([pending, stoppedEarly]);
-  assert.deepEqual(labels(), ["Nonaktif", "Nonaktif"]);
+  assert.deepEqual(labels(), ["Inactive", "Inactive"]);
 
   // Permintaan yang sama berturut-turut tidak mengirim pesan ulang.
   const before = sent.length;

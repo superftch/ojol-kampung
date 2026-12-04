@@ -2,8 +2,11 @@
 // Otomatisasi semua minigame berhadiah koin di /api/minigame:
 // mancing, penalti, badminton, lari, renang, gym, basket (+ auto-klaim hadiah mingguan).
 import { startFeature } from "../../shared/lifecycle.ts";
+import { formatDuration, formatMilliKoinDelta } from "../../shared/format.ts";
+import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import {
-  MINIGAME_META,
   chooseBadmintonHit,
   choosePenaltiKick,
   computeWaitMs,
@@ -36,6 +39,14 @@ interface ApiResponse {
 type PlayResult =
   | { ok: true; score: number; rewardMilli: number }
   | { ok: false; error: string };
+
+/** Pesan galat ramah pengguna; detail teknis (kode HTTP) hanya di console. */
+export const MINIGAME_ERROR = {
+  loadQuota: "Couldn't load Minigame quota. Try Refresh."
+} as const;
+
+/** "Stopped: the server refused the request." */
+export const haltStatus = (reason: string): string => `Stopped: ${reason}.`;
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 
@@ -83,6 +94,7 @@ export function start(): () => void {
 
   console.log("[AutoMinigame] Content script v1.0.0 loaded");
   return startFeature((life) => {
+    const reportRun = trackRunState(life, "minigame");
 
     let savedRaw: unknown = null;
     try {
@@ -95,8 +107,11 @@ export function start(): () => void {
     let sessionCoinsMilli = 0;
     let sessionPlays = 0;
     let lastOverview: MinigameOverview | null = null;
-    let currentActionText = "Siap auto-farm minigame";
-    const logs: string[] = [];
+    let currentActionText: string = MESSAGE.readyPressStart;
+    let currentActionTone: Tone | undefined;
+    /** Hasil run terakhir (null = belum pernah jalan): Completed/Stopped/Failed sampai Start lagi. */
+    let lastOutcome: Exclude<ExecutionState, "running" | "ready" | "waiting" | "paused"> | null = null;
+    const logs: LogEntry[] = [];
     let hud: MinigameHudController | null = null;
 
     function saveSettings(): void {
@@ -113,20 +128,28 @@ export function start(): () => void {
     }
 
     function updateHUDView(): void {
+      const runState: ExecutionState = isRunning ? "running" : lastOutcome ?? "ready";
+      reportRun(runState);
       hud?.update({
         isRunning,
+        runState,
         currentActionText,
+        currentActionTone,
         sessionPlays,
         sessionCoinsMilli,
         lastOverview
       });
     }
 
-    function addLog(msg: string): void {
-      const t = new Date().toLocaleTimeString("id-ID", { hour12: false });
-      logs.unshift(`[${t}] ${msg}`);
+    function addLog(msg: string, tone?: Tone): void {
+      logs.unshift(logEntry(msg, tone));
       if (logs.length > 30) logs.pop();
       hud?.renderLogs(logs);
+    }
+
+    function setStatus(text: string, tone?: Tone): void {
+      currentActionText = text;
+      currentActionTone = tone;
     }
 
     async function sleepInterruptible(ms: number): Promise<boolean> {
@@ -145,13 +168,16 @@ export function start(): () => void {
     let haltReason: string | null = null;
     async function post(body: Record<string, unknown>): Promise<ApiResponse> {
       const res = await apiPost("/api/minigame", body);
-      if (isPlatformHalt(res.status)) haltReason = `server menolak/menahan permintaan (HTTP ${res.status})`;
+      if (isPlatformHalt(res.status)) {
+        haltReason = "the server refused the request";
+        console.warn(`[AutoMinigame] platform halt: HTTP ${res.status}`);
+      }
       return res;
     }
 
     async function playSingleMinigame(gameInfo: MinigameOverviewItem): Promise<PlayResult> {
       const { game, projectId, name } = gameInfo;
-      currentActionText = `Memulai ${name}...`;
+      setStatus(`Starting ${name}…`);
       updateHUDView();
 
       const startRes = await post({
@@ -162,7 +188,8 @@ export function start(): () => void {
       });
 
       if (!startRes.ok || typeof startRes.data?.playId !== "string") {
-        return { ok: false, error: extractErrorMessage(startRes.data, `HTTP ${startRes.status}`) };
+        console.warn(`[AutoMinigame] start ${game}: HTTP ${startRes.status}`);
+        return { ok: false, error: extractErrorMessage(startRes.data, "Couldn't start the game.") };
       }
 
       const playId = startRes.data.playId;
@@ -173,10 +200,10 @@ export function start(): () => void {
         const shots = Number(plan.shots) || 5;
         let finalResult: Record<string, unknown> | null = null;
         for (let i = 0; i < shots; i++) {
-          if (stopRequested || life.disposed) return { ok: false, error: "Dihentikan" };
-          currentActionText = `⚽ ${name} (${i + 1}/${shots})...`;
+          if (stopRequested || life.disposed) return { ok: false, error: "Stopped." };
+          setStatus(`${name} · kick ${i + 1}/${shots}…`);
           updateHUDView();
-          if (!(await sleepInterruptible(950))) return { ok: false, error: "Dihentikan" };
+          if (!(await sleepInterruptible(950))) return { ok: false, error: "Stopped." };
 
           const kick = choosePenaltiKick(i);
           const kRes = await post({
@@ -188,7 +215,8 @@ export function start(): () => void {
             power: kick.power
           });
           if (!kRes.ok) {
-            return { ok: false, error: extractErrorMessage(kRes.data, `Kick gagal (${kRes.status})`) };
+            console.warn(`[AutoMinigame] kick: HTTP ${kRes.status}`);
+            return { ok: false, error: extractErrorMessage(kRes.data, "Kick failed.") };
           }
           if (isObject(kRes.data?.result)) finalResult = kRes.data.result;
         }
@@ -204,10 +232,10 @@ export function start(): () => void {
         const leans = Array.isArray(plan.leans) ? plan.leans : [];
         let finalResult: Record<string, unknown> | null = null;
         for (let i = 0; i < rallies; i++) {
-          if (stopRequested || life.disposed) return { ok: false, error: "Dihentikan" };
-          currentActionText = `🏸 ${name} (${i + 1}/${rallies})...`;
+          if (stopRequested || life.disposed) return { ok: false, error: "Stopped." };
+          setStatus(`${name} · rally ${i + 1}/${rallies}…`);
           updateHUDView();
-          if (!(await sleepInterruptible(950))) return { ok: false, error: "Dihentikan" };
+          if (!(await sleepInterruptible(950))) return { ok: false, error: "Stopped." };
 
           const hit = chooseBadmintonHit(leans, i);
           const hRes = await post({
@@ -219,7 +247,8 @@ export function start(): () => void {
             power: hit.power
           });
           if (!hRes.ok) {
-            return { ok: false, error: extractErrorMessage(hRes.data, `Hit gagal (${hRes.status})`) };
+            console.warn(`[AutoMinigame] hit: HTTP ${hRes.status}`);
+            return { ok: false, error: extractErrorMessage(hRes.data, "Hit failed.") };
           }
           if (isObject(hRes.data?.result)) finalResult = hRes.data.result;
         }
@@ -250,26 +279,27 @@ export function start(): () => void {
         solvedData = solveBasketShots(plan.throws || []);
         finishBody.shots = solvedData;
       } else {
-        return { ok: false, error: `Game tidak dikenal: ${game}` };
+        return { ok: false, error: `Unknown game: ${game}` };
       }
 
       const waitMs = computeWaitMs(game, plan, solvedData);
       const waitSec = Math.ceil(waitMs / 1000);
-      currentActionText = `${MINIGAME_META[game]?.icon || "🎮"} Main ${name} (~${waitSec}d)...`;
+      setStatus(`Playing ${name} (~${formatDuration(waitSec * 1000)})…`);
       updateHUDView();
 
-      if (!(await sleepInterruptible(waitMs))) return { ok: false, error: "Dihentikan" };
+      if (!(await sleepInterruptible(waitMs))) return { ok: false, error: "Stopped." };
 
       const finRes = await post(finishBody);
       if (!finRes.ok) {
-        return { ok: false, error: extractErrorMessage(finRes.data, `Finish gagal (${finRes.status})`) };
+        console.warn(`[AutoMinigame] finish ${game}: HTTP ${finRes.status}`);
+        return { ok: false, error: extractErrorMessage(finRes.data, "Couldn't submit the result.") };
       }
       const detail = isObject(finRes.data?.detail) ? finRes.data.detail : null;
       if (detail?.invalid) {
-        haltReason = "hasil ditolak validasi server";
-        return { ok: false, error: "Ditolak server (terlalu cepat)" };
+        haltReason = "the server rejected the result";
+        return { ok: false, error: "The server rejected the result (too fast)." };
       }
-      if (detail?.expired) return { ok: false, error: "Sesi permainan kedaluwarsa" };
+      if (detail?.expired) return { ok: false, error: "The play session expired." };
 
       return {
         ok: true,
@@ -293,17 +323,20 @@ export function start(): () => void {
       isRunning = true;
       haltReason = null;
       stopRequested = false;
+      lastOutcome = null;
       updateHUDView();
 
       try {
         while (!stopRequested && !life.disposed && mgConfig.enabled) {
-          currentActionText = "Memeriksa daftar minigame...";
+          setStatus("Checking Minigame quota…");
           updateHUDView();
 
           const ovRes = await refreshOverview();
           if (!ovRes.ok || !ovRes.data) {
-            addLog(`⚠️ Gagal memuat /api/minigame (${ovRes.status})`);
-            currentActionText = "Gagal memuat data minigame";
+            console.warn(`[AutoMinigame] overview: HTTP ${ovRes.status}`);
+            addLog(MINIGAME_ERROR.loadQuota, "fail");
+            setStatus(MINIGAME_ERROR.loadQuota, "fail");
+            lastOutcome = "failed";
             break;
           }
 
@@ -313,25 +346,28 @@ export function start(): () => void {
           });
 
           if (next.type === "done") {
-            addLog(`✅ Selesai: ${next.reason}`);
-            currentActionText = next.reason;
+            addLog(next.reason, "ok");
+            setStatus(next.reason, "ok");
+            lastOutcome = "completed";
             mgConfig.enabled = false;
             break;
           }
 
           if (next.type === "prize") {
-            currentActionText = `🏆 Klaim hadiah juara ${next.name}...`;
+            setStatus(`Claiming the ${next.name} weekly prize…`);
             updateHUDView();
             const pRes = await post({ action: "prize", game: next.game });
             if (pRes.ok) {
               sessionCoinsMilli += next.amountMilli;
-              addLog(`🏆 Klaim hadiah ${next.name}: +${(next.amountMilli / 1000).toFixed(2)} koin`);
+              addLog(`${next.name} weekly prize claimed: ${formatMilliKoinDelta(next.amountMilli)}`, "ok");
             } else {
-              addLog(`⚠️ Gagal klaim hadiah ${next.name}`);
+              console.warn(`[AutoMinigame] prize ${next.game}: HTTP ${pRes.status}`);
+              addLog(`Couldn't claim the ${next.name} weekly prize.`, "warn");
             }
             if (haltReason) {
-              addLog(`⏸️ Auto-farm dihentikan: ${haltReason}. Periksa game, lalu mulai lagi secara manual.`);
-              currentActionText = "Dihentikan: ditolak server";
+              addLog(`${haltStatus(haltReason)} Check the game, then press Start again.`, "warn");
+              setStatus(haltStatus(haltReason), "warn");
+              lastOutcome = "stopped";
               break;
             }
             await sleepInterruptible(800);
@@ -343,13 +379,14 @@ export function start(): () => void {
           if (res.ok) {
             sessionPlays += 1;
             sessionCoinsMilli += res.rewardMilli;
-            addLog(`${g.icon || "🎮"} ${g.name}: skor ${res.score}, +${(res.rewardMilli / 1000).toFixed(2)} koin`);
+            addLog(`${g.name}: score ${res.score}, ${formatMilliKoinDelta(res.rewardMilli)}`, "ok");
           } else {
-            addLog(`❌ ${g.name}: ${res.error}`);
+            addLog(`${g.name}: ${res.error}`, "fail");
             if (stopRequested || life.disposed) break;
             if (haltReason) {
-              addLog(`⏸️ Auto-farm dihentikan: ${haltReason}. Periksa game, lalu mulai lagi secara manual.`);
-              currentActionText = "Dihentikan: ditolak server";
+              addLog(`${haltStatus(haltReason)} Check the game, then press Start again.`, "warn");
+              setStatus(haltStatus(haltReason), "warn");
+              lastOutcome = "stopped";
               break;
             }
             await sleepInterruptible(1500);
@@ -359,6 +396,10 @@ export function start(): () => void {
       } finally {
         isRunning = false;
         mgConfig.enabled = false;
+        if (stopRequested && !lastOutcome) {
+          lastOutcome = "stopped";
+          setStatus("Stopped. Press Start to play again.", "info");
+        }
         if (!life.disposed) {
           await refreshOverview().catch(() => {});
           updateHUDView();
@@ -392,11 +433,11 @@ export function start(): () => void {
             if (isRunning) {
               stopRequested = true;
               mgConfig.enabled = false;
-              addLog("⏹ Menghentikan Auto-Farm...");
+              addLog("Stopping…", "info");
               updateHUDView();
             } else {
               mgConfig.enabled = true;
-              addLog("▶ Memulai Auto-Farm semua minigame...");
+              addLog("Started. Playing the selected minigames.", "info");
               void runAutoFarmLoop();
             }
           },

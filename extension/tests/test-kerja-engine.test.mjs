@@ -293,7 +293,9 @@ test("Auto-Kerja wiring - entrypoint, popup", async (t) => {
   await t.test("popup includes Auto-Kerja HUD toggle matching storage key", async () => {
     const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
     const { POPUP_SWITCHES } = await import("../src/entrypoints/popup/popup.ts");
-    assert.ok(html.includes('id="btn-toggle-kerja-hud"'));
+    // Baris switch dibangun dari registri panel (tab HUD popup): panel persisten → id btn-toggle-kerja-hud.
+    const { HUD_PANELS } = await import("../src/shared/hud-registry.ts");
+    assert.equal(HUD_PANELS.find((p) => p.id === "kerja")?.kind, "persistent");
     assert.equal(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-kerja-hud")?.key, "ks_kerja_hud_visible");
     // Kunci yang sama dibaca runtime: lihat tes runtime (chrome.storage.local.get) di bawah.
   });
@@ -322,7 +324,7 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
   await t.test("planNextKantorAction ignores non-string display fields from the server", () => {
     const plan = kerja.planNextKantorAction({ buka: false, alasan: { html: "<b>" }, jam: null });
     assert.equal(plan.type, "closed");
-    assert.equal(plan.reason, "Kantor sedang tutup");
+    assert.equal(plan.reason, "Kantor is closed");
     const open = kerja.planNextKantorAction({ buka: true, nama: 7, kerja: { poin: 0 }, sesi: null });
     assert.equal(open.summary.facility, "Kantor");
   });
@@ -335,7 +337,7 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
     assert.equal(kerja.isKerjaMalamActive({ enabled: false }), false);
     assert.equal(kerja.countLampuMati({ lampuMati: ["a", "b"] }), 2);
     assert.equal(kerja.bonusText(0), "");
-    assert.equal(kerja.bonusText(1500), " (+1.50 koin ditabung)");
+    assert.equal(kerja.bonusText(1500), " (+1.50 koin saved)");
   });
 
   await t.test("describeJob escapes server text before it becomes HUD HTML", () => {
@@ -348,10 +350,10 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
     });
     assert.match(view.jobHtml, /&lt;img src=x&gt;/);
     assert.match(view.jobHtml, /Kasir &amp; co/);
-    assert.match(view.progressHtml, /Poin: <b>5\/30<\/b>/);
-    assert.equal(view.sessionText, "Sesi ini: 1 urusan · +5 poin · +2.50 koin");
+    assert.match(view.progressHtml, /Points: <b>5\/30<\/b>/);
+    assert.equal(view.sessionText, "This session: 1 Urusan · +5 points · +2.50 koin");
     const closed = describeJob({ activeJobMode: "kantor", lastKantor: { libur: true }, lastMalam: null, config: kerja.DEFAULT_KERJA_CONFIG, stats: { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 } });
-    assert.equal(closed.progressText, "Hari libur");
+    assert.equal(closed.progressText, "Kantor holiday");
   });
 
 });
@@ -462,15 +464,15 @@ test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas se
   await flush();
   assert.deepEqual(fetches.map((f) => f.action), ["detak", "urusan-mulai"]);
   assert.ok(fetches.every((f) => !f.url.includes("/api/cek")), "tidak pernah memanggil /api/cek");
-  assert.equal(hud.querySelector("#ks-kerja-badge").textContent, "VERIFIKASI");
-  assert.equal(hud.querySelector("#ks-kerja-btn-start").textContent, "▶ Lanjut Kerja");
+  assert.equal(hud.querySelector("#ks-kerja-badge").textContent, "Paused");
+  assert.equal(hud.querySelector("#ks-kerja-btn-start").textContent, "Resume");
   // Jalankan semua timer tertunda beberapa putaran: tidak ada klik otomatis & loop tidak lanjut sendiri.
   for (let round = 0; round < 5; round++) {
     for (const [id, t] of [...live]) { if (t.ms !== 15000) { live.delete(id); t.fn(); } }
     await flush();
   }
   assert.equal(kirimClicks, 0, "tombol kirim verifikasi tidak pernah diklik extension");
-  assert.deepEqual(fetches.map((f) => f.action).filter((a) => a !== "detak"), ["urusan-mulai"], "loop tidak berlanjut sebelum pemain menekan Lanjut");
+  assert.deepEqual(fetches.map((f) => f.action).filter((a) => a !== "detak"), ["urusan-mulai"], "loop tidak berlanjut sebelum pemain menekan Resume");
 
   hud.querySelector("#ks-kerja-close").onclick();
   assert.equal(JSON.stringify(storageSets), JSON.stringify([{ ks_kerja_hud_visible: false }]));

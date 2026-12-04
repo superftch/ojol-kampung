@@ -1,6 +1,7 @@
 // Alat kapal sebelum lempar: Auto-Jaring (umpan gratis harian), Auto-Lampu malam, dan guard
 // jumlah joran. Keputusan murni (shouldDeployJaringNow, decideLampuAction, isNightFromJamText)
 // terpisah dari pengendali yang memiliki state cooldown (createBoatToolsGuard).
+import type { Tone } from "../../shared/hud-shell.ts";
 
 /** Jam game dari chip "pancing-jam": "Malam" atau "HH.MM". Lampu efektif 18.30–04.30. */
 export function isNightFromJamText(text: string | null | undefined): boolean {
@@ -59,7 +60,7 @@ export interface BoatToolsDeps<B extends ToolButton = ToolButton> {
   desiredRods(): number;
   readActiveRods(btn: B): number | null;
   readBoatMaxRods(btn: B, fallback: unknown): number;
-  status(title: string, detail: string, color: string): void;
+  status(title: string, detail: string, tone?: Tone): void;
   click(btn: B): void;
   onJaringUsed(): void;
   now(): number;
@@ -96,7 +97,7 @@ export function createBoatToolsGuard<B extends ToolButton>(deps: BoatToolsDeps<B
       if (btn && isIdle(btn) && shouldDeployJaringNow({ autoNavigasi: config.autoNavigasi, targetMinDepth, currentDepth: sonar?.depth || 0 })) {
         lastJaringAt = now;
         deps.onJaringUsed();
-        deps.status("🕸️ Tebar Jaring!", "Menangkap umpan gratis harian...", "#22c55e");
+        deps.status("Casting Jaring", "Catching free daily Umpan…", "info");
         deps.click(btn);
         return true;
       }
@@ -140,7 +141,7 @@ export function createBoatToolsGuard<B extends ToolButton>(deps: BoatToolsDeps<B
     if (now - kailAdjustStartedAt > KAIL_DEADLOCK_MS) return false;
     if (now - lastKailClickAt > KAIL_CLICK_GAP_MS) {
       lastKailClickAt = now;
-      deps.status("🎣 Atur Joran...", `Mengubah joran ${activeRods} ➔ ${desiredRods} sebelum lempar...`, "#38bdf8");
+      deps.status("Setting rods…", `Changing rods ${activeRods} → ${desiredRods} before casting…`, "wait");
       deps.click(btnKail);
     }
     return true;

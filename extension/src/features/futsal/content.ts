@@ -12,7 +12,8 @@ import {
   abortKick, beginKick, createKickState, createSmoothState, idleSmoothState, kickRemainingSec, resetSmoothState, shotInFlight,
   smoothDecisionMove, stepActiveKick, tackleCooldownSec, type FutsalCommand
 } from "./control.ts";
-import { createFutsalHud, type FutsalHud } from "./hud.ts";
+import { MESSAGE } from "../../shared/ui-text.ts";
+import { FUTSAL_TEXT, createFutsalHud, type FutsalHud } from "./hud.ts";
 import {
   buildMatchLogPayload, createMatchRecording, recordEvent, recordFrame, shouldUploadMatch, uploadRetryDelayMs, type MatchLogPayload,
   type MatchRecording
@@ -85,6 +86,7 @@ function createLatihanOpener(life: Lifecycle, getSettings: () => FutsalSettings)
       const cara = document.querySelector('[data-testid="futsal-cara"]');
       if (cara) {
         if (settings.autoStart) {
+          // ui-text-allow: game DOM text
           const startBtn = [...cara.querySelectorAll("button")].find((b) => (b.textContent || "").toLowerCase().includes("mulai"));
           startBtn?.click();
         }
@@ -180,18 +182,18 @@ export function start(): () => void {
     }
 
     function sendMatchLog(payload: MatchLogPayload, attempt: number): void {
-      hud?.setUploadStatus(attempt === 0 ? "☁️ Mengirim log laga…" : `☁️ Mengirim ulang log laga (${attempt})…`);
+      hud?.setUploadStatus(FUTSAL_TEXT.uploadSending(attempt), "wait");
       const onFail = (detail: string) => {
         if (life.disposed) return;
         const delay = uploadRetryDelayMs(detail, attempt);
-        hud?.setUploadStatus(`⚠️ Gagal kirim log: ${detail}${delay !== null ? " — dicoba lagi" : ""}`);
+        hud?.setUploadStatus(FUTSAL_TEXT.uploadFailed(detail, delay !== null), delay !== null ? "warn" : "fail");
         if (delay !== null) life.timeout(() => sendMatchLog(payload, attempt + 1), delay);
       };
       chrome.runtime.sendMessage({ type: "ks_futsal_upload_log", payload }).then((res: unknown) => {
         if (life.disposed) return;
-        if (isObject(res) && res.ok === true) hud?.setUploadStatus("☁️ Log laga terkirim");
-        else onFail(isObject(res) && typeof res.error === "string" ? res.error : "tidak ada respons");
-      }, () => onFail("tidak ada respons"));
+        if (isObject(res) && res.ok === true) hud?.setUploadStatus(FUTSAL_TEXT.uploadSent, "ok");
+        else onFail(isObject(res) && typeof res.error === "string" ? res.error : FUTSAL_TEXT.noResponse);
+      }, () => onFail(FUTSAL_TEXT.noResponse));
     }
 
     exposeGlobal(life, "__KS_FUTSAL_LOGS", debugLogs);
@@ -269,7 +271,7 @@ export function start(): () => void {
       a.click();
       a.remove();
       life.timeout(() => URL.revokeObjectURL(url), 1000);
-      button.textContent = "✅ File Terunduh!";
+      button.textContent = MESSAGE.exported;
       life.timeout(() => { button.textContent = label; }, 1500);
     }
 
@@ -382,7 +384,7 @@ export function start(): () => void {
       view.drawRadar(state);
 
       if (state.myId < 0) {
-        view.setStatus("👁️ Menonton / Cadangan");
+        view.setStatus(FUTSAL_TEXT.spectating);
         if (autoEnabled || kickState.active) {
           kickState.active = false;
           sendCmd({ action: "release" });
@@ -414,7 +416,7 @@ export function start(): () => void {
         tackleCooldownSec: tackleCooldownSec(kickState, now)
       });
       if (!autoEnabled || mode === "radar") {
-        view.setStatus(`Saran: ${decision.actionLabel}`);
+        view.setStatus(FUTSAL_TEXT.suggestion(decision.actionLabel));
         return;
       }
 

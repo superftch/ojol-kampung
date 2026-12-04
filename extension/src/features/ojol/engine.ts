@@ -267,32 +267,32 @@ export function determineKemudiAction(params: KemudiParams = {}): KemudiDecision
   // 0. Game tidak mengeksekusi belok/putar saat kendaraan melaju: klik 'Berhenti' dulu,
   // tombol belok/putar dieksekusi pada tick berikutnya saat sudah berhenti.
   if (needsTurn && kemudiGoOn && !kemudiGoDisabled && hasKemudiGo && (now - lastGoTime > 600)) {
-    return { action: "stop_for_turn", reason: "Hentikan kemudi jalan aktif agar tombol belok/putar dapat dieksekusi" };
+    return { action: "stop_for_turn", reason: "Stop auto-drive so the turn buttons can be used" };
   }
   // 1. Putar Balik jika arah rute berlawanan / di belakang
   if (isPutar && hasKemudiPutar && (now - lastPutarTime > 1000)) {
-    return { action: "putar", reason: "U-turn required: Arah tujuan di belakangmu" };
+    return { action: "putar", reason: "U-turn required: destination is behind" };
   }
   // 2. Belok Kiri di persimpangan jalan
   if (isTurnKiriNow && hasKemudiKiri && (now - lastTurnTime > 800)) {
-    return { action: "kiri", reason: "Belok kiri sesuai petunjuk rute / persimpangan" };
+    return { action: "kiri", reason: "Turn left per route guidance or junction" };
   }
   // 3. Belok Kanan di persimpangan jalan
   if (isTurnKananNow && hasKemudiKanan && (now - lastTurnTime > 800)) {
-    return { action: "kanan", reason: "Belok kanan sesuai petunjuk rute / persimpangan" };
+    return { action: "kanan", reason: "Turn right per route guidance or junction" };
   }
   // 4. Di persimpangan menunggu pemilihan arah ("Pilih arah")
   if (isTunggu && (now - lastTurnTime > 800)) {
-    if (hasKemudiKiri && isTurnKiri) return { action: "kiri", reason: "Pilih arah kiri di simpang" };
-    if (hasKemudiKanan && isTurnKanan) return { action: "kanan", reason: "Pilih arah kanan di simpang" };
-    if (hasKemudiKiri) return { action: "kiri", reason: "Pilih arah kiri di simpang" };
-    if (hasKemudiKanan) return { action: "kanan", reason: "Pilih arah kanan di simpang" };
+    if (hasKemudiKiri && isTurnKiri) return { action: "kiri", reason: "Pick left at the junction" };
+    if (hasKemudiKanan && isTurnKanan) return { action: "kanan", reason: "Pick right at the junction" };
+    if (hasKemudiKiri) return { action: "kiri", reason: "Pick left at the junction" };
+    if (hasKemudiKanan) return { action: "kanan", reason: "Pick right at the junction" };
   }
   // 5. Mulai jalan cukup 1x saat diam (tidak saat melaju, disabled, atau perlu belok/putar)
   if (hasKemudiGo && !kemudiGoDisabled && !kemudiGoOn && !isTunggu && !isPutar && !isTurnKiriNow && !isTurnKananNow && (now - lastGoTime > 2000)) {
-    return { action: "jalan", reason: "Mengaktifkan kemudi jalan otomatis (cukup 1x klik)" };
+    return { action: "jalan", reason: "Start auto-drive (one click)" };
   }
-  return { action: "idle", reason: "Sedang berjalan atau tidak ada aksi kemudi baru" };
+  return { action: "idle", reason: "Driving, or no new steering action" };
 }
 
 // ==========================================
@@ -493,7 +493,12 @@ export function parseNavTick(detail: unknown): NavTick | null {
 
 /** Teks status untuk sisa jarak rute selama mengemudi. */
 export function describeRemaining(nav: NavTick | null, bannerText: string | null): string {
-  if (nav && nav.distToFinal !== null) return `(sisa ${Math.round(nav.distToFinal)} petak)`;
-  if (bannerText !== null) return `(${bannerText.trim().split("·")[1]?.trim() || "mengikuti rute"})`;
+  if (nav && nav.distToFinal !== null) return `(${Math.round(nav.distToFinal)} tiles left)`;
+  if (bannerText !== null) {
+    // Teks banner GPS dari game ("sisa 9 petak"); hanya angkanya yang dipakai ulang.
+    const segment = bannerText.trim().split("·")[1] ?? "";
+    const tiles = segment.match(/(\d+)\s*petak/i)?.[1]; // ui-text-allow: game DOM text
+    return tiles ? `(${tiles} tiles left)` : "(following the route)";
+  }
   return "";
 }

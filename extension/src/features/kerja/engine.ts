@@ -1,6 +1,7 @@
 // KampungSebelah - Auto-Kerja Engine (logika murni, tanpa DOM/chrome)
 // Perencana aksi Kantor (/api/kantor) & Kerja Malam (/api/kerja-malam), solver urusan, jadwal WIB,
 // dan keputusan mode UI 3D. Semua data server diterima sebagai `unknown` dan divalidasi saat dibaca.
+import { formatDuration, formatMilliKoinDelta } from "../../shared/format.ts";
 
 export const MIN_STEP_MS = 1200;
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
@@ -342,7 +343,7 @@ const inWindow = (item: UnknownRecord, nowMin: number): boolean =>
 
 /** Summarize kantor status and plan the next automated action cleanly. */
 export function planNextKantorAction(kantor: unknown, options: KantorPlanOptions = {}): KantorPlan {
-  if (!isRecord(kantor)) return { type: "no_job", reason: "Kamu belum punya pekerjaan kantor." };
+  if (!isRecord(kantor)) return { type: "no_job", reason: "You don't have a Kantor job yet." };
 
   const jam = isRecord(kantor.jam) ? kantor.jam : null;
   const serverNow = kantor.sekarang;
@@ -354,7 +355,8 @@ export function planNextKantorAction(kantor: unknown, options: KantorPlanOptions
     return {
       type: "closed",
       libur: isLibur,
-      reason: str(kantor.alasan) ?? (isLibur ? "Hari libur kantor" : "Kantor sedang tutup"),
+      // `alasan` dari server (teks game) diutamakan; cadangan dalam English.
+      reason: str(kantor.alasan) ?? (isLibur ? "Kantor is closed for a holiday" : "Kantor is closed"),
       waitSec
     };
   }
@@ -422,7 +424,7 @@ export function planNextKantorAction(kantor: unknown, options: KantorPlanOptions
       if (!isRecord(item) || item.ikut) continue;
       if (inWindow(item, nowMin)) {
         const baseDetik = Math.min(Math.max(1, Number(kantor.bersamaDetik) || 15), 16);
-        return { type: "bersama", id: item.id, nama: str(item.nama) ?? "Kegiatan bersama", waitMs: Math.round(baseDetik * 1000), summary };
+        return { type: "bersama", id: item.id, nama: str(item.nama) ?? "Group activity", waitMs: Math.round(baseDetik * 1000), summary };
       }
     }
   }
@@ -433,7 +435,7 @@ export function planNextKantorAction(kantor: unknown, options: KantorPlanOptions
       if (!isRecord(item) || (item.oleh !== null && item.oleh !== undefined)) continue;
       if (inWindow(item, nowMin)) {
         const baseDetik = Math.min(Math.max(1, Number(item.detik) || 3), 6);
-        return { type: "kejadian", idx: item.idx, judul: str(item.judul) ?? "Kejadian kantor", waitMs: Math.round(baseDetik * 1000), summary };
+        return { type: "kejadian", idx: item.idx, judul: str(item.judul) ?? "Kantor Kejadian", waitMs: Math.round(baseDetik * 1000), summary };
       }
     }
   }
@@ -453,7 +455,7 @@ export function planNextKantorAction(kantor: unknown, options: KantorPlanOptions
     return { type: "urusan_start", summary };
   }
 
-  return { type: "idle", reason: "Semua aksi kerja dinonaktifkan.", summary };
+  return { type: "idle", reason: "All Kerja actions are turned off in Advanced.", summary };
 }
 
 // ==========================================
@@ -468,7 +470,7 @@ export type KerjaMalamPlan =
 
 /** Plan next action for /api/kerja-malam (night shift lamps & ready cleaning chore). */
 export function planNextKerjaMalamAction(status: unknown, nowMs: number = Date.now()): KerjaMalamPlan {
-  if (!isRecord(status)) return { type: "none", reason: "Status kerja malam tidak tersedia." };
+  if (!isRecord(status)) return { type: "none", reason: "Kerja Malam status isn't available." };
   const bersihku = status.bersihku;
   if (isRecord(bersihku) && bersihku.selesaiAt) {
     const doneMs = Date.parse(String(bersihku.selesaiAt));
@@ -480,7 +482,7 @@ export function planNextKerjaMalamAction(status: unknown, nowMs: number = Date.n
   if (status.enabled && status.buka && Array.isArray(status.lampuMati) && status.lampuMati.length > 0) {
     return { type: "lampu", key: status.lampuMati[0], remaining: status.lampuMati.length };
   }
-  return { type: "none", reason: "Tidak ada tugas kerja malam aktif." };
+  return { type: "none", reason: "No Kerja Malam tasks right now." };
 }
 
 /** Status kerja malam dianggap aktif (cabang cadangan saat bukan pekerja kantor). */
@@ -493,14 +495,10 @@ export const countLampuMati = (malam: unknown): number => {
   return Array.isArray(lampu) ? lampu.length : 0;
 };
 
+/** Durasi dari detik (dibulatkan ke detik terdekat) dalam format bersama: "45s", "2m 05s", "1h 20m". */
 export function formatDurationShort(totalSeconds: unknown): string {
   const sec = Math.max(0, Math.round(Number(totalSeconds) || 0));
-  if (sec < 60) return `${sec} dtk`;
-  const mins = Math.floor(sec / 60);
-  if (mins < 60) return `${mins} mnt`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return remMins > 0 ? `${hours}j ${remMins}m` : `${hours}j`;
+  return formatDuration(sec * 1000);
 }
 
 // ==========================================
@@ -633,7 +631,7 @@ export function decideKantorUiAction(
 ): KantorUiDecision {
   if (!ui || !ui.kantorOpen) return { type: "not_open" };
   if (ui.hasTutorial) return { type: "dismiss_tutorial" };
-  if (ui.hasProgressBar || ui.isSaving) return { type: "wait_busy", label: ui.progressText || "Memproses..." };
+  if (ui.hasProgressBar || ui.isSaving) return { type: "wait_busy", label: ui.progressText || "Processing…" };
 
   const autoSesiAbsen = config.autoSesiAbsen !== false;
   const autoKejadian = config.autoKejadian !== false;
@@ -656,16 +654,16 @@ export function decideKantorUiAction(
   }
 
   if (autoKejadian && ui.hasTanganiBtn && !ui.tanganiDisabled) {
-    return { type: "click_tangani", label: ui.tanganiLabel || "Tangani kejadian" };
+    return { type: "click_tangani", label: ui.tanganiLabel || "Handle the Kejadian" };
   }
 
   const stepTag = ui.stepIdx ?? "?";
   if (autoUrusan) {
     if (ui.hasKesanaBtn) {
-      return { type: "click_kesana", stepKey: `${stepTag}:${ui.kesanaLabel || ""}`, label: ui.kesanaLabel || "Berjalan ke tujuan" };
+      return { type: "click_kesana", stepKey: `${stepTag}:${ui.kesanaLabel || ""}`, label: ui.kesanaLabel || "Walking to the spot" };
     }
     if (ui.hasAksiBtn) {
-      return { type: "click_aksi", stepKey: `${stepTag}:${ui.aksiLabel || ""}`, label: ui.aksiLabel || "Lakukan aksi" };
+      return { type: "click_aksi", stepKey: `${stepTag}:${ui.aksiLabel || ""}`, label: ui.aksiLabel || "Doing the step" };
     }
     if (pilihLabels.length > 0) {
       const choiceIdx = resolveUiChoiceIndex(liveUrusan, ui.stepIdx, pilihLabels);
@@ -674,21 +672,22 @@ export function decideKantorUiAction(
         type: "click_pilih",
         choiceIdx,
         choiceLabel: pilihLabels[choiceIdx] || `#${choiceIdx + 1}`,
-        stepKey: `${stepTag}:pilih:${choiceIdx}`
+        stepKey: `${stepTag}:pilih:${choiceIdx}` // ui-text-allow: internal dedupe key
       };
     }
   }
 
   if (autoBersama && ui.hasBersamaBtn) {
-    return { type: "click_bersama", stepKey: `bersama:${ui.bersamaLabel || ""}`, label: ui.bersamaLabel || "Kegiatan bersama" };
+    return { type: "click_bersama", stepKey: `bersama:${ui.bersamaLabel || ""}`, label: ui.bersamaLabel || "Group activity" };
   }
   if (autoKejadian && ui.hasKejadianBtn) {
-    return { type: "click_kejadian", stepKey: `kejadian:${ui.kejadianLabel || ""}`, label: ui.kejadianLabel || "Kejadian kantor" };
+    return { type: "click_kejadian", stepKey: `kejadian:${ui.kejadianLabel || ""}`, label: ui.kejadianLabel || "Kantor Kejadian" };
   }
   if (autoUrusan && ui.hasLayaniBtn && !ui.layaniDisabled) {
-    return { type: "click_layani", label: ui.layaniLabel || "Layani urusan" };
+    return { type: "click_layani", label: ui.layaniLabel || "Serving the Urusan" };
   }
-  return { type: "wait_idle", label: ui.layaniDisabled ? ui.layaniLabel || "Menunggu jeda..." : "Menunggu UI kantor..." };
+  // Label tombol dipakai apa adanya bila ada (teks game); cadangan dalam English.
+  return { type: "wait_idle", label: ui.layaniDisabled ? ui.layaniLabel || "Waiting for the break to end…" : "Waiting for the Kantor screen…" };
 }
 
 // ==========================================
@@ -736,8 +735,8 @@ export function readUrusanResult(data: unknown): UrusanResultLog {
   };
 }
 
-export const formatKoin = (milli: number): string => (milli / 1000).toFixed(2);
-export const bonusText = (bonusMilli: number): string => (bonusMilli > 0 ? ` (+${formatKoin(bonusMilli)} koin ditabung)` : "");
+/** Bonus sesi yang ditabung game: " (+1.50 koin saved)". `bonusMilli` dalam milli-koin. */
+export const bonusText = (bonusMilli: number): string => (bonusMilli > 0 ? ` (${formatMilliKoinDelta(bonusMilli)} saved)` : "");
 
 // =========================================================================
 // Pemecah SVG Polyline Captcha (428 CEK_MANUSIA) memakai Bank Angka server

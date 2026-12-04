@@ -3,6 +3,11 @@
 // & Full Loop Otomatis. Kode cek pengemudi (verifikasi manusia) selalu diselesaikan pemain sendiri;
 // loop menunggu selama kode cek tampil. Modul ini hanya orkestrasi runtime; logika murni ada di
 // engine.ts, API toko di shops.ts, HUD di hud.ts.
+import { isDevBuild } from "../../shared/build-info.ts";
+import { formatDuration, formatMilliKoin } from "../../shared/format.ts";
+import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { MESSAGE, configLabel, type ExecutionState } from "../../shared/ui-text.ts";
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import {
   describeRemaining,
@@ -18,6 +23,7 @@ import {
   parseOrderCardText,
   spbuRefillQuote,
   spbuVehicleMatches,
+  type KebutuhanNeed,
   type KebutuhanResource,
   type NavTick,
   type OjolBars
@@ -39,13 +45,14 @@ interface OjolStats {
   lastRoute: string;
   phase: OjolPhase;
   statusMessage: string;
+  statusTone: Tone | undefined;
   bars: OjolBars;
   narikMenit: number;
   narikMaksMenit: number;
   vehicle: string | null;
   hasTrip: boolean;
   spbuNeeded: boolean;
-  logs: string[];
+  logs: LogEntry[];
 }
 
 interface OrderCandidate {
@@ -56,10 +63,56 @@ interface OrderCandidate {
 }
 
 const REFILL_LABELS: Record<KebutuhanResource, string> = {
-  fuel: "⛽ Mengisi Bensin di SPBU...",
-  condition: "🔧 Servis Mesin di Bengkel...",
-  data: "📶 Membeli Kuota di Konter..."
+  fuel: "Refueling at the SPBU…",
+  condition: "Servicing the engine at the Bengkel…",
+  data: "Buying Kuota at a phone shop…"
 };
+
+/** Nama kebutuhan kendaraan di HUD (meter Ojol): Bensin/Mesin/Kuota, istilah game. */
+const NEED_LABEL: Record<KebutuhanNeed["name"], string> = { bensin: "Bensin", kondisi: "Mesin", kuota: "Kuota" };
+
+/** Teks status/log Ojol (CONTENT-GUIDELINES §3). Teks tombol/pesan game tetap dicocokkan apa adanya di bawah. */
+export const OJOL_STATUS = {
+  started: "Started.",
+  stopped: "Stopped.",
+  lookingForOrders: "Looking for orders or checking the current trip…",
+  refilling: (label: string): string => `Refilling ${label}…`,
+  refilled: (label: string, shop: string): string => `${label} refilled at ${shop}.`,
+  refillFailed: (label: string, error: string): string => `Couldn't refill ${label}: ${error}`,
+  takeToSpbu: "Take your Ojol vehicle to an SPBU and open the pump.",
+  pumpMismatch: "This pump doesn't match your selected Ojol vehicle.",
+  refuelRequested: (vehicle: string): string => `Refuel requested for ${vehicle}.`,
+  passengerRetry: (ms: number): string => `Passenger is getting off. Retrying in ${formatDuration(ms)}…`,
+  breakBeforeNext: (ms: number): string => `Short break before the next order (${formatDuration(ms)})…`,
+  arrivedStatus: "Arrived. Opening the fare claim…",
+  arrivedLog: "Arrived at the destination. Opening the fare claim…",
+  waitingPassenger: (remaining: string): string => `Waiting for the passenger to get off (${remaining})…`,
+  waitingMinTrip: "Waiting for the minimum trip time to finish…",
+  verificationStatus: "Driver check code shown. Enter and submit it in the game. Ojol is waiting.",
+  verificationLog: "Driver check code appeared. Ojol waits until you finish it in the game.",
+  claimingStatus: "Collecting the fare…",
+  claimingLog: "Collecting the fare…",
+  passengerStillLeaving: (seconds: number): string => `Passenger is still getting off. Waiting ${formatDuration(seconds * 1000)}…`,
+  fareReceived: (orders: number): string => `Fare received. Total: ${orders} ${orders === 1 ? "order" : "orders"}.`,
+  continueStatus: "Continuing to drive on the map…",
+  continueLog: "Continuing to the destination…",
+  onTrip: "On a trip (pickup or drop-off)…",
+  selectMode: "Switching to Kendarai mode",
+  comparingOffers: (count: number): string => `Comparing ${count} order offers…`,
+  lastOrder: (fareMilli: number, tiles: number, resident: boolean): string =>
+    `${formatMilliKoin(fareMilli, 1)} · ${tiles} tiles${resident ? " · resident" : ""}`,
+  pickedOrder: (fareMilli: number, tiles: number, resident: boolean): string =>
+    `Picked the best fare: ${formatMilliKoin(fareMilli, 1)} (${tiles} tiles)${resident ? " · resident order" : ""}`,
+  requestingOffers: "Requesting new order offers…",
+  searchingLog: "Searching for orders…",
+  stopForTurn: "Stopping briefly to prepare a turn…",
+  turnLeft: "Turning left at the junction",
+  turnRight: "Turning right at the junction",
+  uTurn: "Making a U-turn",
+  resumeDriving: "Driving on",
+  driving: (remaining: string): string => `Driving to the destination${remaining ? ` ${remaining}` : ""}…`,
+  refillOption: (enabled: boolean): string => `Refill between orders: ${configLabel(enabled)}`
+} as const;
 
 // Pastikan hanya aktif di halaman game utama (bukan /diving, /mancing, atau /berburu)
 export function isOjolEligiblePath(pathname: string): boolean {
@@ -97,15 +150,17 @@ export function start(): () => void {
 }
 
 function runOjol(life: Lifecycle): void {
+  const reportRun = trackRunState(life, "ojol");
   const savedStats = parseOjolStats(readStoredJson(STATS_KEY));
   const ojolConfig = parseOjolConfig(readStoredJson(CONFIG_KEY));
   const ojolStats: OjolStats = {
     ordersCompleted: savedStats.ordersCompleted,
     totalEarnedKoin: savedStats.totalEarnedKoin,
     lastFare: 0,
-    lastRoute: "-",
+    lastRoute: "–",
     phase: "IDLE",
-    statusMessage: "Siap narik kendara (Tanpa Batas 14 Jam & Auto-Kebutuhan)",
+    statusMessage: MESSAGE.readyPressStart,
+    statusTone: undefined,
     bars: { bensin: 100, kondisi: 100, kuota: 100 },
     narikMenit: 0,
     narikMaksMenit: 840,
@@ -128,6 +183,8 @@ function runOjol(life: Lifecycle): void {
   let lastGoTime = 0;
   const submittedSpbu = new WeakSet<Element>();
   let lastSpbuCheck = 0;
+  /** Run aktif tetapi tertahan kondisi (kode cek, penumpang turun, perlu ke SPBU) → Waiting. */
+  let waiting = false;
 
   /** Jeda milik lifecycle: setelah stop() janji tidak pernah selesai, jadi langkah berhenti di sini. */
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
@@ -149,10 +206,14 @@ function runOjol(life: Lifecycle): void {
   }
 
   function updateHUDView(): void {
+    const runState: ExecutionState = !ojolConfig.autoOjol ? "ready" : waiting ? "waiting" : "running";
+    reportRun(runState);
     hud?.update({
       autoOjol: ojolConfig.autoOjol,
+      runState,
       autoKebutuhan: ojolConfig.autoKebutuhan,
       statusMessage: ojolStats.statusMessage,
+      statusTone: ojolStats.statusTone,
       ordersCompleted: ojolStats.ordersCompleted,
       totalEarnedKoin: ojolStats.totalEarnedKoin,
       lastRoute: ojolStats.lastRoute,
@@ -163,11 +224,15 @@ function runOjol(life: Lifecycle): void {
     });
   }
 
-  function addLog(msg: string): void {
-    const time = new Date().toLocaleTimeString("id-ID", { hour12: false });
-    ojolStats.logs.unshift(`[${time}] ${msg}`);
+  function addLog(msg: string, tone?: Tone): void {
+    ojolStats.logs.unshift(logEntry(msg, tone));
     if (ojolStats.logs.length > 15) ojolStats.logs.pop();
     hud?.renderLogs(ojolStats.logs);
+  }
+
+  function setStatus(msg: string, tone?: Tone): void {
+    ojolStats.statusMessage = msg;
+    ojolStats.statusTone = tone;
   }
 
   function setAutopilot(active: boolean): void {
@@ -210,21 +275,21 @@ function runOjol(life: Lifecycle): void {
     if (!needed || ojolStats.hasTrip) return false;
 
     addLog(REFILL_LABELS[needed.resource]);
-    ojolStats.statusMessage = `🛒 Mengisi ${needed.name}...`;
+    setStatus(OJOL_STATUS.refilling(NEED_LABEL[needed.name]));
     updateHUDView();
 
     const result = await buyShopItem(needed.resource, DEFAULT_SHOPS, ojolStats.vehicle || "motor");
     if (life.disposed) return false;
     if (result.success) {
-      addLog(`✅ Berhasil isi ${needed.name} di ${result.shop}!`);
+      addLog(OJOL_STATUS.refilled(NEED_LABEL[needed.name], result.shop), "ok");
       ojolStats.spbuNeeded = false;
       await fetchOjolBars();
       updateHUDView();
       await sleep(humanJitter(600, 1000));
       return true;
     }
-    addLog(`⚠️ Gagal isi ${needed.name}: ${result.error}`);
-    if (needed.resource === "fuel") ojolStats.statusMessage = "Bawa kendaraan Ojol ke SPBU dan buka pompa.";
+    addLog(OJOL_STATUS.refillFailed(NEED_LABEL[needed.name], result.error), "warn");
+    if (needed.resource === "fuel") setStatus(OJOL_STATUS.takeToSpbu, "warn");
     return false;
   }
 
@@ -240,7 +305,7 @@ function runOjol(life: Lifecycle): void {
     const vehicle = panel.querySelector("b")?.textContent || "";
     const meter = panel.querySelector("small")?.textContent || "";
     if (!spbuVehicleMatches(vehicle, meter, ojolStats.vehicle)) {
-      ojolStats.statusMessage = "Pompa tidak cocok dengan kendaraan Ojol yang dipilih.";
+      setStatus(OJOL_STATUS.pumpMismatch, "warn");
       return;
     }
     if (full.getAttribute("aria-checked") !== "true") {
@@ -252,7 +317,7 @@ function runOjol(life: Lifecycle): void {
     submittedSpbu.add(dialog);
     button.click();
     lastKebutuhanCheckTime = 0;
-    addLog("Pengisian SPBU diminta untuk " + vehicle.trim());
+    addLog(OJOL_STATUS.refuelRequested(vehicle.trim()));
   }
 
   function toggleAutoOjol(): void {
@@ -260,12 +325,13 @@ function runOjol(life: Lifecycle): void {
     ojolConfig.autoOjol = next;
     saveSettings();
     if (next) {
-      addLog("▶ Auto-Ojol diaktifkan (Mode Otomatis)");
-      ojolStats.statusMessage = "Mencari order / mengecek perjalanan...";
+      addLog(OJOL_STATUS.started, "info");
+      setStatus(OJOL_STATUS.lookingForOrders);
     } else {
       setAutopilot(false);
-      addLog("⏹ Auto-Ojol dinonaktifkan");
-      ojolStats.statusMessage = "Nonaktif";
+      waiting = false;
+      addLog(OJOL_STATUS.stopped, "info");
+      setStatus(MESSAGE.readyPressStart);
     }
     updateHUDView();
   }
@@ -305,17 +371,19 @@ function runOjol(life: Lifecycle): void {
 
     const now = Date.now();
     if (now < retry409Until) {
-      ojolStats.statusMessage = `⏳ Penumpang sedang turun... coba lagi dalam ${Math.ceil((retry409Until - now) / 1000)}s`;
+      waiting = true;
+      setStatus(OJOL_STATUS.passengerRetry(Math.ceil((retry409Until - now) / 1000) * 1000), "wait");
       updateHUDView();
       return;
     }
     if (now < cooldownUntil) {
-      ojolStats.statusMessage = `⏳ Jeda istirahat alami... ${Math.ceil((cooldownUntil - now) / 1000)}s`;
+      setStatus(OJOL_STATUS.breakBeforeNext(Math.ceil((cooldownUntil - now) / 1000) * 1000), "wait");
       updateHUDView();
       return;
     }
 
     isProcessing = true;
+    waiting = false;
     try {
       const pump = document.querySelector('[data-testid="panel-isi"]');
       if (pump && ojolConfig.autoKebutuhan) {
@@ -335,6 +403,7 @@ function runOjol(life: Lifecycle): void {
     // 0. Auto-Kebutuhan: Periksa dan isi bensin, bengkel, atau kuota secara otomatis
     if (ojolConfig.autoKebutuhan) {
       const refilled = await checkAndRefillKebutuhan();
+      if (ojolStats.spbuNeeded) waiting = true;
       if (refilled || ojolStats.spbuNeeded || life.disposed) return;
     }
 
@@ -344,8 +413,8 @@ function runOjol(life: Lifecycle): void {
       setAutopilot(false);
       if (!arrivedDetectedAt) arrivedDetectedAt = Date.now();
       ojolStats.phase = "ARRIVED";
-      ojolStats.statusMessage = "📍 Sampai di tujuan! Membuka klaim ongkos...";
-      addLog("📍 Tiba di tujuan. Membuka klaim ongkos...");
+      setStatus(OJOL_STATUS.arrivedStatus);
+      addLog(OJOL_STATUS.arrivedLog);
       dispatchHumanClick(floatingTerimaBtn);
       await sleep(humanJitter(450, 750));
       return;
@@ -358,16 +427,16 @@ function runOjol(life: Lifecycle): void {
     const ojolLanjutBtn = document.querySelector<HTMLButtonElement>('[data-testid="ojol-lanjut"]');
     const ojolTungguBtn = document.querySelector('[data-testid="ojol-tunggu"]') ?? allButtons.find((b) => hasText(b, "Tunggu"));
     const ojolTungguTurunMsg = document.querySelector('[data-testid="ojol-tunggu-turun"]')
+      // ui-text-allow: game DOM text
       ?? Array.from(document.querySelectorAll("div, p, span")).find((el) => hasText(el, "Penumpang sedang turun"));
 
     // 2a-0. Jika sedang menunggu timer resmi penumpang turun (durasi minimal server)
     if (ojolTungguBtn || ojolTungguTurunMsg) {
       setAutopilot(false);
       ojolStats.phase = "WAITING_TURUN";
+      waiting = true;
       const remStr = (ojolTungguBtn?.textContent || "").match(/(\d+:\d+|\d+)/)?.[0] ?? "";
-      ojolStats.statusMessage = remStr
-        ? `⏳ Menunggu penumpang turun (${remStr})...`
-        : "⏳ Menunggu durasi minimal perjalanan selesai...";
+      setStatus(remStr ? OJOL_STATUS.waitingPassenger(remStr) : OJOL_STATUS.waitingMinTrip, "wait");
       return;
     }
 
@@ -377,10 +446,11 @@ function runOjol(life: Lifecycle): void {
     if (captchaImg || ojolCekInput) {
       setAutopilot(false);
       ojolStats.phase = "WAITING_VERIFICATION";
-      ojolStats.statusMessage = "🔐 Kode cek muncul — isi & kirim sendiri di game. Auto-Ojol menunggu.";
+      waiting = true;
+      setStatus(OJOL_STATUS.verificationStatus, "warn");
       if (!verificationNoticeShown) {
         verificationNoticeShown = true;
-        addLog("🔐 Kode cek pengemudi muncul. Auto-Ojol menunggu sampai kamu menyelesaikannya di game.");
+        addLog(OJOL_STATUS.verificationLog, "warn");
       }
       return;
     }
@@ -393,8 +463,8 @@ function runOjol(life: Lifecycle): void {
       if (!arrivedDetectedAt) arrivedDetectedAt = Date.now();
 
       ojolStats.phase = "CLAIMING";
-      ojolStats.statusMessage = "💰 Mencairkan ongkos ojol...";
-      addLog("💰 Mengklik Terima ongkos...");
+      setStatus(OJOL_STATUS.claimingStatus);
+      addLog(OJOL_STATUS.claimingLog);
       dispatchHumanClick(terimaOngkosBtn);
 
       // Amati apakah muncul penolakan 409 "Penumpang sedang turun"
@@ -402,7 +472,7 @@ function runOjol(life: Lifecycle): void {
       const alerts = Array.from(document.querySelectorAll("[role='alert'], p, div"));
       if (alerts.some((el) => hasText(el, "turun", "409"))) {
         retry409Until = Date.now() + (ojolConfig.retry409Seconds * 1000);
-        addLog(`⏳ Penumpang sedang turun (turun_detik 8). Menunggu ${ojolConfig.retry409Seconds}s...`);
+        addLog(OJOL_STATUS.passengerStillLeaving(ojolConfig.retry409Seconds), "wait");
         return;
       }
 
@@ -411,7 +481,7 @@ function runOjol(life: Lifecycle): void {
       ojolStats.ordersCompleted++;
       ojolStats.totalEarnedKoin += (ojolStats.lastFare || 3000);
       saveSettings();
-      addLog(`🎉 Ongkos berhasil diterima! Total: ${ojolStats.ordersCompleted} order.`);
+      addLog(OJOL_STATUS.fareReceived(ojolStats.ordersCompleted), "ok");
       // Cooldown sebelum mencari order berikutnya
       cooldownUntil = Date.now() + humanJitter(2200, 3800);
       return;
@@ -420,8 +490,8 @@ function runOjol(life: Lifecycle): void {
     // 2c. Jika tombol "Lanjut menyetir" muncul, klik untuk lanjut
     if (ojolLanjutBtn && !ojolLanjutBtn.disabled && isShown(ojolLanjutBtn)) {
       ojolStats.phase = "DRIVING";
-      ojolStats.statusMessage = "🚗 Melanjutkan menyetir di peta...";
-      addLog("🚗 Melanjutkan menyetir ke tujuan...");
+      setStatus(OJOL_STATUS.continueStatus);
+      addLog(OJOL_STATUS.continueLog);
       dispatchHumanClick(ojolLanjutBtn);
       setAutopilot(true);
       await sleep(600);
@@ -434,7 +504,7 @@ function runOjol(life: Lifecycle): void {
     // 2e. Jika ada perjalanan yang sedang berlangsung (Mode Otomatis progress bar)
     if (document.querySelectorAll('[role="progressbar"]').length > 0) {
       ojolStats.phase = "DRIVING";
-      ojolStats.statusMessage = "🚗 Sedang dalam perjalanan (Menjemput / Mengantar)...";
+      setStatus(OJOL_STATUS.onTrip);
       return;
     }
 
@@ -457,7 +527,7 @@ function runOjol(life: Lifecycle): void {
     if (modeContainer) {
       const targetBtn = Array.from(modeContainer.querySelectorAll("button")).find((b) => hasText(b, "Kendarai"));
       if (targetBtn && targetBtn.getAttribute("aria-pressed") !== "true") {
-        addLog("🎯 Memilih mode 'Kendarai' (Narik Tanpa Batas 14 Jam)");
+        addLog(OJOL_STATUS.selectMode);
         dispatchHumanClick(targetBtn);
         await sleep(humanJitter(300, 500));
         return;
@@ -469,7 +539,7 @@ function runOjol(life: Lifecycle): void {
       const items = Array.from(pilihanContainer.querySelectorAll('[data-testid="ojol-pilihan-item"]'));
       if (items.length > 0) {
         ojolStats.phase = "SELECTING";
-        ojolStats.statusMessage = `📋 Menilai ${items.length} tawaran order...`;
+        setStatus(OJOL_STATUS.comparingOffers(items.length));
 
         const parsedOrders: OrderCandidate[] = items.map((item) => {
           const parsed = parseOrderCardText(item.textContent || "");
@@ -483,10 +553,9 @@ function runOjol(life: Lifecycle): void {
 
         const best = evaluateOrders(parsedOrders, { strategy: ojolConfig.strategy, preferWarga: ojolConfig.preferWarga });
         if (best?.button && !best.button.disabled) {
-          const koin = (best.fareMilli / 1000).toFixed(1);
           ojolStats.lastFare = best.fareMilli;
-          ojolStats.lastRoute = `${koin} koin (${best.distance} petak)${best.warga ? " · Warga" : ""}`;
-          addLog(`💰 Memilih order ongkos tertinggi: ${koin} koin (${best.distance} petak)${best.warga ? " [Warga]" : ""}`);
+          ojolStats.lastRoute = OJOL_STATUS.lastOrder(best.fareMilli, best.distance, best.warga);
+          addLog(OJOL_STATUS.pickedOrder(best.fareMilli, best.distance, best.warga), "ok");
           dispatchHumanClick(best.button);
           await sleep(humanJitter(600, 900));
           return;
@@ -494,11 +563,12 @@ function runOjol(life: Lifecycle): void {
       }
     }
 
-    // 3c. Jika siap cari order: Klik "📲 Cari order"
+    // 3c. Jika siap cari order: klik tombol pencarian order di game.
+    // ui-text-allow: game DOM text
     if (cariBtn && !cariBtn.disabled && isShown(cariBtn) && hasText(cariBtn, "Cari order", "📲")) {
       ojolStats.phase = "SEARCHING";
-      ojolStats.statusMessage = "🔍 Meminta tawaran order baru...";
-      addLog("📲 Mencari order ojol (Mode Kendarai)...");
+      setStatus(OJOL_STATUS.requestingOffers);
+      addLog(OJOL_STATUS.searchingLog);
       dispatchHumanClick(cariBtn);
       await sleep(humanJitter(700, 1100));
     }
@@ -508,8 +578,10 @@ function runOjol(life: Lifecycle): void {
   async function driveStep(allButtons: HTMLButtonElement[]): Promise<boolean> {
     const lowerHas = (b: HTMLButtonElement, word: string): boolean => (b.textContent || "").trim().toLowerCase().includes(word);
     const hasWalk3DCanvas = !!document.querySelector("canvas");
+    // ui-text-allow: game DOM text
     const hasSelesaiJalanBtn = allButtons.some((b) => hasText(b, "Selesai jalan-jalan"));
     const walkNav = document.querySelector('[data-testid="walk-nav"]');
+    // ui-text-allow: game DOM text
     const kemudiGo = document.querySelector<HTMLButtonElement>('[data-testid="kemudi-go"]') ?? allButtons.find((b) => hasText(b, "Ikut jalan", "Berhenti", "Jalan"));
     const kemudiPutar = document.querySelector<HTMLElement>('[data-testid="kemudi-putar"]') ?? allButtons.find((b) => lowerHas(b, "putar"));
     const kemudiKiri = document.querySelector<HTMLElement>('[data-testid="kemudi-kiri"]') ?? allButtons.find((b) => lowerHas(b, "kiri"));
@@ -521,7 +593,8 @@ function runOjol(life: Lifecycle): void {
 
     if (!(hasWalk3DCanvas && (hasSelesaiJalanBtn || hasActiveRoute) && !isSheetOpen)) return false;
 
-    // Cek interaksi arah / persimpangan rute ("Pilih arah")
+    // Cek interaksi arah / persimpangan rute (teks game)
+    // ui-text-allow: game DOM text
     const isTunggu = Array.from(document.querySelectorAll("div, span, p, button")).some((el) => hasText(el, "Pilih arah", "Ketuk ← atau →"));
     const bannerText = (gpsBanner?.textContent || "").trim();
     const kemudiGoOn = !!(kemudiGo && (hasText(kemudiGo, "Berhenti") || kemudiGo.getAttribute("data-active") === "true"));
@@ -551,29 +624,29 @@ function runOjol(life: Lifecycle): void {
     };
     if (decision.action === "stop_for_turn" && kemudiGo) {
       lastGoTime = Date.now();
-      return press(kemudiGo, "🛑 Berhenti sejenak untuk persiapan belok/putar...");
+      return press(kemudiGo, OJOL_STATUS.stopForTurn);
     }
     if (decision.action === "kiri" && kemudiKiri) {
       lastTurnTime = Date.now();
-      return press(kemudiKiri, "↩️ Memilih arah belok kiri di persimpangan jalan");
+      return press(kemudiKiri, OJOL_STATUS.turnLeft);
     }
     if (decision.action === "kanan" && kemudiKanan) {
       lastTurnTime = Date.now();
-      return press(kemudiKanan, "↪️ Memilih arah belok kanan di persimpangan jalan");
+      return press(kemudiKanan, OJOL_STATUS.turnRight);
     }
     if (decision.action === "putar" && kemudiPutar) {
       lastPutarTime = Date.now();
-      return press(kemudiPutar, "🔄 Memutar balik arah kendaraan");
+      return press(kemudiPutar, OJOL_STATUS.uTurn);
     }
     if (decision.action === "jalan" && kemudiGo) {
       lastGoTime = Date.now();
-      return press(kemudiGo, "▶️ Mengaktifkan kemudi jalan");
+      return press(kemudiGo, OJOL_STATUS.resumeDriving);
     }
 
     ojolStats.phase = "DRIVING";
     setAutopilot(true);
     const sisa = describeRemaining(liveNavData, gpsBanner ? (gpsBanner.textContent ?? "") : null);
-    ojolStats.statusMessage = `🏍️ Mengemudi WASD ke tujuan ${sisa}...`;
+    setStatus(OJOL_STATUS.driving(sisa));
     return true;
   }
 
@@ -597,7 +670,7 @@ function runOjol(life: Lifecycle): void {
       onToggleAutoKebutuhan(enabled) {
         ojolConfig.autoKebutuhan = enabled;
         saveSettings();
-        addLog(`🛒 Auto-Kebutuhan ${enabled ? "diaktifkan (Auto SPBU, Bengkel, Kuota)" : "dinonaktifkan"}`);
+        addLog(OJOL_STATUS.refillOption(enabled), "info");
         updateHUDView();
       },
       onClose() {
@@ -606,7 +679,7 @@ function runOjol(life: Lifecycle): void {
           void chrome.storage.local.set({ [HUD_VISIBLE_KEY]: false });
         }
       }
-    }, life);
+    }, life, { devLinks: isDevBuild() });
 
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
       chrome.storage.local.get([HUD_VISIBLE_KEY], (res) => {

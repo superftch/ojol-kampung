@@ -24,22 +24,21 @@ export const ALL_NEEDS: readonly NeedKey[] = [...CHARACTER_NEEDS, ...OJOL_NEEDS]
 
 export interface NeedMeta {
   readonly label: string;
-  readonly icon: string;
   readonly group: "karakter" | "ojol";
 }
 
 export const NEED_META: Readonly<Record<NeedKey, NeedMeta>> = {
-  makan: { label: "Makan", icon: "🍚", group: "karakter" },
-  kesehatan: { label: "Kesehatan", icon: "💊", group: "karakter" },
-  fisik: { label: "Fisik", icon: "💪", group: "karakter" },
-  rekreasi: { label: "Rekreasi", icon: "🎡", group: "karakter" },
-  kebersihan: { label: "Kebersihan", icon: "🚿", group: "karakter" },
-  wc: { label: "WC", icon: "🚽", group: "karakter" },
-  penampilan: { label: "Penampilan", icon: "💇", group: "karakter" },
-  rumah: { label: "Rumah", icon: "🏠", group: "karakter" },
-  bensin: { label: "Bensin", icon: "⛽", group: "ojol" },
-  kendaraan: { label: "Mesin", icon: "🔧", group: "ojol" },
-  kuota: { label: "Kuota HP", icon: "📶", group: "ojol" }
+  makan: { label: "Makan", group: "karakter" },
+  kesehatan: { label: "Kesehatan", group: "karakter" },
+  fisik: { label: "Fisik", group: "karakter" },
+  rekreasi: { label: "Rekreasi", group: "karakter" },
+  kebersihan: { label: "Kebersihan", group: "karakter" },
+  wc: { label: "WC", group: "karakter" },
+  penampilan: { label: "Penampilan", group: "karakter" },
+  rumah: { label: "Rumah", group: "karakter" },
+  bensin: { label: "Bensin", group: "ojol" },
+  kendaraan: { label: "Mesin", group: "ojol" },
+  kuota: { label: "Kuota HP", group: "ojol" }
 };
 
 export const DEFAULT_THRESHOLDS: Readonly<Record<NeedKey, number>> = {

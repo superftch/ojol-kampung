@@ -5,14 +5,27 @@
 // oleh entrypoint main-world.
 import { isValidDivingConfig, type ShellOpenPayload, type SkipShell } from "../../core/messaging/contract.ts";
 import { makeDraggable } from "../../shared/draggable.ts";
-import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
+import { createArmedConfirm, ARMED_CONFIRM_WINDOW_MS } from "../../shared/armed-confirm.ts";
+import { UI_TEXT } from "../../shared/ui-text.ts";
+import { applyTabSelection, bindTabKeyboard, type TabElement } from "../../shared/tabs.ts";
 import { startFeature, type Disposer } from "../../shared/lifecycle.ts";
 
 import humanApiModule from "./human.ts";
 import routeApiModule from "./route.ts";
 import { KERANG_CONFIG, LAUT, generateKerangFallback, getTodayWIB } from "./seabed.ts";
+import { formatDuration, formatRatio } from "../../shared/format.ts";
 import {
   COMPASS_HUD_HTML,
+  DIVING_TEXT,
+  DIVING_TOGGLE_LABELS,
+  autopilotButtonHtml,
+  copiedLogText,
+  liveBadge,
+  liveBadgeText,
+  toggleButtonText,
+  DIVING_COMPASS_POS_KEY,
+  DIVING_RADAR_POS_KEY,
   compassDepth,
   compassDistHtml,
   compassIdleDepthHtml,
@@ -20,7 +33,7 @@ import {
   filterButtonHtml,
   fishSpawnListHtml,
   kerangItemHtml,
-  kerangItemStyle,
+  kerangItemState,
   radarHudHtml,
   routeSummaryHtml,
   targetCoordsHtml,
@@ -70,12 +83,12 @@ import {
 
 type AutopilotAction = "start" | "stop" | "skip";
 type AutopilotTarget = HudShell | { i: -1; fishOnly: true };
-type StyleProp = "color" | "display" | "background" | "transform" | "fill" | "filter" | "borderColor";
+type StyleProp = "display" | "transform";
 type ApMode = "idle" | "run" | "wait";
 
 interface StatusNote {
   text: string;
-  color: string;
+  tone?: Tone;
   until: number;
 }
 
@@ -96,12 +109,6 @@ interface LivePlayer {
   valid: boolean;
   source: string;
 }
-
-const AP_LABELS: Readonly<Record<ApMode, { compass: string; radar: string }>> = {
-  idle: { compass: "Auto Jalan", radar: "Mulai Auto Berenang ke sini" },
-  run: { compass: "STOP Auto Jalan", radar: "Batalkan Auto Berenang" },
-  wait: { compass: "STOP (jeda)", radar: "Batalkan Lanjutan Otomatis" }
-};
 
 const SWIM_SPEED_BTN_IDS: ReadonlyArray<readonly [SwimSpeed, string]> = [
   [1, "ks-swim-speed-1"],
@@ -218,8 +225,8 @@ export function start(): () => void {
     /** Penutup milik HUD yang sedang terpasang (drag); dilepas saat HUD dibuang. */
     let hudDisposers: Disposer[] = [];
 
-    function setNote(text: string, color: string, ms: number): void {
-      statusNote = { text, color: color || "#fbbf24", until: Date.now() + ms };
+    function setNote(text: string, tone: Tone | undefined, ms: number): void {
+      statusNote = { text, tone, until: Date.now() + ms };
     }
 
     function cancelChain(): void {
@@ -241,7 +248,7 @@ export function start(): () => void {
       updateAutopilotUI();
       const refresh = (): void => {
         const s = Math.max(0, Math.ceil((due - Date.now()) / 1000));
-        setNote(`⏳ ${why} · lanjut ${s} dtk (klik STOP untuk batal)`, "#38bdf8", 2500);
+        setNote(DIVING_TEXT.chainCountdown(why, formatDuration(s * 1000)), "wait", 2500);
       };
       refresh();
       chainTick = life.interval(refresh, 500);
@@ -275,11 +282,12 @@ export function start(): () => void {
     function startNextChain(): void {
       if (fishHuntEnabled && fishForceEnabled && fishQuotaLeft()) {
         sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
-        setNote("⚡🐟 Paksa Buru: mengabaikan kerang...", "#38bdf8", 30000);
+        setNote(DIVING_TEXT.forceFishHunt, "info", 30000);
         return;
       }
       if (fishHuntEnabled && fishForceEnabled) {
-        setNote(`🐟 Kuota ikan penuh (${liveTangkapan.hariIni}/${liveTangkapan.perHari}, tas ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}): lanjut kerang`, "#fbbf24", 15000);
+        setNote(DIVING_TEXT.fishQuotaFull(formatRatio(liveTangkapan.hariIni, liveTangkapan.perHari),
+          formatRatio(liveTangkapan.tasCount, liveTangkapan.tasMaks)), "warn", 15000);
       }
       const next = getNextChainShell();
       console.log("[DivingChain] pilih berikutnya:", next ? "#" + next.i : "tidak ada",
@@ -288,11 +296,11 @@ export function start(): () => void {
         clearChainFailures();
         if (fishHuntEnabled && fishHuntMode === "all" && fishQuotaLeft()) {
           sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
-          setNote("🐟 Berburu sisa ikan terdekat...", "#38bdf8", 30000);
+          setNote(DIVING_TEXT.huntRemainingFish, "info", 30000);
           return;
         }
         updateAutopilotUI();
-        setNote("Tidak ada kerang lagi di rute ini", "#22c55e", 60000);
+        setNote(DIVING_TEXT.routeEmpty, "ok", 60000);
         return;
       }
       selectKerangTarget(next);
@@ -467,8 +475,8 @@ export function start(): () => void {
         liveTangkapan.perHari = tk.perHari ?? liveTangkapan.perHari;
         liveTangkapan.tasCount = tk.tasCount ?? liveTangkapan.tasCount;
         liveTangkapan.tasMaks = tk.tasMaks ?? liveTangkapan.tasMaks;
-        setTextIfChanged(byId("ks-fish-hunt-status"),
-          `Tangkapan: ${liveTangkapan.hariIni}/${liveTangkapan.perHari} · Tas: ${liveTangkapan.tasCount}/${liveTangkapan.tasMaks}`);
+        setTextIfChanged(byId("ks-fish-hunt-status"), DIVING_TEXT.catchStatus(
+          formatRatio(liveTangkapan.hariIni, liveTangkapan.perHari), formatRatio(liveTangkapan.tasCount, liveTangkapan.tasMaks)));
         const listEl = byId("ks-fish-spawn-list");
         if (listEl && tk.spawns.length > 0) {
           // Tick datang 20x/detik: bangun ulang daftar hanya bila HTML-nya berubah (hindari reflow).
@@ -484,10 +492,10 @@ export function start(): () => void {
         setTextIfChanged(byId("ks-diving-live-action"), tick.liveAction);
         const livePill = byId("ks-diving-live-pill");
         if (livePill) {
-          const isLive = isAutopilotRunning || chainPending;
-          const live = isLive ? "true" : "false";
-          if (livePill.getAttribute("data-live") !== live) livePill.setAttribute("data-live", live);
-          setTextIfChanged(livePill, isLive ? "LIVE" : "IDLE");
+          const state = liveBadge(isAutopilotRunning, chainPending);
+          const live = state === "ready" ? "false" : "true";
+          if (livePill.dataset.live !== live) livePill.dataset.live = live;
+          setTextIfChanged(livePill, liveBadgeText(state));
         }
       }
     });
@@ -502,9 +510,9 @@ export function start(): () => void {
       refreshShellRoute();
 
       if (opened.autoChain) {
-        scheduleChain(chainGapMs(), `Kerang #${k.i} terbuka`);
+        scheduleChain(chainGapMs(), DIVING_TEXT.opened(k.i));
       } else {
-        setNote(`✅ Kerang #${k.i} terbuka`, "#22c55e", 6000);
+        setNote(DIVING_TEXT.opened(k.i), "ok", 6000);
       }
     });
 
@@ -530,7 +538,7 @@ export function start(): () => void {
       }
       if (st.reason === "fish_done") {
         renderList();
-        setNote(`🐟 ${stopReasonText(st.reason)}`, "#22c55e", 8000);
+        setNote(DIVING_TEXT.fishHuntDone, "ok", 8000);
         return;
       }
 
@@ -549,13 +557,13 @@ export function start(): () => void {
         if (autoChain) {
           scheduleChain(1500, `Kerang #${k.i} ${why}`);
         } else {
-          setNote(`Kerang #${k.i} ${why}`, "#fbbf24", 15000);
+          setNote(`Kerang #${k.i} ${why}`, "warn", 15000);
         }
       } else {
         cancelChain();
         clearChainFailures();
         renderList();
-        setNote(`⏹ Berhenti: ${why}`, "#fbbf24", 15000);
+        setNote(DIVING_TEXT.stopped(why), "warn", 15000);
       }
     });
 
@@ -593,7 +601,6 @@ export function start(): () => void {
         if (!btn) continue;
         const active = val === swimSpeedMult;
         btn.ariaPressed = String(active);
-        btn.style.fontWeight = active ? "bold" : "normal";
       }
     }
 
@@ -774,14 +781,14 @@ export function start(): () => void {
       compass.id = "ks-compass-hud";
       compass.className = "ks-hud ks-hud--compass";
       compass.role = "region";
-      compass.ariaLabel = "Kompas Diving";
-      compass.style.cssText = "position:fixed;z-index:99998;";
+      compass.ariaLabel = DIVING_TEXT.compassLabel;
+      compass.setAttribute?.("data-activity", "diving");
       compass.innerHTML = COMPASS_HUD_HTML;
       document.body.appendChild(compass);
 
       hudDisposers.push(life.add(makeDraggable(compass, {
         handle: compass,
-        storageKey: "ks_hud_pos_compass"
+        storageKey: DIVING_COMPASS_POS_KEY
       })));
 
       const apBtn = byId("ks-hud-autopilot-btn");
@@ -811,7 +818,7 @@ export function start(): () => void {
           sendAutopilotCommand("stop");
         } else if (wasChain) {
           clearChainFailures();
-          setNote("⏹ Rantai dihentikan", "#fbbf24", 8000);
+          setNote(DIVING_TEXT.chainCancelled, "info", 8000);
           updateAutopilotUI();
         }
       } else {
@@ -837,22 +844,21 @@ export function start(): () => void {
     // Tampilan tombol dihitung dari status nyata (isAutopilotRunning, chainPending), bukan
     // dari argumen event, lalu disinkronkan tiap frame. Jadi tombol tidak bisa tertinggal
     // walau satu event gagal diproses atau HUD dibuat ulang saat pindah halaman.
-    //   idle = biru "Auto Jalan" | run = merah berdenyut "STOP" | wait = kuning berdenyut "STOP (jeda)"
+    //   idle = "Start" (ikon start) | run = "Stop" (ikon stop) | wait = "Stop (waiting)"
     function autopilotMode(): ApMode {
       return isAutopilotRunning ? "run" : chainPending ? "wait" : "idle";
     }
 
     function syncAutopilotUI(): void {
       const mode = autopilotMode();
-      const labels = AP_LABELS[mode];
-      for (const [id, label] of [
-        ["ks-hud-autopilot-btn", labels.compass],
-        ["ks-radar-autopilot-btn", labels.radar]
+      for (const [id, variant] of [
+        ["ks-hud-autopilot-btn", "compass"],
+        ["ks-radar-autopilot-btn", "radar"]
       ] as const) {
         const button = byId(id);
         if (button && button.dataset.apMode !== mode) {
           button.dataset.apMode = mode;
-          button.textContent = label;
+          button.innerHTML = autopilotButtonHtml(mode, variant);
         }
       }
     }
@@ -881,6 +887,9 @@ export function start(): () => void {
     const setHtml = (el: HTMLElement | null, v: string): void => hudSet(el, "html", v, (e, x) => { e.innerHTML = x; });
     const setStyle = (el: HTMLElement | null, prop: StyleProp, v: string): void =>
       hudSet(el, `style:${prop}`, v, (e, x) => { e.style[prop] = x; });
+    /** State presentasi lewat data-* (warna di hud.css, bukan dari JS). */
+    const setData = (el: HTMLElement | null, key: string, v: string): void =>
+      hudSet(el, `data:${key}`, v, (e, x) => { e.dataset[key] = x; });
 
     // Update Loop Panah Penunjuk Arah (60 FPS) dengan Rumus Game Asli.
     // Hanya boleh ada satu loop; dihentikan saat keluar dari /diving atau HUD dilepas.
@@ -921,32 +930,22 @@ export function start(): () => void {
 
         if (!selectedKerang) {
           const stats = getPotensiStats();
-          if (titleEl) {
-            if (shk) {
-              setText(titleEl, shk.text);
-              setStyle(titleEl, "color", shk.color);
-            } else if (note) {
-              setText(titleEl, note.text);
-              setStyle(titleEl, "color", note.color);
-            } else {
-              setText(titleEl, stats.availablePotensi > 0 ? "Pilih Target Kerang di Radar" : "🎉 Semua Kerang Potensi Selesai!");
-              setStyle(titleEl, "color", stats.availablePotensi > 0 ? "#38bdf8" : "#22c55e");
-            }
-          }
+          if (shk) setToneText(titleEl, shk.text, shk.tone);
+          else if (note) setToneText(titleEl, note.text, note.tone);
+          else if (stats.availablePotensi > 0) setToneText(titleEl, DIVING_TEXT.pickTarget);
+          else setToneText(titleEl, DIVING_TEXT.allPearlKerangDone, "ok");
           if (badgeEl) {
             setStyle(badgeEl, "display", mode === "wait" ? "inline-block" : "none");
-            setText(badgeEl, "JEDA");
-            setStyle(badgeEl, "background", "#d97706");
+            setText(badgeEl, liveBadgeText("waiting"));
+            setData(badgeEl, "state", "waiting");
           }
           setHtml(distEl, compassIdleDistHtml(stats));
           setHtml(depthEl, compassIdleDepthHtml(stats));
+          if (depthEl) delete depthEl.dataset.tone;
           shownDeg = null;
-          if (arrowSvg) {
-            setStyle(arrowSvg, "transform", "rotate(0deg)");
-            setStyle(arrowSvg, "fill", "#94a3b8");
-            setStyle(arrowSvg, "filter", "none");
-          }
-          setStyle(compassBox, "borderColor", shk ? "#ef4444" : mode === "wait" ? "#f59e0b" : "rgba(255,255,255,0.2)");
+          if (arrowSvg) setStyle(arrowSvg, "transform", "rotate(0deg)");
+          setData(compassBox, "arrow", "idle");
+          setData(compassBox, "frame", shk ? "shark" : mode === "wait" ? "wait" : "idle");
           return;
         }
 
@@ -957,52 +956,31 @@ export function start(): () => void {
         shownDeg = smoothAngleDeg(shownDeg, deg, frameDt);
         if (arrowSvg) {
           setStyle(arrowSvg, "transform", `rotate(${shownDeg.toFixed(1)}deg)`);
-          if (dist3D <= 3.2) {
-            setStyle(arrowSvg, "fill", "#22c55e");
-            setStyle(arrowSvg, "filter", "drop-shadow(0 0 10px #22c55e)");
-            setStyle(compassBox, "borderColor", "#22c55e");
-          } else {
-            const color = isAutopilotRunning ? "#38bdf8" : (target.badgeColor || "#00e5ff");
-            setStyle(arrowSvg, "fill", color);
-            setStyle(arrowSvg, "filter", `drop-shadow(0 0 8px ${color})`);
-            setStyle(compassBox, "borderColor", shk ? "#ef4444" : isAutopilotRunning ? "#ef4444" : mode === "wait" ? "#f59e0b" : color);
-          }
         }
+        const near = dist3D <= 3.2;
+        setData(compassBox, "arrow", near ? "near" : isAutopilotRunning ? "run" : target.kategori);
+        setData(compassBox, "frame", near ? "near" : shk ? "shark" : isAutopilotRunning ? "run" : mode === "wait" ? "wait" : target.kategori);
 
-        if (titleEl) {
-          if (shk) {
-            setText(titleEl, shk.text);
-            setStyle(titleEl, "color", shk.color);
-          } else if (note && !isAutopilotRunning) {
-            setText(titleEl, note.text);
-            setStyle(titleEl, "color", note.color);
-          } else if (isAutopilotRunning) {
-            if (autopilotAvoidMode === "manual") {
-              setText(titleEl, `🎮 Kendali manual, lepas tombol untuk lanjut → Kerang #${target.i}`);
-              setStyle(titleEl, "color", "#a78bfa");
-            } else if (autopilotAvoidMode === "recover") {
-              setText(titleEl, `🛟 Lepas dari batu → Kerang #${target.i}`);
-              setStyle(titleEl, "color", "#fbbf24");
-            } else if (autopilotAvoidMode === "avoid" || autopilotAvoidMode === "blocked") {
-              setText(titleEl, `🪨 Menghindari batu → Kerang #${target.i}`);
-              setStyle(titleEl, "color", "#fbbf24");
-            } else {
-              setText(titleEl, `🚀 Auto Berenang ke Kerang #${target.i}...`);
-              setStyle(titleEl, "color", "#38bdf8");
-            }
-          } else if (dist3D <= 3.2) {
-            setText(titleEl, `🎯 SIAP BUKA! Kerang #${target.i}`);
-            setStyle(titleEl, "color", "#22c55e");
-          } else {
-            setText(titleEl, `Kerang #${target.i} (${target.kategori === "langka" ? "💎 300 Koin" : "🟡 100 Koin"})`);
-            setStyle(titleEl, "color", target.badgeColor || "#38bdf8");
-          }
+        if (shk) {
+          setToneText(titleEl, shk.text, shk.tone);
+        } else if (note && !isAutopilotRunning) {
+          setToneText(titleEl, note.text, note.tone);
+        } else if (isAutopilotRunning) {
+          if (autopilotAvoidMode === "manual") setToneText(titleEl, DIVING_TEXT.manualTo(target.i), "info");
+          else if (autopilotAvoidMode === "recover") setToneText(titleEl, DIVING_TEXT.recoverTo(target.i), "warn");
+          else if (autopilotAvoidMode === "avoid" || autopilotAvoidMode === "blocked") setToneText(titleEl, DIVING_TEXT.avoidTo(target.i), "warn");
+          else setToneText(titleEl, DIVING_TEXT.swimmingTo(target.i), "info");
+        } else if (near) {
+          setToneText(titleEl, DIVING_TEXT.readyToOpen(target.i), "ok");
+        } else {
+          setToneText(titleEl, DIVING_TEXT.shellReward(target.i, target.kategori === "langka"));
         }
 
         if (badgeEl) {
           setStyle(badgeEl, "display", "inline-block");
-          setText(badgeEl, isAutopilotRunning ? "AUTO" : mode === "wait" ? "JEDA" : (target.kategori === "langka" ? "LANGKA" : "POTENSIAL"));
-          setStyle(badgeEl, "background", isAutopilotRunning ? "#0284c7" : mode === "wait" ? "#d97706" : (target.badgeColor || "#0284c7"));
+          setText(badgeEl, isAutopilotRunning ? liveBadgeText("running") : mode === "wait" ? liveBadgeText("waiting")
+            : DIVING_TEXT.categoryBadge(target.kategori === "langka"));
+          setData(badgeEl, "state", isAutopilotRunning ? "running" : mode === "wait" ? "waiting" : target.kategori);
         }
 
         setHtml(distEl, compassDistHtml(dist3D));
@@ -1010,7 +988,7 @@ export function start(): () => void {
         if (depthEl) {
           const depth = compassDepth(dd, target.d);
           setHtml(depthEl, depth.html);
-          setStyle(depthEl, "color", depth.color);
+          setData(depthEl, "tone", depth.tone);
         }
 
         const now = Date.now();
@@ -1034,7 +1012,7 @@ export function start(): () => void {
       const btn = byId(id);
       if (!btn) return;
       const render = (): void => {
-        btn.textContent = `${label}: ${get() ? "ON" : "OFF"}`;
+        btn.textContent = toggleButtonText(label, get());
         btn.ariaPressed = String(get());
       };
       render();
@@ -1049,7 +1027,7 @@ export function start(): () => void {
     function copyDiagnosticLog(copyBtn: HTMLElement): void {
       const flash = (t: string): void => {
         copyBtn.textContent = t;
-        life.timeout(() => { copyBtn.textContent = "📋 Salin Log Diagnostik"; }, 2500);
+        life.timeout(() => { copyBtn.textContent = DIVING_TEXT.copyLog; }, 2500);
       };
       let answered = false;
       const stopListening = life.listen<CustomEvent<unknown>>(window, "ks_diving_dump_result", (ev) => {
@@ -1059,17 +1037,17 @@ export function start(): () => void {
         const fallback = (): void => {
           const ta = document.createElement("textarea");
           ta.value = text;
-          ta.style.cssText = "position:fixed;left:8px;bottom:8px;width:420px;height:160px;z-index:2147483647;font-size:10px;";
+          ta.className = "ks-diving-copy-fallback";
           document.body.appendChild(ta);
           ta.select();
           let ok = false;
           try { ok = document.execCommand("copy"); } catch { /* tidak didukung */ }
           if (ok) ta.remove();
-          flash(ok ? "✅ Log tersalin" : "⚠️ Salin manual dari kotak teks");
+          flash(ok ? copiedLogText(text) : DIVING_TEXT.copyManual);
         };
         const clipboard = navigator.clipboard as Clipboard | undefined;
         if (typeof clipboard?.writeText === "function") {
-          clipboard.writeText(text).then(() => flash("✅ Log tersalin"), fallback);
+          clipboard.writeText(text).then(() => flash(copiedLogText(text)), fallback);
         } else {
           fallback();
         }
@@ -1078,9 +1056,45 @@ export function start(): () => void {
       life.timeout(() => {
         if (!answered) {
           stopListening();
-          flash("⚠️ Log belum siap (muat ulang tab)");
+          flash(DIVING_TEXT.logNotReady);
         }
       }, 1500);
+    }
+
+    // Reset daftar kerang terbuka: aksi massal tak dapat dibatalkan → armed confirm
+    // (UX-GUIDELINES §4.3), menggantikan confirm() yang memblokir loop kompas & halaman game.
+    // Kunci = isi openedSet: kerang baru terbuka saat armed memaksa konfirmasi ulang.
+    const resetConfirm = createArmedConfirm(() => Date.now());
+    const resetKey = (): string => `reset:${[...openedSet].sort((a, b) => a - b).join(",")}`;
+
+    function syncResetButton(): void {
+      const btn = byId<HTMLButtonElement>("ks-reset-opened-btn");
+      if (!btn) return;
+      const armedKey = resetConfirm.armedKey();
+      if (armedKey !== null && armedKey !== resetKey()) resetConfirm.disarm();
+      const armed = resetConfirm.armedKey() !== null;
+      const text = armed ? DIVING_TEXT.resetOpenedArmed(openedSet.size) : DIVING_TEXT.resetOpened;
+      if (btn.textContent !== text) btn.textContent = text;
+      btn.dataset.armed = armed ? "true" : "false";
+      btn.title = armed ? UI_TEXT.confirmHint : "";
+      btn.disabled = openedSet.size === 0;
+    }
+
+    function bindResetOpened(btn: HTMLElement): void {
+      btn.onclick = () => {
+        if (openedSet.size === 0) return;
+        const result = resetConfirm.press(resetKey());
+        if (result === "ignored") return;
+        if (result === "confirmed") {
+          openedSet.clear();
+          saveOpened();
+          refreshShellRoute();
+        } else {
+          life.timeout(syncResetButton, ARMED_CONFIRM_WINDOW_MS + 50);
+        }
+        syncResetButton();
+      };
+      syncResetButton();
     }
 
     // Floating Radar HUD di Pojok Kanan
@@ -1090,10 +1104,10 @@ export function start(): () => void {
       const hud = document.createElement("div");
       hud.id = "ks-diving-radar-hud";
       hud.className = "ks-hud";
+      hud.setAttribute?.("data-activity", "diving");
       // Opsional: DOM tiruan di tes tidak mengimplementasikan setAttribute.
       hud.setAttribute?.("aria-labelledby", "ks-diving-radar-hud-title");
       hud.setAttribute?.("role", "region");
-      hud.style.cssText = "position:fixed;--hud-top:min(12px, 18dvh);top:var(--hud-top);right:12px;width:364px;z-index:99999;display:flex;flex-direction:column;overflow:hidden;";
       hud.innerHTML = radarHudHtml({
         fishHunt: fishHuntEnabled,
         fishMode: fishHuntMode,
@@ -1108,28 +1122,28 @@ export function start(): () => void {
 
       hudDisposers.push(life.add(makeDraggable(hud, {
         handle: byId("ks-radar-header") ?? undefined,
-        storageKey: "ks_hud_pos_diving_radar"
+        storageKey: DIVING_RADAR_POS_KEY
       })));
 
       bindMinimize({
         button: byId("ks-radar-toggle"),
         body: byId("ks-radar-content"),
-        storageKey: minimizeStorageKey("ks_hud_pos_diving_radar"),
+        storageKey: minimizeStorageKey(DIVING_RADAR_POS_KEY),
         shownDisplay: "block"
       });
 
       const savedTab = storageGet(STORAGE_KEYS.activeTab);
       const initialTab: DivingTab = isDivingTab(savedTab) ? savedTab : "main";
 
+      const divingTab = (id: DivingTab): TabElement | null => byId(`ks-diving-tab-${id}`);
+
       function switchDivingTab(tabId: DivingTab): void {
         storageSet(STORAGE_KEYS.activeTab, tabId);
         for (const id of DIVING_TABS) {
-          const tabBtn = byId(`ks-diving-tab-${id}`);
           const panel = byId(`ks-diving-panel-${id}`);
-          const active = id === tabId;
-          if (tabBtn) tabBtn.ariaSelected = String(active);
-          if (panel) panel.style.display = active ? "block" : "none";
+          if (panel) panel.style.display = id === tabId ? "block" : "none";
         }
+        applyTabSelection(DIVING_TABS, tabId, divingTab);
         if (tabId === "tracker") {
           void refreshTrackerStats();
         }
@@ -1139,6 +1153,7 @@ export function start(): () => void {
         const tabBtn = byId(`ks-diving-tab-${id}`);
         if (tabBtn) tabBtn.onclick = () => switchDivingTab(id);
       }
+      hudDisposers.push(life.add(bindTabKeyboard({ ids: DIVING_TABS, tab: divingTab, panelId: (id) => `ks-diving-panel-${id}`, select: switchDivingTab })));
       switchDivingTab(initialTab);
 
       function updateFilterButtons(): void {
@@ -1185,15 +1200,7 @@ export function start(): () => void {
       if (copyBtn) copyBtn.onclick = () => copyDiagnosticLog(copyBtn);
 
       const resetBtn = byId("ks-reset-opened-btn");
-      if (resetBtn) {
-        resetBtn.onclick = () => {
-          if (confirm("Hapus riwayat buka yang disimpan radar?")) {
-            openedSet.clear();
-            saveOpened();
-            refreshShellRoute();
-          }
-        };
-      }
+      if (resetBtn) bindResetOpened(resetBtn);
       const trackerRefreshBtn = byId("ks-tracker-refresh-btn");
       if (trackerRefreshBtn) {
         trackerRefreshBtn.onclick = () => { void refreshTrackerStats(); };
@@ -1227,15 +1234,15 @@ export function start(): () => void {
       bindCheckbox("ks-anti-rugi-check", antiRugiEnabled, setAntiRugiEnabled);
       broadcastFishHuntConfig();
 
-      bindToggleButton("ks-fish-esp2d", "🐟 ESP 2D", () => fishEsp2dEnabled, (on) => {
+      bindToggleButton("ks-fish-esp2d", DIVING_TOGGLE_LABELS.fishEsp, () => fishEsp2dEnabled, (on) => {
         fishEsp2dEnabled = on;
         broadcastFishWallhackConfig();
       });
-      bindToggleButton("ks-shell-esp2d", "🐚 ESP Kerang", () => shellEsp2dEnabled, (on) => {
+      bindToggleButton("ks-shell-esp2d", DIVING_TOGGLE_LABELS.shellEsp, () => shellEsp2dEnabled, (on) => {
         shellEsp2dEnabled = on;
         broadcastShellWallhackConfig();
       });
-      bindToggleButton("ks-fish-chams3d", "🩻 Chams 3D", () => fishChams3dEnabled, (on) => {
+      bindToggleButton("ks-fish-chams3d", DIVING_TOGGLE_LABELS.fishChams, () => fishChams3dEnabled, (on) => {
         fishChams3dEnabled = on;
         broadcastFishWallhackConfig();
       });
@@ -1245,7 +1252,6 @@ export function start(): () => void {
           if (!btn) continue;
           const active = flt === fishWallhackFilter;
           btn.ariaPressed = String(active);
-          btn.style.fontWeight = active ? "700" : "";
         }
       };
       for (const [flt, id] of FISH_WALLHACK_FLT_IDS) {
@@ -1283,7 +1289,7 @@ export function start(): () => void {
           } else {
             setDailySkip(k, true);
             refreshShellRoute();
-            setNote(`Kerang #${k.i} dilewati`, "#fbbf24", 15000);
+            setNote(DIVING_TEXT.skippedShell(k.i), "info", 15000);
           }
           byId("ks-pick-nearest")?.focus?.();
         };
@@ -1317,12 +1323,12 @@ export function start(): () => void {
       return potensiStats(allKerang, shellStatus);
     }
 
-    function trackerRow(text: string, color: string, time: string, gapStyle: string): HTMLDivElement {
+    function trackerRow(text: string, toneClass: string, time: string, card: boolean): HTMLDivElement {
       const row = document.createElement("div");
-      row.style.cssText = gapStyle;
+      row.className = card ? "ks-diving-row ks-diving-row--card" : "ks-diving-row";
       const left = document.createElement("span");
       left.textContent = text;
-      left.style.color = color;
+      left.className = toneClass;
       const right = document.createElement("span");
       right.textContent = time.slice(0, 8);
       row.appendChild(left);
@@ -1338,25 +1344,25 @@ export function start(): () => void {
 
       const st = liveTrackerStats;
       if (!st) {
-        if (sumEl) sumEl.textContent = "Belum ada data tracker hari ini.";
+        if (sumEl) sumEl.textContent = DIVING_TEXT.noHistoryToday;
         return;
       }
 
       if (sumEl) {
-        sumEl.textContent = `Kerang dibuka: ${st.totalOpened || 0} · 💎 300: ${st.langkaFound || 0}/2 · 🟡 100: ${st.biasaFound || 0}/5`;
+        sumEl.textContent = DIVING_TEXT.historySummary(st.totalOpened || 0, st.langkaFound || 0, st.biasaFound || 0);
       }
 
       if (pearlsEl) {
         if (st.pearlsFound.length === 0) {
-          pearlsEl.textContent = "Belum ada mutiara tercatat hari ini.";
+          pearlsEl.textContent = DIVING_TEXT.noPearlsToday;
         } else {
           pearlsEl.innerHTML = "";
           for (const p of st.pearlsFound) {
             pearlsEl.appendChild(trackerRow(
-              `${p.langka ? "💎 300" : "🟡 100"} · ${p.username || "Anonim"} (#${p.shellIndex})`,
-              p.langka ? "#c084fc" : "#facc15",
+              DIVING_TEXT.pearlRow(p.langka, p.username || DIVING_TEXT.anonymous, String(p.shellIndex)),
+              p.langka ? "ks-hud__tone-accent" : "ks-hud__tone-warn",
               p.jamWib,
-              "display:flex;justify-content:space-between;gap:6px;background:rgba(255,255,255,0.04);padding:4px 6px;border-radius:4px;"
+              true
             ));
           }
         }
@@ -1365,16 +1371,15 @@ export function start(): () => void {
       if (recentEl) {
         const recent = [...st.recentOpenings].reverse();
         if (recent.length === 0) {
-          recentEl.textContent = "Belum ada pembukaan kerang tercatat.";
+          recentEl.textContent = DIVING_TEXT.noOpeningsToday;
         } else {
           recentEl.innerHTML = "";
           for (const r of recent) {
-            const icon = r.isi === "mutiara" ? (r.langka ? "💎" : "🟡") : "🐚";
             recentEl.appendChild(trackerRow(
-              `${icon} ${r.username || "Anonim"} buka #${r.shellIndex} (${r.isi})`,
-              r.isi === "mutiara" ? "#4ade80" : "var(--hud-muted)",
+              DIVING_TEXT.openingRow(r.username || DIVING_TEXT.anonymous, r.shellIndex, DIVING_TEXT.openedContents(r.isi, r.langka)),
+              r.isi === "mutiara" ? "ks-hud__tone-ok" : "ks-hud__tone-muted",
               r.jamWib,
-              "display:flex;justify-content:space-between;gap:6px;"
+              false
             ));
           }
         }
@@ -1402,7 +1407,7 @@ export function start(): () => void {
         const hasPearl = lastPearlShellIndex === k.i || Boolean(pearlEl);
         const isLangka = hasPearl && (pearlText.toLowerCase().includes("langka") || k.kategori === "langka");
         const payload: ShellOpenPayload = {
-          username: playerUsername || "Anonim",
+          username: playerUsername || "Anonim", // ui-text-allow: nilai payload server (tracker), bukan teks UI
           hari: today,
           shellIndex: k.i,
           kategori: k.kategori,
@@ -1445,9 +1450,9 @@ export function start(): () => void {
     function updatePotensiStatsUI(): void {
       const stats = getPotensiStats();
 
-      setTextById("ks-potensi-available-num", `${stats.availablePotensi} / ${stats.totalPotensi} sisa`);
-      setTextById("ks-stat-langka-count", `${stats.langkaAvailable} / ${stats.langkaTotal} sisa`);
-      setTextById("ks-stat-biasa-count", `${stats.biasaAvailable} / ${stats.biasaTotal} sisa`);
+      setTextById("ks-potensi-available-num", DIVING_TEXT.potentialLeft(stats.availablePotensi, stats.totalPotensi));
+      setTextById("ks-stat-langka-count", DIVING_TEXT.potentialLeft(stats.langkaAvailable, stats.langkaTotal));
+      setTextById("ks-stat-biasa-count", DIVING_TEXT.potentialLeft(stats.biasaAvailable, stats.biasaTotal));
 
       const prob = routeApiModule.computePearlProbabilities({
         langkaAvailable: stats.langkaAvailable,
@@ -1457,39 +1462,39 @@ export function start(): () => void {
       });
       const elLangkaProb = byId("ks-stat-langka-prob");
       if (elLangkaProb) {
-        elLangkaProb.textContent = `Peluang: ~${prob.prob300Pct}%`;
-        elLangkaProb.style.color = prob.prob300Pct > 0 ? "var(--hud-accent)" : "#ef4444";
+        elLangkaProb.textContent = DIVING_TEXT.chance(prob.prob300Pct);
+        elLangkaProb.dataset.tone = prob.prob300Pct > 0 ? "ok" : "fail";
       }
       const elBiasaProb = byId("ks-stat-biasa-prob");
       if (elBiasaProb) {
-        elBiasaProb.textContent = `Peluang: ~${prob.prob100Pct}%`;
-        elBiasaProb.style.color = prob.prob100Pct > 0 ? "#facc15" : "#ef4444";
+        elBiasaProb.textContent = DIVING_TEXT.chance(prob.prob100Pct);
+        elBiasaProb.dataset.tone = prob.prob100Pct > 0 ? "ok" : "fail";
       }
       const elServer = byId("ks-stat-mutiara-server");
       if (elServer) {
         const pearlsList = liveTrackerStats?.pearlsFound ?? [];
         const trackerSummary = pearlsList.length > 0
-          ? ` · Tracker: ${pearlsList.map((p) => `${p.langka ? "💎" : "🟡"}${p.username} (${p.jamWib.slice(0, 5)})`).join(", ")}`
-          : ((liveTrackerStats?.totalOpened ?? 0) > 0 ? ` · Tracker: ${liveTrackerStats?.totalOpened} kerang dibuka` : "");
+          ? DIVING_TEXT.foundBy(pearlsList.map((p) => DIVING_TEXT.finder(p.username, p.langka, p.jamWib.slice(0, 5))).join(", "))
+          : ((liveTrackerStats?.totalOpened ?? 0) > 0 ? DIVING_TEXT.openedToday(liveTrackerStats?.totalOpened ?? 0) : "");
         if (prob.serverRemaining !== null) {
           elServer.hidden = false;
-          elServer.textContent = `💎 Mutiara hari ini: ${prob.serverRemaining} / ${prob.serverTotal} tersisa${trackerSummary}`;
-          elServer.style.color = prob.serverRemaining > 0 ? "#4ade80" : "#ef4444";
+          elServer.textContent = `${DIVING_TEXT.mutiaraToday(prob.serverRemaining, prob.serverTotal)}${trackerSummary}`;
+          elServer.dataset.tone = prob.serverRemaining > 0 ? "ok" : "fail";
         } else if (trackerSummary) {
           elServer.hidden = false;
-          elServer.textContent = `📊 ${trackerSummary.replace(/^ · /, "")}`;
-          elServer.style.color = "var(--hud-muted)";
+          elServer.textContent = trackerSummary.replace(/^ · /, "");
+          delete elServer.dataset.tone;
         } else {
           elServer.hidden = true;
         }
       }
 
-      setTextById("ks-stat-total-opened", `Sudah dibuka: ${stats.totalOpened} / ${allKerang.length} kerang`);
+      setTextById("ks-stat-total-opened", DIVING_TEXT.openedCount(stats.totalOpened, allKerang.length));
 
       const elSkipped = byId("ks-stat-skipped");
       if (elSkipped) {
         elSkipped.hidden = stats.totalSkipped === 0;
-        elSkipped.textContent = stats.totalSkipped ? `Dilewati: ${stats.totalSkipped} kerang` : "";
+        elSkipped.textContent = stats.totalSkipped ? DIVING_TEXT.skippedCount(stats.totalSkipped) : "";
       }
 
       for (const [id, html] of Object.entries(filterButtonHtml(stats))) {
@@ -1528,6 +1533,7 @@ export function start(): () => void {
 
     function renderList(): void {
       updatePotensiStatsUI();
+      syncResetButton();
 
       const listContainer = byId("ks-kerang-list");
       if (!listContainer) return;
@@ -1565,21 +1571,23 @@ export function start(): () => void {
           item = document.createElement("div");
         }
         item.id = `ks-item-${k.i}`;
-        item.style.cssText = kerangItemStyle(row);
+        item.className = "ks-diving-item";
+        item.dataset.state = kerangItemState(row);
+        item.dataset.kategori = k.kategori;
         item.innerHTML = kerangItemHtml(row);
 
         if (skipped) {
           const status = document.createElement("div");
-          status.style.color = "#fbbf24";
+          status.className = "ks-hud__tone-warn";
           const ruleSkipped = isRuleSkipped(k);
-          status.textContent = ruleSkipped ? "Dilewati · lokasi bermasalah" : "Dilewati";
+          status.textContent = ruleSkipped ? DIVING_TEXT.skippedRule : DIVING_TEXT.skipped;
           item.appendChild(status);
           if (!ruleSkipped) {
             const retry = document.createElement("button");
             retry.id = `ks-retry-shell-${k.i}`;
             retry.type = "button";
-            retry.textContent = "Coba Lagi";
-            retry.ariaLabel = `Coba lagi kerang #${k.i}`;
+            retry.textContent = DIVING_TEXT.retry;
+            retry.ariaLabel = DIVING_TEXT.retryLabel(k.i);
             retry.onclick = () => {
               setDailySkip(k, false);
               if (!isAutopilotRunning) setSelectedKerang(k);
@@ -1597,7 +1605,7 @@ export function start(): () => void {
     function updateListDistances(): void {
       for (const k of allKerang) {
         const distEl = byId(`ks-item-${k.i}`)?.querySelector<HTMLElement>(".ks-dist-val") ?? null;
-        setTextIfChanged(distEl, `📍 ${shellDistance(k)}m`);
+        setTextIfChanged(distEl, DIVING_TEXT.shellDist(shellDistance(k)));
       }
     }
 

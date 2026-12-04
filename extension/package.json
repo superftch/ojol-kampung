@@ -9,7 +9,9 @@
     "dev": "node scripts/build.ts --watch",
     "package": "node scripts/build.ts --zip",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
-    "lint": "node --check tests/*.mjs && npm run typecheck",
+    "lint": "node --check tests/*.mjs && npm run typecheck && npm run lint:ui-text",
+    "lint:ui-text": "node scripts/check-ui-text.ts",
+    "icons": "node scripts/vendor-icons.ts",
     "test": "node tests/run-tests.mjs",
     "check": "npm run lint && npm test && npm run build"
   },

@@ -593,42 +593,45 @@ export interface LiveActionInput {
   manual?: ManualOverrideStatus;
 }
 
+/** Status awal/siap; sama dengan teks awal radar Diving (MESSAGE.readyPressStart). */
+export const LIVE_ACTION_READY = "Ready. Press Start.";
+
 /** Teks aksi auto-pilot untuk HUD (field liveAction di ks_diving_tick). */
 export function computeLiveAction(s: LiveActionInput): string {
   const p = s.pos;
-  if (!p) return "⏸️ Menunggu scene diving...";
-  if (s.tertangkap) return "🦈 Tertangkap hiu!";
-  if (s.kunci) return "🔒 Kontrol dikunci game";
-  if (s.sharkMode === "flee") return "🦈 Kabur dari hiu! Naik ke < 6 m";
-  if (s.sharkMode === "hide") return "🦈 Sembunyi dari hiu di zona aman";
-  if (!s.active) return "⏸️ Idle (Auto-Pilot tidak aktif)";
+  if (!p) return "Waiting for the Diving scene…";
+  if (s.tertangkap) return "Caught by a shark!";
+  if (s.kunci) return "Controls locked by the game";
+  if (s.sharkMode === "flee") return "Fleeing the shark! Swimming up to < 6 m depth";
+  if (s.sharkMode === "hide") return "Hiding from the shark in the safe zone";
+  if (!s.active) return LIVE_ACTION_READY;
   const m = s.manual;
   if (m && m.paused) {
-    if (m.held) return "🎮 Kendali manual (lepas tombol untuk lanjut otomatis)";
-    return `🎮 Kendali manual, lanjut otomatis ${Math.max(0, m.resumeInMs / 1000).toFixed(1)} dtk`;
+    if (m.held) return "Manual control (release keys to resume autopilot)";
+    return `Manual control. Autopilot resumes in ${Math.max(0, m.resumeInMs / 1000).toFixed(1)}s`;
   }
   const t = s.target;
   if (s.phase === "open" && t) {
     const st = s.opener;
     if (st && (st.state === "settle" || st.state === "backoff")) {
       const rem = Math.max(0, Math.ceil((st.settleUntil - s.now) / 1000));
-      if (rem > 0) return `⏳ Jeda tempuh ${rem} dtk sebelum buka Kerang #${t.i}`;
+      if (rem > 0) return `Waiting ${rem}s before opening Kerang #${t.i}`;
     }
-    return `🐚 Membuka Kerang #${t.i}...`;
+    return `Opening Kerang #${t.i}…`;
   }
   const f = s.fishTarget;
   if (f) {
     const d = Math.hypot(f.x - p.x, (f.y || 0) - p.y, f.z - p.z).toFixed(1);
-    const actLabel = f.cara === "tangan" ? "Menangkap" : "Memburu";
-    const prefix = s.antiRugiActive ? "🛡️ Anti Rugi:" : "🐟";
-    return `${prefix} ${actLabel} ${f.nama || f.jenis || ""} (${d} m)`;
+    const actLabel = f.cara === "tangan" ? "Catching" : "Hunting";
+    const prefix = s.antiRugiActive ? "No-loss: " : "";
+    return `${prefix}${actLabel} ${f.nama || f.jenis || ""} (${d} m)`;
   }
   if (t && !t.fishOnly) {
     const d = Math.hypot((t.x || 0) - p.x, (t.z || 0) - p.z, -(t.d || 0) - p.y).toFixed(1);
-    const spd = s.teleport ? "✨ Teleport" : (s.swimSpeedMult > 1 ? `⚡ ${s.swimSpeedMult}x` : "🏊 Berenang");
-    return `${spd} ke Kerang #${t.i} (${d} m)`;
+    const spd = s.teleport ? "Teleport" : (s.swimSpeedMult > 1 ? `Swimming ${s.swimSpeedMult}x` : "Swimming");
+    return `${spd} to Kerang #${t.i} (${d} m)`;
   }
-  return "🐟 Mencari target berikutnya...";
+  return "Looking for the next target…";
 }
 
 // ---------------------------------------------------------------------------------------------

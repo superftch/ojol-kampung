@@ -71,13 +71,6 @@ describe("TPU & Pusaka Mbah Rukmi Radar Engine", () => {
     assert.strictEqual(tpu.isJamAngker(2.999), true);
   });
 
-  it("formatSisaWaktu sama dengan tv.z game", () => {
-    assert.strictEqual(tpu.formatSisaWaktu(10_000, 0), "10 detik");
-    assert.strictEqual(tpu.formatSisaWaktu(60_000, 0), "1 menit");
-    assert.strictEqual(tpu.formatSisaWaktu(5 * 60_000 + 1, 0), "6 menit");
-    assert.strictEqual(tpu.formatSisaWaktu(0, 5_000), "0 detik");
-  });
-
   it("getOptimalSearchRoute prioritizes logical traversal progression", () => {
     const unsearched = ["gentong", "sumur", "dipan", "tong"];
     const route = tpu.getOptimalSearchRoute([...unsearched]);
@@ -263,23 +256,23 @@ describe("TPU status geledah & sisi tembok (bundle live 2026-12-03)", () => {
     assert.strictEqual(ok.game.dekat, "sumur");
     assert.strictEqual(ok.game.hangus, Date.parse("2026-12-03T18:00:00Z"));
     for (const [rusak, alasan] of [
-      [{ found: false }, "komponen TPU game belum ditemukan"],
-      [{ alasan: "hook #12 (terdekat) tidak sesuai bundle" }, "hook #12 (terdekat) tidak sesuai bundle"],
-      [{ serverNow: null }, "jam server tidak terbaca"],
-      [{ sudah: ["sumur", "bogus"] }, "daftar sudah digeledah tidak sesuai"],
-      [{ dekat: "bogus" }, "benda terdekat tidak dikenal"],
-      [{ jedaSampai: "nanti" }, "jeda tidak terbaca"]
+      [{ found: false }, "TPU game component not found yet"],
+      [{ alasan: "hook #12 (terdekat) doesn't match the game version" }, "hook #12 (terdekat) doesn't match the game version"],
+      [{ serverNow: null }, "server clock unreadable"],
+      [{ sudah: ["sumur", "bogus"] }, "searched-item list doesn't match"],
+      [{ dekat: "bogus" }, "unknown nearby item"],
+      [{ jedaSampai: "nanti" }, "cooldown unreadable"]
     ]) {
       assert.deepStrictEqual(tpu.parseTpuGame(gameDetail(rusak)), { alasan });
     }
-    assert.deepStrictEqual(tpu.parseTpuGame("x"), { alasan: "tidak ada data" });
+    assert.deepStrictEqual(tpu.parseTpuGame("x"), { alasan: "no data" });
   });
 
   it("tpuStatus mengikuti cabang render tombol Geledah game", () => {
     const st = (o) => tpu.tpuStatus(tpu.parseTpuGame(gameDetail(o)).game);
-    assert.deepStrictEqual(st({}), { kode: "siap", teks: "Siap cari · 12 benda tersisa", bisaCari: true });
+    assert.deepStrictEqual(st({}), { kode: "siap", teks: "Ready to search · 12 items left", bisaCari: true });
     const jeda = st({ jedaSampai: ANGKER + 5 * 60_000 + 1 });
-    assert.deepStrictEqual(jeda, { kode: "jeda", teks: "Bisa cari lagi dalam 6 menit", bisaCari: false });
+    assert.deepStrictEqual(jeda, { kode: "jeda", teks: "Can search again in 5m 00s", bisaCari: false });
     assert.strictEqual(st({ jedaSampai: ANGKER - 1 }).kode, "siap", "jeda yang sudah lewat diabaikan (L > B)");
     assert.strictEqual(st({ serverNow: Date.parse("2026-12-03T07:00:00Z") }).kode, "bukan-jam");
     assert.strictEqual(st({ pusakaAktif: false }).kode, "nonaktif");
@@ -389,13 +382,13 @@ describe("TPU state game & garis penanda", () => {
       hasil: { tahap: "hasil", perabot: "sumur", pusaka: "Keris", kecil: false, galat: null }
     });
     const game = tpu.parseTpuGame(res).game;
-    assert.strictEqual(tpu.tpuStatus(game).teks, "Bisa cari lagi dalam 1 menit");
+    assert.strictEqual(tpu.tpuStatus(game).teks, "Can search again in 1m 00s");
     // Satu hook bergeser (mis. bundle berubah): tidak dibaca sama sekali.
     const geser = hookVals();
     geser.splice(5, 1);
     const bad = bridge.tpuSudahFromFiber(host(comp(geser)));
     assert.strictEqual(bad.found, true);
-    assert.match(bad.alasan, /tidak sesuai bundle/);
+    assert.match(bad.alasan, /doesn't match the game version/);
     assert.strictEqual(bad.sudah, null);
     assert.ok("alasan" in tpu.parseTpuGame(bad));
     // Props langsung berisi hangus/pusaka (bukan komponen) tidak dianggap komponen TPU.
@@ -440,7 +433,7 @@ describe("TPU helper murni", () => {
 
   it("log HUD di-escape", () => {
     assert.strictEqual(logsHtml([], "Belum ada aktivitas"), "<span>Belum ada aktivitas</span>");
-    assert.strictEqual(logsHtml(["<img src=x>"]), "<div>&lt;img src=x&gt;</div>");
+    assert.strictEqual(logsHtml(["<img src=x>"]), '<div class="kp-log-row"><span>&lt;img src=x&gt;</span></div>');
   });
 });
 
@@ -514,14 +507,15 @@ describe("TPU runtime", () => {
     const click = (sel) => el(sel).onclick({ preventDefault() {}, stopPropagation() {} });
     const state = (o) => win.dispatchEvent({ type: "ks_tpu_game_state", detail: gameDetail(o) });
     const loop = [...live.values()][0].fn;
-    const logs = () => el("#ks-tpu-log-list").innerHTML;
+    const logs = () => el("#ks-tpu-log-list").innerHTML.replaceAll("&#39;", "'");
 
     // Tanpa state game: HUD tidak menebak dan auto-geledah menolak mulai.
-    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "- / 12 Benda");
-    assert.match(el("#ks-tpu-status-cari").textContent, /State game tidak terbaca/);
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "–/12");
+    assert.match(el("#ks-tpu-status-cari").dataset.toneText, /^fail\|Couldn't read the game state/);
+    assert.strictEqual(el("#ks-tpu-status-cari").dataset.tone, "fail", "state tak terbaca bertanda gagal (ikon + tone)");
     click("#ks-btn-auto-geledah");
-    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "▶ Geledah 12 Benda");
-    assert.match(logs(), /Tidak bisa mulai: state game tidak terbaca/);
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "Start");
+    assert.match(logs(), /Can't start: couldn't read the game state/);
 
     // Posisi palsu diabaikan; posisi valid dipakai.
     win.dispatchEvent({ type: "ks_tpu_data_update", detail: { x: "1", y: 2 } });
@@ -529,21 +523,21 @@ describe("TPU runtime", () => {
 
     // Jeda dari state game (`L`): tampil persis seperti game dan auto menolak mulai.
     state({ jedaSampai: ANGKER + 5 * 60_000 + 1, sudah: ["lesung", "kandang", "bogus"] });
-    assert.match(logs(), /tidak terbaca: daftar sudah digeledah tidak sesuai/, "id asing = state ditolak utuh");
+    assert.match(logs(), /Couldn't read the game state: searched-item list doesn't match/, "id asing = state ditolak utuh");
     state({ jedaSampai: ANGKER + 5 * 60_000 + 1, sudah: ["lesung", "kandang"] });
-    assert.strictEqual(el("#ks-tpu-status-cari").textContent, "⏳ Bisa cari lagi dalam 6 menit");
+    assert.strictEqual(el("#ks-tpu-status-cari").dataset.toneText, "wait|Can search again in 5m 00s");
     assert.strictEqual(el("#ks-tpu-status-cari").dataset.kode, "jeda");
     assert.strictEqual(el("#ks-tpu-waktu-server").textContent, "23:30 WIB");
-    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "10 / 12 Benda");
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "10/12");
     assert.strictEqual(el("#ks-item-lesung").dataset.state, "done");
     click("#ks-btn-auto-geledah");
-    assert.match(logs(), /Tidak bisa mulai: Bisa cari lagi dalam 6 menit/);
+    assert.match(logs(), /Can't start: Can search again in 5m 00s/);
 
     // Jeda selesai: mulai, target pertama yang belum ada di daftar game.
     state({ sudah: ["lesung", "kandang"] });
-    assert.strictEqual(el("#ks-tpu-status-cari").textContent, "✅ Siap cari · 10 benda tersisa");
+    assert.strictEqual(el("#ks-tpu-status-cari").dataset.toneText, "ok|Ready to search · 10 items left");
     click("#ks-btn-auto-geledah");
-    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "⏹ Berhenti");
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "Stop");
     loop(); // IDLE -> target sumur
     assert.strictEqual(el("#ks-item-sumur").dataset.state, "target");
     clock += 200;
@@ -568,7 +562,7 @@ describe("TPU runtime", () => {
     dom.set('[data-testid="tpu-hasil-tutup"]', tutup);
     clock += 500;
     state({ sudah: ["lesung", "kandang", "sumur"], dekat: "sumur", hasil: { tahap: "hasil", perabot: "sumur", pusaka: null, kecil: false, galat: null } });
-    assert.match(logs(), /Tercatat game: Sumur tua \(3\/12\)/);
+    assert.match(logs(), /Recorded by the game: Sumur tua \(3\/12\)/);
     loop();
     assert.strictEqual(tutup.clicks, 1);
     assert.strictEqual(el("#ks-item-sumur").dataset.state, "done");
@@ -576,8 +570,8 @@ describe("TPU runtime", () => {
     // Game keluar dari jam angker / state hilang: auto berhenti dengan alasan.
     state({ sudah: ["lesung", "kandang", "sumur"], serverNow: Date.parse("2026-12-03T10:00:00Z") });
     loop();
-    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "▶ Geledah 12 Benda");
-    assert.match(logs(), /Auto-geledah berhenti: Di luar jam angker/);
+    assert.strictEqual(el("#ks-btn-auto-geledah").textContent, "Start");
+    assert.match(logs(), /Auto-search stopped: Outside Jam Angker \(23:00–03:00 WIB\)/);
 
     // Refresh meminta state baru dari bridge.
     click("#ks-btn-refresh-tpu");
@@ -594,7 +588,7 @@ describe("TPU runtime", () => {
     // State basi (> 1,5 dtk tanpa kiriman bridge): tidak dipakai.
     clock += 2000;
     loop();
-    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "- / 12 Benda");
+    assert.strictEqual(el("#ks-tpu-sisa-benda").textContent, "–/12");
     assert.deepStrictEqual(JSON.parse(JSON.stringify(events.at(-1))), { type: "ks_tpu_garis", detail: { on: false, items: [] } }, "garis dihapus saat state basi");
     assert.ok(events.some((e) => e.type === "ks_tpu_set_stick" && e.detail.turn === 0 && e.detail.forward === 0), "stick dilepas saat auto berhenti");
 

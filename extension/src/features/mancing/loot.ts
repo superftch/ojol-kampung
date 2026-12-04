@@ -10,7 +10,7 @@ const parseCoin = (raw: string | undefined): number | null => {
   return !isNaN(p) && p > 0 ? p : null;
 };
 
-/** Harga yang tertulis di kartu hasil ("Dijual: 1,2 koin") atau tombol jual ("+1,2"). */
+/** Harga yang tertulis di kartu hasil ("Dijual: 1,2 koin") atau tombol jual ("+1,2"). Teks game. */
 export function parseListedPrice(cardText: string, sellButtonText: string | null): number | null {
   const listed = parseCoin(cardText.match(/Dijual:\s*([\d,\.]+)\s*koin/i)?.[1]);
   if (listed !== null) return listed;
@@ -178,16 +178,18 @@ export function evaluateStopRule(stopRule: string, profile: QuotaProfile | null 
 
   if (stopRule === "sell-full" && sisaJual === 0) {
     return {
-      title: `💰 Kuota Jual ${profile.jualMaks}/${profile.jualMaks} Penuh!`,
-      detail: `Target jual harian tercapai (Tas: ${profile.tasIkan}/${profile.tasMaks}). Ubah Aturan Stop jika ingin lanjut isi tas.`,
-      color: "#22c55e"
+      title: `Sell quota used (${profile.jualMaks}/${profile.jualMaks})`,
+      detail: `Daily sell target reached (Tas: ${profile.tasIkan}/${profile.tasMaks}). Change "Stop when" in Setup to keep filling Tas.`,
+      tone: "ok" as const,
+      state: "completed" as const
     };
   }
   if (stopRule === "all-full" && sisaJual === 0 && sisaTas === 0) {
     return {
-      title: `🏆 Target ${totalSlot}/${totalSlot} Tercapai!`,
-      detail: `${profile.jualMaks}/${profile.jualMaks} terjual & ${profile.tasMaks}/${profile.tasMaks} tas penuh. Berhenti otomatis agar hemat umpan.`,
-      color: "#22c55e"
+      title: `Target reached (${totalSlot}/${totalSlot})`,
+      detail: `Sold ${profile.jualMaks}/${profile.jualMaks} and Tas is full (${profile.tasMaks}/${profile.tasMaks}). Stopped to save Umpan.`,
+      tone: "ok" as const,
+      state: "completed" as const
     };
   }
   return null;

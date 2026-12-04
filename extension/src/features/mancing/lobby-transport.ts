@@ -42,12 +42,12 @@ export function createLobbyRestClient(deps: {
       try {
         deps.send({ url, method, body }, (res, lastErrorMessage) => {
           if (lastErrorMessage && isContextInvalidated(lastErrorMessage)) return invalidated();
-          resolve((res as LobbyResponse | undefined) || { ok: false, status: 0, error: lastErrorMessage || "Background tidak merespons" });
+          resolve((res as LobbyResponse | undefined) || { ok: false, status: 0, error: lastErrorMessage || "Extension background didn't respond" });
         });
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (isContextInvalidated(message)) return invalidated();
-        resolve({ ok: false, status: 0, error: message || "Gagal menghubungi extension" });
+        resolve({ ok: false, status: 0, error: message || "Couldn't reach the extension" });
       }
     });
   };

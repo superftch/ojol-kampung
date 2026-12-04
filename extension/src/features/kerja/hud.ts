@@ -1,16 +1,46 @@
-// KampungSebelah - Auto-Kerja HUD (presentasi & adapter DOM)
+// KampungSebelah - Kerja HUD (presentasi & adapter DOM)
 import { makeDraggable } from "../../shared/draggable.ts";
-import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, syncHideButton, type LogItem, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
+import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
+import { formatMilliKoinDelta, formatRatio, formatTimeRangeWib } from "../../shared/format.ts";
+import { EXECUTION_LABEL, MESSAGE, UI_TEXT, type ExecutionState } from "../../shared/ui-text.ts";
 import {
   countLampuMati,
-  formatKoin,
   isRecord,
   planNextKantorAction,
   type KerjaConfig,
   type KerjaToggleKey
 } from "./engine.ts";
+
+/** Teks khusus panel Kerja (CONTENT-GUIDELINES). Urusan/Kejadian/Absen/Kantor = istilah game. */
+export const KERJA_TEXT = {
+  title: "Kerja",
+  startButton: "Start",
+  stopButton: "Stop",
+  /** Melanjutkan run yang dijeda verifikasi manusia (bukan run baru). */
+  resumeButton: "Resume",
+  refreshStatus: "Refresh Kantor status",
+  openKantor: "Open the Kantor room in the game",
+  walkInUi: "Walk in 3D at the Kantor",
+  walkInUiTitle: "Presses the game's own Kantor buttons so your character walks to each desk.",
+  autoUrusan: "Urusan",
+  autoKejadian: "Kejadian",
+  autoBersama: "Group activities",
+  autoSesiAbsen: "Absen each session",
+  stopWhenDone: "Stop when targets are met",
+  autoWaitSchedule: "Wait for office hours",
+  targetPoints: "Points target",
+  targetPointsPlaceholder: "Kantor default",
+  activityLog: "Activity log",
+  holiday: "Kantor holiday",
+  closed: "Kantor closed",
+  noJob: "No active job found yet",
+  noJobHint: "Press Refresh to check again.",
+  open: "Open",
+  closedShort: "Closed"
+} as const;
 
 export const KERJA_HUD_ID = "ks-kerja-hud";
 export const HUD_POS_STORAGE_KEY = "ks_auto_kerja_hud_pos";
@@ -29,8 +59,10 @@ export interface KerjaHudState {
   readonly config: KerjaConfig;
   readonly isRunning: boolean;
   readonly pausedForVerify: boolean;
-  readonly badge: string;
+  /** Status eksekusi (badge & popup lewat trackRunState). */
+  readonly runState: ExecutionState;
   readonly statusText: string;
+  readonly statusTone?: Tone;
   readonly activeJobMode: JobMode;
   /** Status kantor terakhir dari server (tidak tepercaya). */
   readonly lastKantor: unknown;
@@ -51,7 +83,7 @@ export interface KerjaHudHandlers {
 export interface KerjaHudController {
   readonly element: HTMLElement;
   update(state: KerjaHudState): void;
-  renderLogs(logs: readonly string[]): void;
+  renderLogs(logs: readonly LogItem[]): void;
 }
 
 const TOGGLE_INPUTS: ReadonlyArray<readonly [id: string, key: KerjaToggleKey]> = [
@@ -70,46 +102,46 @@ export function renderKerjaHudHtml(config: KerjaConfig): string {
   return `
         <header id="ks-kerja-header" class="ks-hud__header">
           <div class="ks-hud__heading">
-            <h2 id="ks-kerja-hud-title" class="ks-hud__title">Auto Kerja</h2>
-            <span id="ks-kerja-badge" class="ks-hud__badge">Nonaktif</span>
+            <h2 id="ks-kerja-hud-title" class="ks-hud__title kp-with-icon">${icon("kerja", { size: "lg" })}${KERJA_TEXT.title}</h2>
+            <span id="ks-kerja-badge" class="ks-hud__badge">${EXECUTION_LABEL.ready}</span>
           </div>
           <div class="ks-hud__tools">
-            <button id="ks-kerja-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-kerja-body" aria-expanded="true"></button>
-            <button id="ks-kerja-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
+            <button id="ks-kerja-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-kerja-body" aria-expanded="true"></button>
+            <button id="ks-kerja-close" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.hidePanel}" title="${UI_TEXT.hidePanel}">${icon("close")}</button>
           </div>
         </header>
         <div id="ks-kerja-body" class="ks-hud__body ks-hud__stack">
           <div class="ks-hud__section ks-hud__list">
-            <div id="ks-kerja-job">Memuat pekerjaan...</div>
-            <div id="ks-kerja-progress" class="ks-hud__meta">-</div>
-            <div id="ks-kerja-session" class="ks-hud__meta">Sesi ini: 0 urusan · +0 poin · +0.00 koin</div>
+            <div id="ks-kerja-job">${MESSAGE.loading}</div>
+            <div id="ks-kerja-progress" class="ks-hud__meta">–</div>
+            <div id="ks-kerja-session" class="ks-hud__meta">${kerjaSessionText("kantor", EMPTY_STATS)}</div>
           </div>
 
-          <div id="ks-kerja-status" class="ks-hud__status" role="status">Siap — klik Refresh atau Mulai</div>
+          <div id="ks-kerja-status" class="ks-hud__status" role="status">${MESSAGE.readyPressStart}</div>
 
           <div class="ks-hud__actions ks-hud__actions--tools">
-            <button type="button" id="ks-kerja-btn-start" class="ks-hud__primary">▶ Mulai Kerja</button>
-            <button type="button" id="ks-kerja-btn-refresh" class="ks-hud__icon-btn" title="Perbarui status kantor" aria-label="Perbarui status kerja">🔄</button>
-            <button type="button" id="ks-kerja-btn-open" class="ks-hud__icon-btn" title="Buka ruang Kantor di game" aria-label="Buka ruang kantor">🏢</button>
+            <button type="button" id="ks-kerja-btn-start" class="ks-hud__primary">${KERJA_TEXT.startButton}</button>
+            <button type="button" id="ks-kerja-btn-refresh" class="ks-hud__icon-btn" title="${KERJA_TEXT.refreshStatus}" aria-label="${KERJA_TEXT.refreshStatus}">${icon("refresh")}</button>
+            <button type="button" id="ks-kerja-btn-open" class="ks-hud__icon-btn" title="${KERJA_TEXT.openKantor}" aria-label="${KERJA_TEXT.openKantor}">${icon("open")}</button>
           </div>
 
           <details class="ks-hud__section">
-            <summary>Opsi</summary>
+            <summary>Advanced</summary>
             <div class="ks-hud__options">
-              <label class="ks-hud__wide" title="Jalankan tombol UI kantor asli agar karakter 3D berjalan ke tiap meja/pos."><input type="checkbox" id="ks-kerja-opt-walk" ${checked(config.walkInUi)}><span>🚶 Jalan 3D di kantor</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-urusan" ${checked(config.autoUrusan)}><span>Urusan</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-kejadian" ${checked(config.autoKejadian)}><span>Kejadian</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-bersama" ${checked(config.autoBersama)}><span>Kerja bersama</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-absen" ${checked(config.autoSesiAbsen)}><span>Absen sesi</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-stop" ${checked(config.stopWhenDone)}><span>Stop saat selesai</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-wait" ${checked(config.autoWaitSchedule)}><span>Tunggu jam buka</span></label>
+              <label class="ks-hud__wide" title="${KERJA_TEXT.walkInUiTitle}"><input type="checkbox" id="ks-kerja-opt-walk" ${checked(config.walkInUi)}><span>${KERJA_TEXT.walkInUi}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-urusan" ${checked(config.autoUrusan)}><span>${KERJA_TEXT.autoUrusan}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-kejadian" ${checked(config.autoKejadian)}><span>${KERJA_TEXT.autoKejadian}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-bersama" ${checked(config.autoBersama)}><span>${KERJA_TEXT.autoBersama}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-absen" ${checked(config.autoSesiAbsen)}><span>${KERJA_TEXT.autoSesiAbsen}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-stop" ${checked(config.stopWhenDone)}><span>${KERJA_TEXT.stopWhenDone}</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-wait" ${checked(config.autoWaitSchedule)}><span>${KERJA_TEXT.autoWaitSchedule}</span></label>
             </div>
-            <label class="ks-hud__field" for="ks-kerja-target-poin">Target poin
-              <input type="number" id="ks-kerja-target-poin" min="1" max="999" placeholder="Bawaan kantor" value="${escapeHtml(config.customTargetPoin)}">
+            <label class="ks-hud__field" for="ks-kerja-target-poin">${KERJA_TEXT.targetPoints}
+              <input type="number" id="ks-kerja-target-poin" min="1" max="999" placeholder="${KERJA_TEXT.targetPointsPlaceholder}" value="${escapeHtml(config.customTargetPoin)}">
             </label>
           </details>
 
-          <div id="ks-kerja-logs" class="ks-hud__log" aria-label="Log aktivitas" aria-live="polite"></div>
+          <div id="ks-kerja-logs" class="ks-hud__log" aria-label="${KERJA_TEXT.activityLog}" aria-live="polite"><span>${MESSAGE.noActivityYet}</span></div>
         </div>
       `;
 }
@@ -123,14 +155,19 @@ export interface JobView {
   sessionText: string;
 }
 
+const EMPTY_STATS: SessionStats = { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 };
+
+/** "This session: 1 Urusan · +5 points · +2.50 koin" (koinMilli = milli-koin server). */
+export function kerjaSessionText(mode: JobMode, stats: SessionStats): string {
+  const koin = formatMilliKoinDelta(stats.koinMilli);
+  return mode === "malam"
+    ? `This session: ${stats.lampu} ${stats.lampu === 1 ? "lamp" : "lamps"} · ${koin}`
+    : `This session: ${stats.urusan} Urusan · +${stats.poin} points · ${koin}`;
+}
+
 /** Ringkasan pekerjaan untuk HUD; semua teks dari server di-escape sebelum jadi HTML. */
 export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKantor" | "lastMalam" | "config" | "stats">): JobView {
-  const { stats } = state;
-  const koinStr = formatKoin(stats.koinMilli);
-  const sessionText =
-    state.activeJobMode === "malam"
-      ? `Sesi ini: ${stats.lampu} lampu · +${koinStr} koin`
-      : `Sesi ini: ${stats.urusan} urusan · +${stats.poin} poin · +${koinStr} koin`;
+  const sessionText = kerjaSessionText(state.activeJobMode, state.stats);
 
   const kantor = state.lastKantor;
   if (state.activeJobMode === "kantor" && isRecord(kantor)) {
@@ -139,7 +176,7 @@ export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKa
     const saya = isRecord(kantor.saya) ? kantor.saya : {};
     const prof = typeof saya.profesi === "string" ? saya.profesi : "";
     const jam = isRecord(kantor.jam) ? kantor.jam : {};
-    const jamTxt = jam.from && jam.to ? `${String(jam.from)}–${String(jam.to)} WIB` : "";
+    const jamTxt = jam.from && jam.to ? formatTimeRangeWib(String(jam.from), String(jam.to)) : "";
     const jobHtml =
       `<b>${escapeHtml(fac)}</b>` +
       (prof ? ` · <span class="ks-hud__meta">${escapeHtml(prof)}</span>` : "") +
@@ -147,33 +184,33 @@ export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKa
     if ("summary" in plan) {
       const s = plan.summary;
       const sesiTxt = s.sesi.enabled
-        ? ` · Sesi <b>${s.sesi.beresCount}/${s.sesi.jumlah}</b>${s.sesi.absenEnabled ? ` (Absen ${s.sesi.absenDone}/${s.sesi.jumlah})` : ""}`
+        ? ` · Sessions <b>${formatRatio(s.sesi.beresCount, s.sesi.jumlah)}</b>${s.sesi.absenEnabled ? ` (Absen ${formatRatio(s.sesi.absenDone, s.sesi.jumlah)})` : ""}`
         : "";
       return {
         jobHtml,
         jobText: null,
-        progressHtml: `📦 Paket: <b>${s.lunas}/${s.perHari}</b> (${s.menuju}/${s.perPaket}) · ⭐ Poin: <b>${s.poin}/${s.targetPoin}</b>${sesiTxt}`,
+        progressHtml: `Packages: <b>${formatRatio(s.lunas, s.perHari)}</b> (${formatRatio(s.menuju, s.perPaket)}) · Points: <b>${formatRatio(s.poin, s.targetPoin)}</b>${sesiTxt}`,
         progressText: null,
         sessionText
       };
     }
     const alasan = typeof kantor.alasan === "string" && kantor.alasan ? kantor.alasan : null;
-    return { jobHtml, jobText: null, progressHtml: null, progressText: alasan ?? (kantor.libur ? "Hari libur" : "Kantor tutup"), sessionText };
+    return { jobHtml, jobText: null, progressHtml: null, progressText: alasan ?? (kantor.libur ? KERJA_TEXT.holiday : KERJA_TEXT.closed), sessionText };
   }
   if (state.activeJobMode === "malam" && isRecord(state.lastMalam)) {
     return {
       jobHtml: "<b>Kerja Malam</b>",
       jobText: null,
-      progressHtml: `💡 Lampu mati: <b>${countLampuMati(state.lastMalam)}</b> · Status: <b>${state.lastMalam.buka ? "Buka" : "Tutup"}</b>`,
+      progressHtml: `Lamps off: <b>${countLampuMati(state.lastMalam)}</b> · Status: <b>${state.lastMalam.buka ? KERJA_TEXT.open : KERJA_TEXT.closedShort}</b>`,
       progressText: null,
       sessionText
     };
   }
   return {
     jobHtml: null,
-    jobText: "Belum terdeteksi pekerjaan aktif",
+    jobText: KERJA_TEXT.noJob,
     progressHtml: null,
-    progressText: "Klik Refresh untuk memeriksa /api/kantor",
+    progressText: KERJA_TEXT.noJobHint,
     sessionText
   };
 }
@@ -184,10 +221,10 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
   const hud = document.createElement("div");
   hud.id = KERJA_HUD_ID;
   hud.className = "ks-hud";
+  hud.dataset.activity = "kerja";
   hud.setAttribute("aria-labelledby", "ks-kerja-hud-title");
   hud.setAttribute("role", "region");
-  hud.style.cssText =
-    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:336px;display:none;";
+  Object.assign(hud.style, { position: "fixed", top: "var(--hud-top, 76px)", right: "var(--hud-gutter, 16px)", width: "336px", display: "none" });
   hud.innerHTML = renderKerjaHudHtml(config);
   document.body.appendChild(hud);
   life.add(() => hud.remove());
@@ -220,18 +257,19 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
   const progressEl = q("ks-kerja-progress");
   const sessEl = q("ks-kerja-session");
   const statusEl = q("ks-kerja-status");
-  const renderLogs = createLogRenderer(q("ks-kerja-logs"));
+  const renderLogs = createLogRenderer(q("ks-kerja-logs"), { emptyText: MESSAGE.noActivityYet });
 
   return {
     element: hud,
     update(state) {
+      syncHideButton(btnClose, state.isRunning || state.pausedForVerify);
       if (badge) {
-        badge.textContent = state.badge;
-        badge.dataset.live = String(state.badge === "RUNNING");
-        badge.dataset.state = state.badge === "VERIFIKASI" || state.badge === "TUNGGU SESI" ? "waiting" : "";
+        badge.textContent = EXECUTION_LABEL[state.runState];
+        badge.dataset.live = String(state.runState === "running");
+        badge.dataset.state = state.runState === "waiting" || state.runState === "paused" ? "waiting" : "";
       }
       if (btnStart) {
-        btnStart.textContent = state.isRunning ? "⏹ Berhenti" : state.pausedForVerify ? "▶ Lanjut Kerja" : "▶ Mulai Kerja";
+        btnStart.textContent = state.isRunning ? KERJA_TEXT.stopButton : state.pausedForVerify ? KERJA_TEXT.resumeButton : KERJA_TEXT.startButton;
         btnStart.dataset.action = state.isRunning ? "stop" : state.pausedForVerify ? "wait" : "";
       }
       if (jobEl && progressEl) {
@@ -244,10 +282,8 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
       } else if (sessEl) {
         sessEl.textContent = describeJob(state).sessionText;
       }
-      if (statusEl) {
-        statusEl.textContent = state.statusText;
-        statusEl.style.color = state.pausedForVerify ? "var(--hud-warning)" : "";
-      }
+      // Jeda verifikasi manusia selalu bertanda peringatan (ikon + warna), apa pun teks terakhirnya.
+      setToneText(statusEl, state.statusText, state.statusTone ?? (state.pausedForVerify ? "warn" : undefined));
       hud.dataset.run = state.isRunning ? "on" : "off";
     },
     renderLogs

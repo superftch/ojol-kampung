@@ -92,6 +92,7 @@ export const divingTrackOpenHandler: Handler<"ks_diving_track_open"> = {
 export const divingStatsHandler: Handler<"ks_diving_get_stats"> = {
   accepts: fromDivingPage,
   handle(request) {
+    // ui-text-allow: query string API backend, bukan teks UI
     const query = request.hari && DATE_RE.test(request.hari) ? `?hari=${encodeURIComponent(request.hari)}` : "";
     return fetchBackendJson(`${TRACK_STATS_URL}${query}`);
   }

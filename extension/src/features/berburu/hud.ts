@@ -2,7 +2,11 @@
 // Fungsi di sini hanya menyusun HTML / menggambar ke canvas dari data yang sudah divalidasi;
 // state dan pengikatan event ada di content.ts. Teks yang berasal dari dunia halaman di-escape.
 import { escapeHtml } from "../../shared/html.ts";
+import { icon } from "../../shared/icons/icon.ts";
+import { formatDuration, formatKoinCompact, formatPercent } from "../../shared/format.ts";
+import { EXECUTION_LABEL, UI_TEXT, configLabel } from "../../shared/ui-text.ts";
 import {
+  SOUND_LEVEL_LABEL,
   berburuEconomy,
   HUNTING_PLAN_PRESETS,
   computeRelativeDirection,
@@ -19,19 +23,88 @@ import {
 
 export const BERBURU_HUD_ID = "ks-berburu-hud";
 
-/** Label tombol toggle (dipakai saat render awal dan saat di-toggle). */
+/** Label tetap tombol toggle; state tampil terpisah sebagai Enabled/Disabled (aria-pressed tetap). */
 export const TOGGLE_LABELS = {
-  autoHunt: "🤖 Auto-Jalan & Buru",
-  autoAim: "🎯 Auto-Bidik",
-  autoShoot: "🔫 Auto-Tembak",
-  autoAmbil: "📦 Auto-Ambil",
-  esp2d: "👁️ ESP 2D",
-  chams3d: "🩻 Chams 3D"
+  autoHunt: "Auto-hunt",
+  autoAim: "Auto-aim",
+  autoShoot: "Auto-shoot",
+  autoAmbil: "Auto-take",
+  esp2d: "ESP 2D",
+  chams3d: "Chams 3D"
 } as const;
 
 export type ToggleKey = keyof typeof TOGGLE_LABELS;
 
-export const toggleText = (key: ToggleKey, on: boolean): string => `${TOGGLE_LABELS[key]}: ${on ? "ON" : "OFF"}`;
+export const toggleText = (key: ToggleKey, on: boolean): string => `${TOGGLE_LABELS[key]} · ${configLabel(on)}`;
+
+/** Status rencana (enum engine) → label tampilan. */
+const PLAN_STATUS_LABEL: Readonly<Record<HuntingPlan["statusLabel"], string>> = {
+  UNTUNG: "profit",
+  RUGI: "loss",
+  IMPAS: "break-even"
+};
+
+/** Teks HUD Berburu (English, docs/CONTENT-GUIDELINES.md). Harga Berburu sudah dalam koin (jual_milli ÷ 1000). */
+export const BERBURU_TEXT = {
+  title: "Berburu",
+  waitingForest: "Waiting for the 3D forest…",
+  enterForest: "Enter a hunting forest (or practice mode) to start the radar.",
+  noAnimalsInFilter: "No animals match this filter.",
+  compassReady: "Radar ready",
+  compassWaiting: "Radar waiting for the forest",
+  compassNoTarget: "No target animals",
+  statusReady: `${EXECUTION_LABEL.ready} · manual control`,
+  statusWaiting: `${EXECUTION_LABEL.waiting} for the forest`,
+  statusRunning: EXECUTION_LABEL.running,
+  statusStopped: `${EXECUTION_LABEL.stopped} · manual control`,
+  stoppedEsc: `${EXECUTION_LABEL.stopped} manually (Esc)`,
+  manualHeld: "Paused for manual control (WASD). Resumes when you release the keys.",
+  resumingSoon: "Resuming shortly…",
+  takeCooldown: (seconds: number): string => `Take cooldown (${formatDuration(seconds * 1000)})…`,
+  tooFast: "Too fast. Waiting 8s…",
+  planApplied: (targets: number, netProfit: number): string =>
+    `Plan: ${targets} ${targets === 1 ? "animal" : "animals"} (${profitBadge(netProfit)})`,
+  planToggle: "Plan & profit estimate",
+  permit: (koin: number): string => `Forest permit (${formatKoinCompact(koin)})`,
+  ammoPerAnimal: "Ammo per animal",
+  ammoExact: "1× (exact)",
+  ammoSafe: "1.5× (safe)",
+  ammoSpare: "2× (spare)",
+  applyPlan: "Apply plan & filter",
+  filterHighRoi: "Best value",
+  filterAll: "All",
+  cocking: "Cocking",
+  loaded: "Ready",
+  empty: "Empty",
+  dead: "Dead",
+  charging: "Charging",
+  fleeing: "Fleeing",
+  alert: "Alert",
+  calm: "Calm",
+  locked: "Locked",
+  inRange: "In range",
+  tooFar: "Too far",
+  acrossRiver: "Across river",
+  acrossRiverHint: "Across the river: can't be reached",
+  aimAt: (name: string): string => `Aim at ${name}`,
+  walkTo: (name: string): string => `Walk to ${name}`,
+  chargeAlert: (name: string, dist: number | undefined): string => `${name} is charging (${dist ?? "?"}m). Dodge sideways!`,
+  fellAlert: "You fell. Waiting to recover…",
+  nearest: (name: string, dist: number | undefined, dir: string): string => `Nearest: ${name} (${dist ?? "?"}m) · ${dir}`,
+  ammo: "Ammo",
+  wind: "Wind",
+  stance: "Stance",
+  noise: "Noise",
+  animals: "Animals",
+  inBushes: "in bushes",
+  inWater: "in water",
+  alertCount: (n: number): string => `${n} alert`,
+  fleeingCount: (n: number): string => `${n} fleeing`,
+  chargingCount: (n: number): string => `${n} charging`,
+  calmCount: (n: number): string => `${n} calm`,
+  carcassReady: "Ready to take",
+  noLineOfSight: "No line of sight"
+} as const;
 
 export interface HudToggles {
   autoHunt: boolean;
@@ -50,31 +123,37 @@ function toggleButton(id: string, key: ToggleKey, on: boolean, extraClass = ""):
 /** Markup awal HUD (isi #ks-berburu-hud). Angka rencana sudah dinormalisasi parseSavedPlan. */
 export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
   const num = (v: number): string => escapeHtml(String(v));
+  const eco = berburuEconomy();
+  // Nama satwa = nama game (SATWA_ECONOMY); harga jual sudah dalam koin.
+  const satwaLabel = (jenis: string, extra = ""): string => {
+    const s = satwaEconomy(jenis);
+    return s ? `${s.nama} (${formatKoinCompact(s.jualKoin)}${extra})` : jenis;
+  };
   return `
         <header id="ks-berburu-hdr" class="ks-hud__header">
           <div class="ks-hud__heading">
-            <h2 id="ks-berburu-hud-title" class="ks-hud__title">Radar Berburu</h2>
+            <h2 id="ks-berburu-hud-title" class="ks-hud__title kp-with-icon">${icon("berburu", { size: "lg" })}${BERBURU_TEXT.title}</h2>
           </div>
           <div class="ks-hud__tools">
-            <button id="ks-berburu-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-berburu-body" aria-expanded="true"></button>
+            <button id="ks-berburu-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-berburu-body" aria-expanded="true"></button>
           </div>
         </header>
         <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;">
-          <div id="ks-berburu-alert" class="ks-hud__alert" role="alert" style="display:none;"></div>
+          <div id="ks-berburu-alert" class="ks-hud__alert" role="alert" hidden></div>
           <div class="ks-bb-radar-wrap">
             <canvas id="ks-berburu-radar" width="116" height="116"></canvas>
             <div class="ks-bb-readout">
               <div id="ks-berburu-stats">
-                <span class="ks-bb-span2">Menunggu hutan 3D...</span>
+                <span class="ks-bb-span2">${BERBURU_TEXT.waitingForest}</span>
               </div>
-              <div id="ks-berburu-compass" class="ks-hud__ellipsis ks-hud__tone-accent">🧭 Radar siap</div>
-              <div id="ks-berburu-autostatus" class="ks-hud__ellipsis ks-hud__tone-ok" aria-live="polite">Mode: Manual</div>
+              <div id="ks-berburu-compass" class="ks-hud__ellipsis ks-hud__tone-accent">${BERBURU_TEXT.compassReady}</div>
+              <div id="ks-berburu-autostatus" class="ks-hud__ellipsis" aria-live="polite">${BERBURU_TEXT.statusReady}</div>
             </div>
           </div>
           <div class="ks-bb-card">
             <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false">
-              <span>📋 Rencana &amp; Estimasi Profit</span>
-              <span id="ks-bb-plan-badge" class="ks-hud__tone-ok">+44.5k</span>
+              <span>${escapeHtml(BERBURU_TEXT.planToggle)}</span>
+              <span id="ks-bb-plan-badge" class="ks-hud__tone-ok"></span>
             </button>
             <div id="ks-bb-plan-body" style="display:none;">
               <div class="ks-bb-presets">
@@ -82,50 +161,50 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
               </div>
               <div class="ks-bb-plan-grid">
                 <label class="ks-hud__field ks-bb-span2">
-                  <span>🐗 Celeng (13k, max 2)</span>
+                  <span>${escapeHtml(satwaLabel("celeng", `, max ${eco.kuotaCelengPerHutan}`))}</span>
                   <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${num(planDraft.celeng)}" class="ks-bb-num">
                 </label>
                 <label class="ks-hud__field">
-                  <span>🐗 Babi (8k)</span>
+                  <span>${escapeHtml(satwaLabel("babi-hutan"))}</span>
                   <input id="ks-bb-plan-babi" type="number" min="0" max="5" value="${num(planDraft.babi)}" class="ks-bb-num">
                 </label>
                 <label class="ks-hud__field">
-                  <span>🐔 Ayam (2.5k)</span>
+                  <span>${escapeHtml(satwaLabel("ayam-hutan"))}</span>
                   <input id="ks-bb-plan-ayam" type="number" min="0" max="5" value="${num(planDraft.ayam)}" class="ks-bb-num">
                 </label>
                 <label class="ks-hud__field">
-                  <span>🐿️ Tupai (0.8k)</span>
+                  <span>${escapeHtml(satwaLabel("tupai-kelapa"))}</span>
                   <input id="ks-bb-plan-tupai" type="number" min="0" max="5" value="${num(planDraft.tupai)}" class="ks-bb-num">
                 </label>
                 <label class="ks-hud__field">
-                  <span>🐀 Tikus (0.6k)</span>
+                  <span>${escapeHtml(satwaLabel("tikus-sawah"))}</span>
                   <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${num(planDraft.tikus)}" class="ks-bb-num">
                 </label>
               </div>
               <div class="ks-bb-plan-opts">
                 <label>
                   <input id="ks-bb-plan-izin" type="checkbox" ${planDraft.pakaiIzin ? "checked" : ""}>
-                  <span>Izin Hutan (5k)</span>
+                  <span>${escapeHtml(BERBURU_TEXT.permit(eco.izinKoin))}</span>
                 </label>
                 <label>
-                  <span>Peluru/ekor:</span>
+                  <span>${BERBURU_TEXT.ammoPerAnimal}</span>
                   <select id="ks-bb-plan-peluru">
-                    <option value="1" ${planDraft.peluruPerSatwa === 1 ? "selected" : ""}>1x (Tepat)</option>
-                    <option value="1.5" ${planDraft.peluruPerSatwa === 1.5 ? "selected" : ""}>1.5x (Aman)</option>
-                    <option value="2" ${planDraft.peluruPerSatwa === 2 ? "selected" : ""}>2x (Cadangan)</option>
+                    <option value="1" ${planDraft.peluruPerSatwa === 1 ? "selected" : ""}>${BERBURU_TEXT.ammoExact}</option>
+                    <option value="1.5" ${planDraft.peluruPerSatwa === 1.5 ? "selected" : ""}>${BERBURU_TEXT.ammoSafe}</option>
+                    <option value="2" ${planDraft.peluruPerSatwa === 2 ? "selected" : ""}>${BERBURU_TEXT.ammoSpare}</option>
                   </select>
                 </label>
               </div>
               <div id="ks-bb-plan-summary" class="ks-hud__panel"></div>
-              <button type="button" id="ks-bb-plan-apply">✅ Terapkan Rencana &amp; Filter</button>
+              <button type="button" id="ks-bb-plan-apply">${escapeHtml(BERBURU_TEXT.applyPlan)}</button>
             </div>
           </div>
           <div class="ks-bb-filters">
-            <button type="button" class="ks-bb-flt" data-flt="celeng">🐗 Celeng</button>
-            <button type="button" class="ks-bb-flt" data-flt="babi">🐗 Babi</button>
-            <button type="button" class="ks-bb-flt" data-flt="high-roi">🔥 Cuan</button>
-            <button type="button" class="ks-bb-flt" data-flt="ayam">🐔 Ayam</button>
-            <button type="button" class="ks-bb-flt" data-flt="all">Semua</button>
+            <button type="button" class="ks-bb-flt" data-flt="celeng">Celeng</button>
+            <button type="button" class="ks-bb-flt" data-flt="babi">Babi</button>
+            <button type="button" class="ks-bb-flt" data-flt="high-roi">${BERBURU_TEXT.filterHighRoi}</button>
+            <button type="button" class="ks-bb-flt" data-flt="ayam">Ayam</button>
+            <button type="button" class="ks-bb-flt" data-flt="all">${BERBURU_TEXT.filterAll}</button>
           </div>
           ${toggleButton("ks-bb-autohunt", "autoHunt", toggles.autoHunt, "ks-hud__primary")}
           <div class="ks-bb-toggles">
@@ -140,66 +219,63 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
       `;
 }
 
-export const profitColor = (netProfit: number): string =>
-  netProfit > 0 ? "var(--hud-success)" : netProfit < 0 ? "var(--hud-danger)" : "var(--hud-warning)";
-
 /** Kelas warna (token) untuk nilai profit. */
-const profitTone = (netProfit: number): string =>
+export const profitTone = (netProfit: number): string =>
   netProfit > 0 ? "ks-hud__tone-ok" : netProfit < 0 ? "ks-hud__tone-danger" : "ks-hud__tone-warn";
 
-export const profitBadge = (netProfit: number): string => `${netProfit > 0 ? "+" : ""}${netProfit}k`;
+/** Nilai sudah dalam koin: "+44.5 koin" / "−2.1 koin" / "0 koin". */
+export const profitBadge = (netProfit: number): string => `${netProfit > 0 ? "+" : ""}${formatKoinCompact(netProfit)}`;
 
 /** Ringkasan rencana (isi #ks-bb-plan-summary). */
 export function planSummaryHtml(plan: HuntingPlan): string {
-  const sign = plan.netProfit > 0 ? "+" : "";
   const tone = profitTone(plan.netProfit);
   const firstWarning = plan.warnings[0];
   const warnHtml = firstWarning !== undefined
-    ? `<div class="ks-hud__small ks-hud__tone-warn ks-bb-sum-warn">⚠️ ${escapeHtml(firstWarning)}</div>`
+    ? `<div class="ks-hud__small ks-hud__tone-warn ks-bb-sum-warn kp-with-icon">${icon("warning", { size: "sm" })}<span>${escapeHtml(firstWarning)}</span></div>`
     : "";
   return `
             <div class="ks-bb-sum-row">
-              <span>Target: <b>${plan.totalTarget}/${berburuEconomy().kuotaHarianWarga}</b> (${plan.totalPorsi} porsi)</span>
-              <span>Peluru: <b>${plan.estimasiPeluru}</b> (${plan.packPeluru} pack)</span>
+              <span>Targets: <b>${plan.totalTarget}/${berburuEconomy().kuotaHarianWarga}</b> (${plan.totalPorsi} portions)</span>
+              <span>Ammo: <b>${plan.estimasiPeluru}</b> (${plan.packPeluru} ${plan.packPeluru === 1 ? "pack" : "packs"})</span>
             </div>
             <div class="ks-bb-sum-row">
-              <span>Omzet: <b>${plan.omzetKoin}k</b></span>
-              <span>Biaya: <b>${plan.totalBiaya}k</b> (Izin ${plan.biayaIzin}k + Plr ${plan.biayaPeluru}k)</span>
+              <span>Revenue: <b>${formatKoinCompact(plan.omzetKoin)}</b></span>
+              <span>Costs: <b>${formatKoinCompact(plan.totalBiaya)}</b> (permit ${formatKoinCompact(plan.biayaIzin)} + ammo ${formatKoinCompact(plan.biayaPeluru)})</span>
             </div>
             <div class="ks-bb-sum-row ks-bb-sum-total">
-              <span>Estimasi Profit:</span>
-              <span class="ks-bb-profit ${tone}">${sign}${plan.netProfit}k (${plan.roiPersen}% ROI · ${plan.statusLabel})</span>
+              <span>Estimated profit:</span>
+              <span class="ks-bb-profit ${tone}">${profitBadge(plan.netProfit)} (${formatPercent(plan.roiPersen)} ROI · ${PLAN_STATUS_LABEL[plan.statusLabel]})</span>
             </div>
             ${warnHtml}
           `;
 }
 
-export const WAITING_STATS_HTML = `<span class="ks-bb-span2">Masuk ke hutan buru (atau mode Latihan) untuk mengaktifkan radar.</span>`;
-export const EMPTY_LIST_HTML = `<div class="ks-hud__meta ks-bb-empty">Tidak ada satwa pada filter ini.</div>`;
+export const WAITING_STATS_HTML = `<span class="ks-bb-span2">${BERBURU_TEXT.enterForest}</span>`;
+export const EMPTY_LIST_HTML = `<div class="ks-hud__meta ks-bb-empty">${BERBURU_TEXT.noAnimalsInFilter}</div>`;
 
 /** Statistik pemain (isi #ks-berburu-stats) untuk snapshot siap. */
 export function statsHtml(snap: BerburuSnapshot): string {
   const st = snap.state || {};
   const windSpeed = (snap.wind?.laju || 0).toFixed(1);
-  const kokangTxt = st.kokang != null ? "⏳ Kokang" : ((st.peluru ?? NaN) > 0 ? "✅ Siap" : "❌ Habis");
+  const kokangTxt = st.kokang != null ? BERBURU_TEXT.cocking : ((st.peluru ?? NaN) > 0 ? BERBURU_TEXT.loaded : BERBURU_TEXT.empty);
   const soundLevel = getSoundLevel(st.suara);
   const soundTone =
     soundLevel === "Berisik" ? "ks-hud__tone-danger" :
     soundLevel === "Terdengar" ? "ks-hud__tone-warn" :
     soundLevel === "Pelan" ? "ks-hud__tone-accent" : "ks-hud__tone-ok";
-  const coverTag = st.diSemak ? " 🌿" : st.diAir ? " 💧" : "";
+  const coverTag = st.diSemak ? ` · ${BERBURU_TEXT.inBushes}` : st.diAir ? ` · ${BERBURU_TEXT.inWater}` : "";
   const animalSummary = summarizeAnimalStatuses(snap.animals);
   const statusSummaryParts: string[] = [];
-  if (animalSummary.waspada > 0) statusSummaryParts.push(`👀${animalSummary.waspada}`);
-  if (animalSummary.kabur > 0) statusSummaryParts.push(`💨${animalSummary.kabur}`);
-  if (animalSummary.seruduk > 0) statusSummaryParts.push(`⚠️${animalSummary.seruduk}`);
-  const statusSummaryTxt = statusSummaryParts.length > 0 ? statusSummaryParts.join(" ") : `🌿${animalSummary.tenang}`;
+  if (animalSummary.waspada > 0) statusSummaryParts.push(BERBURU_TEXT.alertCount(animalSummary.waspada));
+  if (animalSummary.kabur > 0) statusSummaryParts.push(BERBURU_TEXT.fleeingCount(animalSummary.kabur));
+  if (animalSummary.seruduk > 0) statusSummaryParts.push(BERBURU_TEXT.chargingCount(animalSummary.seruduk));
+  const statusSummaryTxt = statusSummaryParts.length > 0 ? statusSummaryParts.join(" · ") : BERBURU_TEXT.calmCount(animalSummary.tenang);
 
   return `
-        <div>🔫 <b>${st.peluru ?? 0}</b> · ${kokangTxt}</div>
-        <div>💨 <b>${windSpeed} m/s</b> · 🧍 ${escapeHtml(st.sikap || "-")}</div>
-        <div>🔊 <b class="${soundTone}">${soundLevel}</b> (${Math.round(st.suara || 0)}m${coverTag})</div>
-        <div>🐾 <b>${statusSummaryTxt}</b></div>
+        <div>${BERBURU_TEXT.ammo} <b>${st.peluru ?? 0}</b> · ${kokangTxt}</div>
+        <div>${BERBURU_TEXT.wind} <b>${windSpeed} m/s</b> · ${BERBURU_TEXT.stance} ${escapeHtml(st.sikap || "–")}</div>
+        <div>${BERBURU_TEXT.noise} <b class="${soundTone}">${SOUND_LEVEL_LABEL[soundLevel]}</b> (${Math.round(st.suara || 0)}m${coverTag})</div>
+        <div>${BERBURU_TEXT.animals} <b>${statusSummaryTxt}</b></div>
       `;
 }
 
@@ -213,44 +289,46 @@ export function displayAnimals(animals: readonly BerburuAnimal[], filter: string
 }
 
 function animalRowHtml(a: BerburuAnimal): string {
-  const eco = satwaEconomy(a.jenis) || { icon: "🦌", jualKoin: 0 };
+  const eco = satwaEconomy(a.jenis) || { jualKoin: 0 };
   const dir = computeRelativeDirection(a.relAngle || 0);
   const waspadaPct = (a.waspada ?? NaN) > 0 ? ` ${Math.round((a.waspada ?? 0) * 100)}%` : "";
   const speedTag = a.hidup && (a.laju || 0) > 0.3 ? ` · ${a.laju}m/s` : "";
   const statusBadge = !a.hidup
-    ? `<b class="ks-hud__tone-ok">💀 MATI</b>`
+    ? `<b class="ks-hud__tone-ok">${BERBURU_TEXT.dead}</b>`
     : a.keadaan === "seruduk"
-    ? `<b class="ks-hud__tone-danger">⚠️ SERUDUK</b>`
+    ? `<b class="ks-hud__tone-danger">${BERBURU_TEXT.charging}</b>`
     : a.keadaan === "kabur"
-    ? `<span class="ks-hud__tone-warn">💨 Kabur${speedTag}</span>`
+    ? `<span class="ks-hud__tone-warn">${BERBURU_TEXT.fleeing}${speedTag}</span>`
     : a.keadaan === "waspada"
-    ? `<span class="ks-hud__tone-warn">👀 Waspada${waspadaPct}${speedTag}</span>`
-    : `<span class="ks-hud__tone-muted">🌿 Tenang${speedTag}</span>`;
+    ? `<span class="ks-hud__tone-warn">${BERBURU_TEXT.alert}${waspadaPct}${speedTag}</span>`
+    : `<span class="ks-hud__tone-muted">${BERBURU_TEXT.calm}${speedTag}</span>`;
 
   const losIcon = !a.hidup
-    ? "📦"
+    ? BERBURU_TEXT.carcassReady
     : a.los
     ? ((a.energiSampai ?? NaN) >= (a.energiKepala ?? NaN)
-        ? (typeof a.aimErr === "number" && a.aimErr <= 0.008 ? "🎯 Kunci" : "🎯 Siap")
-        : "⚠️ Jauh")
-    : "🌲";
+        ? (typeof a.aimErr === "number" && a.aimErr <= 0.008 ? BERBURU_TEXT.locked : BERBURU_TEXT.inRange)
+        : BERBURU_TEXT.tooFar)
+    : BERBURU_TEXT.noLineOfSight;
+  const aimLabel = escapeHtml(BERBURU_TEXT.aimAt(String(a.nama)));
+  const walkLabel = escapeHtml(BERBURU_TEXT.walkTo(String(a.nama)));
   const reachTag = isUnreachable(a)
-    ? ` · <span class="ks-hud__tone-accent" title="Terpisah sungai: tidak bisa didatangi">🌊 Seberang${a.hidup && typeof a.reachDist === "number" ? ` ${Math.round(a.reachDist)}m` : ""}</span>`
+    ? ` · <span class="ks-hud__tone-accent" title="${BERBURU_TEXT.acrossRiverHint}">${BERBURU_TEXT.acrossRiver}${a.hidup && typeof a.reachDist === "number" ? ` ${Math.round(a.reachDist)}m` : ""}</span>`
     : "";
 
   return `
             <div class="ks-bb-animal">
               <div class="ks-bb-animal__main">
                 <div class="ks-bb-animal__name ks-hud__ellipsis">
-                  ${eco.icon} ${escapeHtml(String(a.nama))} <span class="ks-hud__tone-ok">(${eco.jualKoin}k)</span>
+                  ${escapeHtml(String(a.nama))} <span class="ks-hud__tone-ok">(${formatKoinCompact(eco.jualKoin)})</span>
                 </div>
                 <div class="ks-hud__small ks-hud__tone-muted">
                   <b>${a.dist}m</b> · ${dir} · ${statusBadge} · ${losIcon}${reachTag}
                 </div>
               </div>
               <div class="ks-bb-animal__actions">
-                ${a.hidup ? `<button class="ks-bb-aim-one" data-id="${a.i}">🎯</button>` : ""}
-                <button class="ks-bb-walk-one" data-x="${a.x}" data-z="${a.z}" data-dead="${!a.hidup}">🚶</button>
+                ${a.hidup ? `<button class="ks-bb-aim-one" data-id="${a.i}" aria-label="${aimLabel}" title="${aimLabel}">${icon("target", { size: "sm" })}</button>` : ""}
+                <button class="ks-bb-walk-one" data-x="${a.x}" data-z="${a.z}" data-dead="${!a.hidup}" aria-label="${walkLabel}" title="${walkLabel}">${icon("navigation", { size: "sm" })}</button>
               </div>
             </div>
           `;
@@ -265,20 +343,23 @@ export function animalListHtml(list: readonly BerburuAnimal[]): string {
 export function alertText(snap: BerburuSnapshot): string | null {
   const chargingBoar = (snap.animals || []).find((a) => a.keadaan === "seruduk");
   if (chargingBoar) {
-    return `⚠️ ${(chargingBoar.nama || "BABI").toUpperCase()} MENYERUDUK (${chargingBoar.dist}m)! Menghindar ke samping!`;
+    return BERBURU_TEXT.chargeAlert(chargingBoar.nama || "Babi hutan", chargingBoar.dist);
   }
-  if (snap.state?.jatuh) return "🤕 Terjatuh! Menunggu pulih...";
+  if (snap.state?.jatuh) return BERBURU_TEXT.fellAlert;
   return null;
 }
 
-/** Warna titik radar untuk satwa. */
+/** HTML peringatan (#ks-berburu-alert): ikon peringatan (dekoratif) + teks ter-escape. */
+export const alertHtml = (text: string): string => `${icon("warning", { size: "sm" })}<span>${escapeHtml(text)}</span>`;
+
+/** Warna titik radar untuk satwa (kanvas fungsional; arti juga tampil sebagai teks di daftar). */
 export function radarColor(a: BerburuAnimal): string {
-  if (!a.hidup) return "#4ade80";
-  if (a.keadaan === "seruduk") return "#ef4444";
-  if (a.jenis === "celeng") return "#f97316";
-  if (a.jenis === "babi-hutan") return "#c084fc";
-  if (a.jenis === "ayam-hutan") return "#facc15";
-  return "#94a3b8";
+  if (!a.hidup) return "#4ade80"; // design-allow: functional radar canvas dot (carcass)
+  if (a.keadaan === "seruduk") return "#ef4444"; // design-allow: functional radar canvas dot (charging)
+  if (a.jenis === "celeng") return "#f97316"; // design-allow: functional radar canvas dot (species)
+  if (a.jenis === "babi-hutan") return "#c084fc"; // design-allow: functional radar canvas dot (species)
+  if (a.jenis === "ayam-hutan") return "#facc15"; // design-allow: functional radar canvas dot (species)
+  return "#94a3b8"; // design-allow: functional radar canvas dot (other species)
 }
 
 /** Bagian CanvasRenderingContext2D yang dipakai radar (memudahkan uji dengan canvas tiruan). */
@@ -306,7 +387,7 @@ export function drawRadar(
   ctx.clearRect(0, 0, w, h);
 
   // Concentric radar rings
-  ctx.strokeStyle = "rgba(74, 222, 128, 0.2)";
+  ctx.strokeStyle = "rgba(74, 222, 128, 0.2)"; // design-allow: functional radar canvas rings
   ctx.lineWidth = 1;
   for (const frac of [0.33, 0.66, 1]) {
     ctx.beginPath();
@@ -322,7 +403,7 @@ export function drawRadar(
   ctx.stroke();
 
   // Player FOV cone (pointing UP)
-  ctx.fillStyle = "rgba(74, 222, 128, 0.14)";
+  ctx.fillStyle = "rgba(74, 222, 128, 0.14)"; // design-allow: functional radar canvas view cone
   ctx.beginPath();
   ctx.moveTo(cx, cy);
   ctx.arc(cx, cy, rMax, -Math.PI / 2 - 0.45, -Math.PI / 2 + 0.45);
@@ -330,7 +411,7 @@ export function drawRadar(
   ctx.fill();
 
   // Player dot
-  ctx.fillStyle = "#4ade80";
+  ctx.fillStyle = "#4ade80"; // design-allow: functional radar canvas player dot
   ctx.beginPath();
   ctx.arc(cx, cy, 3, 0, Math.PI * 2);
   ctx.fill();
@@ -355,7 +436,7 @@ export function drawRadar(
     ctx.fill();
 
     if (lockedId === a.i) {
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#38bdf8"; // design-allow: functional radar canvas lock ring
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(px, py, 6, 0, Math.PI * 2);

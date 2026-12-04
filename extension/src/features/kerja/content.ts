@@ -8,6 +8,10 @@
 // Logika murni di engine.ts, HUD di hud.ts; modul ini orkestrasi runtime & adapter DOM game.
 import { refreshDock } from "../../shared/hud-dock.ts";
 import { startFeature } from "../../shared/lifecycle.ts";
+import { formatMilliKoinDelta } from "../../shared/format.ts";
+import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
+import { trackRunState } from "../../shared/run-state.ts";
+import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import {
   bonusText,
   computeUiClickDelayMs,
@@ -16,7 +20,6 @@ import {
   decideKantorUiAction,
   extractCekManusiaKunci,
   formatDurationShort,
-  formatKoin,
   isHumanVerificationError,
   isKerjaMalamActive,
   isKerjaPage,
@@ -62,6 +65,75 @@ interface KantorUiElements {
 type KantorUiRead = KantorUiSnapshot & { els?: KantorUiElements };
 
 type RefreshResult = { mode: "kantor" | "malam" | "none" | "error" };
+
+/** Teks status/log Kerja (CONTENT-GUIDELINES §3). Nama Kantor, judul urusan, dan pesan server = data game. */
+export const KERJA_STATUS = {
+  checking: "Checking Kantor status…",
+  readyAt: (facility: string): string => `Ready to work at ${facility}. Press Start.`,
+  closedFor: (reason: string, waitSec: number): string => `${reason}. Waiting for office hours (opens in ~${formatDurationShort(waitSec)}).`,
+  closedIdle: (reason: string, waitSec: number): string => `${reason} (opens in ~${formatDurationShort(waitSec)}).`,
+  closedStopped: (reason: string, waitSec: number): string =>
+    `${reason} (opens in ~${formatDurationShort(waitSec)}). Kerja stopped.`,
+  doneToday: "Today's Kerja targets are met.",
+  doneTodayLog: "Today's Kantor targets are met (packages, points and sessions).",
+  doneTodayRecheck: (waitSec: number): string => `Done for today · checking again in ${formatDurationShort(waitSec)}`,
+  malamOpen: (lampsOff: number): string => `Kerja Malam is open · ${lampsOff} ${lampsOff === 1 ? "lamp" : "lamps"} off`,
+  malamNotOpen: "Kerja Malam isn't open yet.",
+  noJob: "No active Kantor or Kerja Malam job.",
+  noJobLog: "No active Kantor or Kerja Malam job.",
+  checkFailed: "Couldn't check Kerja status. Try Refresh.",
+  checkFailedLog: "Couldn't check Kerja status. Try Refresh.",
+  verifyStatus: (context: string): string =>
+    `Human check required (${context}). Complete it in the game, then press Resume.`,
+  verifyLog: (context: string): string =>
+    `Human check required during ${context}. Kerja is paused until you finish it in the game.`,
+  absenRecording: (ke: string): string => `Recording Absen for ${ke ? `session ${ke}` : "this session"}…`,
+  absenFailed: (message: string): string => `Couldn't record session Absen: ${message}`,
+  sesiDone: (ke: string): string => `Session ${ke} done!`,
+  sesiDoneCount: (ke: string, count: string): string => `Session ${ke} done! (${count} sessions)`,
+  absenRecorded: (ke: string): string => `Absen for session ${ke} recorded`,
+  roomClosed: "Kantor room closed. Back to status checks.",
+  paketPaid: (nomor: string, milli: number): string => `Task package ${nomor} paid out (${formatMilliKoinDelta(milli)})`,
+  urusanDone: (title: string, points: number): string => `${title} (+${points} points)`,
+  kejadianDone: (title: string, points: number): string => `${title} done (+${points} points)`,
+  bersamaDone: (title: string, points: number): string => `Joined ${title} (+${points} points)`,
+  waitNextSesi: (ke: string): string => `Session ${ke} done · waiting for the next session…`,
+  stopAfterSesi: (ke: string): string => `Session ${ke} done. Stopped as set in Advanced.`,
+  stoppedClosed: (reason: string): string => `${reason}. Kerja stopped.`,
+  stopped: "Stopped. Press Start to work again.",
+  stopping: "Stopping…",
+  started: "Started.",
+  refreshing: "Refreshing Kerja status…",
+  openingRoomLog: "Asked the game to open the Kantor room.",
+  openingRoom: "Opening the Kantor room…",
+  syncing: "Syncing the Urusan answers…",
+  waitingKantorUi: "Waiting for the Kantor screen…",
+  processing: "Processing…",
+  takingUrusan: "Taking a new Urusan…",
+  urusanStartFailed: (message: string): string => `Couldn't start an Urusan: ${message}`,
+  urusanInvalid: "Unexpected Urusan response. Retrying shortly.",
+  urusanSubmitFailed: (message: string): string => `Couldn't submit the Urusan: ${message}`,
+  urusanNotOk: (message: string): string => `Urusan wasn't accepted: ${message}`,
+  naturalBreak: (ms: number): string => `Short break (${formatDurationShort(ms / 1000)})…`,
+  bersamaFailed: (message: string): string => `Group activity failed: ${message}`,
+  kejadianFailed: (message: string): string => `Kejadian failed: ${message}`,
+  joining: (title: string, ms: number): string => `Joining ${title} (${formatDurationShort(ms / 1000)})…`,
+  handling: (title: string, ms: number): string => `Handling ${title} (${formatDurationShort(ms / 1000)})…`,
+  clickStep: (label: string, ms: number): string => `${label} (${(ms / 1000).toFixed(1)}s)…`,
+  choosing: (choice: string, ms: number): string => `Choosing "${choice}" (${(ms / 1000).toFixed(1)}s)…`,
+  urusanWorking: (title: string, ms: number): string => `${title} (${formatDurationShort(Math.ceil(ms / 1000))})…`,
+  cleaning: "Finishing the house cleaning…",
+  cleaningDone: (milli: number): string => `House cleaning done (${formatMilliKoinDelta(milli)})`,
+  cleaningFailed: (message: string): string => `Couldn't finish the house cleaning: ${message}`,
+  cleaningWait: (ms: number): string => `Waiting for the cleaning to finish (${formatDurationShort(ms / 1000)})…`,
+  lighting: (remaining: number): string => `Turning on street lamps (${remaining} left)…`,
+  lampOn: (milli: number): string => `Street lamp turned on (${formatMilliKoinDelta(milli)})`,
+  lampFailed: (message: string): string => `Couldn't turn on the lamp: ${message}`,
+  waiting: "Waiting…"
+} as const;
+
+/** Galat server tanpa pesan: teks ramah, kode HTTP ke console (lihat postJsonOnce). */
+const NO_SERVER_MESSAGE = "the server didn't respond as expected";
 
 function jitterMs(minMs = 2000, maxMs = 4000): number {
   const lo = Math.max(500, minMs);
@@ -134,7 +206,9 @@ async function postJsonOnce(url: string, payload: Record<string, unknown> | null
     const parsed: unknown = await res.json();
     if (isRecord(parsed)) data = parsed;
   } catch { /* respons bukan JSON */ }
-  return { ok: res.ok, status: res.status, data, message: messageOf(data) || (res.ok ? "" : `HTTP ${res.status}`) };
+  const serverMessage = messageOf(data);
+  if (!res.ok && !serverMessage) console.warn(`[AutoKerja] ${url}: HTTP ${res.status}`);
+  return { ok: res.ok, status: res.status, data, message: serverMessage || (res.ok ? "" : NO_SERVER_MESSAGE) };
 }
 
 async function apiJson(url: string, payload: Record<string, unknown> | null = null): Promise<ApiJsonResult> {
@@ -206,6 +280,7 @@ export function start(): () => void {
 
   let stopRequested = false;
   const stopFeature = startFeature((life) => {
+    const reportRun = trackRunState(life, "kerja");
     let savedRaw: unknown = null;
     try {
       savedRaw = JSON.parse(localStorage.getItem(STORAGE_KEY_SETTINGS) || "null");
@@ -218,10 +293,11 @@ export function start(): () => void {
     let liveUrusan: UnknownRecord | null = null;
     let lastMalam: UnknownRecord | null = null;
     let activeJobMode: JobMode = "kantor";
-    let currentStatusText = "Siap — klik Refresh atau Mulai Auto-Kerja";
-    let currentStateBadge = "OFF";
+    let currentStatusText: string = MESSAGE.readyPressStart;
+    let currentStatusTone: Tone | undefined;
+    let currentRunState: ExecutionState = "ready";
     const sessionStats: SessionStats = { urusan: 0, poin: 0, paket: 0, koinMilli: 0, lampu: 0 };
-    const logs: string[] = [];
+    const logs: LogEntry[] = [];
     let hudAutoShown = false;
     let hud: KerjaHudController | null = null;
 
@@ -235,12 +311,14 @@ export function start(): () => void {
     }
 
     function updateHUDView(): void {
+      reportRun(currentRunState);
       hud?.update({
         config: kerjaConfig,
         isRunning,
         pausedForVerify,
-        badge: currentStateBadge,
+        runState: currentRunState,
         statusText: currentStatusText,
+        statusTone: currentStatusTone,
         activeJobMode,
         lastKantor,
         lastMalam,
@@ -248,11 +326,15 @@ export function start(): () => void {
       });
     }
 
-    function addLog(msg: string): void {
-      const ts = new Date().toTimeString().slice(0, 8);
-      logs.unshift(`[${ts}] ${msg}`);
+    function addLog(msg: string, tone?: Tone): void {
+      logs.unshift(logEntry(msg, tone));
       if (logs.length > 35) logs.pop();
       hud?.renderLogs(logs);
+    }
+
+    function setStatus(text: string, tone?: Tone): void {
+      currentStatusText = text;
+      currentStatusTone = tone;
     }
 
     async function sleepInterruptible(ms: number): Promise<boolean> {
@@ -277,7 +359,10 @@ export function start(): () => void {
       const { action, status, ok, data } = ev;
 
       if (!ok && isHumanVerificationError(status, messageOf(data), data)) {
-        if (isRunning) pauseForHumanVerification(action || "Kantor");
+        if (isRunning) {
+          console.warn(`[AutoKerja] human verification on action "${action}"`);
+          pauseForHumanVerification("Kantor work");
+        }
         return;
       }
       if (!ok || !data) return;
@@ -300,25 +385,26 @@ export function start(): () => void {
           if (r.paketRewardMilli !== null) {
             sessionStats.paket += 1;
             sessionStats.koinMilli += r.paketRewardMilli;
-            addLog(`💰 Paket tugas ke-${String(r.paketNomor ?? "?")} lunas! (+${formatKoin(r.paketRewardMilli)} koin)`);
+            addLog(KERJA_STATUS.paketPaid(String(r.paketNomor ?? "?"), r.paketRewardMilli), "ok");
           } else {
-            addLog(`✅ Urusan beres (+${r.poin} poin)`);
+            addLog(KERJA_STATUS.urusanDone("Urusan done", r.poin), "ok");
           }
-          if (r.sesiBaru) addLog(`🏅 Sesi ${String(r.sesiBaru.ke ?? "?")} beres!${bonusText(r.sesiBaru.bonusMilli)}`);
+          if (r.sesiBaru) addLog(`${KERJA_STATUS.sesiDone(String(r.sesiBaru.ke ?? "?"))}${bonusText(r.sesiBaru.bonusMilli)}`, "ok");
           updateHUDView();
         }
       } else if (action === "kejadian" && walkRun && data.ok) {
         const pts = Number(data.poin) || 0;
         sessionStats.poin += pts;
-        addLog(`⚡ ${typeof data.pesan === "string" && data.pesan ? data.pesan : "Kejadian beres"} (+${pts} poin)`);
+        // `pesan` dari server (teks game) apa adanya.
+        addLog(typeof data.pesan === "string" && data.pesan ? `${data.pesan} (+${pts} points)` : KERJA_STATUS.kejadianDone("Kejadian", pts), "ok");
         updateHUDView();
       } else if (action === "bersama" && walkRun && data.ok) {
         const pts = Number(data.poin) || 0;
         sessionStats.poin += pts;
-        addLog(`🤝 Kegiatan bersama selesai (+${pts} poin)`);
+        addLog(KERJA_STATUS.bersamaDone("a group activity", pts), "ok");
         updateHUDView();
       } else if (action === "sesi-absen" && walkRun && data.sesi) {
-        addLog(`✅ Absen sesi ${String((isRecord(data.sesi) ? data.sesi.ke : undefined) ?? "?")} tercatat`);
+        addLog(KERJA_STATUS.absenRecorded(String((isRecord(data.sesi) ? data.sesi.ke : undefined) ?? "?")), "ok");
         updateHUDView();
       }
     });
@@ -333,14 +419,14 @@ export function start(): () => void {
           if (!isRunning && !pausedForVerify) {
             const plan = planNextKantorAction(kantor, kerjaConfig);
             if (plan.type === "closed") {
-              currentStateBadge = plan.libur ? "LIBUR" : "TUTUP";
-              currentStatusText = `${plan.reason} (buka ~${formatDurationShort(plan.waitSec)})`;
+              currentRunState = "ready";
+              setStatus(KERJA_STATUS.closedIdle(plan.reason, plan.waitSec), "info");
             } else if (plan.type === "done_today") {
-              currentStateBadge = "SELESAI";
-              currentStatusText = "Target kerja kantor hari ini sudah tercapai";
+              currentRunState = "completed";
+              setStatus(KERJA_STATUS.doneToday, "ok");
             } else {
-              currentStateBadge = "SIAP";
-              currentStatusText = `Siap bekerja di ${typeof kantor.nama === "string" && kantor.nama ? kantor.nama : "Kantor"}`;
+              currentRunState = "ready";
+              setStatus(KERJA_STATUS.readyAt(typeof kantor.nama === "string" && kantor.nama ? kantor.nama : "Kantor"));
             }
           }
           updateHUDView();
@@ -355,8 +441,8 @@ export function start(): () => void {
           lastKantor = null;
           activeJobMode = "malam";
           if (!isRunning) {
-            currentStateBadge = "MALAM";
-            currentStatusText = lastMalam.buka ? `Kerja Malam buka · ${countLampuMati(lastMalam)} lampu mati` : "Kerja Malam belum buka";
+            if (!pausedForVerify) currentRunState = "ready";
+            setStatus(lastMalam.buka ? KERJA_STATUS.malamOpen(countLampuMati(lastMalam)) : KERJA_STATUS.malamNotOpen);
           }
           updateHUDView();
           return { mode: "malam" };
@@ -365,14 +451,16 @@ export function start(): () => void {
         lastKantor = null;
         lastMalam = null;
         activeJobMode = "none";
-        if (!silent) currentStatusText = res.message || "Belum ada pekerjaan kantor / malam aktif.";
+        // Pesan server (mis. alasan tidak punya pekerjaan) apa adanya; tanpa pesan → teks bawaan.
+        if (!silent) setStatus((res.message && res.message !== NO_SERVER_MESSAGE && res.message) || KERJA_STATUS.noJob);
         updateHUDView();
         return { mode: "none" };
       } catch (err) {
         if (!silent) {
-          const msg = err instanceof Error ? err.message : String(err);
-          currentStatusText = `Gagal cek status: ${msg || "Network error"}`;
-          addLog(`⚠️ Gagal cek status kerja: ${msg}`);
+          console.warn("[AutoKerja] status check failed:", err);
+          setStatus(KERJA_STATUS.checkFailed, "fail");
+          addLog(KERJA_STATUS.checkFailedLog, "fail");
+          if (!isRunning && !pausedForVerify) currentRunState = "failed";
         }
         updateHUDView();
         return { mode: "error" };
@@ -383,33 +471,34 @@ export function start(): () => void {
     function pauseForHumanVerification(contextLabel: string): void {
       pausedForVerify = true;
       stopRequested = true;
-      currentStateBadge = "VERIFIKASI";
-      currentStatusText = `⏸️ ${contextLabel}: selesaikan & kirim verifikasi manusia di game, lalu klik Lanjut Kerja.`;
-      addLog(`⏸️ Perlu verifikasi manusia (428) saat ${contextLabel}. Auto-Kerja dijeda — selesaikan dan kirim sendiri di game.`);
+      currentRunState = "paused";
+      setStatus(KERJA_STATUS.verifyStatus(contextLabel), "warn");
+      console.warn(`[AutoKerja] human verification (428) during ${contextLabel}`);
+      addLog(KERJA_STATUS.verifyLog(contextLabel), "warn");
       updateHUDView();
     }
 
     async function handleSesiAbsen(keHint: unknown): Promise<boolean> {
-      currentStatusText = `✍️ Mencatat absen sesi ${String(keHint ?? "")}...`;
+      setStatus(KERJA_STATUS.absenRecording(String(keHint ?? "")));
       updateHUDView();
       if (!(await sleepInterruptible(jitterMs(1200, 2400)))) return false;
 
       const res = await apiJson("/api/kantor", { action: "sesi-absen" });
       if (!res.ok) {
         if (isHumanVerificationError(res.status, res.message, res.data)) {
-          pauseForHumanVerification("Absen Sesi");
+          pauseForHumanVerification("session Absen");
           return false;
         }
-        addLog(`⚠️ Absen sesi gagal: ${res.message}`);
+        addLog(KERJA_STATUS.absenFailed(res.message), "warn");
         return false;
       }
 
       const sesiOut = isRecord(res.data?.sesi) ? res.data.sesi : null;
       const ke = String(sesiOut?.ke ?? keHint ?? "?");
       if (sesiOut?.baru) {
-        addLog(`✅ Sesi ${ke} beres! (${String(sesiOut.jumlahBeres ?? "?")} sesi)${bonusText(Number(sesiOut.bonusMilli) || 0)}`);
+        addLog(`${KERJA_STATUS.sesiDoneCount(ke, String(sesiOut.jumlahBeres ?? "?"))}${bonusText(Number(sesiOut.bonusMilli) || 0)}`, "ok");
       } else {
-        addLog(`✅ Absen sesi ${ke} tercatat`);
+        addLog(KERJA_STATUS.absenRecorded(ke), "ok");
       }
       return true;
     }
@@ -423,7 +512,7 @@ export function start(): () => void {
         if (pausedForVerify) break;
         const ui = readKantorUiDom();
         if (!ui.kantorOpen) {
-          addLog("🏢 Ruang kantor tertutup — kembali ke pengecekan status.");
+          addLog(KERJA_STATUS.roomClosed);
           return "closed_ui";
         }
 
@@ -438,31 +527,34 @@ export function start(): () => void {
             continue;
           }
           case "wait_busy": {
-            currentStateBadge = "RUNNING";
-            currentStatusText = `⏳ ${dec.label || "Sedang memproses..."}`;
+            currentRunState = "running";
+            setStatus(dec.label || KERJA_STATUS.processing);
             updateHUDView();
             await sleepInterruptible(jitterMs(380, 620));
             continue;
           }
           case "done_today": {
-            currentStateBadge = "SELESAI";
-            currentStatusText = "🎉 Target kerja hari ini tercapai!";
-            addLog("🎉 Target kerja kantor hari ini tercapai (paket, poin & sesi beres).");
+            currentRunState = "completed";
+            setStatus(KERJA_STATUS.doneToday, "ok");
+            addLog(KERJA_STATUS.doneTodayLog, "ok");
             updateHUDView();
             if (!kerjaConfig.autoWaitSchedule) return "stop";
             const waitMs = Math.min(dec.waitSec * 1000, 10 * 60 * 1000);
-            currentStatusText = `🎉 Selesai hari ini · cek ulang dalam ${formatDurationShort(waitMs / 1000)}`;
+            currentRunState = "waiting";
+            setStatus(KERJA_STATUS.doneTodayRecheck(waitMs / 1000), "wait");
             updateHUDView();
             await sleepInterruptible(waitMs);
             await refreshStatus(true);
             continue;
           }
           case "wait_next_sesi": {
-            currentStateBadge = "TUNGGU SESI";
-            currentStatusText = `⏳ Sesi ${String(dec.ke ?? "?")} beres · menunggu sesi berikutnya...`;
+            currentRunState = "waiting";
+            setStatus(KERJA_STATUS.waitNextSesi(String(dec.ke ?? "?")), "wait");
             updateHUDView();
             if (!kerjaConfig.autoWaitSchedule) {
-              addLog(`⏹ Sesi ${String(dec.ke ?? "?")} beres. Berhenti sesuai pengaturan.`);
+              currentRunState = "stopped";
+              setStatus(KERJA_STATUS.stopAfterSesi(String(dec.ke ?? "?")), "info");
+              addLog(currentStatusText, currentStatusTone);
               return "stop";
             }
             await sleepInterruptible(jitterMs(45000, 75000));
@@ -470,8 +562,10 @@ export function start(): () => void {
             continue;
           }
           case "closed": {
-            currentStateBadge = dec.libur ? "LIBUR" : "TUTUP";
-            currentStatusText = `🕒 ${dec.reason} (buka ~${formatDurationShort(dec.waitSec)})`;
+            currentRunState = kerjaConfig.autoWaitSchedule ? "waiting" : "stopped";
+            setStatus(kerjaConfig.autoWaitSchedule
+              ? KERJA_STATUS.closedFor(dec.reason, dec.waitSec)
+              : KERJA_STATUS.closedStopped(dec.reason, dec.waitSec), kerjaConfig.autoWaitSchedule ? "wait" : "info");
             updateHUDView();
             if (!kerjaConfig.autoWaitSchedule) return "stop";
             await sleepInterruptible(Math.min(Math.max(30000, dec.waitSec * 1000), 5 * 60 * 1000));
@@ -480,8 +574,8 @@ export function start(): () => void {
           }
           case "click_absen": {
             const delayMs = computeUiClickDelayMs("click_absen");
-            currentStateBadge = "RUNNING";
-            currentStatusText = `✍️ Absen Sesi (${(delayMs / 1000).toFixed(1)} dtk)...`;
+            currentRunState = "running";
+            setStatus(KERJA_STATUS.clickStep("Session Absen", delayMs));
             updateHUDView();
             if (!(await sleepInterruptible(delayMs))) return "done";
             readKantorUiDom().els?.btnAbsen?.click();
@@ -490,8 +584,8 @@ export function start(): () => void {
           }
           case "click_tangani": {
             const delayMs = computeUiClickDelayMs("click_tangani");
-            currentStateBadge = "RUNNING";
-            currentStatusText = `⚡ ${dec.label} (${(delayMs / 1000).toFixed(1)} dtk)...`;
+            currentRunState = "running";
+            setStatus(KERJA_STATUS.clickStep(dec.label, delayMs));
             updateHUDView();
             if (!(await sleepInterruptible(delayMs))) return "done";
             readKantorUiDom().els?.btnTangani?.click();
@@ -506,8 +600,8 @@ export function start(): () => void {
               const delayMs = computeUiClickDelayMs(dec.type);
               lastWalkKey = dec.stepKey;
               lastWalkClickAt = now + delayMs;
-              currentStateBadge = "RUNNING";
-              currentStatusText = `🚶 ${dec.label} (${(delayMs / 1000).toFixed(1)} dtk)...`;
+              currentRunState = "running";
+              setStatus(KERJA_STATUS.clickStep(dec.label, delayMs));
               updateHUDView();
               if (!(await sleepInterruptible(delayMs))) return "done";
               const els = readKantorUiDom().els;
@@ -522,8 +616,8 @@ export function start(): () => void {
           case "click_aksi": {
             const delayMs = computeUiClickDelayMs("click_aksi");
             lastWalkKey = "";
-            currentStateBadge = "RUNNING";
-            currentStatusText = `🖐️ ${dec.label} (${(delayMs / 1000).toFixed(1)} dtk)...`;
+            currentRunState = "running";
+            setStatus(KERJA_STATUS.clickStep(dec.label, delayMs));
             updateHUDView();
             if (!(await sleepInterruptible(delayMs))) return "done";
             readKantorUiDom().els?.btnAksi?.click();
@@ -533,7 +627,7 @@ export function start(): () => void {
           case "sync_urusan": {
             if (now - lastSyncAt >= 2500) {
               lastSyncAt = now;
-              currentStatusText = "🔄 Menyinkronkan kunci jawaban urusan...";
+              setStatus(KERJA_STATUS.syncing);
               updateHUDView();
               const res = await apiJson("/api/kantor", { action: "detak" });
               if (res.ok && isRecord(res.data?.kantor)) {
@@ -548,8 +642,8 @@ export function start(): () => void {
           case "click_pilih": {
             const delayMs = computeUiClickDelayMs("click_pilih");
             lastWalkKey = "";
-            currentStateBadge = "RUNNING";
-            currentStatusText = `🤔 Memilih "${dec.choiceLabel}" (${(delayMs / 1000).toFixed(1)} dtk)...`;
+            currentRunState = "running";
+            setStatus(KERJA_STATUS.choosing(dec.choiceLabel, delayMs));
             updateHUDView();
             if (!(await sleepInterruptible(delayMs))) return "done";
             readKantorUiDom().els?.pilihBtns[dec.choiceIdx]?.click();
@@ -559,8 +653,8 @@ export function start(): () => void {
           case "click_layani": {
             const delayMs = computeUiClickDelayMs("click_layani");
             lastWalkKey = "";
-            currentStateBadge = "RUNNING";
-            currentStatusText = `📋 ${dec.label} (${(delayMs / 1000).toFixed(1)} dtk)...`;
+            currentRunState = "running";
+            setStatus(KERJA_STATUS.clickStep(dec.label, delayMs));
             updateHUDView();
             if (!(await sleepInterruptible(delayMs))) return "done";
             readKantorUiDom().els?.btnLayani?.click();
@@ -569,7 +663,7 @@ export function start(): () => void {
           }
           case "not_open":
           case "wait_idle": {
-            currentStatusText = `⏳ ${dec.type === "wait_idle" ? dec.label : "Menunggu UI kantor..."}`;
+            setStatus(dec.type === "wait_idle" ? dec.label : KERJA_STATUS.waitingKantorUi);
             updateHUDView();
             await sleepInterruptible(jitterMs(550, 850));
             continue;
@@ -581,7 +675,7 @@ export function start(): () => void {
 
     async function openKantorRoomIfNeeded(): Promise<boolean> {
       if (!document.querySelector(KANTOR_ROOT)) {
-        currentStatusText = "🏢 Membuka ruang Kantor 3D...";
+        setStatus(KERJA_STATUS.openingRoom);
         updateHUDView();
         window.dispatchEvent(new Event("ks:kantor-buka"));
         for (let waitTries = 0; waitTries < 12 && !halted(); waitTries++) {
@@ -604,23 +698,26 @@ export function start(): () => void {
       }
 
       if (plan.type === "done_today") {
-        currentStateBadge = "SELESAI";
-        currentStatusText = "🎉 Target kerja hari ini tercapai!";
-        addLog("🎉 Target kerja kantor hari ini tercapai (paket, poin & sesi beres).");
+        currentRunState = "completed";
+        setStatus(KERJA_STATUS.doneToday, "ok");
+        addLog(KERJA_STATUS.doneTodayLog, "ok");
         if (!kerjaConfig.autoWaitSchedule) return "break";
         const waitMs = Math.min(plan.waitSec * 1000, 10 * 60 * 1000);
-        currentStatusText = `🎉 Selesai hari ini · cek ulang dalam ${formatDurationShort(waitMs / 1000)}`;
+        currentRunState = "waiting";
+        setStatus(KERJA_STATUS.doneTodayRecheck(waitMs / 1000), "wait");
         updateHUDView();
         await sleepInterruptible(waitMs);
         return "continue";
       }
 
       if (plan.type === "closed") {
-        currentStateBadge = plan.libur ? "LIBUR" : "TUTUP";
-        currentStatusText = `🕒 ${plan.reason} (buka ~${formatDurationShort(plan.waitSec)})`;
+        currentRunState = kerjaConfig.autoWaitSchedule ? "waiting" : "stopped";
+        setStatus(kerjaConfig.autoWaitSchedule
+          ? KERJA_STATUS.closedFor(plan.reason, plan.waitSec)
+          : KERJA_STATUS.closedStopped(plan.reason, plan.waitSec), kerjaConfig.autoWaitSchedule ? "wait" : "info");
         updateHUDView();
         if (!kerjaConfig.autoWaitSchedule) {
-          addLog(`⏹ ${plan.reason}. Auto-Kerja berhenti.`);
+          addLog(KERJA_STATUS.stoppedClosed(plan.reason), "info");
           return "break";
         }
         await sleepInterruptible(Math.min(Math.max(30000, plan.waitSec * 1000), 5 * 60 * 1000));
@@ -628,11 +725,13 @@ export function start(): () => void {
       }
 
       if (plan.type === "wait_next_sesi") {
-        currentStateBadge = "TUNGGU SESI";
-        currentStatusText = `⏳ Sesi ${String(plan.ke ?? "?")} beres · menunggu sesi berikutnya...`;
+        currentRunState = "waiting";
+        setStatus(KERJA_STATUS.waitNextSesi(String(plan.ke ?? "?")), "wait");
         updateHUDView();
         if (!kerjaConfig.autoWaitSchedule) {
-          addLog(`⏹ Sesi ${String(plan.ke ?? "?")} beres. Berhenti sesuai pengaturan.`);
+          currentRunState = "stopped";
+          setStatus(KERJA_STATUS.stopAfterSesi(String(plan.ke ?? "?")), "info");
+          addLog(currentStatusText, currentStatusTone);
           return "break";
         }
         await sleepInterruptible(jitterMs(60000, 90000));
@@ -643,10 +742,8 @@ export function start(): () => void {
         const isBersama = plan.type === "bersama";
         const label = isBersama ? plan.nama : plan.judul;
         const totalWait = plan.waitMs + (isBersama ? jitterMs(2000, 3800) : jitterMs(2000, 3500));
-        currentStateBadge = "RUNNING";
-        currentStatusText = isBersama
-          ? `🤝 Mengikuti ${label} (${Math.round(totalWait / 1000)} dtk)...`
-          : `⚡ Menangani ${label} (${Math.round(totalWait / 1000)} dtk)...`;
+        currentRunState = "running";
+        setStatus(isBersama ? KERJA_STATUS.joining(label, totalWait) : KERJA_STATUS.handling(label, totalWait));
         updateHUDView();
         if (!(await sleepInterruptible(totalWait))) return "break";
         const out = isBersama
@@ -655,15 +752,16 @@ export function start(): () => void {
         if (out.ok && out.data?.ok) {
           const pts = Number(out.data.poin) || 0;
           sessionStats.poin += pts;
-          addLog(isBersama ? `🤝 Ikut ${label} (+${pts} poin)` : `⚡ ${label} beres (+${pts} poin)`);
+          addLog(isBersama ? KERJA_STATUS.bersamaDone(label, pts) : KERJA_STATUS.kejadianDone(label, pts), "ok");
         } else if (isHumanVerificationError(out.status, out.message, out.data)) {
-          pauseForHumanVerification(isBersama ? "Kegiatan Bersama" : "Kejadian Kantor");
+          pauseForHumanVerification(isBersama ? "group activity" : "Kejadian");
           return "break";
         } else {
           addLog(
             isBersama
-              ? `⚠️ Kegiatan bersama gagal: ${out.message || "tidak tersedia"}`
-              : `⚠️ Kejadian gagal: ${out.message || "sudah ditangani"}`
+              ? KERJA_STATUS.bersamaFailed(out.message || "not available")
+              : KERJA_STATUS.kejadianFailed(out.message || "already handled"),
+            "warn"
           );
         }
         await sleepInterruptible(jitterMs(2500, 4500));
@@ -673,16 +771,16 @@ export function start(): () => void {
       if (plan.type === "urusan_start" || plan.type === "urusan_finish") {
         let urusan: UnknownRecord | null = plan.type === "urusan_finish" ? plan.urusan : null;
         if (!urusan) {
-          currentStateBadge = "RUNNING";
-          currentStatusText = "📋 Mengambil urusan kantor baru...";
+          currentRunState = "running";
+          setStatus(KERJA_STATUS.takingUrusan);
           updateHUDView();
           const startRes = await apiJson("/api/kantor", { action: "urusan-mulai", requestId: makeUuid() });
           if (!startRes.ok) {
             if (isHumanVerificationError(startRes.status, startRes.message, startRes.data)) {
-              pauseForHumanVerification("Mulai Urusan");
+              pauseForHumanVerification("starting an Urusan");
               return "break";
             }
-            addLog(`⚠️ Gagal mulai urusan: ${startRes.message}`);
+            addLog(KERJA_STATUS.urusanStartFailed(startRes.message), "warn");
             await sleepInterruptible(jitterMs(15000, 25000));
             return "continue";
           }
@@ -690,7 +788,7 @@ export function start(): () => void {
         }
 
         if (!urusan || !urusan.id) {
-          addLog("⚠️ Respons urusan tidak valid; coba ulang sebentar lagi.");
+          addLog(KERJA_STATUS.urusanInvalid, "warn");
           await sleepInterruptible(jitterMs(12000, 20000));
           return "continue";
         }
@@ -698,17 +796,17 @@ export function start(): () => void {
         const judul = typeof urusan.judul === "string" && urusan.judul ? urusan.judul : "Urusan";
         const answers = solveUrusanAnswers(urusan);
         const totalWaitMs = Math.min(computeUrusanWaitMs(urusan, Date.now()) + jitterMs(1800, 3400), 24000);
-        currentStatusText = `📝 ${judul} (${Math.ceil(totalWaitMs / 1000)} dtk)...`;
+        setStatus(KERJA_STATUS.urusanWorking(judul, totalWaitMs));
         updateHUDView();
         if (!(await sleepInterruptible(totalWaitMs))) return "break";
 
         const doneRes = await apiJson("/api/kantor", { action: "urusan-selesai", id: urusan.id, jawab: answers });
         if (!doneRes.ok) {
           if (isHumanVerificationError(doneRes.status, doneRes.message, doneRes.data)) {
-            pauseForHumanVerification("Selesai Urusan");
+            pauseForHumanVerification("submitting an Urusan");
             return "break";
           }
-          addLog(`⚠️ Gagal kirim urusan: ${doneRes.message}`);
+          addLog(KERJA_STATUS.urusanSubmitFailed(doneRes.message), "warn");
           await sleepInterruptible(jitterMs(8000, 14000));
           return "continue";
         }
@@ -720,16 +818,16 @@ export function start(): () => void {
           if (r.paketRewardMilli !== null) {
             sessionStats.paket += 1;
             sessionStats.koinMilli += r.paketRewardMilli;
-            addLog(`💰 Paket tugas ke-${String(r.paketNomor ?? "?")} lunas! (+${formatKoin(r.paketRewardMilli)} koin)`);
+            addLog(KERJA_STATUS.paketPaid(String(r.paketNomor ?? "?"), r.paketRewardMilli), "ok");
           } else {
-            addLog(`✅ ${judul} (+${r.poin} poin)`);
+            addLog(KERJA_STATUS.urusanDone(judul, r.poin), "ok");
           }
 
           const doneSesi = doneRes.data.sesi;
           if (isRecord(doneSesi)) {
             const kantorSesi = lastKantor?.sesi;
             if (r.sesiBaru) {
-              addLog(`🏅 Sesi ${String(r.sesiBaru.ke ?? "?")} beres!${bonusText(r.sesiBaru.bonusMilli)}`);
+              addLog(`${KERJA_STATUS.sesiDone(String(r.sesiBaru.ke ?? "?"))}${bonusText(r.sesiBaru.bonusMilli)}`, "ok");
             } else if (
               kerjaConfig.autoSesiAbsen &&
               isRecord(kantorSesi) &&
@@ -742,17 +840,17 @@ export function start(): () => void {
           }
         } else {
           const pesan = doneRes.data?.pesan;
-          addLog(`⚠️ Urusan tidak tercatat ok: ${(typeof pesan === "string" && pesan) || doneRes.message || "?"}`);
+          addLog(KERJA_STATUS.urusanNotOk((typeof pesan === "string" && pesan) || doneRes.message || "no reason given"), "warn");
         }
 
         const jedaMs = (Number(lastKantor?.jedaUrusanDetik) || 3) * 1000 + jitterMs(2000, 4200);
-        currentStatusText = `⏱️ Jeda alami ${Math.round(jedaMs / 1000)} dtk...`;
+        setStatus(KERJA_STATUS.naturalBreak(jedaMs), "wait");
         updateHUDView();
         await sleepInterruptible(jedaMs);
         return "continue";
       }
 
-      currentStatusText = ("reason" in plan && plan.reason) || "Menunggu...";
+      setStatus(("reason" in plan && plan.reason) || KERJA_STATUS.waiting);
       updateHUDView();
       return "break";
     }
@@ -760,42 +858,42 @@ export function start(): () => void {
     async function runKerjaMalamStep(malam: UnknownRecord): Promise<"continue" | "break"> {
       const mPlan = planNextKerjaMalamAction(malam, Date.now());
       if (mPlan.type === "bersih_selesai") {
-        currentStatusText = "🧹 Menyelesaikan bersih-bersih rumah...";
+        setStatus(KERJA_STATUS.cleaning);
         updateHUDView();
         const res = await apiJson("/api/kerja-malam", { action: "bersih-selesai", tangkap: mPlan.tangkap });
         if (res.ok && !res.data?.gagal) {
           const upah = Number(res.data?.upahMilli) || 0;
           sessionStats.koinMilli += upah;
-          addLog(`🧹 Bersih rumah selesai (+${formatKoin(upah)} koin)`);
+          addLog(KERJA_STATUS.cleaningDone(upah), "ok");
         } else {
-          addLog(`⚠️ Bersih selesai gagal: ${res.message || "gagal"}`);
+          addLog(KERJA_STATUS.cleaningFailed(res.message || "the game rejected it"), "warn");
         }
         await sleepInterruptible(jitterMs(3000, 5000));
         return "continue";
       }
       if (mPlan.type === "wait_bersih") {
-        currentStatusText = `🧹 Menunggu bersih selesai (${formatDurationShort(mPlan.waitMs / 1000)})...`;
+        setStatus(KERJA_STATUS.cleaningWait(mPlan.waitMs), "wait");
         updateHUDView();
         await sleepInterruptible(mPlan.waitMs);
         return "continue";
       }
       if (mPlan.type === "lampu") {
-        currentStatusText = `💡 Menyalakan lampu jalan (${mPlan.remaining} tersisa)...`;
+        setStatus(KERJA_STATUS.lighting(mPlan.remaining));
         updateHUDView();
         const res = await apiJson("/api/kerja-malam", { action: "lampu", key: mPlan.key });
         if (res.ok) {
           sessionStats.lampu += 1;
           const upah = Number(res.data?.upahMilli) || 0;
           sessionStats.koinMilli += upah;
-          addLog(`💡 Lampu jalan dinyalakan (+${formatKoin(upah)} koin)`);
+          addLog(KERJA_STATUS.lampOn(upah), "ok");
         } else {
-          addLog(`⚠️ Gagal nyalakan lampu: ${res.message}`);
+          addLog(KERJA_STATUS.lampFailed(res.message), "warn");
         }
         await sleepInterruptible(jitterMs(2500, 4500));
         return "continue";
       }
-      currentStateBadge = "MALAM";
-      currentStatusText = mPlan.reason;
+      currentRunState = kerjaConfig.autoWaitSchedule ? "waiting" : "stopped";
+      setStatus(mPlan.reason);
       updateHUDView();
       if (!kerjaConfig.autoWaitSchedule) return "break";
       await sleepInterruptible(60000);
@@ -807,8 +905,8 @@ export function start(): () => void {
       isRunning = true;
       stopRequested = false;
       pausedForVerify = false;
-      currentStateBadge = "RUNNING";
-      currentStatusText = "Memeriksa status kantor...";
+      currentRunState = "running";
+      setStatus(KERJA_STATUS.checking);
       updateHUDView();
 
       try {
@@ -841,16 +939,17 @@ export function start(): () => void {
             continue;
           }
 
-          currentStateBadge = "OFF";
-          currentStatusText = "Tidak ada pekerjaan kantor atau kerja malam yang aktif.";
-          addLog("⚠️ Belum punya pekerjaan kantor / malam aktif.");
+          currentRunState = "stopped";
+          setStatus(KERJA_STATUS.noJob, "warn");
+          addLog(KERJA_STATUS.noJobLog, "warn");
           break;
         }
       } finally {
         isRunning = false;
-        if (!pausedForVerify && currentStateBadge === "RUNNING") {
-          currentStateBadge = "OFF";
-          currentStatusText = "Auto-Kerja dihentikan.";
+        const endState = currentRunState as ExecutionState; // diubah di dalam await (TS tidak melihatnya)
+        if (!pausedForVerify && (endState === "running" || endState === "waiting")) {
+          currentRunState = "stopped";
+          setStatus(KERJA_STATUS.stopped, "info");
         }
         updateHUDView();
       }
@@ -874,21 +973,21 @@ export function start(): () => void {
           onStartStop() {
             if (isRunning) {
               stopRequested = true;
-              addLog("⏹ Menghentikan Auto-Kerja...");
+              addLog(KERJA_STATUS.stopping, "info");
               updateHUDView();
             } else {
               pausedForVerify = false;
-              addLog("▶ Memulai Auto-Kerja...");
+              addLog(KERJA_STATUS.started, "info");
               void runKerjaLoop();
             }
           },
           onRefresh() {
-            addLog("🔄 Menyegarkan status kerja...");
+            addLog(KERJA_STATUS.refreshing);
             void refreshStatus(false);
           },
           onOpenKantor() {
             window.dispatchEvent(new Event("ks:kantor-buka"));
-            addLog("🏢 Mengirim sinyal buka ruang kantor...");
+            addLog(KERJA_STATUS.openingRoomLog);
           },
           onClose() {
             explicitVisibility = false;

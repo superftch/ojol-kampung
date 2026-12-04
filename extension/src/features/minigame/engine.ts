@@ -1,22 +1,24 @@
 // KampungSebelah - Auto-Farm Minigame Koin Engine (logika murni, tanpa DOM/chrome)
 // Solver & pemilih aksi untuk semua minigame berhadiah koin di /api/minigame.
+import { formatMilliKoin, formatNumber } from "../../shared/format.ts";
 
 export type MinigameId = "mancing" | "penalti" | "badminton" | "lari" | "renang" | "gym" | "basket";
 
 export interface MinigameMetaEntry {
   readonly name: string;
-  readonly icon: string;
   readonly mode: "finish_taps" | "step_kick" | "step_hit" | "finish_holds" | "finish_shots";
 }
 
+// Nama minigame = judul dari game (server juga mengirim `name` yang sama); dipertahankan apa adanya.
 export const MINIGAME_META: Record<MinigameId, MinigameMetaEntry> = {
-  mancing: { name: "Lomba mancing", icon: "🎣", mode: "finish_taps" },
-  penalti: { name: "Adu penalti", icon: "⚽", mode: "step_kick" },
-  badminton: { name: "Smash badminton", icon: "🏸", mode: "step_hit" },
-  lari: { name: "Lari 400 m", icon: "🏃", mode: "finish_taps" },
-  renang: { name: "Renang 50 m", icon: "🏊", mode: "finish_taps" },
-  gym: { name: "Angkat beban", icon: "🏋️", mode: "finish_holds" },
-  basket: { name: "Tembakan basket", icon: "🏀", mode: "finish_shots" }
+  mancing: { name: "Lomba mancing", mode: "finish_taps" },
+  penalti: { name: "Adu penalti", mode: "step_kick" },
+  badminton: { name: "Smash badminton", mode: "step_hit" },
+  // ui-text-allow: game minigame names (same as server `name`)
+  lari: { name: "Lari 400 m", mode: "finish_taps" },
+  renang: { name: "Renang 50 m", mode: "finish_taps" },
+  gym: { name: "Angkat beban", mode: "finish_holds" },
+  basket: { name: "Tembakan basket", mode: "finish_shots" }
 };
 
 export const ALL_MINIGAMES: readonly MinigameId[] = Object.keys(MINIGAME_META) as MinigameId[];
@@ -325,7 +327,7 @@ export function selectNextMinigame(
   options: { autoClaimPrize?: boolean; stopAtDailyCap?: boolean } = {}
 ): MinigameSelection {
   if (!overview || !Array.isArray(overview.games)) {
-    return { type: "done", reason: "Data minigame tidak tersedia" };
+    return { type: "done", reason: "Minigame data isn't available." };
   }
 
   const autoClaimPrize = options.autoClaimPrize !== false;
@@ -350,7 +352,7 @@ export function selectNextMinigame(
   if (stopAtDailyCap && rewardCap > 0 && rewardToday >= rewardCap) {
     return {
       type: "done",
-      reason: `Cap harian tercapai (${(rewardToday / 1000).toFixed(2)}/${(rewardCap / 1000).toFixed(2)} koin)`
+      reason: `Daily koin cap reached (${formatNumber(rewardToday / 1000, 2)}/${formatMilliKoin(rewardCap)}).`
     };
   }
 
@@ -359,7 +361,7 @@ export function selectNextMinigame(
   );
 
   if (playable.length === 0) {
-    return { type: "done", reason: "Semua jatah minigame aktif hari ini sudah habis" };
+    return { type: "done", reason: "No plays left today for the selected minigames." };
   }
 
   playable.sort((a, b) => {

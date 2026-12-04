@@ -2,6 +2,8 @@
 // stok umpan di chip, dan Sonar (kedalaman, keramaian, bar 0-5). Akar dokumen dan pembaca gaya
 // bisa disuntikkan untuk pengujian.
 
+import { crowdLabel } from "./hud.ts";
+
 type StyleOf = (el: Element) => Pick<CSSStyleDeclaration, "display" | "visibility" | "opacity" | "fill" | "backgroundColor">;
 
 const tid = (id: string): string => `[data-testid="${id}"]`;
@@ -35,6 +37,7 @@ export const GAME_SEL = {
   tabTambahan: tid("pancing-tab-tambahan"),
   beliPendingin: tid("pancing-tambahan-beli-pendingin"),
   /** Tombol tutup sheet (toko/kapal). */
+  // ui-text-allow: game DOM text
   tutup: 'button[aria-label="Tutup"], button[class*="tutup"]',
   /** Pilihan jumlah paket umpan di toko. */
   qtyRadio: 'button[role="radio"]',
@@ -55,7 +58,9 @@ export const GAME_SEL = {
     const short = id.replace(/^umpan-/, "");
     return `${tid(`pancing-beli-${short}`)}, ${tid(`pancing-beli-umpan-${short}`)}`;
   },
+  // ui-text-allow: game DOM text
   joranBeli: (joranId: string): string => tid(`pancing-joran-beli-${joranId}`),
+  // ui-text-allow: game DOM text
   joranPilih: (joranId: string): string => tid(`pancing-joran-pilih-${joranId}`)
 } as const;
 
@@ -201,5 +206,5 @@ export function readSonar(root: ParentNode = document, styleOf: StyleOf = defaul
 export function formatSonarText(sonar: Pick<SonarReading, "depth" | "crowd" | "bars"> | null | undefined): string {
   if (!sonar || sonar.depth <= 0) return "-";
   const barSuffix = typeof sonar.bars === "number" ? ` · ${sonar.bars}/5` : "";
-  return `${sonar.depth}m (${sonar.crowd}${barSuffix})`;
+  return `${sonar.depth}m (${crowdLabel(sonar.crowd)}${barSuffix})`;
 }

@@ -391,7 +391,7 @@ function collectTargets(inst: AirsoftInstance): AirsoftTarget[] {
       list.push({
         id: i,
         kind: "sasaran",
-        nama: `Sasaran #${i + 1}`,
+        nama: `Target #${i + 1}`,
         team: 1,
         x: s.x,
         z: s.z,
@@ -424,7 +424,7 @@ function collectTargets(inst: AirsoftInstance): AirsoftTarget[] {
   const nameById = new Map<number, string>();
   for (const k of kursi) {
     if (isObject(k) && typeof k.id === "number") {
-      nameById.set(k.id, typeof k.nama === "string" && k.nama ? k.nama : `Pemain #${k.id}`);
+      nameById.set(k.id, typeof k.nama === "string" && k.nama ? k.nama : `Player #${k.id}`);
     }
   }
 
@@ -445,7 +445,7 @@ function collectTargets(inst: AirsoftInstance): AirsoftTarget[] {
     list.push({
       id: p.id,
       kind: "lawan",
-      nama: nameById.get(p.id) || `Lawan #${p.id}`,
+      nama: nameById.get(p.id) || `Enemy #${p.id}`,
       team: pTeam,
       x: p.x,
       z: p.z,
@@ -661,12 +661,11 @@ export function start(): () => void {
       if (!overlay) {
         overlay = document.createElement("canvas");
         overlay.id = "ks-airsoft-esp-overlay";
-        overlay.style.cssText = [
-          "position:fixed",
-          "pointer-events:none",
-          "z-index:2147483639",
-          "display:none"
-        ].join(";");
+        // Kanvas ESP fungsional di atas game: tata letak saja (tanpa warna/spasi).
+        overlay.style.position = "fixed";
+        overlay.style.pointerEvents = "none";
+        overlay.style.zIndex = "2147483639";
+        overlay.style.display = "none";
         document.body.appendChild(overlay);
       }
       if (!targetCanvas) {
@@ -729,7 +728,7 @@ export function start(): () => void {
         const anchor = (pHead || pTop || pBase)!;
         const dist = Math.round(t.dist);
         const inRange = t.dist <= AIRSOFT_CONST.jarakMaks;
-        const color = !inRange ? "#94a3b8" : t.los ? "#4ade80" : "#f59e0b";
+        const color = !inRange ? "#94a3b8" : t.los ? "#4ade80" : "#f59e0b"; // design-allow: functional ESP box colour on game canvas
 
         const boxH = pBase && pTop
           ? Math.max(18, Math.min(220, Math.abs(pBase.y - pTop.y) * 1.05))
@@ -743,21 +742,21 @@ export function start(): () => void {
         ctx.strokeRect(bx, by, boxW, boxH);
 
         if (pHead) {
-          ctx.fillStyle = t.los ? "#ef4444" : "#f59e0b";
+          ctx.fillStyle = t.los ? "#ef4444" : "#f59e0b"; // design-allow: functional ESP head dot on game canvas
           ctx.beginPath();
           ctx.arc(pHead.x, pHead.y, 3.5, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        const tags = [t.los ? "LOS" : "TERHALANG"];
-        if (t.jongkok) tags.push("JK");
-        if (t.isi) tags.push("ISI");
+        const tags = [t.los ? "LOS" : "blocked"];
+        if (t.jongkok) tags.push("crouching");
+        if (t.isi) tags.push("reloading");
         const label = `${t.nama} ${dist}m [${tags.join("·")}]`;
         ctx.font = "bold 11px -apple-system, BlinkMacSystemFont, sans-serif";
         const tw = ctx.measureText(label).width;
         const lx = anchor.x - tw / 2 - 4;
         const ly = by - 17;
-        ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+        ctx.fillStyle = "rgba(15, 23, 42, 0.82)"; // design-allow: functional ESP label backing on game canvas
         ctx.fillRect(lx, ly, tw + 8, 15);
         ctx.fillStyle = color;
         ctx.fillText(label, lx + 4, ly + 11);

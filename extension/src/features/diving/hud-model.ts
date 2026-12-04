@@ -17,10 +17,10 @@ export const isRouteMode = (value: unknown): value is RouteMode =>
   typeof value === "string" && (ROUTE_MODES as readonly string[]).includes(value);
 
 export const ROUTE_MODE_LABELS: Readonly<Record<RouteMode, string>> = {
-  langka: "Hanya 300",
-  prioritas_300: "Prioritas 300",
-  potensial: "Semua Terdekat",
-  all: "Semua"
+  langka: "300 only",
+  prioritas_300: "300 first",
+  potensial: "Nearest 100/300",
+  all: "All Kerang"
 };
 
 export type FishHuntMode = "near_route" | "all";
@@ -263,18 +263,21 @@ export function parseAutopilotStatus(detail: unknown): AutopilotStatus | null {
 }
 
 const STOP_REASONS = new Map<string, string>([
-  ["no_progress", "tidak bisa didekati"],
-  ["open_failed", "gagal dibuka"],
-  ["unreachable", "tombol buka tidak muncul"],
-  ["manual_skip", "dilewati"],
-  ["layout_changed", "peta kerang berubah"],
-  ["locked", "kontrol dikunci game"],
-  ["user_input", "dihentikan tombol Esc"],
-  ["manual_stop", "dihentikan manual"],
-  ["fish_done", "buru ikan selesai"]
+  ["no_progress", "can't be reached"],
+  ["open_failed", "couldn't be opened"],
+  ["unreachable", "has no open button"],
+  ["manual_skip", "skipped"],
+  ["layout_changed", "Kerang map changed"],
+  ["locked", "controls locked by the game"],
+  ["user_input", "Esc pressed"],
+  ["manual_stop", "stopped manually"],
+  ["fish_done", "fish hunt finished"]
 ]);
 
-/** Teks alasan berhenti untuk judul HUD (alasan tak dikenal ditampilkan apa adanya). */
+/**
+ * Teks alasan berhenti untuk judul HUD (alasan tak dikenal ditampilkan apa adanya). Dipakai sebagai
+ * predikat "Kerang #5 can't be reached" dan dalam "Stopped: …".
+ */
 export const stopReasonText = (reason: string): string => STOP_REASONS.get(reason) || reason;
 
 /** Alasan berhenti yang membuat kerang dilewati untuk hari ini. */
@@ -306,12 +309,12 @@ export function parseSharkState(detail: unknown): SharkState {
 }
 
 /** Judul peringatan hiu untuk kompas, atau null bila aman. */
-export function sharkBanner(s: SharkState): { text: string; color: string } | null {
-  const dist = s.dist !== null ? ` · hiu ${Math.round(s.dist)} m` : "";
+export function sharkBanner(s: SharkState): { text: string; tone: "fail" | "warn" } | null {
+  const dist = s.dist !== null ? ` · shark ${Math.round(s.dist)} m away` : "";
   if (s.mode === "flee") {
-    return { text: `🦈 HIU! Kabur naik${dist}${s.depth !== null ? ` · kedalaman ${Math.round(s.depth)} m` : ""}`, color: "#ef4444" };
+    return { text: `Shark! Swimming up${dist}${s.depth !== null ? ` · depth ${Math.round(s.depth)} m` : ""}`, tone: "fail" };
   }
-  if (s.mode === "hide") return { text: `🦈 Zona aman: menunggu hiu pergi${dist}`, color: "#f97316" };
+  if (s.mode === "hide") return { text: `Safe zone: waiting for the shark to leave${dist}`, tone: "warn" };
   return null;
 }
 

@@ -1,7 +1,12 @@
 // Tampilan tab "Ikan" HUD mancing: daftar Tas (pilih/jual/makan), Kulkas (ambil/buang), dan Tas
 // Harian. Hanya presentasi & pengikatan tombol; state dan aksi milik createKulkasStore()
 // (./kulkas.ts). Akar dokumen disuntikkan sehingga modul ini tanpa global DOM.
+import { createArmedConfirm, ARMED_CONFIRM_WINDOW_MS } from "../../shared/armed-confirm.ts";
 import { escapeHtml } from "../../shared/html.ts";
+import { formatMilliKoin, formatNumber } from "../../shared/format.ts";
+import { setToneText, TONE_ICON, type Tone } from "../../shared/hud-shell.ts";
+import { icon } from "../../shared/icons/icon.ts";
+import { MESSAGE, UI_TEXT } from "../../shared/ui-text.ts";
 import { getTasFishId, type KulkasState, type TasFish, type TasProfile } from "./kulkas.ts";
 
 interface PanelElement {
@@ -9,7 +14,9 @@ interface PanelElement {
   innerHTML: string;
   disabled?: boolean;
   scrollTop: number;
-  style: { display?: string; color?: string };
+  style: { display?: string };
+  dataset?: Record<string, string | undefined>;
+  title?: string;
   onclick: ((this: unknown, ev?: unknown) => unknown) | null;
   addEventListener(type: string, fn: (ev: { target: unknown }) => void): void;
 }
@@ -31,8 +38,19 @@ const selectable = (items: TasFish[]) => items.filter((i) => getTasFishId(i) !==
 const allSelected = (state: KulkasState, items: TasFish[]) =>
   items.length > 0 && items.every((i) => state.selectedTasIds.has(getTasFishId(i)));
 
-const NOTE = "font-size: 9.6px; text-align: center; padding: 2px 0 4px;";
-const EMPTY = "font-size:10px;text-align:center;padding:8px 0;";
+/**
+ * Satu pola untuk keadaan kosong/memuat/galat daftar: `.kp-empty`, opsional bertone (ikon + warna
+ * lewat data-tone). `text` berupa teks polos dan di-escape di sini.
+ */
+const emptyHtml = (text: string, tone?: Tone): string =>
+  `<div class="kp-empty"${tone ? ` data-tone-text data-tone="${tone}"` : ""}>` +
+  `${tone ? icon(TONE_ICON[tone], { size: "sm" }) : ""}<span>${escapeHtml(text)}</span></div>`;
+
+/** Badge/status bertone (setToneText); elemen tanpa dataset hanya diberi teks. */
+function writeTone(node: PanelElement, text: string, tone?: Tone): void {
+  if (node.dataset) setToneText(node as unknown as HTMLElement, text, tone);
+  else node.textContent = text;
+}
 
 export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   const { state, profile } = view;
@@ -69,48 +87,47 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   const sisaJual = Math.max(0, profile.jualMaks - profile.jualHariIni);
 
   if (summaryEl) {
-    summaryEl.textContent = `Tas: ${profile.tasIkan}/${profile.tasMaks} · Jual: ${profile.jualHariIni}/${profile.jualMaks} · Kulkas: ${state.loaded ? `${kulkasIkanQty} ikan` : "-"}`;
+    summaryEl.textContent = `Tas: ${profile.tasIkan}/${profile.tasMaks} · Sold: ${profile.jualHariIni}/${profile.jualMaks} · Kulkas: ${state.loaded ? `${kulkasIkanQty} fish` : "–"}`;
   }
   if (statusEl) {
     if (state.statusText) {
       statusEl.style.display = "block";
-      statusEl.textContent = state.statusText;
-      statusEl.style.color = state.statusColor || "#d1d5db";
+      writeTone(statusEl, state.statusText, state.statusTone ?? undefined);
     } else {
       statusEl.style.display = "none";
     }
   }
 
-  if (tasTitleEl) tasTitleEl.textContent = `🎒 Inventory Tas (${tasIsi.length}/${profile.tasMaks})`;
+  if (tasTitleEl) tasTitleEl.textContent = `Tas (${tasIsi.length}/${profile.tasMaks})`;
   if (selAllBtn) {
-    selAllBtn.textContent = allSelected(state, selectableItems) ? "Batal Pilih" : "Pilih Semua";
+    selAllBtn.textContent = allSelected(state, selectableItems) ? "Clear selection" : "Select all";
     selAllBtn.disabled = selectableItems.length === 0 || state.busy;
   }
 
   const prevTasScrollTop = tasListEl.scrollTop;
   if (tasIsi.length === 0) {
-    tasListEl.innerHTML = `<div style="color: #9ca3af; font-size: 10px; text-align: center; padding: 8px 0;">Tas ikan kosong</div>`;
+    tasListEl.innerHTML = emptyHtml("No fish in Tas yet.");
   } else {
     const rowsHtml = tasIsi.map((item) => {
       const fishId = getTasFishId(item);
       const checked = fishId && state.selectedTasIds.has(fishId) ? "checked" : "";
       const disabledAttr = state.busy || !fishId ? "disabled" : "";
-      const koinStr = (Number(item.hargaMilli || 0) / 1000).toFixed(2);
+      const koinStr = formatMilliKoin(Number(item.hargaMilli || 0));
       const gramStr = `${item.gram || 0}g`;
       return `<label class="ks-ikan-row">` +
-        `<span style="display:flex;align-items:center;gap:6px;min-width:0;">` +
+        `<span class="ks-hud__inline">` +
           `<input type="checkbox" class="ks-tas-chk" data-lempar-id="${escapeHtml(fishId)}" ${checked} ${disabledAttr}>` +
-          `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f3f4f6;">${escapeHtml(item.nama)} <span style="color:#9ca3af;">(${escapeHtml(gramStr)})</span></span>` +
+          `<span class="ks-hud__ellipsis ks-hud__strong">${escapeHtml(item.nama)} <span class="ks-hud__tone-muted">(${escapeHtml(gramStr)})</span></span>` +
         `</span>` +
-        `<b style="color:#4ade80;flex-shrink:0;">+${koinStr}</b>` +
+        `<b class="ks-hud__tone-ok" style="flex:none">${escapeHtml(koinStr)}</b>` +
       `</label>`;
     });
     if (selectableItems.length === 0 && state.dailyLoading) {
-      rowsHtml.unshift(`<div style="color: #2dd4bf; ${NOTE}">Memuat ID ikan...</div>`);
+      rowsHtml.unshift(emptyHtml("Loading fish IDs…", "wait"));
     } else if (selectableItems.length === 0 && state.dailyError) {
-      rowsHtml.unshift(`<div style="color: #f87171; ${NOTE}">⚠️ ${escapeHtml(state.dailyError)} · Klik Refresh</div>`);
+      rowsHtml.unshift(emptyHtml(`${state.dailyError} Press Refresh.`, "fail"));
     } else if (selectableItems.length === 0 && state.dailyLoaded && !state.hasDailyIkanLaut) {
-      rowsHtml.unshift(`<div style="color: #f59e0b; ${NOTE}">ℹ️ Perlu rumah (menu Harian) untuk pilih/jual ikan tas</div>`);
+      rowsHtml.unshift(emptyHtml("A house (Harian menu) is needed to select or sell Tas fish.", "info"));
     }
     tasListEl.innerHTML = rowsHtml.join("");
     tasListEl.scrollTop = prevTasScrollTop;
@@ -119,49 +136,48 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   const selCount = state.selectedTasIds.size;
   if (btnSellSel) {
     btnSellSel.disabled = state.busy || selCount === 0 || sisaJual <= 0;
-    btnSellSel.textContent = selCount > 0 ? `💰 Jual Dipilih (${selCount})` : "💰 Jual Dipilih";
+    btnSellSel.textContent = selCount > 0 ? `Sell selected (${selCount})` : "Sell selected";
   }
   if (btnSellAll) btnSellAll.disabled = state.busy || selectableItems.length === 0 || sisaJual <= 0;
   if (btnEatSel) {
     btnEatSel.disabled = state.busy || selCount === 0;
-    btnEatSel.textContent = selCount > 0 ? `🔥 Makan Dipilih (${selCount})` : "🔥 Makan Dipilih";
+    btnEatSel.textContent = selCount > 0 ? `Eat selected (${selCount})` : "Eat selected";
   }
   if (btnEatAll) btnEatAll.disabled = state.busy || selectableItems.length === 0;
   if (btnToKulkas) btnToKulkas.disabled = state.busy || tasIsi.length === 0 || (state.loaded && !state.kulkas);
 
   if (kulkasBadge) {
-    const [text, color] = state.loading ? ["Memuat...", "#2dd4bf"]
-      : state.error ? ["Error", "#f87171"]
-      : !state.loaded ? ["Belum dimuat", "#9ca3af"]
-      : !state.kulkas ? ["Belum ada kulkas", "#f59e0b"]
-      : [`Awet ${state.awetHari} hari`, "#67e8f9"];
-    kulkasBadge.textContent = text;
-    kulkasBadge.style.color = color;
+    const [text, tone]: [string, Tone | undefined] = state.loading ? [MESSAGE.loading, "wait"]
+      : state.error ? ["Couldn't load", "fail"]
+      : !state.loaded ? ["Not loaded", undefined]
+      : !state.kulkas ? ["No Kulkas", "warn"]
+      : [`Keeps ${state.awetHari} days`, undefined];
+    writeTone(kulkasBadge, text, tone);
   }
 
   const groupedKulkas = groupFreshKulkas(state);
   if (state.error) {
-    kulkasListEl.innerHTML = `<div style="color:#f87171;${EMPTY}">${escapeHtml(state.error)}</div>`;
+    kulkasListEl.innerHTML = emptyHtml(state.error, "fail");
   } else if (!state.loaded) {
-    kulkasListEl.innerHTML = `<div style="color:#9ca3af;${EMPTY}">Klik Refresh untuk memuat kulkas</div>`;
+    kulkasListEl.innerHTML = emptyHtml("Kulkas not loaded yet. Press Refresh.");
   } else if (!state.kulkas) {
-    kulkasListEl.innerHTML = `<div style="color:#f59e0b;${EMPTY}">Kulkas belum terpasang di rumah. Pasang lewat Tata Rumah.</div>`;
+    kulkasListEl.innerHTML = emptyHtml("No Kulkas at home yet. Place one via Tata Rumah.", "warn");
   } else if (groupedKulkas.size === 0 && basiCount === 0) {
-    kulkasListEl.innerHTML = `<div style="color:#9ca3af;${EMPTY}">Kulkas masih kosong</div>`;
+    kulkasListEl.innerHTML = emptyHtml("Kulkas is empty.");
   } else {
     const rows = Array.from(groupedKulkas.values()).map((g) => {
       const checked = state.selectedKulkasBahans.has(g.bahan) ? "checked" : "";
-      const label = g.bahan === "ikan" ? "🐟 Ikan" : escapeHtml(g.bahan);
-      const awetText = g.sisaHari <= 1 ? "Basi besok" : `${g.sisaHari}h lagi`;
+      const label = g.bahan === "ikan" ? "Fish" : escapeHtml(g.bahan);
+      const awetText = g.sisaHari <= 1 ? "Spoils tomorrow" : `${g.sisaHari} days left`;
       return `<label class="ks-ikan-row">` +
-        `<span style="display:flex;align-items:center;gap:6px;">` +
+        `<span class="ks-hud__inline">` +
           `<input type="checkbox" class="ks-kulkas-chk" data-bahan="${escapeHtml(g.bahan)}" ${checked} ${state.busy ? "disabled" : ""}>` +
-          `<span style="color:#f3f4f6;font-weight:700;">${label} × ${g.qty}</span>` +
+          `<b class="ks-hud__strong">${label} × ${g.qty}</b>` +
         `</span>` +
-        `<span style="color:${g.sisaHari <= 1 ? "#fbbf24" : "#9ca3af"};">${awetText}</span>` +
+        `<span class="${g.sisaHari <= 1 ? "ks-hud__tone-warn" : "ks-hud__tone-muted"}">${awetText}</span>` +
       `</label>`;
     });
-    if (basiCount > 0) rows.push(`<div style="color:#f87171;font-size:9.8px;padding:3px 6px;">⚠️ ${basiCount} bahan basi di kulkas</div>`);
+    if (basiCount > 0) rows.push(emptyHtml(`${basiCount} spoiled ${basiCount === 1 ? "item" : "items"} in Kulkas`, "warn"));
     kulkasListEl.innerHTML = rows.join("");
   }
 
@@ -175,8 +191,8 @@ export function renderIkanPanel(root: PanelRoot, view: IkanPanelView): void {
   if (bagRow && bagLabel && btnBagSell) {
     if (state.bagIkan && state.bagIkan.qty > 0) {
       bagRow.style.display = "flex";
-      const perUnit = (Number(state.bagIkan.sellMilli || 0) / 1000).toFixed(2);
-      bagLabel.textContent = `🧺 Tas Harian: ${state.bagIkan.qty} ikan (+${perUnit}/ekor)`;
+      const perUnit = formatMilliKoin(Number(state.bagIkan.sellMilli || 0));
+      bagLabel.textContent = `Tas Harian: ${formatNumber(state.bagIkan.qty)} fish (${perUnit} each)`;
       btnBagSell.disabled = state.busy;
     } else {
       bagRow.style.display = "none";
@@ -204,6 +220,10 @@ export interface IkanPanelActions extends IkanPanelView {
   moveTasToKulkas(): unknown;
   runKulkasAction(aksi: "buang" | "ambil", list?: Array<{ bahan: string; qty: number }>): unknown;
   sellDailyBagIkan(qty: number): unknown;
+  /** Jam untuk jendela konfirmasi (bawaan Date.now). */
+  now?(): number;
+  /** Penjadwal pengembalian label tombol yang kedaluwarsa (bawaan setTimeout). */
+  schedule?(fn: () => void, ms: number): void;
 }
 
 type Closest = { closest?(sel: string): { dataset: Record<string, string | undefined>; checked: boolean } | null };
@@ -249,9 +269,45 @@ export function bindIkanPanel(root: PanelRoot, a: IkanPanelActions): void {
     }
   });
   bindClick("ks-tas-sell-sel", () => { a.runTasBatchAction("jual", selectedItems()); });
-  bindClick("ks-tas-sell-all", () => { a.runTasBatchAction("jual", selectable(a.inventory())); });
+  // Jual/Makan Semua tidak dapat dibatalkan dan mencakup ikan termahal: armed confirm
+  // (tekan dua kali dalam 4 dtk). Aksi "Dipilih" tidak dikonfirmasi karena pilihan = niat.
+  const confirm = createArmedConfirm(a.now ?? Date.now);
+  const schedule = a.schedule ?? ((fn: () => void, ms: number) => { setTimeout(fn, ms); });
+  const bulkLabels = new Map<string, string | null>();
+  const restoreBulk = (id: string): void => {
+    const node = el(root, id);
+    if (!node || !bulkLabels.has(id)) return;
+    node.textContent = bulkLabels.get(id) ?? "";
+    if (node.dataset) node.dataset.armed = "false";
+    node.title = "";
+  };
+  const bindBulk = (id: string, pilihan: "jual" | "makan", label: (count: number) => string): void => {
+    bindClick(id, () => {
+      // Permintaan toko sedang berjalan: tekan apa pun diabaikan (tidak ada permintaan ganda).
+      if (state.busy) return;
+      const items = selectable(a.inventory());
+      if (items.length === 0) { a.runTasBatchAction(pilihan, items); return; }
+      // Kunci = aksi + id ikan: isi Tas berubah (ikan baru tertangkap/terjual) memaksa konfirmasi ulang.
+      const key = `${pilihan}:${items.map(getTasFishId).sort().join(",")}`;
+      const result = confirm.press(key);
+      if (result === "ignored") return;
+      for (const other of bulkLabels.keys()) restoreBulk(other);
+      if (result === "confirmed") {
+        a.runTasBatchAction(pilihan, items);
+        return;
+      }
+      const node = el(root, id);
+      if (!node) return;
+      if (!bulkLabels.has(id)) bulkLabels.set(id, node.textContent);
+      node.textContent = label(items.length);
+      if (node.dataset) node.dataset.armed = "true";
+      node.title = UI_TEXT.confirmHint;
+      schedule(() => { if (confirm.armedKey() !== key) restoreBulk(id); }, ARMED_CONFIRM_WINDOW_MS + 50);
+    });
+  };
+  bindBulk("ks-tas-sell-all", "jual", UI_TEXT.confirmSellAll);
   bindClick("ks-tas-eat-sel", () => { a.runTasBatchAction("makan", selectedItems()); });
-  bindClick("ks-tas-eat-all", () => { a.runTasBatchAction("makan", selectable(a.inventory())); });
+  bindBulk("ks-tas-eat-all", "makan", UI_TEXT.confirmEatAll);
   bindClick("ks-tas-to-kulkas", () => { a.moveTasToKulkas(); });
   bindClick("ks-kulkas-take-sel", () => {
     const grouped = new Map<string, number>();

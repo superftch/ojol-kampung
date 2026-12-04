@@ -120,10 +120,10 @@ export function isAllowedLobbyUrl(raw: string, protocols: readonly string[]): bo
 
 export const lobbyRequestHandler: Handler<"ks_mancing_lobby_req"> = {
   accepts: (_request, sender) => sender.id === chrome.runtime.id && GAME_ORIGIN_RE.test(sender.url ?? ""),
-  rejected: { ok: false, status: 403, error: "Pengirim tidak diizinkan" },
+  rejected: { ok: false, status: 403, error: "Sender not allowed" },
   handle(request): LobbyResponse | Promise<LobbyResponse> {
     if (!isAllowedLobbyUrl(request.url, ["https:", "http:"])) {
-      return { ok: false, status: 400, error: "URL lobby tidak valid" };
+      return { ok: false, status: 400, error: "Invalid lobby URL" };
     }
     const method = request.method === "POST" ? "POST" : "GET";
     const init: RequestInit = {
@@ -139,7 +139,7 @@ export const lobbyRequestHandler: Handler<"ks_mancing_lobby_req"> = {
       .catch((error: unknown): LobbyResponse => ({
         ok: false,
         status: 0,
-        error: error instanceof Error ? error.message : "Gagal terhubung ke server"
+        error: error instanceof Error ? error.message : "Couldn't connect to the server"
       }));
   }
 };

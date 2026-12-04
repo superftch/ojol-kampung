@@ -1,13 +1,39 @@
 // KampungSebelah - Futsal: HUD radar (presentasi & adapter DOM). Semua teks dinamis lewat textContent.
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
+import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
+import { MESSAGE, UI_TEXT } from "../../shared/ui-text.ts";
 import { FIELD } from "./engine.ts";
 import { findMe, formatScoreLine, staminaLevel, type FutsalLiveState, type FutsalMode } from "./snapshot.ts";
 
+/** Teks HUD Futsal (English, docs/CONTENT-GUIDELINES.md). Label mode = popup "Futsal training options". */
+export const FUTSAL_TEXT = {
+  title: "Futsal",
+  initialStatus: MESSAGE.readyPressStart,
+  start: "Start [F]",
+  stop: "Stop [F]",
+  modeLabel: "Futsal mode",
+  exportDebugLog: "Export debug log",
+  exportTelemetry: "Export telemetry (JSON)",
+  uploadToggle: "Upload match logs to the server",
+  spectating: "Spectating or on the bench",
+  stamina: "Stamina",
+  diagnostics: "Diagnostics",
+  modeSolo: "Solo dribble",
+  modeTeam: "Team (pass & shoot)",
+  modeRadar: "Radar only",
+  suggestion: (action: string): string => `Suggestion: ${action}`,
+  uploadSending: (attempt: number): string => (attempt === 0 ? "Uploading match log…" : `Retrying match log upload (${attempt})…`),
+  uploadSent: "Match log uploaded",
+  /** Diagnostics: `detail` boleh berisi kode HTTP (bagian ini memang Diagnostics). */
+  uploadFailed: (detail: string, retrying: boolean): string => `Couldn't upload match log: ${detail}${retrying ? ". Retrying…" : ""}`,
+  noResponse: "no response"
+} as const;
+
 export const FUTSAL_HUD_ID = "ks-futsal-hud";
-const HUD_POS_STORAGE_KEY = "ks_futsal_hud_pos";
+export const HUD_POS_STORAGE_KEY = "ks_futsal_hud_pos";
 
 export interface FutsalHudHandlers {
   onModeChange(mode: FutsalMode): void;
@@ -30,7 +56,7 @@ export interface FutsalHud {
   renderDebug(lines: readonly string[] | null): void;
   setUploadEnabled(enabled: boolean): void;
   /** Status unggah log laga terakhir (teks pendek). */
-  setUploadStatus(text: string): void;
+  setUploadStatus(text: string, tone?: Tone): void;
   drawRadar(state: FutsalLiveState): void;
 }
 
@@ -54,11 +80,11 @@ function drawRadar(canvas: HTMLCanvasElement, state: FutsalLiveState): void {
   const ph = H - pad * 2;
 
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#166534";
+  ctx.fillStyle = "#166534"; // design-allow: functional pitch radar canvas (pitch background)
   ctx.fillRect(0, 0, W, H);
 
   // Garis lapangan
-  ctx.strokeStyle = "rgba(255,255,255,0.55)";
+  ctx.strokeStyle = "rgba(255,255,255,0.55)"; // design-allow: functional pitch radar canvas (pitch lines)
   ctx.lineWidth = 1;
   ctx.strokeRect(pad, pad, pw, ph);
   ctx.beginPath();
@@ -72,7 +98,7 @@ function drawRadar(canvas: HTMLCanvasElement, state: FutsalLiveState): void {
   // Gawang kiri & kanan
   const gTop = pad + ((FIELD.halfWidth - FIELD.goalHalfWidth) / FIELD.width) * ph;
   const gH = ((FIELD.goalHalfWidth * 2) / FIELD.width) * ph;
-  ctx.fillStyle = "rgba(255,255,255,0.75)";
+  ctx.fillStyle = "rgba(255,255,255,0.75)"; // design-allow: functional pitch radar canvas (goal marks)
   ctx.fillRect(pad - 3, gTop, 3, gH);
   ctx.fillRect(W - pad, gTop, 3, gH);
 
@@ -85,10 +111,10 @@ function drawRadar(canvas: HTMLCanvasElement, state: FutsalLiveState): void {
     const isMe = p.id === myId;
     ctx.beginPath();
     ctx.arc(px, py, isMe ? 4.5 : 3.3, 0, Math.PI * 2);
-    ctx.fillStyle = isMe ? "#facc15" : p.tim === myTeam ? "#38bdf8" : "#f87171";
+    ctx.fillStyle = isMe ? "#facc15" : p.tim === myTeam ? "#38bdf8" : "#f87171"; // design-allow: functional pitch radar canvas (player dots by team)
     ctx.fill();
     if (isMe) {
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = "#ffffff"; // design-allow: functional pitch radar canvas (own player ring)
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -98,9 +124,9 @@ function drawRadar(canvas: HTMLCanvasElement, state: FutsalLiveState): void {
     const { px, py } = radarPoint(state.bola.x, state.bola.z, W, H, pad);
     ctx.beginPath();
     ctx.arc(px, py, 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = "#ffffff"; // design-allow: functional pitch radar canvas (ball)
     ctx.fill();
-    ctx.strokeStyle = "#0f172a";
+    ctx.strokeStyle = "#0f172a"; // design-allow: functional pitch radar canvas (ball outline)
     ctx.lineWidth = 1;
     ctx.stroke();
   }
@@ -112,17 +138,23 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   hud.id = FUTSAL_HUD_ID;
   // Di atas overlay game futsal (canvas & dialog bawaan memakai z-index tinggi).
   hud.className = "ks-hud ks-hud--top";
+  hud.dataset.activity = "futsal";
   hud.setAttribute("role", "region");
   hud.setAttribute("aria-labelledby", "ks-futsal-title");
-  hud.style.cssText = "position:fixed;top:var(--hud-top,76px);right:var(--hud-gutter,16px);width:280px;display:none;";
+  // Tata letak awal saja (posisi/lebar/tampil); warna & spasi di public/hud.css.
+  hud.style.position = "fixed";
+  hud.style.top = "var(--hud-top,76px)";
+  hud.style.right = "var(--hud-gutter,16px)";
+  hud.style.width = "280px";
+  hud.style.display = "none";
 
   const header = document.createElement("header");
   header.className = "ks-hud__header";
   header.innerHTML = `
           <div class="ks-hud__heading">
-            <h2 id="ks-futsal-title" class="ks-hud__title">Radar Futsal</h2>
+            <h2 id="ks-futsal-title" class="ks-hud__title kp-with-icon">${icon("futsal", { size: "lg" })}${FUTSAL_TEXT.title}</h2>
           </div>
-          <button type="button" class="ks-hud__icon" aria-label="Lipat atau buka panel" aria-controls="ks-futsal-body" aria-expanded="true"></button>
+          <button type="button" class="ks-hud__icon" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-futsal-body" aria-expanded="true"></button>
         `;
   const body = document.createElement("div");
   body.id = "ks-futsal-body";
@@ -133,19 +165,19 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   const scoreEl = document.createElement("div");
   scoreEl.className = "ks-futsal-score";
   scoreEl.setAttribute("aria-live", "polite");
-  scoreEl.textContent = "Skor 0 - 0 · 0:00";
+  scoreEl.textContent = formatScoreLine({ skor: [0, 0], sisa: 0 });
   body.appendChild(scoreEl);
 
   const radarCanvas = document.createElement("canvas");
   radarCanvas.width = 220;
   radarCanvas.height = 114;
-  radarCanvas.style.cssText = "width:100%;height:auto;border-radius:8px;border:1px solid rgba(255,255,255,0.18);display:block;background:#14532d;";
+  radarCanvas.className = "ks-futsal-pitch";
   body.appendChild(radarCanvas);
 
   const stamWrap = document.createElement("div");
   stamWrap.className = "ks-hud__meter";
   stamWrap.dataset.level = "ok";
-  stamWrap.innerHTML = `<span class="ks-hud__meter-label">⚡ Stamina</span><span class="ks-hud__meter-value"></span><div class="ks-hud__meter-track"><div class="ks-hud__meter-fill" style="width:100%"></div></div>`;
+  stamWrap.innerHTML = `<span class="ks-hud__meter-label">${FUTSAL_TEXT.stamina}</span><span class="ks-hud__meter-value"></span><div class="ks-hud__meter-track"><div class="ks-hud__meter-fill" style="width:100%"></div></div>`;
   const staminaBarEl = stamWrap.querySelector<HTMLElement>(".ks-hud__meter-fill");
   const staminaValueEl = stamWrap.querySelector<HTMLElement>(".ks-hud__meter-value");
   body.appendChild(stamWrap);
@@ -153,16 +185,17 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   const statusEl = document.createElement("div");
   statusEl.className = "ks-hud__status";
   statusEl.setAttribute("role", "status");
-  statusEl.textContent = "Siap bermain";
+  statusEl.textContent = FUTSAL_TEXT.initialStatus;
   body.appendChild(statusEl);
 
   const modeSelect = document.createElement("select");
-  modeSelect.style.cssText = "width:100%;";
-  modeSelect.setAttribute("aria-label", "Mode futsal");
+  modeSelect.className = "ks-futsal-mode";
+  modeSelect.setAttribute("aria-label", FUTSAL_TEXT.modeLabel);
+  // Label sama dengan "Futsal training options" di popup (satu kunci: ks_futsal_settings.mode).
   modeSelect.innerHTML = [
-    `<option value="solo">⚡ Solo Gocek</option>`,
-    `<option value="team">🤝 Tim (Oper & Tembak)</option>`,
-    `<option value="radar">👁️ Radar Saja</option>`
+    `<option value="solo">${FUTSAL_TEXT.modeSolo}</option>`,
+    `<option value="team">${FUTSAL_TEXT.modeTeam.replace("&", "&amp;")}</option>`,
+    `<option value="radar">${FUTSAL_TEXT.modeRadar}</option>`
   ].join("");
   modeSelect.value = mode;
   modeSelect.onchange = () => {
@@ -175,37 +208,47 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   btnToggle.type = "button";
   btnToggle.className = "ks-hud__primary";
   btnToggle.style.width = "100%";
-  btnToggle.textContent = "⚽ Mulai Main [F]";
+  btnToggle.textContent = FUTSAL_TEXT.start;
   btnToggle.onclick = () => handlers.onToggle();
   body.appendChild(btnToggle);
 
-  const liveLogLabel = "Unduh log debug";
+  // Diagnostics (terlipat): unduhan log/telemetri dan kiriman log laga bukan kontrol bermain.
+  const diagnostics = document.createElement("details");
+  diagnostics.className = "ks-hud__section";
+  diagnostics.id = "ks-futsal-diagnostics";
+  const diagnosticsSummary = document.createElement("summary");
+  diagnosticsSummary.textContent = FUTSAL_TEXT.diagnostics;
+  diagnostics.appendChild(diagnosticsSummary);
+  const liveLogLabel = FUTSAL_TEXT.exportDebugLog;
   const btnCopyLiveLog = document.createElement("button");
   btnCopyLiveLog.type = "button";
-  btnCopyLiveLog.style.cssText = "width:100%;min-height:28px;font-size:11px;color:var(--hud-muted);";
+  btnCopyLiveLog.className = "ks-futsal-diag-btn";
   btnCopyLiveLog.textContent = liveLogLabel;
   btnCopyLiveLog.onclick = () => handlers.onDownload(btnCopyLiveLog, liveLogLabel);
-  body.appendChild(btnCopyLiveLog);
+  diagnostics.appendChild(btnCopyLiveLog);
 
   const uploadRow = document.createElement("label");
-  uploadRow.style.cssText = "display:flex;align-items:center;gap:6px;font-size:11px;color:var(--hud-muted);cursor:pointer;";
+  uploadRow.className = "ks-futsal-upload";
   const uploadCheck = document.createElement("input");
   uploadCheck.type = "checkbox";
   uploadCheck.checked = true;
   uploadCheck.onchange = () => handlers.onUploadToggle(uploadCheck.checked);
   const uploadText = document.createElement("span");
-  uploadText.textContent = "Kirim log laga ke server";
+  uploadText.textContent = FUTSAL_TEXT.uploadToggle;
   uploadRow.append(uploadCheck, uploadText);
-  body.appendChild(uploadRow);
+  diagnostics.appendChild(uploadRow);
   const uploadStatusEl = document.createElement("div");
-  uploadStatusEl.style.cssText = "display:none;font-size:11px;color:var(--hud-muted);";
-  body.appendChild(uploadStatusEl);
+  uploadStatusEl.className = "ks-futsal-upload-status";
+  uploadStatusEl.setAttribute("role", "status");
+  uploadStatusEl.hidden = true;
+  diagnostics.appendChild(uploadStatusEl);
 
   const debugBoxEl = document.createElement("div");
-  debugBoxEl.style.cssText = "display:none;padding:7px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(250,204,21,0.35);font-size:11px;line-height:1.45;color:#fef08a;";
+  debugBoxEl.className = "ks-futsal-debug";
+  debugBoxEl.hidden = true;
   const debugTextEl = document.createElement("pre");
-  debugTextEl.style.cssText = "margin:0 0 6px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--hud-text);";
-  const telemetryLabel = "Unduh telemetri JSON";
+  debugTextEl.className = "ks-futsal-debug__text";
+  const telemetryLabel = FUTSAL_TEXT.exportTelemetry;
   const btnCopyDebug = document.createElement("button");
   btnCopyDebug.type = "button";
   btnCopyDebug.style.width = "100%";
@@ -213,7 +256,9 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   btnCopyDebug.onclick = () => handlers.onDownload(btnCopyDebug, telemetryLabel);
   debugBoxEl.appendChild(debugTextEl);
   debugBoxEl.appendChild(btnCopyDebug);
-  body.appendChild(debugBoxEl);
+  diagnostics.appendChild(debugBoxEl);
+
+  body.appendChild(diagnostics);
 
   document.body.appendChild(hud);
   life.add(() => hud.remove());
@@ -230,7 +275,7 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
       modeSelect.value = next;
     },
     setAutoEnabled(enabled) {
-      btnToggle.textContent = enabled ? "⏹ Berhenti [F]" : "⚽ Mulai Main [F]";
+      btnToggle.textContent = enabled ? FUTSAL_TEXT.stop : FUTSAL_TEXT.start;
       btnToggle.dataset.action = enabled ? "stop" : "";
     },
     setStatus(text) {
@@ -248,18 +293,18 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
     },
     renderDebug(lines) {
       if (!lines) {
-        debugBoxEl.style.display = "none";
+        debugBoxEl.hidden = true;
         return;
       }
       debugTextEl.textContent = lines.join("\n");
-      debugBoxEl.style.display = "block";
+      debugBoxEl.hidden = false;
     },
     setUploadEnabled(enabled) {
       uploadCheck.checked = enabled;
     },
-    setUploadStatus(text) {
-      uploadStatusEl.textContent = text;
-      uploadStatusEl.style.display = text ? "block" : "none";
+    setUploadStatus(text, tone) {
+      setToneText(uploadStatusEl, text, tone);
+      uploadStatusEl.hidden = !text;
     },
     drawRadar(state) {
       drawRadar(radarCanvas, state);

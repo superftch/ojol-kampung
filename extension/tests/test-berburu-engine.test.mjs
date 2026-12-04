@@ -80,11 +80,11 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(berburu.canAutoShoot(baseSnap, { ...goodTarget, laju: 4.0, dist: 20 }), false);
   });
 
-  await t.test("computeRelativeDirection formats angles into readable Indonesian compass cues", () => {
-    assert.equal(berburu.computeRelativeDirection(0), "⬆ Depan");
-    assert.equal(berburu.computeRelativeDirection(Math.PI), "⬇ Belakang");
-    assert.ok(berburu.computeRelativeDirection(Math.PI / 4).startsWith("⬅ Kiri"));
-    assert.ok(berburu.computeRelativeDirection(-Math.PI / 4).startsWith("➡ Kanan"));
+  await t.test("computeRelativeDirection formats angles into readable English compass cues", () => {
+    assert.equal(berburu.computeRelativeDirection(0), "Ahead");
+    assert.equal(berburu.computeRelativeDirection(Math.PI), "Behind");
+    assert.ok(berburu.computeRelativeDirection(Math.PI / 4).startsWith("Left"));
+    assert.ok(berburu.computeRelativeDirection(-Math.PI / 4).startsWith("Right"));
   });
 
   await t.test("decideAutoHuntAction orchestrates dodge, ambil, corpse walk, aim_shoot, and approach", () => {
@@ -211,7 +211,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const corpse = { i: 2, jenis: "ayam-hutan", nama: "Ayam hutan", x: 3, z: 4, dist: 5, hidup: false, keadaan: "mati" };
     const empty = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [babi] });
     assert.equal(empty.type, "stop");
-    assert.match(empty.reason, /Peluru habis/);
+    assert.match(empty.reason, /Out of ammo/);
     // Bangkai yang tersisa tetap diambil walau peluru habis.
     const loot = berburu.decideAutoHuntAction({ ready: true, me: { x: 0, z: 0 }, state: st, animals: [babi, corpse] });
     assert.equal(loot.type, "walk");
@@ -336,9 +336,9 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const hudSrc = hudMarkup(ui.planDraft, ui);
     assert.equal(ui.esp2d, false);
     assert.equal(ui.chams3d, false);
-    assert.match(hudSrc, /id="ks-bb-esp2d"[^>]*>👁️ ESP 2D: OFF</);
-    assert.match(hudSrc, /id="ks-bb-chams3d"[^>]*>🩻 Chams 3D: OFF</);
-    assert.match(hudSrc, /id="ks-bb-autoaim" aria-pressed="false">🎯 Auto-Bidik: OFF</);
+    assert.match(hudSrc, /id="ks-bb-esp2d"[^>]*>ESP 2D · Disabled</);
+    assert.match(hudSrc, /id="ks-bb-chams3d"[^>]*>Chams 3D · Disabled</);
+    assert.match(hudSrc, /id="ks-bb-autoaim" aria-pressed="false">Auto-aim · Disabled</);
 
     // Dunia halaman: ESP/Chams mulai OFF; setWallhack hanya menerima boolean/string yang valid.
     assert.deepEqual(createWallhackState(), { esp2d: false, chams3d: false, filter: "babi" });
@@ -384,7 +384,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.equal(hamaLoss.recommendedFilter, "hama");
     assert.equal(hamaLoss.statusLabel, "RUGI");
     assert.equal(hamaLoss.netProfit, -2.1);
-    assert.ok(hamaLoss.warnings.some((w) => w.includes("rugi")));
+    assert.ok(hamaLoss.warnings.some((w) => w.includes("Estimated loss")));
 
     const latihan = berburu.planHunting(berburu.HUNTING_PLAN_PRESETS.latihan);
     assert.equal(latihan.biayaIzin, 0);
@@ -476,7 +476,7 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     const dFlick1 = berburu.decideAutoHuntAction(multiFlickSnap, "high-roi", null);
     assert.equal(dFlick1.type, "aim_shoot");
     assert.equal(dFlick1.target.i, 2);
-    assert.ok(dFlick1.reason.includes("Flick (2 target)"));
+    assert.ok(dFlick1.reason.includes("Flick (2 targets)"));
   });
 
   await t.test("sound level & animal status monitoring drives valid stealth crouch", () => {
@@ -613,7 +613,7 @@ test("HUD: teks dari dunia halaman di-escape sebelum innerHTML", () => {
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img src=x/);
   assert.match(html, /data-id="1"/);
-  assert.match(animalListHtml([]), /Tidak ada satwa/);
+  assert.match(animalListHtml([]), /No animals match this filter/);
   assert.match(statsHtml({ ready: true, state: { sikap: "<script>" }, animals: [] }), /&lt;script&gt;/);
 });
 

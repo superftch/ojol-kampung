@@ -31,7 +31,7 @@ test("Airsoft engine - unit tests", async (t) => {
     assert.equal(as.AIRSOFT_RULES.magasin, 30);
     assert.equal(as.AIRSOFT_RULES.rondeMenang, 3);
     assert.equal(as.AIRSOFT_RULES.tiketMilli, 5000);
-    assert.deepEqual([...as.TEAM_NAMES], ["Merah", "Biru"]);
+    assert.deepEqual([...as.TEAM_NAMES], ["Red", "Blue"]);
   });
 
   await t.test("isAirsoftPath hanya untuk /airsoft", () => {
@@ -56,7 +56,7 @@ test("Airsoft engine - unit tests", async (t) => {
     assert.equal(s.tiketSisaMs, 750000);
     assert.equal(s.tiketSisaMenit, 13);
     assert.equal(s.hargaKoin, 5);
-    assert.equal(s.ruangText, "Laga ronde 2: Merah 1 - Biru 0");
+    assert.equal(s.ruangText, "Round 2: Red 1 - Blue 0");
     assert.deepEqual({ ...s.papanSaya }, { rank: 2, menang: 3, laga: 6, kena: 7 });
   });
 
@@ -65,10 +65,10 @@ test("Airsoft engine - unit tests", async (t) => {
     const a = as.summarizeLoket({ tiket: null, ruang: { st: "tunggu", merah: 2, biru: 1, tunggu: 3 } }, now);
     assert.equal(a.tiketAktif, false);
     assert.equal(a.tiketSisaMs, 0);
-    assert.equal(a.ruangText, "Ruang tunggu: 2 Merah, 1 Biru, 3 antre");
+    assert.equal(a.ruangText, "Waiting room: 2 Red, 1 Blue, 3 queued");
     const b = as.summarizeLoket({ tiket: { id: "x", hangus: "2026-11-30T09:00:00Z" }, ruang: { st: "tunggu", merah: 0, biru: 0 } }, now);
     assert.equal(b.tiketAktif, false, "tiket hangus tidak aktif");
-    assert.equal(b.ruangText, "Lapangan kosong");
+    assert.equal(b.ruangText, "Field empty");
     assert.equal(as.summarizeLoket(null, now), null);
     assert.equal(as.summarizeLoket({ aktif: false }, now).aktif, false);
   });
@@ -95,7 +95,7 @@ test("Airsoft engine - unit tests", async (t) => {
     const s = as.summarizeLoket(live, Date.parse("2026-11-30T10:00:00Z"));
     assert.equal(s.tiketAktif, false);
     assert.equal(s.hargaKoin, 5);
-    assert.equal(s.ruangText, "Lapangan kosong");
+    assert.equal(s.ruangText, "Field empty");
     assert.equal(s.papanSaya, null);
   });
 
@@ -193,10 +193,10 @@ test("Airsoft engine - unit tests", async (t) => {
   });
 
   await t.test("computeRelativeDirection mengembalikan arah relatif airsoft", () => {
-    assert.equal(as.computeRelativeDirection(0), "⬆ Depan");
-    assert.equal(as.computeRelativeDirection(Math.PI), "⬇ Belakang");
-    assert.equal(as.computeRelativeDirection(Math.PI / 2), "➡ Kanan");
-    assert.equal(as.computeRelativeDirection(-Math.PI / 2), "⬅ Kiri");
+    assert.equal(as.computeRelativeDirection(0), "Ahead");
+    assert.equal(as.computeRelativeDirection(Math.PI), "Behind");
+    assert.equal(as.computeRelativeDirection(Math.PI / 2), "Right");
+    assert.equal(as.computeRelativeDirection(-Math.PI / 2), "Left");
   });
 
   await t.test("selectBestTarget memprioritaskan target LOS terdekat dalam jarak 60m", () => {
@@ -319,7 +319,9 @@ test("Airsoft wiring - manifest, CRX, popup", async (t) => {
   await t.test("popup punya toggle HUD, tombol buka /airsoft, dan runtime airsoft/content.ts bersih saat stop()", async () => {
     const html = fs.readFileSync(path.resolve(extDir, "src/entrypoints/popup/index.html"), "utf-8");
     const { POPUP_SWITCHES, POPUP_LINKS } = await import("../src/entrypoints/popup/popup.ts");
-    assert.ok(html.includes('id="btn-toggle-airsoft-hud"'));
+    // Baris switch dibangun dari registri panel (tab HUD popup): panel persisten → id btn-toggle-airsoft-hud.
+    const { HUD_PANELS } = await import("../src/shared/hud-registry.ts");
+    assert.equal(HUD_PANELS.find((p) => p.id === "airsoft")?.kind, "persistent");
     assert.ok(html.includes('id="btn-open-airsoft"'));
     assert.deepEqual(POPUP_SWITCHES.find((s) => s.id === "btn-toggle-airsoft-hud"),
       { id: "btn-toggle-airsoft-hud", key: "ks_airsoft_hud_visible", defaultOn: true });

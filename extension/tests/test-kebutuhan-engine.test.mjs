@@ -272,7 +272,7 @@ test("Auto-Kebutuhan actions: fulfil needs through the injected API client", asy
       }
     });
     const charData = parseKebutuhanResponse({ bersih: { mandi: 0, mandiMaks: 2 } });
-    assert.deepEqual(await fulfillCharacterNeed(deps, "kebersihan", 10, charData), { success: true, detail: "Kamar mandi (mandi)" });
+    assert.deepEqual(await fulfillCharacterNeed(deps, "kebersihan", 10, charData), { success: true, detail: "Bathroom (shower)" });
     assert.deepEqual(calls.map((c) => c.body.aksi ?? c.body.beli), ["mandi", "sabun", "mandi"]);
   });
 

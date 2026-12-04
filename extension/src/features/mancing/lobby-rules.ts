@@ -56,6 +56,7 @@ export const normalizeLobbyBaseUrl = (serverUrl: unknown): string =>
 /** URL WebSocket lobby. Protokol 2: token TIDAK di URL (tercatat di log proxy), tapi di pesan auth pertama. */
 export function lobbyWsUrl(baseUrl: string, code: string, extensionVersion: string, protocol: number): string {
   const base = baseUrl.replace(/^http(s?):\/\//i, (_m, sec: string) => (sec ? "wss://" : "ws://"));
+  // ui-text-allow: WebSocket URL (protocol, not UI text)
   return `${base}/api/mancing-lobby/ws/${encodeURIComponent(code)}?v=${encodeURIComponent(extensionVersion)}&p=${protocol}`;
 }
 
@@ -115,13 +116,13 @@ export function lobbyNotices(prev: LobbySnapshot | null | undefined, next: Lobby
   const out: LobbyNotice[] = [];
   if (role === "host") {
     for (const [key, m] of after) {
-      if (!before.has(key) && !m.invitedByHost) out.push({ kind: "member-joined", message: `${String(m.name)} minta gabung lobby` });
+      if (!before.has(key) && !m.invitedByHost) out.push({ kind: "member-joined", message: `${String(m.name)} wants to join the lobby.` });
     }
   } else if (role === "guest") {
     const me = myName.trim().toLowerCase();
     const was = before.get(me);
     const now = after.get(me);
-    if (now?.accepted && !was?.accepted) out.push({ kind: "seat", message: "Kursi didapat! Host akan menjemput." });
+    if (now?.accepted && !was?.accepted) out.push({ kind: "seat", message: "You have a seat. The Host will pick you up." });
   }
   return out;
 }
@@ -219,7 +220,19 @@ export function buildGuestHeartbeatPayload(ctx: HeartbeatContext, memberToken: s
 
 // ---- Tafsiran balasan heartbeat ----
 
-export const responseError = (res: LobbyResponse): string => res.data?.detail || res.error || `HTTP ${res.status}`;
+/** Pesan lobby untuk transport/jaringan gagal (detail teknis tidak ditampilkan di HUD). */
+export const LOBBY_UNREACHABLE = "Couldn't reach the lobby server. Try again.";
+
+/**
+ * Pesan galat untuk HUD: `detail` dari server lobby (konten server, apa adanya), pesan konteks
+ * extension tidak valid, atau pesan umum. Kode HTTP/galat transport hanya ke console.
+ */
+export const responseError = (res: LobbyResponse): string => {
+  if (res.data?.detail) return res.data.detail;
+  if (res.contextInvalidated && res.error) return res.error;
+  if (res.error || res.status) console.warn("[AutoMancing] lobby request gagal:", res.status, res.error ?? "");
+  return LOBBY_UNREACHABLE;
+};
 
 export type HostHeartbeatOutcome =
   | { kind: "ok"; code: string; hostToken: string | null; lobby: LobbySnapshot }
@@ -255,9 +268,9 @@ export function interpretGuestHeartbeat(res: LobbyResponse, reconnectSince: numb
   if (res.status === 403) return { kind: "leave", message: detail, versionRejected: false };
   if (res.status === 404) {
     const since = reconnectSince || now;
-    if (now - since > LOBBY_GUEST_GRACE_MS) return { kind: "leave", message: "Lobby tidak ditemukan atau sudah tutup.", versionRejected: false };
+    if (now - since > LOBBY_GUEST_GRACE_MS) return { kind: "leave", message: "Lobby not found or already closed.", versionRejected: false };
     const left = Math.ceil((LOBBY_GUEST_GRACE_MS - (now - since)) / 1000);
-    return { kind: "waiting-host", reconnectSince: since, message: `Host terputus · mencoba menyambung ulang (${left} dtk)...` };
+    return { kind: "waiting-host", reconnectSince: since, message: `Host disconnected · reconnecting (${left}s)…` };
   }
   return { kind: "error", error: detail };
 }
@@ -272,7 +285,7 @@ export function interpretLobbyScan(res: LobbyResponse, protocol: number, extensi
   if (res.data?.versionOk === false || (minProto && protocol < minProto)) {
     return {
       kind: "version-rejected" as const,
-      error: `Extension v${extensionVersion} memakai protokol lobby lama (v${protocol}, server wajib >= v${minProto || "?"}). Silakan update & reload extension.`
+      error: `This extension version (v${extensionVersion}) uses an older lobby protocol (v${protocol}; server needs v${minProto || "?"} or later). Update and reload the extension.`
     };
   }
   return { kind: "ok" as const, lobbies: lobbies as LobbySnapshot[] };

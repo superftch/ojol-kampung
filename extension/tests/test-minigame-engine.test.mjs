@@ -322,7 +322,7 @@ test("minigame: HTTP 428/429/403 dari server menghentikan auto-farm tanpa mencob
     rt.byId.get("ks-mg-btn-start").onclick();
     await settle();
     assert.deepEqual(rt.posts, ["start"], `HTTP ${status}: hanya satu permintaan, tidak dicoba ulang`);
-    assert.match(rt.byId.get("ks-mg-log-list")?.innerHTML ?? "", /Auto-farm dihentikan/);
+    assert.match(rt.byId.get("ks-mg-log-list")?.innerHTML ?? "", /Stopped: the server (refused|rejected)/);
     rt.stop();
   }
 });

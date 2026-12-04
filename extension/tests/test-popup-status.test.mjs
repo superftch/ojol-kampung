@@ -18,7 +18,6 @@ const {
   parseKerjaMalamStatus,
   fetchKampungJson
 } = await import("../src/entrypoints/popup/status.ts");
-const { POPUP_SWITCHES } = await import("../src/entrypoints/popup/popup.ts");
 
 test("Popup daily status helpers", async (t) => {
   await t.test("formatWibResetCountdown computes remaining time until 00:00 WIB", () => {
@@ -26,8 +25,8 @@ test("Popup daily status helpers", async (t) => {
     const nowMs = Date.UTC(2026, 11, 2, 11, 20, 0);
     const res = formatWibResetCountdown(nowMs);
     assert.equal(res.resetLabel, "00:00 WIB");
-    assert.equal(res.remainText, "5j 40m");
-    assert.equal(res.text, "Reset 00:00 WIB (5j 40m)");
+    assert.equal(res.remainText, "5h 40m");
+    assert.equal(res.text, "Resets 00:00 WIB (5h 40m)");
 
     // 2026-12-02 23:45:00 WIB = 2026-12-02 16:45:00 UTC -> 15m
     const lateMs = Date.UTC(2026, 11, 2, 16, 45, 0);
@@ -107,21 +106,21 @@ test("Popup daily status helpers", async (t) => {
     const beforeMs = Date.UTC(2026, 11, 2, 13, 15, 0);
     const beforeRes = formatTpuAngkerStatus(beforeMs);
     assert.equal(beforeRes.active, false);
-    assert.equal(beforeRes.remainText, "2j 45m");
-    assert.equal(beforeRes.label, "Mulai 2j 45m");
+    assert.equal(beforeRes.remainText, "2h 45m");
+    assert.equal(beforeRes.label, "Starts in 2h 45m");
 
     // 2026-12-02 23:30:00 WIB = 16:30:00 UTC -> active, 3j 30m left until 03:00 WIB
     const activeNightMs = Date.UTC(2026, 11, 2, 16, 30, 0);
     const activeNightRes = formatTpuAngkerStatus(activeNightMs);
     assert.equal(activeNightRes.active, true);
-    assert.equal(activeNightRes.remainText, "3j 30m");
-    assert.equal(activeNightRes.label, "Aktif · sisa 3j 30m");
+    assert.equal(activeNightRes.remainText, "3h 30m");
+    assert.equal(activeNightRes.label, "Active · 3h 30m left");
 
     // 2026-12-03 01:45:00 WIB = 2026-12-02 18:45:00 UTC -> active, 1j 15m left
     const earlyMorningMs = Date.UTC(2026, 11, 2, 18, 45, 0);
     const earlyRes = formatTpuAngkerStatus(earlyMorningMs);
     assert.equal(earlyRes.active, true);
-    assert.equal(earlyRes.remainText, "1j 15m");
+    assert.equal(earlyRes.remainText, "1h 15m");
   });
 
   await t.test("parseMancingStatus computes remaining sell quota and bag capacity", () => {
@@ -178,8 +177,9 @@ test("Popup daily status helpers", async (t) => {
     for (const id of [
       "status-reset-time", "btn-refresh-daily-status", "status-berburu-jatah", "status-berburu-curug",
       "status-berburu-seberang", "status-mutiara-count", "status-mutiara-sub", "status-mancing-jual",
-      "status-mancing-sub", "status-tpu-angker", "status-tpu-sub", "status-aktivitas-summary", "status-aktivitas-sub",
-      ...POPUP_SWITCHES.map((s) => s.id)
+      "status-mancing-sub", "status-tpu-angker", "status-tpu-sub", "status-ojol", "status-ojol-sub", "status-kebutuhan", "status-kebutuhan-sub", "status-kerja", "status-kerja-sub",
+      // Switch panel dibangun dari registri (tab HUD); hanya Stay online yang statis.
+      "btn-toggle-presence", "hud-persistent-list", "hud-contextual-list", "btn-reset-all-positions", "about-version", "about-build"
     ]) {
       assert.match(html, new RegExp(`id="${id}"`), `popup.html missing #${id}`);
     }
@@ -202,23 +202,25 @@ test("popup: teks kartu status dari hasil fetch (login gagal, kosong, server clo
     kerjaMalamRes: ok({ enabled: true, buka: true, lampuMati: ["a"] })
   }, now, 0);
   assert.equal(v.serverClockOffsetMs, 60000);
-  assert.deepEqual(v.berburuJatah, { text: "Jatah: 3/5 ekor", tone: "ok" });
-  assert.equal(v.berburuCurug, "🐖 2 · 🐗 1");
-  assert.equal(v.berburuSeberang, "-");
-  assert.deepEqual(v.mutiara, { text: "3/4 tersedia", tone: "ok" });
-  assert.equal(v.mutiaraSub, "1 langka/hari · Dipegang: 2 · Reset 00:00 WIB");
-  assert.deepEqual(v.mancing, { text: "Sisa jual: 0/30", tone: "empty" });
-  assert.equal(v.mancingSub, "Tas: 5/20 · Sisa slot: 15");
-  assert.deepEqual(v.aktivitas, { text: "Perlu isi/servis", tone: "warn" });
-  assert.equal(v.aktivitasSub, "Ojol: ⛽20% 🔧90% · Kerja Malam: Buka (1 lampu)");
+  assert.deepEqual(v.berburuJatah, { text: "Hunted today: 3/5", tone: "ok" });
+  assert.equal(v.berburuCurug, "Babi hutan 2 · Celeng 1");
+  assert.equal(v.berburuSeberang, "–");
+  assert.deepEqual(v.mutiara, { text: "3/4 available", tone: "ok" });
+  assert.equal(v.mutiaraSub, "1 rare/day · Held: 2 · Resets 00:00 WIB");
+  assert.deepEqual(v.mancing, { text: "Sales left: 0/30", tone: "empty" });
+  assert.equal(v.mancingSub, "Tas: 5/20 · 15 slots free");
+  assert.deepEqual(v.ojol, { line: { text: "Needs fuel", tone: "warn" }, sub: "Fuel 20% · Vehicle 90%" });
+  assert.deepEqual(v.kebutuhan.line, { text: "Sign-in required", tone: "empty" });
+  assert.deepEqual(v.kerja, { line: { text: "Open", tone: "ok" }, sub: "1 light out" });
 
   const fail = describeDailyStatus({ curugRes: auth, seberangRes: auth, divingRes: auth, mancingRes: { ok: false, status: 500 } }, now, 5000);
   assert.equal(fail.serverClockOffsetMs, null, "offset lama dipertahankan pemanggil");
-  assert.deepEqual(fail.berburuJatah, { text: "Perlu login", tone: "empty" });
-  assert.deepEqual(fail.mutiara, { text: "Perlu login", tone: "empty" });
-  assert.deepEqual(fail.mancing, { text: "Gagal memuat", tone: "empty" });
-  assert.equal(fail.mutiaraSub, "Kuota laut harian · Reset 00:00 WIB");
-  assert.deepEqual(fail.aktivitas, { text: "Gagal memuat", tone: "empty" });
+  assert.deepEqual(fail.berburuJatah, { text: "Sign-in required", tone: "empty" });
+  assert.deepEqual(fail.mutiara, { text: "Sign-in required", tone: "empty" });
+  assert.deepEqual(fail.mancing, { text: "Couldn't load", tone: "empty" });
+  assert.equal(fail.mutiaraSub, "Daily sea quota · Resets 00:00 WIB");
+  assert.equal(fail.ojol.line.text, "Couldn't load", "Ojol tanpa respons = gagal muat, bukan sign-in");
+  assert.equal(fail.kerja, null, "Kerja Malam tanpa respons: baris disembunyikan");
   assert.equal(shouldCacheDailyStatus({ curugRes: auth, kerjaMalamRes: ok({}) }), false, "kerja malam saja tidak di-cache");
   assert.equal(shouldCacheDailyStatus({ mancingRes: ok({ jual: {} }) }), true);
 });
@@ -241,9 +243,13 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
         listeners: {}, children: [],
         state: { textContent: "" },
         setAttribute(k, v) { this.attrs[k] = v; },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        closest() { return null; },
         querySelector(sel) { return sel === ".state" ? this.state : null; },
         addEventListener(t, fn) { this.listeners[t] = fn; },
-        appendChild(c) { this.children.push(c); }
+        appendChild(c) { this.children.push(c); },
+        append(...c) { this.children.push(...c); }
       };
       els.set(id, node);
     }
@@ -263,7 +269,7 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
   };
   runModule("entrypoints/popup/popup.ts", {
     chrome,
-    document: { getElementById: el, createElement: () => ({ textContent: "" }) },
+    document: { getElementById: el, createElement: () => ({ textContent: "", setAttribute() {}, append() {} }), querySelectorAll: () => [] },
     localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
     fetch: async () => ({ ok: false, status: 401, json: async () => null }),
     setInterval: (fn, ms) => intervals.push(ms),
@@ -272,12 +278,14 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
 
   assert.equal(el("popup-version").textContent, "v9.9.9");
   assert.equal(el("btn-toggle-presence").attrs["aria-checked"], "true", "presence aktif bawaan");
-  assert.equal(el("btn-toggle-presence").state.textContent, "Aktif");
+  assert.equal(el("btn-toggle-presence").state.textContent, "Enabled");
   assert.equal(el("btn-toggle-kerja-hud").attrs["aria-checked"], "true");
-  assert.equal(el("btn-toggle-ojol-hud").state.textContent, "Sembunyi");
+  assert.equal(el("btn-toggle-ojol-hud").state.textContent, "Hidden");
   el("btn-toggle-presence").onclick();
   assert.equal(store.ks_presence_toa_enabled, false);
-  assert.equal(el("btn-toggle-presence").state.textContent, "Mati");
+  assert.equal(el("btn-toggle-presence").state.textContent, "Disabled");
+  assert.equal(el("about-version").textContent, "9.9.9");
+  assert.equal(el("about-build").textContent, "Release");
 
   assert.equal(el("popup-panel-quick").hidden, true, "tab tersimpan dipulihkan");
   el("popup-tab-quick").onclick();
@@ -289,5 +297,7 @@ test("popup: boot memasang switch ke storage, tab, dan tombol buka fitur", async
   assert.equal(store.ks_ojol_hud_visible, true);
   assert.deepEqual(created, ["https://www.kampungsebelah.com/?narik=1", "https://www.kampungsebelah.com/airsoft"]);
   assert.deepEqual(intervals, [30000], "label jam diperbarui tiap 30 dtk");
-  assert.match(el("status-reset-time").textContent, /^Reset 00:00 WIB/);
+  assert.match(el("status-reset-time").textContent, /^Resets 00:00 WIB/);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(el("btn-refresh-daily-status").attrs["aria-busy"], undefined, "Refresh tidak tertinggal busy setelah selesai");
 });

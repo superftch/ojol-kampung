@@ -96,8 +96,8 @@ test("status autopilot, kerang dibuka, hiu, dan mode hindar", () => {
   assert.equal(model.parseShellOpened({ ok: false }).ok, false);
   assert.equal(model.parseShellOpened("x"), null);
 
-  assert.equal(model.stopReasonText("no_progress"), "tidak bisa didekati");
-  assert.equal(model.stopReasonText("fish_done"), "buru ikan selesai");
+  assert.equal(model.stopReasonText("no_progress"), "can't be reached");
+  assert.equal(model.stopReasonText("fish_done"), "fish hunt finished");
   assert.equal(model.stopReasonText("constructor"), "constructor", "properti prototipe bukan teks alasan");
   assert.equal(model.isDailySkipReason("manual_skip"), true);
   assert.equal(model.isDailySkipReason("open_failed"), false);
@@ -108,8 +108,8 @@ test("status autopilot, kerang dibuka, hiu, dan mode hindar", () => {
   assert.equal(model.parseAvoidMode(null), "none");
 
   const flee = model.parseSharkState({ mode: "flee", dist: 42.3, depth: 31 });
-  assert.deepEqual(model.sharkBanner(flee), { text: "🦈 HIU! Kabur naik · hiu 42 m · kedalaman 31 m", color: "#ef4444" });
-  assert.match(model.sharkBanner(model.parseSharkState({ mode: "hide", dist: "x" })).text, /menunggu hiu pergi$/);
+  assert.deepEqual(model.sharkBanner(flee), { text: "Shark! Swimming up · shark 42 m away · depth 31 m", tone: "fail" });
+  assert.match(model.sharkBanner(model.parseSharkState({ mode: "hide", dist: "x" })).text, /waiting for the shark to leave$/);
   assert.equal(model.sharkBanner(model.parseSharkState({ mode: "panic" })), null);
 });
 
@@ -199,28 +199,28 @@ test("markup HUD: data dunia halaman di-escape", () => {
   ]);
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img/);
-  assert.match(html, /Total Spawn Laut: 2\/8/);
-  assert.match(html, /🐟 &lt;img/, "jenis asing (properti prototipe) memakai ikon bawaan");
-  assert.match(html, /\(2\.5 koin\)/);
-  assert.match(html, /🦐 Udang/);
+  assert.match(html, /Fish left: 2\/8/);
+  assert.doesNotMatch(html, /[\p{Extended_Pictographic}]/u, "daftar spawn tanpa ikon emoji per jenis");
+  assert.match(html, /\(2\.50 koin\)/);
+  assert.match(html, /<span>Udang <span/);
 
   const k = describeShell({ i: 4, x: 1.5, z: -2, d: 41 });
-  assert.match(hud.targetTitleText(k), /Kerang #4 \(💎 Langka 300 Koin\)/);
+  assert.match(hud.targetTitleText(k), /Kerang #4 \(rare, 300 koin\)/);
   assert.match(hud.kerangItemHtml({ k, opened: false, skipped: false, available: true, selected: false, rank: 2, dist: "3.0" }), /#2<\/span>Kerang #4/);
 
   const summary = hud.routeSummaryHtml({ mode: "prioritas_300", activeCount: 1, totalDist: 10.4, eta: { text: "<1m>", effectiveSpeedMps: 2 }, teleport: false });
-  assert.match(summary, /Rute Prioritas 300: <b>1<\/b> kerang \(~10m\)/);
+  assert.match(summary, /300 first: <b>1<\/b> Kerang \(~10 m\)/);
   assert.match(summary, /~&lt;1m&gt; \(2m\/s\)/);
 
   const radar = hud.radarHudHtml({ fishHunt: true, fishMode: "all", fishForce: false, antiRugi: false, humanize: true,
     randomTargets: false, route3D: true, teleport: false });
   assert.match(radar, /id="ks-fish-mode-all" value="all" checked/);
   assert.match(radar, /id="ks-random-targets-check" >/);
-  // Setelan auto-pilot dikumpulkan di tab Setelan, bukan di kartu target.
+  // Setelan autopilot dikumpulkan di tab Setup, bukan di kartu target.
   const settings = radar.slice(radar.indexOf('id="ks-diving-panel-settings"'));
   for (const id of ["ks-auto-open-check", "ks-auto-chain-check", "ks-random-targets-check", "ks-humanize-check",
     "ks-teleport-check", "ks-route-3d-check", "ks-shell-esp2d", "ks-fish-esp2d", "ks-fish-chams3d", "ks-swim-speed-2"]) {
-    assert.ok(settings.includes(`id="${id}"`), `${id} ada di tab Setelan`);
+    assert.ok(settings.includes(`id="${id}"`), `${id} ada di tab Setup`);
   }
   assert.equal((radar.match(/id="ks-auto-open-check"/g) || []).length, 1);
   assert.match(hud.COMPASS_HUD_HTML, /id="ks-hud-autopilot-btn"/);

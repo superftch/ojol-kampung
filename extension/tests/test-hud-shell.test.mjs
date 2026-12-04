@@ -56,7 +56,7 @@ test("Shell HUD (shared/hud-shell.ts) - status lipat & log bertahap", async (t) 
   });
 
   await t.test("HTML log selalu di-escape; teks kosong opsional", () => {
-    assert.equal(logsHtml(["<img src=x>"]), "<div>&lt;img src=x&gt;</div>");
+    assert.equal(logsHtml(["<img src=x>"]), '<div class="kp-log-row"><span>&lt;img src=x&gt;</span></div>');
     assert.equal(logsHtml([], "<b>kosong</b>"), "<span>&lt;b&gt;kosong&lt;/b&gt;</span>");
     assert.equal(logsHtml([]), "");
   });

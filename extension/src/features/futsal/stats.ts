@@ -476,7 +476,7 @@ export function shootingSummary(s: MatchStats): ShootingSummary {
 }
 
 export function formatDebugSummary(s: MatchStats): DebugSummary {
-  const avgDist = s.shots > 0 ? (s.shotDistSum / s.shots).toFixed(1) : "-";
+  const avgDist = s.shots > 0 ? (s.shotDistSum / s.shots).toFixed(1) : "–";
   const possPct = s.totalTicks > 0 ? Math.round((s.possessionTicks / s.totalTicks) * 100) : 0;
   const convPct = s.shots > 0 ? Math.round((s.goals / s.shots) * 100) : 0;
   const tmConvPct = s.teammateShots > 0 ? Math.round((s.teammateGoals / s.teammateShots) * 100) : 0;
@@ -526,11 +526,11 @@ export function formatDebugSummary(s: MatchStats): DebugSummary {
 /** Baris teks kotak debug pasca-pertandingan di HUD. */
 export function debugSummaryLines(sum: DebugSummary): string[] {
   return [
-    `Skor: ${sum.skor} | Penguasaan: ${sum.possessionPct}%`,
-    `Shoot: ${sum.shots} (Gol: ${sum.goals} / ${sum.conversionPct}%, Tepis: ${sum.gkSaves})`,
-    `Jarak Shoot: rata2 ${sum.avgShotDistM ?? "-"}m (${sum.shotRangeM ?? "-"})`,
-    `Model: prediksi ${sum.shooting.predictedGoals} gol vs nyata ${sum.shooting.resolvedGoals}/${sum.shooting.resolvedShots} | Direbut saat charge: ${sum.shooting.outcomes["lost_in_charge"] ?? 0} | Kiper: ${sum.shooting.calibration.gkLevel}, jeda ${Math.round(sum.shooting.calibration.releaseLatencySec * 1000)}ms`,
-    `Tekel: ${sum.tacklesWon}/${sum.tackles} (${sum.tackleWinPct}%) | Stun: ${sum.stuns} | Gocek: ${sum.jukes}`,
+    `Score: ${sum.skor} | Possession: ${sum.possessionPct}%`,
+    `Shots: ${sum.shots} (goals: ${sum.goals} / ${sum.conversionPct}%, saves: ${sum.gkSaves})`,
+    `Shot distance: avg ${sum.avgShotDistM ?? "–"}m (${sum.shotRangeM ?? "–"})`,
+    `Model: predicted ${sum.shooting.predictedGoals} goals vs actual ${sum.shooting.resolvedGoals}/${sum.shooting.resolvedShots} | Lost while charging: ${sum.shooting.outcomes["lost_in_charge"] ?? 0} | Keeper: ${sum.shooting.calibration.gkLevel}, delay ${Math.round(sum.shooting.calibration.releaseLatencySec * 1000)}ms`,
+    `Tackles: ${sum.tacklesWon}/${sum.tackles} (${sum.tackleWinPct}%) | Stuns: ${sum.stuns} | Jukes: ${sum.jukes}`,
     `Lag: avg ${sum.serverLag.avgTickMs}ms (p95 ${sum.serverLag.p95TickMs}ms, max ${sum.serverLag.maxTickMs}ms) | Spike: ${sum.serverLag.lagSpikes75ms} | Stale: ${sum.serverLag.staleTicks}`
   ];
 }

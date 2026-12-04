@@ -17,8 +17,14 @@ import {
 } from "./lobby-rules.ts";
 import { createLobbyRestClient, createLobbySocket, type LobbyRequestSender, type LobbySocketDeps } from "./lobby-transport.ts";
 import { parseLobbyList, parseLobbyView, pendingInvites, type LobbyMemberView, type LobbyServerStatus, type LobbyView } from "./lobby-panel.ts";
+import type { Tone } from "../../shared/hud-shell.ts";
 import type { LiveShip, PancingProfile } from "./profile.ts";
 import type { createDefaultMancingConfig } from "./settings.ts";
+
+const NAME_MISSING_RESUME = "Couldn't read your game profile name. Reload the page to continue the lobby.";
+const NAME_MISSING_RETRY = "Couldn't read your game profile name. Reload the page, then try again.";
+const JOINED_TITLE = "Joined lobby";
+const JOINED_DETAIL = "You have a seat. Choose a template and Setup, then press Start (the Host picks you up automatically).";
 
 export interface LobbyState {
   serverUrl: string;
@@ -69,7 +75,7 @@ export interface LobbyControllerDeps {
   isLobbyMemberVerified(member: LobbyMemberView): boolean;
   renderLobbyPanel(): void;
   renderCrewPanel(): void;
-  updateStatusMsg(title: string, detail: string, color: string): void;
+  updateStatusMsg(title: string, detail: string, tone?: Tone): void;
   saveMancingSettings(): void;
   storageError(err: unknown): void;
   /** Kecepatan jelajah kapal sendiri (untuk titik temu jemput), null bila belum diketahui. */
@@ -148,7 +154,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (!crewState.kru) await fetchCrewState(true);
     await ensureMyCrewName();
     if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman untuk melanjutkan lobby.";
+      lobbyState.error = NAME_MISSING_RESUME;
       renderLobbyPanel();
       return;
     }
@@ -165,7 +171,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (lobbyState.active) {
       startLobbyHeartbeat();
       if (lobbyState.role === "guest" && !mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
+        updateStatusMsg(JOINED_TITLE, JOINED_DETAIL, "ok");
       }
     }
     renderCrewPanel();
@@ -181,13 +187,13 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     send: deps.sendLobbyRequest,
     onInvalidated: () => {
       stopLobbyHeartbeat();
-      lobbyState.error = "Extension diperbarui. Refresh halaman untuk lanjut.";
+      lobbyState.error = "The extension was updated. Reload the page to continue.";
       return lobbyState.error;
     }
   });
 
   function getMyCrewName(): string {
-    return profile().nama || crewState.kru?.sayaNama || "Warga";
+    return profile().nama || crewState.kru?.sayaNama || "Warga"; // ui-text-allow: nama fallback yang dikirim ke server lobby
   }
 
   // Nama asli dari profil game (bukan fallback "Warga"): wajib sebelum ikut lobby agar tidak bertabrakan.
@@ -228,7 +234,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
       const pinnedAt = pinnedInviteAt[t?.id ?? ""];
       if (!t || (pinnedAt && nowMs - pinnedAt < 10000)) continue;
       pinnedInviteAt[t.id] = nowMs;
-      updateStatusMsg("📨 Ajakan In-Game", `${t.nama} sudah ACC di lobby & terlihat dekat · mengirim ajakan naik...`, "#5eead4");
+      updateStatusMsg("In-game invite", `${t.nama} accepted in the lobby and is nearby · sending a boarding invite…`, "info");
       crewAction(`ajak:${t.id}`, { aksi: "ajak", teman: t.id });
       break;
     }
@@ -236,6 +242,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
 
   async function inviteFriendToLobby(name: string): Promise<void> {
     if (!lobbyState.active || lobbyState.role !== "host" || !lobbyState.code || !name) return;
+    // ui-text-allow: API path (request, not UI text)
     const res = await lobbyApiRequest(`/api/mancing-lobby/${encodeURIComponent(lobbyState.code)}/invite`, "POST", { name, hostToken: lobbyState.hostToken });
     if (res.ok && res.data?.lobby) {
       acceptSnapshot(res.data.lobby);
@@ -319,15 +326,15 @@ export function createLobbyController(deps: LobbyControllerDeps) {
       if (lobbyState.role === "host") {
         heartbeatLobby(true); // lobby kedaluwarsa di server: daftarkan ulang (tamu ikut dipulihkan)
       } else if (data.grace) {
-        applyGuestHeartbeatResult({ ok: false, status: 404, data: { detail: "Host terputus sementara." } });
+        applyGuestHeartbeatResult({ ok: false, status: 404, data: { detail: "The Host disconnected for a moment." } });
         renderLobbyPanel();
       } else {
-        leaveGuestLobbyLocally("Host menutup lobby.");
+        leaveGuestLobbyLocally("The Host closed the lobby.");
         renderLobbyPanel();
       }
     } else if (data.type === "kicked") {
       if (str(data.code).toUpperCase() !== lobbyState.code || lobbyState.role !== "guest") return;
-      leaveGuestLobbyLocally("Kamu dikeluarkan Host dari lobby ini.");
+      leaveGuestLobbyLocally("The Host removed you from this lobby.");
       renderLobbyPanel();
     } else if (data.type === "result") {
       const op = str(data.op);
@@ -497,13 +504,13 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (!crewState.kru || !profile().nama) await fetchCrewState(true);
     const kursiTeman = Math.max(0, Number(crewState.kru?.kursi) || 0);
     if (kursiTeman < 1) {
-      lobbyState.error = `Butuh kapal dengan kursi teman (> 1 slot) untuk buka Host Lobby (kapalmu 0 kursi teman).`;
+      lobbyState.error = "Hosting a lobby needs a boat with friend seats. Your boat has none.";
       renderLobbyPanel();
       return;
     }
     await ensureMyCrewName();
     if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman lalu coba lagi.";
+      lobbyState.error = NAME_MISSING_RETRY;
       renderLobbyPanel();
       return;
     }
@@ -527,7 +534,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
 
     const clean = String(code || "").trim().toUpperCase();
     if (!clean) {
-      lobbyState.error = "Masukkan kode lobby dulu.";
+      lobbyState.error = "Enter a lobby code first.";
       renderLobbyPanel();
       return;
     }
@@ -535,7 +542,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (!crewState.kru || !profile().nama) await fetchCrewState(true);
     await ensureMyCrewName();
     if (!hasRealCrewName()) {
-      lobbyState.error = "Nama profil game belum terbaca · refresh halaman lalu coba lagi.";
+      lobbyState.error = NAME_MISSING_RETRY;
       renderLobbyPanel();
       return;
     }
@@ -553,7 +560,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     if (lobbyState.active) {
       startLobbyHeartbeat();
       if (!mancingConfig.autoMancing) {
-        updateStatusMsg("✓ Gabung Lobby!", "Kursi didapat! Pilih preset & setting mancing lalu klik Mulai (Host menjemput otomatis).", "#4ade80");
+        updateStatusMsg(JOINED_TITLE, JOINED_DETAIL, "ok");
       }
     }
     renderCrewPanel();
@@ -605,6 +612,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
     }
     await ensureMyCrewName();
     const myVer = getExtensionVersion();
+    // ui-text-allow: API path (request, not UI text)
     const res = await lobbyApiRequest(`/api/mancing-lobby?v=${encodeURIComponent(myVer)}&p=${LOBBY_PROTOCOL_VERSION}`, "GET");
     const scan = interpretLobbyScan(res, LOBBY_PROTOCOL_VERSION, myVer);
     if (scan.kind === "ok") {
@@ -615,7 +623,7 @@ export function createLobbyController(deps: LobbyControllerDeps) {
       const invites = pendingInvites(lobbyState, getMyCrewName());
       for (const code of newInviteCodes(knownInviteCodes, invites)) {
         const inv = invites.find((l) => l.code === code);
-        deps.notify?.({ kind: "invited", message: `Undangan lobby dari ${inv?.hostName || "Host"} (${code})` });
+        deps.notify?.({ kind: "invited", message: `Lobby invite from ${inv?.hostName || "the Host"} (${code}).` });
       }
       knownInviteCodes = new Set(invites.map((l) => l.code));
       syncBoatFriends(false);

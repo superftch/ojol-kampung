@@ -24,7 +24,10 @@ extension/
     manifest.ts             createManifest(version), GAME_MATCHES, OUTPUT
     entrypoints/            background.ts, content.ts, main-world.ts, popup/
     core/                   messaging/contract.ts, messaging/router.ts, net.ts
-    shared/                 html.ts (escapeHtml), draggable.ts, lifecycle.ts, globals.d.ts
+    shared/                 html.ts (escapeHtml), draggable.ts, lifecycle.ts, globals.d.ts,
+                            hud-shell.ts (lipat, log, tone), armed-confirm.ts, tabs.ts,
+                            icons/ (Lucide ter-vendor: icon-map.ts, icon-paths.generated.ts,
+                            icon.ts, LICENSE-lucide.txt; perbarui lewat `npm run icons`)
     features/<fitur>/       content.ts | page.ts | background.ts | hud.ts | modul murni (.ts)
   tests/                    *.test.mjs, helpers/{bundle,analysis}.mjs, run-tests.mjs
 ```
@@ -36,7 +39,7 @@ extension/
 | Service worker | `background.ts` | `background.js` | `chrome.runtime/storage/tabs/power`, `fetch`, `WebSocket` | DOM, `window`, `localStorage` |
 | Content script (terisolasi) | `content.ts` | `content.js` + `hud.css` | DOM, `chrome.runtime.{sendMessage,connect,onMessage,…}`, `chrome.storage.local` | API khusus background |
 | Dunia halaman (`world: "MAIN"`) | `main-world.ts` | `main-world.js` | objek game, DOM | `chrome.*`, modul `core/` |
-| Popup | `popup/index.html` + `popup.ts` (+ `status.ts` murni) | `popup.html`, `popup.js` | `chrome.tabs/windows/storage` | - |
+| Popup | `popup/index.html` + `popup.ts` (+ `status.ts` murni) | `popup.html` (menautkan `hud.css` untuk token & komponen bersama), `popup.js` | `chrome.tabs/windows/storage` | - |
 
 Kedua content script memakai `run_at: "document_start"`; dunia halaman dimuat Chrome langsung
 (tanpa `<script src>` dan tanpa `web_accessible_resources`). `minimum_chrome_version` 120.
@@ -199,6 +202,10 @@ kembali ke polling REST. Protokol lobby: `LOBBY_PROTOCOL_VERSION` di
 server (dicek `tests/unit/test_extension_lobby_protocol.py`).
 
 Popup → futsal: `chrome.tabs.sendMessage({ type: "KS_OPEN_FUTSAL_LATIHAN" })`.
+Popup → semua tab game (dijawab content script, hanya bila `sender.id` = extension ini):
+`KS_GET_RUN_STATES` → snapshot status eksekusi di memori tab (`shared/run-state.ts`), dan
+`KS_RESET_HUD_POSITIONS { keys }` → reset posisi HUD lewat jalur `makeDraggable`; hanya kunci
+posisi di `shared/hud-registry.ts` yang diterima (`shared/hud-reset.ts`).
 
 CustomEvent `ks_*` antar-dunia diperlakukan tak tepercaya (lihat SECURITY.md).
 

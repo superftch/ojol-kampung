@@ -8,7 +8,7 @@ import { KERANG_CONFIG, LAUT, describeShell, generateKerangFallback, getDepth, g
 test("seabed: layout kerang cadangan deterministik & sama dengan versi sebelumnya", () => {
   const list = generateKerangFallback("2026-12-03");
   assert.equal(list.length, KERANG_CONFIG.jumlah);
-  assert.deepEqual(list[0], { i: 0, x: -281.4, z: -144.4, d: 7.4, putar: 5.54, besar: 1.34, kategori: "kosong", labelKategori: "Cetek (<18m) - Pasti Kosong", badgeColor: "#718096" });
+  assert.deepEqual(list[0], { i: 0, x: -281.4, z: -144.4, d: 7.4, putar: 5.54, besar: 1.34, kategori: "kosong", labelKategori: "Shallow (<18 m) · always empty" });
   assert.deepEqual({ x: list[71].x, z: list[71].z, d: list[71].d }, { x: -28.5, z: -199, d: 12 });
   assert.equal(list.filter((k) => k.kategori === "langka").length, 11);
   assert.equal(list.filter((k) => k.kategori === "biasa").length, 43);

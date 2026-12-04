@@ -1,6 +1,7 @@
 // Runtime diving di dunia halaman: sinkron data scene (ks_diving_tick, ks_real_kerang_loaded),
 // auto-pilot berenang & buka kerang, berburu ikan sekalian, kabur dari hiu, garis rute 3D, renang
 // cepat & teleport, dan log diagnostik. Logika murni ada di ./diving-scene.ts dan ../diving/*.ts.
+import { isExtensionUiKeyTarget } from "../../shared/key-target.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import divingAvoid from "../diving/avoid.ts";
 import divingHuman from "../diving/human.ts";
@@ -900,6 +901,8 @@ export function installDivingRuntime(life: Lifecycle): DivingRuntime {
       stopAutopilot("user_input", e.code);
       return;
     }
+    // Panah di tab HUD / Space di tombol HUD / ketikan di kolom bukan kemudi manual.
+    if (isExtensionUiKeyTarget(e.target)) return;
     const now = performance.now();
     if (!manual.press(e.code, now)) return;
     const sc = scene();

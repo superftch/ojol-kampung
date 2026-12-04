@@ -69,6 +69,12 @@ export function errorMessage(data: unknown): string | null {
   return isObject(data) && typeof data.error === "string" && data.error ? data.error : null;
 }
 
+/** Galat tanpa pesan server: teks ramah untuk HUD, kode HTTP hanya ke console. */
+function failed(error: string, status: number): { success: false; error: string } {
+  console.warn(`[AutoOjol] ${error} (HTTP ${status})`);
+  return { success: false, error };
+}
+
 function requestId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `req_${Date.now()}`;
 }
@@ -113,28 +119,29 @@ export async function refillSpbuViaApi(activeVehicle = "motor"): Promise<BuyResu
   try {
     // 1. Ambil data kendaraan aktif
     const kendRes = await fetch("/api/kendaraan", { credentials: "same-origin" });
-    if (!kendRes.ok) return { success: false, error: "Gagal membaca kendaraan" };
+    if (!kendRes.ok) return failed("Couldn't read your vehicle.", kendRes.status);
     const vehicles = parseVehicles(await kendRes.json());
     const family = activeVehicle === "mobil" ? "mobil" : "motor";
     const vehicle = vehicles.find((v) => v.family === family) ?? vehicles[0];
-    if (!vehicle?.kode) return { success: false, error: "Kendaraan Ojol belum terdaftar" };
+    if (!vehicle?.kode) return { success: false, error: "No Ojol vehicle registered." };
 
     // 2. Dapatkan daftar SPBU terdekat via /api/tujuan
     const destRes = await fetch("/api/tujuan", { credentials: "same-origin" });
-    if (!destRes.ok) return { success: false, error: "Gagal membaca lokasi SPBU" };
+    if (!destRes.ok) return failed("Couldn't find SPBU locations.", destRes.status);
     const spbus = parseUsaha(await destRes.json()).filter((u) => u.item === "spbu-pertamina");
-    if (spbus.length === 0) return { success: false, error: "Tidak ada SPBU terdaftar di peta" };
+    if (spbus.length === 0) return { success: false, error: "No SPBU found on the map." };
 
     spbus.sort(byDistanceFrom(await fetchHome()));
     const spbu = spbus[0];
-    if (!spbu?.plotId) return { success: false, error: "Tidak ada SPBU terdaftar di peta" };
+    if (!spbu?.plotId) return { success: false, error: "No SPBU found on the map." };
+    // ui-text-allow: API URL, not UI text
     const url = `/api/spbu/${encodeURIComponent(spbu.plotId)}`;
 
     // 3. POST datang ke SPBU
     const datangRes = await postJson(url, { aksi: "datang", kode: vehicle.kode, dorong: false, x: spbu.x, y: spbu.y });
     if (!datangRes.ok) {
       const err = errorMessage(await readJson(datangRes));
-      return { success: false, error: err ?? `Gagal registrasi hadir di SPBU (${datangRes.status})` };
+      return err ? { success: false, error: err } : failed("Couldn't check in at the SPBU.", datangRes.status);
     }
 
     // 4. POST isi bensin penuh
@@ -148,9 +155,11 @@ export async function refillSpbuViaApi(activeVehicle = "motor"): Promise<BuyResu
       const item = isObject(isiData) && typeof isiData.item === "string" && isiData.item ? isiData.item : "isi-bensin";
       return { success: true, shop: spbu.name || "SPBU", item };
     }
-    return { success: false, error: errorMessage(isiData) ?? `Gagal pengisian tangki (${isiRes.status})` };
+    const refuelError = errorMessage(isiData);
+    return refuelError ? { success: false, error: refuelError } : failed("Couldn't refuel.", isiRes.status);
   } catch (err) {
-    return { success: false, error: (err instanceof Error && err.message) || "Gagal menghubungi layanan SPBU" };
+    console.warn("[AutoOjol] SPBU refill failed:", err);
+    return { success: false, error: "Couldn't reach the SPBU. Try again." };
   }
 }
 
@@ -218,5 +227,7 @@ export async function buyShopItem(
     rng
   );
   if (result.ok) return { success: true, shop: result.shop, item: result.itemId };
-  return { success: false, error: result.error ?? "Tidak ada toko yang tersedia" };
+  if (result.error && !/^HTTP \d{3}$/.test(result.error)) return { success: false, error: result.error }; // pesan server
+  if (result.error) console.warn(`[AutoOjol] shop purchase: ${result.error}`);
+  return { success: false, error: "No shop available." };
 }

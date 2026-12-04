@@ -9,7 +9,8 @@ import {
   arrivedAt, calculateStick, createWaypointNavigator, distanceToBox, evaluateStuck, findBenda, garisItems,
   jamAngkerDari, nextTargetId, parseTpuGame, parseTpuPosition, tpuStatus, type TpuGame, type TpuStatus
 } from "./engine.ts";
-import { createTpuHud, type TpuHud, type TpuMode } from "./hud.ts";
+import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
+import { TPU_TEXT, createTpuHud, tpuStatusTone, type TpuHud, type TpuMode } from "./hud.ts";
 
 const MODE_KEY = "ks_tpu_mode";
 const GARIS_KEY = "ks_tpu_garis";
@@ -31,7 +32,7 @@ interface TpuState {
   lastActionTime: number;
   stuckCheckTime: number;
   lastPos: { x: number; y: number };
-  logs: string[];
+  logs: LogEntry[];
 }
 
 function readFlag(key: string): boolean {
@@ -103,21 +104,20 @@ export function start(): () => void {
       sendStick(0, 0);
     }
 
-    function addLog(msg: string): void {
-      const time = new Date().toLocaleTimeString("id-ID", { hour12: false });
-      tpuState.logs.unshift(`[${time}] ${msg}`);
+    function addLog(msg: string, tone?: Tone): void {
+      tpuState.logs.unshift(logEntry(msg, tone));
       if (tpuState.logs.length > 8) tpuState.logs.pop();
       hud?.renderLogs(tpuState.logs);
     }
 
     /** Hentikan auto-geledah dengan alasan yang terlihat di log. */
-    function stopAuto(alasan: string): void {
+    function stopAuto(alasan: string, tone: Tone = "info"): void {
       if (!tpuState.autoGeledah) return;
       tpuState.autoGeledah = false;
       tpuState.phase = "IDLE";
       tpuState.currentTargetId = null;
       stopNavigation();
-      addLog(`⏸ Auto-geledah berhenti: ${alasan}`);
+      addLog(TPU_TEXT.autoStopped(alasan), tone);
     }
 
     /** Status cari dari state game, atau null bila state tidak terbaca. */
@@ -150,7 +150,7 @@ export function start(): () => void {
       hud.render({
         jam: g ? jamAngkerDari(g.serverNow) : null,
         status: g ? tpuStatus(g) : null,
-        alasan: g ? null : gameAlasan ?? "menunggu data dari game",
+        alasan: g ? null : gameAlasan ?? "waiting for game data",
         sisaCount: g ? 12 - g.sudah.size : null,
         autoGeledah: tpuState.autoGeledah,
         mode: tpuState.mode,
@@ -166,20 +166,20 @@ export function start(): () => void {
       hud = createTpuHud({
         onToggleAuto() {
           if (tpuState.autoGeledah) {
-            stopAuto("dihentikan manual");
+            stopAuto(TPU_TEXT.reasonManual);
           } else {
             const status = currentStatus();
             if (!status) {
-              addLog(`⚠️ Tidak bisa mulai: state game tidak terbaca${gameAlasan ? ` (${gameAlasan})` : ""}`);
+              addLog(TPU_TEXT.cantStart(TPU_TEXT.reasonUnreadable(gameAlasan)), "warn");
             } else if (!status.bisaCari) {
-              addLog(`⚠️ Tidak bisa mulai: ${status.teks}`);
+              addLog(TPU_TEXT.cantStart(status.teks), "warn");
             } else {
               tpuState.autoGeledah = true;
               tpuState.phase = "IDLE";
               tpuState.currentTargetId = null;
               tpuState.stuckCheckTime = Date.now();
               tpuState.lastPos = { x: tpuState.playerX, y: tpuState.playerY };
-              addLog(`▶ Auto-geledah dimulai (Mode: ${tpuState.mode.toUpperCase()})`);
+              addLog(TPU_TEXT.autoStarted(tpuState.mode), "info");
             }
           }
           updateTpuHud();
@@ -189,13 +189,13 @@ export function start(): () => void {
           try {
             localStorage.setItem(MODE_KEY, tpuState.mode);
           } catch { /* storage diblokir */ }
-          addLog(`Switched mode ke: ${tpuState.mode === "kilat" ? "⚡ KILAT (Instant Warp)" : "🚶 JALAN (Navigasi Alami)"}`);
+          addLog(TPU_TEXT.modeSwitched(tpuState.mode));
           updateTpuHud();
         },
         onRefresh() {
           // Baca ulang state game sekarang (bridge membalas ks_tpu_game_state dengan paksa: true).
           window.dispatchEvent(new CustomEvent("ks_tpu_refresh"));
-          addLog("🔄 Refresh dari state game...");
+          addLog(TPU_TEXT.refreshing);
           updateTpuHud();
         },
         onToggleGaris() {
@@ -203,7 +203,7 @@ export function start(): () => void {
           try {
             localStorage.setItem(GARIS_KEY, garisOn ? "1" : "0");
           } catch { /* storage diblokir */ }
-          addLog(garisOn ? "〰️ Garis penanda menyala" : "〰️ Garis penanda dimatikan");
+          addLog(garisOn ? TPU_TEXT.linesOn : TPU_TEXT.linesOff, "info");
           syncGaris(Date.now(), inTpu());
           updateTpuHud();
         }
@@ -232,7 +232,7 @@ export function start(): () => void {
       if (key === garisStatusKey) return;
       garisStatusKey = key;
       const mat = typeof d?.material === "string" ? d.material.replace(/[^A-Za-z]/g, "").slice(0, 30) : "";
-      addLog(ok ? `〰️ ${count} garis dibuat ke benda yang belum digeledah${mat ? ` (${mat})` : ""}` : `⚠️ Garis gagal: ${alasan || "tidak diketahui"}`);
+      addLog(ok ? TPU_TEXT.linesDrawn(count, mat) : TPU_TEXT.linesFailed(alasan), ok ? "ok" : "warn");
     });
 
     // State JelajahTpu dari bridge (tiap 250 ms; `paksa` = jawaban tombol Refresh).
@@ -240,7 +240,7 @@ export function start(): () => void {
       const paksa = (e.detail as { paksa?: unknown } | null)?.paksa === true;
       const res = parseTpuGame(e.detail);
       if ("alasan" in res) {
-        if (res.alasan !== gameAlasan || paksa) addLog(`⚠️ State game tidak terbaca: ${res.alasan}`);
+        if (res.alasan !== gameAlasan || paksa) addLog(TPU_TEXT.stateUnreadableLog(res.alasan), "warn");
         gameAlasan = res.alasan;
         game = null;
         updateTpuHud();
@@ -253,24 +253,27 @@ export function start(): () => void {
 
       if (prev && prev.sesiId === game.sesiId) {
         const tambah = [...game.sudah].filter((id) => !prev.sudah.has(id));
-        if (tambah.length) addLog(`✔ Tercatat game: ${namaBenda(tambah)} (${game.sudah.size}/12)`);
+        if (tambah.length) addLog(TPU_TEXT.recorded(namaBenda(tambah), game.sudah.size), "ok");
       } else {
-        addLog(`🔗 Sesi game terbaca: ${game.sudah.size}/12 sudah digeledah`);
+        addLog(TPU_TEXT.sessionFound(game.sudah.size), "info");
       }
-      if (paksa) addLog(`✅ Refresh: ${game.sudah.size}/12 sudah digeledah (state game)`);
+      if (paksa) addLog(TPU_TEXT.refreshed(game.sudah.size), "ok");
 
       const status = tpuStatus(game);
       // Status berganti kode (jeda mulai/selesai, jam angker berganti): catat sekali di log.
       if (status.kode !== lastStatusKey) {
-        if (lastStatusKey) addLog(`${status.bisaCari ? "✅" : "⏳"} ${status.teks}`);
+        if (lastStatusKey) addLog(status.teks, tpuStatusTone(status.kode));
         lastStatusKey = status.kode;
       }
 
       const h = game.hasil;
       const hasilKey = h ? `${h.tahap}:${h.perabot ?? ""}` : "";
       if (h?.tahap === "hasil" && hasilKey !== lastHasilKey) {
-        const nama = h.perabot ? namaBenda([h.perabot]) : "benda";
-        addLog(h.galat ? `⚠️ ${nama}: ${h.galat}` : h.pusaka ? `🎉 ${nama}: menemukan ${h.pusaka}!` : `${nama}: kosong`);
+        const nama = h.perabot ? namaBenda([h.perabot]) : TPU_TEXT.itemFallback;
+        // galat & nama pusaka = teks game (apa adanya).
+        if (h.galat) addLog(`${nama}: ${h.galat}`, "warn");
+        else if (h.pusaka) addLog(TPU_TEXT.found(nama, h.pusaka), "ok");
+        else addLog(TPU_TEXT.empty(nama));
       }
       lastHasilKey = hasilKey;
       updateTpuHud();
@@ -281,7 +284,7 @@ export function start(): () => void {
 
     function tick(now: number): void {
       if (!inTpu()) {
-        stopAuto("keluar dari pemakaman");
+        stopAuto(TPU_TEXT.reasonLeftTpu);
         syncGaris(now, false);
         updateTpuHud();
         return;
@@ -294,7 +297,7 @@ export function start(): () => void {
 
       const g = liveGame(now);
       if (!g) {
-        stopAuto(`state game tidak terbaca${gameAlasan ? ` (${gameAlasan})` : ""}`);
+        stopAuto(TPU_TEXT.reasonUnreadable(gameAlasan), "warn");
         updateTpuHud();
         return;
       }
@@ -321,8 +324,8 @@ export function start(): () => void {
 
       const status = tpuStatus(g);
       if (!status.bisaCari) {
-        if (status.kode === "semua") addLog("🏆 SEMUA 12 BENDA SELESAI DIGELEDAH!");
-        stopAuto(status.teks);
+        if (status.kode === "semua") addLog(TPU_TEXT.allDone, "ok");
+        stopAuto(status.teks, status.kode === "semua" ? "ok" : "warn");
         tpuState.phase = status.kode === "semua" ? "DONE" : "IDLE";
         updateTpuHud();
         return;
@@ -333,7 +336,7 @@ export function start(): () => void {
         tpuState.phase = "NAVIGATING";
         tpuState.stuckCheckTime = now;
         tpuState.lastPos = { x: tpuState.playerX, y: tpuState.playerY };
-        addLog("↻ Tombol geledah belum muncul, mendekat lagi...");
+        addLog(TPU_TEXT.buttonMissing, "wait");
       }
 
       if (now - tpuState.lastActionTime < 150) return;
@@ -345,7 +348,7 @@ export function start(): () => void {
         const targetBenda = findBenda(nextTargetId(g.sudah));
         if (!targetBenda) return; // status "semua" ditangani di atas
         tpuState.currentTargetId = targetBenda.id;
-        addLog(`🎯 Target berikutnya: ${targetBenda.icon} ${targetBenda.nama}`);
+        addLog(TPU_TEXT.nextTarget(targetBenda.nama));
         tpuState.phase = "NAVIGATING";
         tpuState.lastActionTime = now;
         tpuState.stuckCheckTime = now;
@@ -367,11 +370,11 @@ export function start(): () => void {
           stopNavigation();
           tpuState.phase = "SEARCHING";
           tpuState.lastActionTime = now;
-          addLog(`📍 Tiba di ${target.nama}`);
+          addLog(TPU_TEXT.arrived(target.nama));
         }
         const btn = document.querySelector<HTMLButtonElement>('[data-testid="tpu-geledah-btn"]');
         if (tiba && g.dekat === target.id && btn && !btn.disabled) {
-          addLog(`🔍 Menggeledah ${target.nama}...`);
+          addLog(TPU_TEXT.searching(target.nama));
           btn.click();
           tpuState.lastActionTime = now;
         }
@@ -399,7 +402,7 @@ export function start(): () => void {
       const movedDist = Math.hypot(px - tpuState.lastPos.x, py - tpuState.lastPos.y);
       const stuck = evaluateStuck(movedDist, now - tpuState.stuckCheckTime, waypoints.hasPath);
       if (stuck === "nudge") {
-        addLog(`⚠️ Tersangkut menuju ${target.nama}, mundur & cari rute lain...`);
+        addLog(TPU_TEXT.stuck(target.nama), "warn");
         waypoints.reset();
         backoff.until = now + 500;
         backoff.sx = -stick.sx;

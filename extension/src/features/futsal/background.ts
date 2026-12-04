@@ -2,6 +2,7 @@
 import type { FutsalUploadResult } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
 import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { UPLOAD_ERROR_TOO_LARGE } from "./recorder.ts";
 
 const UPLOAD_URL = "https://ojol.jnck.pl/api/extension/futsal/telemetry";
 /** Sama dengan batas server (MAX_UPLOAD_BYTES); lebih besar tidak dikirim sama sekali. */
@@ -24,7 +25,7 @@ export const futsalUploadHandler: Handler<"ks_futsal_upload_log"> = {
   accepts: (_request, sender) => isOwnTopFrame(sender, GAME_ORIGIN_RE),
   async handle(request): Promise<FutsalUploadResult> {
     const body = await gzipJson(request.payload);
-    if (body.byteLength > MAX_UPLOAD_GZIP_BYTES) return { ok: false, error: "Log terlalu besar" };
+    if (body.byteLength > MAX_UPLOAD_GZIP_BYTES) return { ok: false, error: UPLOAD_ERROR_TOO_LARGE };
     try {
       const res = await fetch(UPLOAD_URL, {
         method: "POST",
@@ -38,9 +39,9 @@ export const futsalUploadHandler: Handler<"ks_futsal_upload_log"> = {
       if (!res.ok) return { ok: false, error: await errorDetail(res) };
       const data: unknown = await res.json().catch(() => null);
       const id = typeof data === "object" && data !== null ? (data as { id?: unknown }).id : undefined;
-      return typeof id === "string" && LOG_ID_RE.test(id) ? { ok: true, id } : { ok: false, error: "Respons server tidak dikenal" };
+      return typeof id === "string" && LOG_ID_RE.test(id) ? { ok: true, id } : { ok: false, error: "Unrecognised server response" };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message.slice(0, 120) : "Gagal mengirim" };
+      return { ok: false, error: error instanceof Error ? error.message.slice(0, 120) : "Couldn't send" };
     }
   }
 };

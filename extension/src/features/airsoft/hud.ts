@@ -1,14 +1,17 @@
 // KampungSebelah - Radar & Sniper Airsoft HUD (presentasi & adapter DOM)
+import { ARMED_CONFIRM_WINDOW_MS, createArmedConfirm } from "../../shared/armed-confirm.ts";
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
+import { bindMinimize, minimizeStorageKey, setToneText, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
+import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
+import { formatDuration, formatKoin, formatPercent } from "../../shared/format.ts";
+import { ACTION, UI_TEXT } from "../../shared/ui-text.ts";
 import {
   AIRSOFT_RULES,
   TEAM_NAMES,
   computeRelativeDirection,
-  formatSisa,
   selectBestTarget,
   summarizeHistory,
   summarizeLoket,
@@ -31,6 +34,9 @@ export interface AirsoftHudHandlers {
   onBeepChange(enabled: boolean): void;
   onWarnMinutesChange(minutes: number): void;
   onRefresh(): void;
+  /** Identitas riwayat saat ini: jumlah laga + kunci (berubah bila laga baru tercatat). */
+  historyIdentity(): { count: number; key: string };
+  /** Hapus riwayat; hanya dipanggil setelah armed confirm. */
   onResetHistory(): void;
   onClose(): void;
 }
@@ -51,8 +57,139 @@ export interface AirsoftHudController {
   renderRadar(snap3d: AirsoftSnapshot3d | null, cfg: AirsoftConfig): void;
 }
 
+/** Id state game (data-tahap/data-st/data-fase) → label tampilan; id tak dikenal ditampilkan apa adanya. */
+const STAGE_LABELS: Readonly<Record<string, string>> = {
+  loket: "Loket",
+  laga: "match",
+  latihan: "practice",
+  tunggu: "waiting",
+  main: "in play",
+  siap: "ready",
+  akhir: "ended"
+};
+const stageLabel = (id: string | null | undefined): string => (id ? STAGE_LABELS[id] ?? id : "");
+
+/** Nilai `hasil` riwayat (enum tersimpan) → label tampilan. */
+const OUTCOME_LABELS: Readonly<Record<string, string>> = { menang: "win", kalah: "loss", seri: "draw" };
+
+/** Teks HUD Airsoft (English, docs/CONTENT-GUIDELINES.md). */
+export const AIRSOFT_TEXT = {
+  title: "Airsoft",
+  radarTitle: "3D radar & aim",
+  waitingArena: "Waiting for the arena…",
+  joinToSeeRadar: "Join a match or practice to see the 3D radar.",
+  noTargetsYet: "No targets detected yet.",
+  allTargetsDown: "All targets down.",
+  noActiveEnemies: "No active enemies yet.",
+  practiceStatus: (targets: number): string => `Practice (${targets} ${targets === 1 ? "target" : "targets"})`,
+  matchStatus: (st: string, enemies: number): string => `Match · ${stageLabel(st)} (${enemies} ${enemies === 1 ? "enemy" : "enemies"})`,
+  autoAim: "Auto-aim",
+  autoShoot: "Auto-shoot",
+  autoReload: "Auto-reload",
+  aimZone: "Target",
+  zoneChest: "Chest",
+  zoneHead: "Head",
+  pollLoket: "Check Loket every 60s",
+  notifyStart: "Alert when a match is about to start",
+  beep: "Alert sound",
+  warnTicketBefore: "Alert when ticket has",
+  warnTicketAfter: "min left",
+  refresh: ACTION.refresh,
+  refreshHint: "Re-read Loket and ticket status",
+  deleteHistory: "Delete history",
+  deleteHistoryHint: "Deletes Airsoft match history in this browser. Can't be undone.",
+  confirmDeleteHistory: (count: number): string => `Confirm: delete ${count} ${count === 1 ? "match" : "matches"}`,
+  ticketUnknown: "Ticket: –",
+  ticketNotChecked: "Ticket: not checked yet",
+  fieldClosed: "Field is closed",
+  ticketActive: (leftMs: number): string => `Ticket active · ${formatDuration(leftMs)} left`,
+  noTicket: (priceKoin: number, minutes: number): string => `No ticket (${formatKoin(priceKoin)} / ${minutes} min)`,
+  ticketError: (message: string): string => message,
+  leaderboard: (rank: number, won: number, played: number): string => ` · Leaderboard #${rank} (${won}/${played} won)`,
+  stage: (tahap: string, st: string | null, fase: string | null): string =>
+    `Stage: ${stageLabel(tahap)}${st ? ` · ${stageLabel(st)}` : ""}${fase ? `/${stageLabel(fase)}` : ""}`,
+  startsIn: (seconds: number): string => `Match starts in ${formatDuration(seconds * 1000)}`,
+  score: (red: number, blue: number, team: string): string => `Score: Red ${red} - ${blue} Blue · Team: ${team}`,
+  time: (text: string): string => `Time: ${text}`,
+  ammoReloading: "Ammo: reloading…",
+  ammo: (left: number | null, mag: number, low: boolean): string => `Ammo: ${left ?? "–"}/${mag}${low ? " · Reload (R)" : ""}`,
+  ping: (ms: number): string => `Ping: ${ms} ms${ms > 250 ? " (poor)" : ""}`,
+  practice: (text: string): string => `Practice: ${text}`,
+  openAirsoft: "Open Airsoft to see the match state.",
+  historyEmpty: "History: no matches recorded yet",
+  history: (won: number, lost: number, drawn: number, winRate: number): string =>
+    `History: ${won}W ${lost}L ${drawn}D (${formatPercent(winRate)} win rate)`,
+  lastMatch: (outcome: string, score: string): string => ` · last: ${OUTCOME_LABELS[outcome] ?? outcome}${score ? ` ${score}` : ""}`,
+  matchStartingAlert: "Airsoft match starting soon",
+  ticketExpiringAlert: (minutes: number): string => `Airsoft ticket: ${minutes} min left`,
+  loketLoadFailed: "Couldn't load Loket. Try Refresh.",
+  loketServerError: (message: string): string => `Loket: ${message}`,
+  lockedTarget: "[locked]"
+} as const;
+
+export interface ArmedDeleteOptions {
+  now(): number;
+  schedule(fn: () => void, ms: number): void;
+  /** Identitas riwayat saat ditekan; jumlah 0 = tidak ada yang dihapus. */
+  current(): { count: number; key: string };
+  onConfirm(): void;
+}
+
+/** Bagian tombol yang dipakai armed delete (memudahkan uji dengan tombol tiruan). */
+export type ArmedDeleteButton = Pick<HTMLElement, "textContent" | "title" | "dataset" | "onclick">;
+
+/**
+ * Tombol "Delete history" dengan armed confirm (docs/UX-GUIDELINES.md §4.3): tekan pertama
+ * menampilkan konsekuensi ("Confirm: delete N matches"), tekan kedua (≥ jeda minimum, sebelum
+ * kedaluwarsa) menghapus. Kunci memuat jumlah + laga terbaru, jadi laga baru yang tercatat di
+ * antara dua tekan memaksa konfirmasi ulang. Tombol asli = Enter/Space tetap berfungsi.
+ */
+export function bindArmedDelete(button: ArmedDeleteButton, opts: ArmedDeleteOptions): void {
+  const confirm = createArmedConfirm(opts.now);
+  let busy = false;
+  const idle = (): void => {
+    button.textContent = AIRSOFT_TEXT.deleteHistory;
+    button.title = AIRSOFT_TEXT.deleteHistoryHint;
+    button.dataset.armed = "false";
+  };
+  idle();
+  button.onclick = () => {
+    if (busy) return;
+    const cur = opts.current();
+    if (cur.count <= 0) {
+      confirm.disarm();
+      idle();
+      return;
+    }
+    const key = `history:${cur.key}`;
+    const result = confirm.press(key);
+    if (result === "ignored") return;
+    if (result === "confirmed") {
+      busy = true;
+      try {
+        opts.onConfirm();
+      } finally {
+        busy = false;
+        idle();
+      }
+      return;
+    }
+    button.textContent = AIRSOFT_TEXT.confirmDeleteHistory(cur.count);
+    button.title = UI_TEXT.confirmHint;
+    button.dataset.armed = "true";
+    opts.schedule(() => { if (confirm.armedKey() !== key) idle(); }, ARMED_CONFIRM_WINDOW_MS + 50);
+  };
+}
+
+/** Tone baris tiket (ikon + warna dari tone, bukan dari teks). */
+function ticketTone(sum: { aktif: boolean; tiketAktif: boolean } | null, err: string | null): Tone | undefined {
+  if (!sum) return err ? "fail" : undefined;
+  if (!sum.aktif) return "warn";
+  return sum.tiketAktif ? "ok" : "warn";
+}
+
 export const AIRSOFT_HUD_ID = "ks-airsoft-hud";
-const HUD_POS_STORAGE_KEY = "ks_hud_pos_airsoft";
+export const HUD_POS_STORAGE_KEY = "ks_hud_pos_airsoft";
 
 export function createAirsoftHud(
   cfg: AirsoftConfig,
@@ -66,10 +203,15 @@ export function createAirsoftHud(
   const hud = document.createElement("div");
   hud.id = AIRSOFT_HUD_ID;
   hud.className = "ks-hud";
+  hud.dataset.activity = "airsoft";
   hud.setAttribute?.("aria-labelledby", "ks-airsoft-hud-title");
   hud.setAttribute?.("role", "region");
-  hud.style.cssText =
-    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:300px;display:none;";
+  // Tata letak awal saja (posisi/lebar/tampil); warna & spasi di public/hud.css.
+  hud.style.position = "fixed";
+  hud.style.top = "var(--hud-top, 76px)";
+  hud.style.right = "var(--hud-gutter, 16px)";
+  hud.style.width = "300px";
+  hud.style.display = "none";
 
   // Klik di HUD tidak boleh ikut menembak / mengunci pointer di kanvas game.
   for (const ev of ["pointerdown", "mousedown", "click", "touchstart"] as const) {
@@ -79,50 +221,50 @@ export function createAirsoftHud(
   hud.innerHTML = `
     <header id="ks-as-header" class="ks-hud__header">
       <div class="ks-hud__heading">
-        <h2 id="ks-airsoft-hud-title" class="ks-hud__title">Radar Airsoft</h2>
+        <h2 id="ks-airsoft-hud-title" class="ks-hud__title kp-with-icon">${icon("airsoft", { size: "lg" })}${AIRSOFT_TEXT.title}</h2>
       </div>
       <div class="ks-hud__tools">
-        <button id="ks-as-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-as-body" aria-expanded="true"></button>
-        <button id="ks-as-close" class="ks-hud__icon" type="button" aria-label="Sembunyikan panel">×</button>
+        <button id="ks-as-min" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.collapsePanel}" aria-controls="ks-as-body" aria-expanded="true"></button>
+        <button id="ks-as-close" class="ks-hud__icon" type="button" aria-label="${UI_TEXT.hidePanel}" title="${UI_TEXT.hidePanel}">${icon("close")}</button>
       </div>
     </header>
     <div id="ks-as-body" class="ks-hud__body">
-      <div id="ks-as-tiket">🎟 Tiket: -</div>
-      <div id="ks-as-ruang" class="ks-hud__tone-muted">-</div>
-      <div id="ks-as-laga" class="ks-hud__panel" role="status">-</div>
+      <div id="ks-as-tiket">${AIRSOFT_TEXT.ticketUnknown}</div>
+      <div id="ks-as-ruang" class="ks-hud__tone-muted">–</div>
+      <div id="ks-as-laga" class="ks-hud__panel" role="status">–</div>
       <div class="ks-as-radar">
         <div class="ks-hud__row ks-as-radar__head">
-          <span class="ks-as-radar__title ks-hud__tone-ok">🎯 Radar & Sniper 3D</span>
-          <span id="ks-as-3d-status" data-tone="muted">Menunggu arena...</span>
+          <span class="ks-as-radar__title kp-with-icon">${icon("radar", { size: "sm" })}${escapeHtml(AIRSOFT_TEXT.radarTitle)}</span>
+          <span id="ks-as-3d-status" data-tone="muted">${AIRSOFT_TEXT.waitingArena}</span>
         </div>
         <div class="ks-as-opts">
           <label><input type="checkbox" id="ks-as-esp2d"> ESP 2D</label>
           <label><input type="checkbox" id="ks-as-chams3d"> Chams 3D</label>
-          <label><input type="checkbox" id="ks-as-autoaim"> Auto-Bidik</label>
-          <label><input type="checkbox" id="ks-as-autoshoot"> Auto-Tembak</label>
-          <label><input type="checkbox" id="ks-as-autoreload"> Auto-Reload</label>
-          <label>Target:
+          <label><input type="checkbox" id="ks-as-autoaim"> ${AIRSOFT_TEXT.autoAim}</label>
+          <label><input type="checkbox" id="ks-as-autoshoot"> ${AIRSOFT_TEXT.autoShoot}</label>
+          <label><input type="checkbox" id="ks-as-autoreload"> ${AIRSOFT_TEXT.autoReload}</label>
+          <label>${AIRSOFT_TEXT.aimZone}
             <select id="ks-as-zona">
-              <option value="dada">Dada</option>
-              <option value="kepala">Kepala</option>
+              <option value="dada">${AIRSOFT_TEXT.zoneChest}</option>
+              <option value="kepala">${AIRSOFT_TEXT.zoneHead}</option>
             </select>
           </label>
         </div>
         <div id="ks-as-radar-list" class="ks-hud__panel ks-hud__scroll ks-hud__tone-muted">
-          Belum ada target terdeteksi.
+          ${AIRSOFT_TEXT.noTargetsYet}
         </div>
       </div>
-      <div id="ks-as-rekap" class="ks-hud__tone-muted">-</div>
+      <div id="ks-as-rekap" class="ks-hud__tone-muted">–</div>
       <div class="ks-as-alerts">
-        <label><input type="checkbox" id="ks-as-poll"> Pantau loket (GET tiap 60 dtk)</label>
-        <label><input type="checkbox" id="ks-as-start"> Ingatkan saat laga akan mulai</label>
-        <label><input type="checkbox" id="ks-as-beep"> Bunyi pengingat</label>
-        <label>Ingatkan tiket sisa
-          <input type="number" id="ks-as-warn" min="0" max="60"> menit</label>
+        <label><input type="checkbox" id="ks-as-poll"> ${AIRSOFT_TEXT.pollLoket}</label>
+        <label><input type="checkbox" id="ks-as-start"> ${AIRSOFT_TEXT.notifyStart}</label>
+        <label><input type="checkbox" id="ks-as-beep"> ${AIRSOFT_TEXT.beep}</label>
+        <label>${AIRSOFT_TEXT.warnTicketBefore}
+          <input type="number" id="ks-as-warn" min="0" max="60"> ${AIRSOFT_TEXT.warnTicketAfter}</label>
       </div>
       <div class="ks-as-actions">
-        <button type="button" id="ks-as-refresh" class="ks-hud__primary">🔄 Cek loket</button>
-        <button type="button" id="ks-as-reset">Hapus riwayat</button>
+        <button type="button" id="ks-as-refresh" class="ks-hud__primary kp-with-icon" title="${AIRSOFT_TEXT.refreshHint}">${icon("refresh", { size: "sm" })}<span>${AIRSOFT_TEXT.refresh}</span></button>
+        <button type="button" id="ks-as-reset" class="kp-btn--danger" data-armed="false" title="${AIRSOFT_TEXT.deleteHistoryHint}">${AIRSOFT_TEXT.deleteHistory}</button>
       </div>
     </div>
   `;
@@ -183,7 +325,14 @@ export function createAirsoftHud(
   if (refreshBtn) refreshBtn.onclick = () => handlers.onRefresh();
 
   const resetBtn = q("ks-as-reset");
-  if (resetBtn) resetBtn.onclick = () => handlers.onResetHistory();
+  if (resetBtn) {
+    bindArmedDelete(resetBtn, {
+      now: Date.now,
+      schedule: (fn, ms) => { life.timeout(fn, ms); },
+      current: () => handlers.historyIdentity(),
+      onConfirm: () => handlers.onResetHistory()
+    });
+  }
 
   bindMinimize({ button: q("ks-as-min"), body: q("ks-as-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY) });
 
@@ -197,19 +346,19 @@ export function createAirsoftHud(
     if (!statusEl || !listEl) return;
 
     if (!snap3d || !snap3d.ready) {
-      statusEl.textContent = "Menunggu arena...";
+      statusEl.textContent = AIRSOFT_TEXT.waitingArena;
       statusEl.dataset.tone = "muted";
-      listEl.textContent = "Masuk laga atau latihan untuk melihat radar 3D.";
+      listEl.textContent = AIRSOFT_TEXT.joinToSeeRadar;
       return;
     }
 
     statusEl.textContent = snap3d.mode === "latihan"
-      ? `Latihan (${snap3d.targets.length} sasaran)`
-      : `Laga · ${snap3d.st} (${snap3d.targets.length} lawan)`;
+      ? AIRSOFT_TEXT.practiceStatus(snap3d.targets.length)
+      : AIRSOFT_TEXT.matchStatus(snap3d.st, snap3d.targets.length);
     statusEl.dataset.tone = snap3d.st === "main" ? "ok" : "warn";
 
     if (!snap3d.targets || snap3d.targets.length === 0) {
-      listEl.textContent = snap3d.mode === "latihan" ? "Semua sasaran jatuh." : "Belum ada lawan aktif.";
+      listEl.textContent = snap3d.mode === "latihan" ? AIRSOFT_TEXT.allTargetsDown : AIRSOFT_TEXT.noActiveEnemies;
       return;
     }
 
@@ -219,9 +368,9 @@ export function createAirsoftHud(
       const dist = Math.round(t.dist);
       const losBadge = t.los
         ? '<span class="ks-hud__tone-ok">[LOS]</span>'
-        : '<span class="ks-hud__tone-warn">[HALANG]</span>';
-      const jkBadge = t.jongkok ? " [JK]" : "";
-      const lockBadge = best && best.id === t.id && currentCfg.autoAim ? ' <span class="ks-hud__tone-danger">🎯</span>' : "";
+        : '<span class="ks-hud__tone-warn">[blocked]</span>';
+      const jkBadge = t.jongkok ? " [crouching]" : "";
+      const lockBadge = best && best.id === t.id && currentCfg.autoAim ? ` <span class="ks-hud__tone-danger">${AIRSOFT_TEXT.lockedTarget}</span>` : "";
       return `<div>${escapeHtml(t.nama)} · ${dist}m ${escapeHtml(dir)} ${losBadge}${jkBadge}${lockBadge}</div>`;
     }).join("");
   }
@@ -256,41 +405,43 @@ export function createAirsoftHud(
       const sum = summarizeLoket(loket, Date.now(), clockOffset);
       if (tiketEl && ruangEl) {
         if (sum) {
-          tiketEl.textContent = !sum.aktif
-            ? "🎟 Lapangan sedang ditutup"
+          // hargaKoin sudah koin (summarizeLoket membagi harga.tiketMilli ÷1000).
+          setToneText(tiketEl, !sum.aktif
+            ? AIRSOFT_TEXT.fieldClosed
             : sum.tiketAktif
-              ? `🎟 Tiket aktif, sisa ${formatSisa(sum.tiketSisaMs)}`
-              : `🎟 Tidak ada tiket (${sum.hargaKoin} koin / ${sum.menit} menit)`;
+              ? AIRSOFT_TEXT.ticketActive(sum.tiketSisaMs)
+              : AIRSOFT_TEXT.noTicket(sum.hargaKoin, sum.menit), ticketTone(sum, loketErr));
           ruangEl.textContent =
             sum.ruangText +
-            (sum.papanSaya ? ` · Papan #${sum.papanSaya.rank} (${sum.papanSaya.menang}/${sum.papanSaya.laga} menang)` : "");
+            (sum.papanSaya ? AIRSOFT_TEXT.leaderboard(sum.papanSaya.rank, sum.papanSaya.menang, sum.papanSaya.laga) : "");
         } else {
-          tiketEl.textContent = loketErr ? `🎟 Loket: ${loketErr}` : "🎟 Tiket: belum dicek";
-          ruangEl.textContent = "-";
+          setToneText(tiketEl, loketErr ? AIRSOFT_TEXT.ticketError(loketErr) : AIRSOFT_TEXT.ticketNotChecked, ticketTone(null, loketErr));
+          ruangEl.textContent = "–";
         }
       }
 
       const lines: string[] = [];
       if (snap) {
-        lines.push(`Tahap: ${snap.tahap}${snap.st ? ` · ${snap.st}` : ""}${snap.fase ? `/${snap.fase}` : ""}`);
-        if (snap.mulaiDetik != null) lines.push(`Laga mulai ${snap.mulaiDetik} dtk lagi`);
+        lines.push(AIRSOFT_TEXT.stage(snap.tahap, snap.st, snap.fase));
+        if (snap.mulaiDetik != null) lines.push(AIRSOFT_TEXT.startsIn(snap.mulaiDetik));
         if (snap.skor) {
           const tim = snap.myTeam != null ? TEAM_NAMES[snap.myTeam] : "?";
-          lines.push(`Skor Merah ${snap.skor[0]} - ${snap.skor[1]} Biru · Tim: ${tim}`);
+          lines.push(AIRSOFT_TEXT.score(snap.skor[0], snap.skor[1], tim));
         }
-        if (snap.waktu) lines.push(`Waktu: ${snap.waktu}`);
+        // waktu, latihan, menonton = teks game dari DOM (ditampilkan apa adanya).
+        if (snap.waktu) lines.push(AIRSOFT_TEXT.time(snap.waktu));
         if (snap.peluru) {
           lines.push(
             snap.peluru.mengisi
-              ? "Peluru: mengisi…"
-              : `Peluru: ${snap.peluru.peluru}/${snap.peluru.magasin}${(snap.peluru.peluru ?? 0) <= 5 ? " ⚠ isi ulang (R)" : ""}`
+              ? AIRSOFT_TEXT.ammoReloading
+              : AIRSOFT_TEXT.ammo(snap.peluru.peluru, snap.peluru.magasin, (snap.peluru.peluru ?? 0) <= 5)
           );
         }
-        if (snap.sinyalMs != null) lines.push(`Sinyal: ${snap.sinyalMs} ms${snap.sinyalMs > 250 ? " (buruk)" : ""}`);
-        if (snap.latihan) lines.push(`Latihan: ${snap.latihan}`);
+        if (snap.sinyalMs != null) lines.push(AIRSOFT_TEXT.ping(snap.sinyalMs));
+        if (snap.latihan) lines.push(AIRSOFT_TEXT.practice(snap.latihan));
         if (snap.menonton) lines.push(snap.menonton);
       } else {
-        lines.push("Buka /airsoft untuk melihat keadaan laga.");
+        lines.push(AIRSOFT_TEXT.openAirsoft);
       }
       if (lagaEl) lagaEl.innerHTML = lines.map(escapeHtml).join("<br>");
 
@@ -298,10 +449,12 @@ export function createAirsoftHud(
       const last = history[0];
       if (rekapEl) {
         rekapEl.textContent = r.total
-          ? `Riwayat: ${r.menang}M ${r.kalah}K ${r.seri}S (win ${r.winRate}%)` +
-            (last ? ` · terakhir ${last.hasil} ${last.sk ? last.sk.join(":") : ""}` : "")
-          : "Riwayat: belum ada laga tercatat";
+          ? AIRSOFT_TEXT.history(r.menang, r.kalah, r.seri, r.winRate) +
+            (last ? AIRSOFT_TEXT.lastMatch(last.hasil, last.sk ? last.sk.join(":") : "") : "")
+          : AIRSOFT_TEXT.historyEmpty;
       }
+      // Tidak ada riwayat = tidak ada yang bisa dihapus.
+      if (resetBtn && "disabled" in resetBtn) (resetBtn as HTMLButtonElement).disabled = history.length === 0;
       renderRadar(snap3d, currentCfg);
     },
 

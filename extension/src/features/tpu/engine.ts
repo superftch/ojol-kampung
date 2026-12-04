@@ -1,5 +1,6 @@
 // KampungSebelah - TPU & Pusaka Mbah Rukmi: data perabot, jam angker, rute, dan pathfinder A*
 // (murni, tanpa DOM/chrome). Dipindah apa adanya dari content script lama.
+import { formatDuration, formatTimeRangeWib } from "../../shared/format.ts";
 
 export interface Kotak { x0: number; y0: number; x1: number; y1: number }
 
@@ -13,7 +14,6 @@ export interface BendaTpu {
   /** Titik berdiri aman (jarak <= 1.1 m, jarak_geledah resmi game). */
   standX: number;
   standY: number;
-  icon: string;
 }
 
 export interface Point { x: number; y: number }
@@ -23,19 +23,20 @@ export interface Point { x: number; y: number }
 // standX & standY: titik berdiri aman dengan jarak <= 1.1m (jarak_geledah resmi game)
 export const BENDA_TPU: readonly BendaTpu[] = [
   // --- 7 Perabot di Dalam Rumah Mbah Rukmi ---
-  { id: "dipan", nama: "Dipan kayu", luar: false, x: 44.3, y: 13.15, kotak: { x0: 43.75, y0: 12.1, x1: 44.85, y1: 14.2 }, standX: 45.3, standY: 13.15, icon: "🛏️" },
-  { id: "lemari", nama: "Lemari tua", luar: false, x: 49.92, y: 13.15, kotak: { x0: 49.55, y0: 12.4, x1: 50.3, y1: 13.9 }, standX: 49.0, standY: 13.15, icon: "🚪" },
-  { id: "peti", nama: "Peti kayu", luar: false, x: 44.35, y: 15.75, kotak: { x0: 43.8, y0: 15.3, x1: 44.9, y1: 16.2 }, standX: 45.2, standY: 15.75, icon: "📦" },
-  { id: "tungku", nama: "Tungku dapur", luar: false, x: 44.52, y: 8.8, kotak: { x0: 43.75, y0: 8.3, x1: 45.3, y1: 9.3 }, standX: 45.8, standY: 8.8, icon: "🔥" },
-  { id: "gentong", nama: "Gentong air", luar: false, x: 49.8, y: 8.7, kotak: { x0: 49.4, y0: 8.3, x1: 50.2, y1: 9.1 }, standX: 48.8, standY: 8.7, icon: "🏺" },
-  { id: "meja", nama: "Meja kecil", luar: false, x: 49.2, y: 15.6, kotak: { x0: 48.8, y0: 15.32, x1: 49.6, y1: 15.88 }, standX: 48.2, standY: 15.6, icon: "🪵" },
-  { id: "bale", nama: "Bale bambu", luar: false, x: 49.0, y: 17.25, kotak: { x0: 48.05, y0: 16.85, x1: 49.95, y1: 17.65 }, standX: 47.5, standY: 17.25, icon: "🛖" },
+  { id: "dipan", nama: "Dipan kayu", luar: false, x: 44.3, y: 13.15, kotak: { x0: 43.75, y0: 12.1, x1: 44.85, y1: 14.2 }, standX: 45.3, standY: 13.15 },
+  { id: "lemari", nama: "Lemari tua", luar: false, x: 49.92, y: 13.15, kotak: { x0: 49.55, y0: 12.4, x1: 50.3, y1: 13.9 }, standX: 49.0, standY: 13.15 },
+  { id: "peti", nama: "Peti kayu", luar: false, x: 44.35, y: 15.75, kotak: { x0: 43.8, y0: 15.3, x1: 44.9, y1: 16.2 }, standX: 45.2, standY: 15.75 },
+  { id: "tungku", nama: "Tungku dapur", luar: false, x: 44.52, y: 8.8, kotak: { x0: 43.75, y0: 8.3, x1: 45.3, y1: 9.3 }, standX: 45.8, standY: 8.8 },
+  { id: "gentong", nama: "Gentong air", luar: false, x: 49.8, y: 8.7, kotak: { x0: 49.4, y0: 8.3, x1: 50.2, y1: 9.1 }, standX: 48.8, standY: 8.7 },
+  // ui-text-allow: game item names
+  { id: "meja", nama: "Meja kecil", luar: false, x: 49.2, y: 15.6, kotak: { x0: 48.8, y0: 15.32, x1: 49.6, y1: 15.88 }, standX: 48.2, standY: 15.6 },
+  { id: "bale", nama: "Bale bambu", luar: false, x: 49.0, y: 17.25, kotak: { x0: 48.05, y0: 16.85, x1: 49.95, y1: 17.65 }, standX: 47.5, standY: 17.25 },
   // --- 5 Benda di Pekarangan Luar Rumah Mbah Rukmi ---
-  { id: "tong", nama: "Tong kayu", luar: true, x: 44.7, y: 7.45, kotak: { x0: 44.3, y0: 7.05, x1: 45.1, y1: 7.85 }, standX: 44.7, standY: 6.5, icon: "🪣" },
-  { id: "kayu", nama: "Kayu bakar", luar: true, x: 48.55, y: 7.47, kotak: { x0: 47.5, y0: 7.1, x1: 49.6, y1: 7.85 }, standX: 48.55, standY: 6.5, icon: "🪵" },
-  { id: "kandang", nama: "Kandang ayam", luar: true, x: 53.85, y: 10.4, kotak: { x0: 53.0, y0: 9.8, x1: 54.7, y1: 11.0 }, standX: 52.3, standY: 10.4, icon: "🐔" },
-  { id: "lesung", nama: "Lesung batu", luar: true, x: 52.9, y: 15.62, kotak: { x0: 52.2, y0: 15.3, x1: 53.6, y1: 15.95 }, standX: 51.5, standY: 15.62, icon: "🪨" },
-  { id: "sumur", nama: "Sumur tua", luar: true, x: 39.5, y: 21.5, kotak: { x0: 38.55, y0: 20.55, x1: 40.45, y1: 22.45 }, standX: 39.5, standY: 20.0, icon: "🪣" }
+  { id: "tong", nama: "Tong kayu", luar: true, x: 44.7, y: 7.45, kotak: { x0: 44.3, y0: 7.05, x1: 45.1, y1: 7.85 }, standX: 44.7, standY: 6.5 },
+  { id: "kayu", nama: "Kayu bakar", luar: true, x: 48.55, y: 7.47, kotak: { x0: 47.5, y0: 7.1, x1: 49.6, y1: 7.85 }, standX: 48.55, standY: 6.5 },
+  { id: "kandang", nama: "Kandang ayam", luar: true, x: 53.85, y: 10.4, kotak: { x0: 53.0, y0: 9.8, x1: 54.7, y1: 11.0 }, standX: 52.3, standY: 10.4 },
+  { id: "lesung", nama: "Lesung batu", luar: true, x: 52.9, y: 15.62, kotak: { x0: 52.2, y0: 15.3, x1: 53.6, y1: 15.95 }, standX: 51.5, standY: 15.62 },
+  { id: "sumur", nama: "Sumur tua", luar: true, x: 39.5, y: 21.5, kotak: { x0: 38.55, y0: 20.55, x1: 40.45, y1: 22.45 }, standX: 39.5, standY: 20.0 }
 ];
 
 export const findBenda = (id: string | null): BendaTpu | undefined =>
@@ -81,11 +82,6 @@ export function jamAngkerDari(serverNow: number): JamAngker {
   return { isAngker: isJamAngker(jam), timeStr: `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")} WIB` };
 }
 
-/** Port `tv.z` modul 265409: sisa waktu seperti teks game ("6 menit" / "45 detik"). */
-export function formatSisaWaktu(sampai: number, sekarang: number): string {
-  const t = Math.max(0, Math.ceil((sampai - sekarang) / 1e3));
-  return t >= 60 ? `${Math.ceil(t / 60)} menit` : `${t} detik`;
-}
 
 export interface TpuHasil { tahap: "geledah" | "hasil"; perabot: string | null; pusaka: string | null; kecil: boolean; galat: string | null }
 
@@ -111,18 +107,18 @@ const SESI_RE = /^[A-Za-z0-9_-]{1,80}$/;
  * sesuai pola bundle, atau `{alasan}`; tidak ada nilai pengganti/tebakan.
  */
 export function parseTpuGame(detail: unknown): { game: TpuGame } | { alasan: string } {
-  if (!detail || typeof detail !== "object") return { alasan: "tidak ada data" };
+  if (!detail || typeof detail !== "object") return { alasan: "no data" };
   const d = detail as Record<string, unknown>;
-  if (d.found !== true) return { alasan: "komponen TPU game belum ditemukan" };
+  if (d.found !== true) return { alasan: "TPU game component not found yet" };
   if (typeof d.alasan === "string" && d.alasan) return { alasan: d.alasan.slice(0, 80) };
   const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  if (!fin(d.serverNow)) return { alasan: "jam server tidak terbaca" };
-  if (typeof d.tempat !== "string") return { alasan: "tempat tidak terbaca" };
+  if (!fin(d.serverNow)) return { alasan: "server clock unreadable" };
+  if (typeof d.tempat !== "string") return { alasan: "location unreadable" };
   if (!Array.isArray(d.sudah) || d.sudah.length > BENDA_TPU.length || !d.sudah.every((id) => typeof id === "string" && VALID_IDS.has(id))) {
-    return { alasan: "daftar sudah digeledah tidak sesuai" };
+    return { alasan: "searched-item list doesn't match" };
   }
-  if (d.dekat !== null && !(typeof d.dekat === "string" && VALID_IDS.has(d.dekat))) return { alasan: "benda terdekat tidak dikenal" };
-  if (d.jedaSampai !== null && !fin(d.jedaSampai)) return { alasan: "jeda tidak terbaca" };
+  if (d.dekat !== null && !(typeof d.dekat === "string" && VALID_IDS.has(d.dekat))) return { alasan: "unknown nearby item" };
+  if (d.jedaSampai !== null && !fin(d.jedaSampai)) return { alasan: "cooldown unreadable" };
   const hangusMs = typeof d.hangus === "string" ? Date.parse(d.hangus) : NaN;
   let hasil: TpuHasil | null = null;
   const h = d.hasil;
@@ -156,19 +152,19 @@ export interface TpuStatus { kode: TpuStatusKode; teks: string; bisaCari: boolea
 
 /**
  * Status dari state game: X = B >= hangus (kunjungan selesai), U = pusaka aktif, H = jam angker,
- * Q = L != null && L > B (jeda), Z = 12 - sudah. Teks jeda memakai format `tv.z`.
+ * Q = L != null && L > B (jeda), Z = 12 - sudah. Teks (English) mengikuti cabang game; jeda via formatDuration.
  */
 export function tpuStatus(game: TpuGame): TpuStatus {
   const B = game.serverNow;
-  if (game.hangus !== null && B >= game.hangus) return { kode: "selesai-kunjungan", teks: "Kunjungan di pemakaman selesai", bisaCari: false };
-  if (!game.pusakaAktif) return { kode: "nonaktif", teks: "Pencarian pusaka sedang tidak aktif", bisaCari: false };
+  if (game.hangus !== null && B >= game.hangus) return { kode: "selesai-kunjungan", teks: "Your TPU visit has ended", bisaCari: false };
+  if (!game.pusakaAktif) return { kode: "nonaktif", teks: "Heirloom search isn't active right now", bisaCari: false };
   const jam = jamAngkerDari(B);
-  if (!jam.isAngker) return { kode: "bukan-jam", teks: "Di luar jam angker (23.00 sampai 03.00 WIB)", bisaCari: false };
+  if (!jam.isAngker) return { kode: "bukan-jam", teks: `Outside Jam Angker (${formatTimeRangeWib("23:00", "03:00")})`, bisaCari: false };
   const Q = game.jedaSampai !== null && game.jedaSampai > B ? game.jedaSampai : null;
-  if (Q !== null) return { kode: "jeda", teks: `Bisa cari lagi dalam ${formatSisaWaktu(Q, B)}`, bisaCari: false };
+  if (Q !== null) return { kode: "jeda", teks: `Can search again in ${formatDuration(Q - B)}`, bisaCari: false };
   const sisa = BENDA_TPU.length - game.sudah.size;
-  if (sisa === 0) return { kode: "semua", teks: `Semua sudah digeledah. Keluar dulu, ${TPU_JEDA_MENIT} menit lagi bisa cari lagi.`, bisaCari: false };
-  return { kode: "siap", teks: `Siap cari · ${sisa} benda tersisa`, bisaCari: true };
+  if (sisa === 0) return { kode: "semua", teks: `All items searched. Leave TPU and search again in ${formatDuration(TPU_JEDA_MENIT * 60_000)}.`, bisaCari: false };
+  return { kode: "siap", teks: `Ready to search · ${sisa} ${sisa === 1 ? "item" : "items"} left`, bisaCari: true };
 }
 
 const ORDER_PREFERENCE = [
