@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [4.1.0] — Extension v4.1.0 — 2026-12-05
+
+Naik MINOR: fitur baru yang terlihat pengguna (cek versi, akun web & Sync cookie) dan tetap kompatibel.
+Extension menambah izin `cookies`, jadi Chrome meminta persetujuan izin baru saat update. Protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
 ### Ditambahkan
 - **Cek versi extension**: Settings › About menampilkan baris *Latest* (versi build terbaru dari
   `GET /api/extension/info`, status *Up to date* / *Update available*). Bila versi terpasang lebih lama,
