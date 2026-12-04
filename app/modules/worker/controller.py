@@ -36,6 +36,7 @@ from app.modules.worker.planner import is_sleeping, next_step, select_need, sele
 from app.modules.worker.settings import auto_flags, set_auto_flag, should_maintain_online_presence
 
 logger = logging.getLogger(__name__)
+LISTRIK_CHECK_SECONDS = 30 * 60
 
 
 class VerificationPending(RuntimeError):
@@ -64,6 +65,7 @@ class Controller:
         self.need_retry_at = {}
         self.study_retry_at = {}
         self.garden_retry_at = 0
+        self.listrik_check_at = 0
         self.jaga: JagaWorker | None = None
         self.gym_retry_at = 0
         self.spbu_reminded_vehicle = None
@@ -1076,6 +1078,17 @@ class Controller:
                         await self.ui.ensure_bpjs()
                     except (HttpCoreError, OSError, ValueError) as exc:
                         logger.debug("Could not verify BPJS (%s)", type(exc).__name__)
+                if (
+                    flags.get("listrik")
+                    and hasattr(self.ui, "ensure_listrik")
+                    and time.monotonic() >= self.listrik_check_at
+                ):
+                    # Token listrik dicek paling sering 30 menit sekali; padam mematikan mandi.
+                    self.listrik_check_at = time.monotonic() + LISTRIK_CHECK_SECONDS
+                    try:
+                        await self.ui.ensure_listrik()
+                    except (HttpCoreError, OSError, ValueError) as exc:
+                        logger.debug("Could not verify listrik (%s)", type(exc).__name__)
                 if await run_gym(self):
                     continue
                 need = min(

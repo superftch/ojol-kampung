@@ -426,6 +426,7 @@ class OjolHttpApi:
                 "/kampung",
                 "/api/bpjs",
                 "/api/bpjs/bayar",
+                "/api/listrik",
                 "/api/daily/garden",
                 "/api/daily/sell",
                 "/api/pekarangan/ayam",
@@ -476,6 +477,7 @@ class OjolHttpApi:
                 not in {
                     "/api/ojol",
                     "/api/rumah/kamar-mandi",
+                    "/api/listrik",
                     "/api/diving",
                     "/api/kantor",
                     "/api/kerja-malam",
@@ -820,6 +822,9 @@ class OjolHttpApi:
 
     async def ensure_bpjs(self):
         return await self._facilities.ensure_bpjs()
+
+    async def ensure_listrik(self):
+        return await self._facilities.ensure_listrik()
 
     async def complete_facility_kegiatan(self, facility_id):
         return await self._facilities.complete_facility_kegiatan(facility_id)

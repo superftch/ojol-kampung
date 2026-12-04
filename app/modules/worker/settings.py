@@ -13,6 +13,7 @@ AUTO_LABELS = {
     "wc": "Buang air",
     "penampilan": "Penampilan",
     "rumah": "Kondisi rumah",
+    "listrik": "Token listrik",
     "kebun": "Kebun (Garden)",
     "ikan": "Kolam Ikan",
     "jual_kebun": "Jual Hasil Kebun",

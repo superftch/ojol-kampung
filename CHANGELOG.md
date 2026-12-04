@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Ditambahkan
+- **Auto Listrik (token PLN)**: toggle baru di kartu *Kebutuhan karakter* dashboard (flag `listrik`, default ON).
+  Mengikuti update game #367 (4 Des 2026), saat toggle aktif worker memeriksa `GET /api/listrik` paling sering 30 menit sekali dan membeli 1 masa token (`POST /api/listrik`) bila
+  listrik padam atau tinggal ≤ 1 hari, supaya mandi di rumah tetap bisa dipakai. Inventaris API mencatat
+  `/api/listrik` serta endpoint baru bundle 5 Desember (pendakian, Komplek Sultan, bongkar rumah, obrolan RW).
+
 ## [4.0.0] — Extension v4.0.0 (Kampung Pocket Lite) — 2026-12-05
 
 Rilis besar: antarmuka extension dipindah ke **workspace** di tab game (Arsitektur B). Naik MAJOR karena

@@ -78,6 +78,9 @@ class HttpUI:
     async def ensure_bpjs(self):
         return await self.api.ensure_bpjs()
 
+    async def ensure_listrik(self):
+        return await self.api.ensure_listrik()
+
     async def garden_status(self):
         return await self.api.garden_status()
 

@@ -2003,6 +2003,72 @@ async def test_bpjs_auto_buy_when_not_owned(api, world, monkeypatch):
     assert res["gratisSisa"] == 1
 
 
+def listrik_state(**listrik):
+    return {
+        "aktif": True,
+        "walletMilli": 95550,
+        "listrik": {
+            "padam": False,
+            "sampai": "2026-12-20T17:00:00.000Z",
+            "sisaHari": 16,
+            "gratis": True,
+            "petak": 1,
+            "hargaMilli": 1000,
+            "masaHari": 7,
+            "bisaBeli": 1,
+            "maksMasa": 4,
+            "serumah": False,
+        }
+        | listrik,
+    }
+
+
+@pytest.mark.parametrize(
+    "listrik",
+    [{"padam": True, "sisaHari": 0}, {"sisaHari": 1, "gratis": False}],
+)
+async def test_listrik_token_bought_when_padam_or_ending(api, world, listrik):
+    state = listrik_state(**listrik)
+    world["extra_responses"] = {"/api/listrik": state}
+    bodies = []
+
+    def handle_buy(req):
+        bodies.append(json.loads(req.content))
+        state["listrik"] |= {"padam": False, "sisaHari": 7}
+        state["walletMilli"] -= 1000
+        return {"listrik": state["listrik"]}
+
+    world["post_responses"] = {"/api/listrik": handle_buy}
+    res = await api.ensure_listrik()
+    assert len(bodies) == 1
+    assert bodies[0]["masa"] == 1 and bodies[0]["requestId"]
+    assert res["listrik"]["padam"] is False and res["listrik"]["sisaHari"] == 7
+    assert res["walletMilli"] == 94550
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        listrik_state(),
+        listrik_state(padam=True, bisaBeli=0),
+        listrik_state(padam=True) | {"walletMilli": 500},
+        listrik_state() | {"listrik": None},
+        listrik_state(padam=True) | {"aktif": False},
+        listrik_state(sisaHari=2),
+        listrik_state(sisaHari=None, bisaBeli=None),
+        listrik_state(padam=True, bisaBeli=None),
+    ],
+)
+async def test_listrik_token_not_bought_when_not_needed_or_impossible(api, world, state):
+    world["extra_responses"] = {"/api/listrik": state}
+
+    def handle_buy(req):
+        raise AssertionError("token listrik tidak boleh dibeli")
+
+    world["post_responses"] = {"/api/listrik": handle_buy}
+    assert await api.ensure_listrik() == state
+
+
 async def test_kesehatan_free_checkup_at_puskesmas_with_tensi_minigame(api, world, monkeypatch):
     puskesmas_id = "2ff500f4-fe31-438b-be99-801eb4e6b363"
     monkeypatch.setattr(

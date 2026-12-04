@@ -320,6 +320,39 @@ async def test_worker_auto_kesehatan_bpjs_priority_then_medicine_fallback(
         journal.close()
 
 
+async def test_worker_checks_listrik_token_only_with_auto_listrik(settings, state):
+    set_auto_flag(settings.runtime_dir, "ojol", False)
+    set_auto_flag(settings.runtime_dir, "kebersihan", False)
+    set_auto_flag(settings.runtime_dir, "listrik", True)
+    idle = state.model_copy(update={"wallet": Decimal("35"), "needs": {"kebersihan": 90}})
+    ui = SimpleNamespace(
+        snapshot=AsyncMock(return_value=idle),
+        ensure_listrik=AsyncMock(),
+        job_click=AsyncMock(),
+    )
+    journal = Journal(settings.runtime_dir)
+    try:
+        controller = Controller(ui, settings, journal, journal.start(settings))
+        controller.wait = AsyncMock(side_effect=[None, StopRequested("selesai fixture")])
+        with pytest.raises(StopRequested):
+            await controller.run()
+        # Dua putaran idle, tetapi token hanya dicek sekali per jeda 30 menit.
+        assert controller.wait.await_count == 2
+        ui.ensure_listrik.assert_awaited_once()
+
+        set_auto_flag(settings.runtime_dir, "listrik", False)
+        set_auto_flag(settings.runtime_dir, "kebersihan", True)
+        ui.ensure_listrik.reset_mock()
+        controller = Controller(ui, settings, journal, journal.start(settings))
+        controller.wait = AsyncMock(side_effect=StopRequested("selesai fixture"))
+        with pytest.raises(StopRequested):
+            await controller.run()
+        assert controller.wait.await_count == 1
+        ui.ensure_listrik.assert_not_awaited()
+    finally:
+        journal.close()
+
+
 async def test_worker_waits_without_game_calls_until_auto_is_reenabled(settings, state):
     for key in AUTO_LABELS:
         set_auto_flag(settings.runtime_dir, key, False)

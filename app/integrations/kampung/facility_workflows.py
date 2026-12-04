@@ -502,6 +502,37 @@ class FacilityWorkflows:
             status = await self.bpjs_status()
         return status
 
+    async def ensure_listrik(self):
+        """Isi token listrik rumah 1 masa saat padam atau tinggal <= 1 hari.
+
+        Tanpa listrik, mandi di rumah tidak bisa dipakai (update game #367, 4 Des 2026).
+        """
+        try:
+            status = await self.api.request("/api/listrik")
+        except HttpCoreError:
+            return {}
+        if not isinstance(status, dict):
+            return {}
+        listrik = status.get("listrik")
+        if not status.get("aktif") or not isinstance(listrik, dict):
+            return status
+        price_milli = listrik.get("hargaMilli")
+        wallet_milli = status.get("walletMilli")
+        days_left = listrik.get("sisaHari")
+        buyable = listrik.get("bisaBeli")
+        if (
+            (listrik.get("padam") is True or (isinstance(days_left, int) and days_left <= 1))
+            and isinstance(buyable, int)
+            and buyable >= 1
+            and isinstance(price_milli, int)
+            and price_milli > 0
+            and isinstance(wallet_milli, int)
+            and wallet_milli >= price_milli
+        ):
+            await self.api.request("/api/listrik", {"masa": 1, "requestId": str(uuid4())})
+            status = await self.api.request("/api/listrik")
+        return status
+
     async def complete_facility_kegiatan(self, facility_id):
         try:
             kegiatan = await self.api.request(f"/api/facilities/{facility_id}/kegiatan")
