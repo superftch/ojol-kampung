@@ -125,6 +125,18 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return round(float(value), 1) if value == value and abs(value) < 1e6 else None
+
+
+def _skor(value: Any) -> str | None:
+    if isinstance(value, list) and len(value) == 2 and all(_int(v) is not None for v in value):
+        return f"{value[0]}-{value[1]}"
+    return None
+
+
 def summarize(
     payload: dict[str, Any], log_id: str, size: int, received_at: datetime
 ) -> dict[str, Any]:
@@ -144,6 +156,10 @@ def summarize(
         "extensionVersion": _text(meta.get("extensionVersion")),
         "tingkat": _text(meta.get("tingkat")),
         "perTim": _int(meta.get("perTim")),
+        "myId": _int(meta.get("myId")),
+        # Rekaman bisa mulai di tengah laga (pemain masuk belakangan): skor di atas adalah skor akhir laga.
+        "sisaAwal": _number(meta.get("sisaAwal")),
+        "skorAwal": _skor(meta.get("skorAwal")),
     }
 
 

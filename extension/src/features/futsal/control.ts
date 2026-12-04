@@ -24,14 +24,23 @@ export interface KickState {
   targetZ?: number;
   /** Lama tahan rencana (detik) — power terkunci untuk bidik ulang. */
   holdSec: number;
+  /**
+   * performance.now() saat tembakan terakhir dilepas; null bila tidak ada tembakan yang ditunggu.
+   * Snapshot baru menunjukkan bola lepas 200–500 ms setelah perintah lepas (kirim → server → snapshot
+   * → interpolasi), jadi selama itu bola masih tampak di kaki dan tendangan baru harus ditahan.
+   */
+  shotReleasedAt: number | null;
 }
+
+/** Batas tunggu bola tampak lepas setelah perintah lepas tembakan (jeda terukur 210–490 ms di log 3 Des 2026). */
+export const SHOT_IN_FLIGHT_MAX_MS = 650;
 
 export function createSmoothState(): SmoothState {
   return { role: null, moveX: 0, moveZ: 0, repositionActive: false, lastSideSign: 1, targetX: null, targetZ: null };
 }
 
 export function createKickState(): KickState {
-  return { active: false, role: null, kind: null, releaseAt: 0, cooldownUntil: 0, jx: 0, jy: 0, holdSec: 0 };
+  return { active: false, role: null, kind: null, releaseAt: 0, cooldownUntil: 0, jx: 0, jy: 0, holdSec: 0, shotReleasedAt: null };
 }
 
 /** Lupakan arah/target sebelumnya (auto dimatikan). */
@@ -113,9 +122,24 @@ export function stepActiveKick(k: KickState, ball: { x: number; z: number } | nu
     const releaseKind = k.kind;
     k.active = false;
     k.cooldownUntil = now + (wasTackle ? 950 : 180);
+    if (k.role === "shoot") k.shotReleasedAt = now;
     return { action: "input", jx: k.jx, jy: k.jy, kencang: false, tendang: false, jenis: releaseKind };
   }
   return { action: "input", jx: k.jx, jy: k.jy, kencang: false, tendang: true, jenis: k.kind };
+}
+
+/**
+ * true selama tembakan yang sudah dilepas belum tampak meninggalkan kaki di snapshot. Menekan tendang
+ * lagi di jeda ini tidak menendang apa-apa di server (bola sudah pergi) dan merusak atribusi telemetri.
+ * Kunci lepas begitu bola tidak lagi dikuasai sendiri atau batas tunggu habis.
+ */
+export function shotInFlight(k: KickState, ballOwner: number | null, myId: number, now: number): boolean {
+  if (k.shotReleasedAt === null) return false;
+  if (ballOwner !== myId || now - k.shotReleasedAt > SHOT_IN_FLIGHT_MAX_MS) {
+    k.shotReleasedAt = null;
+    return false;
+  }
+  return true;
 }
 
 /** Mulai menahan tendangan dari keputusan (decision.kick wajib ada). */

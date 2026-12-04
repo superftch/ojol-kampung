@@ -56,6 +56,29 @@ def test_store_saves_gzip_and_lists_metadata(tmp_path):
     assert json.loads(gzip.decompress(raw_plain))["mode"] == "team"
 
 
+def test_summary_includes_mid_match_join_metadata(tmp_path):
+    store = ft.FutsalTelemetryStore(tmp_path)
+    meta = store.save(
+        _gz(
+            _payload(
+                meta={
+                    "extensionVersion": "3.7.0",
+                    "tingkat": "sulit",
+                    "perTim": 4,
+                    "myId": 2,
+                    "sisaAwal": 252.2,
+                    "skorAwal": [67, 6],
+                }
+            )
+        ),
+        gzipped=True,
+    )
+    assert (meta["myId"], meta["sisaAwal"], meta["skorAwal"]) == (2, 252.2, "67-6")
+    # Log lama tanpa field ini, atau bentuk salah, tetap diterima dengan nilai kosong.
+    old = store.save(_gz(_payload(meta={"skorAwal": ["a", 1], "sisaAwal": True})), gzipped=True)
+    assert (old["myId"], old["sisaAwal"], old["skorAwal"]) == (None, None, None)
+
+
 @pytest.mark.parametrize(
     ("payload", "status"),
     [

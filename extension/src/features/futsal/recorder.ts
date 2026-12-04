@@ -5,9 +5,14 @@ import { buildTelemetryPayload, type DebugLogEntry, type MatchStats } from "./st
 
 export const MATCH_LOG_SCHEMA_VERSION = 2;
 export const FRAME_INTERVAL_MS = 100;
-/** Laga ±4 menit ≈ 2.400 frame; batas memberi ruang laga panjang tanpa memori tak terbatas. */
+/**
+ * Batas frame dalam memori. Laga liga bisa lebih dari 25 menit (log 3 Des 2026 terpotong di menit
+ * ke-10), jadi saat penuh frame dijarangkan (tiap frame kedua dibuang, interval digandakan) alih-alih
+ * membuang sisa laga.
+ */
 export const MAX_FRAMES = 6000;
-export const MAX_EVENTS = 12000;
+/** Di bawah batas server (MAX_EVENTS 20000). */
+export const MAX_EVENTS = 18000;
 /** Minimal frame agar laga dianggap layak diunggah (±5 detik bermain). */
 export const MIN_FRAMES_TO_UPLOAD = 50;
 
@@ -22,7 +27,13 @@ export interface MatchRecording {
   events: DebugLogEntry[];
   frames: MatchFrame[];
   lastFrameAt: number;
+  /** Interval frame saat ini (ms); berlipat dua tiap kali frame dijarangkan. */
+  frameIntervalMs: number;
+  /** Berapa kali frame dijarangkan karena MAX_FRAMES. */
+  thinned: number;
   lastFase: string | null;
+  /** Keadaan laga saat rekaman pertama kali melihat state (masuk di tengah laga bila skor ≠ 0-0). */
+  start: { fase: string | null; sisa: number | null; skor: [number, number] } | null;
   droppedEvents: number;
   droppedFrames: number;
   /** Sudah dikirim (atau sedang dikirim) agar satu laga tidak terunggah dua kali. */
@@ -35,7 +46,10 @@ export function createMatchRecording(nowMs: number): MatchRecording {
     events: [],
     frames: [],
     lastFrameAt: -Infinity,
+    frameIntervalMs: FRAME_INTERVAL_MS,
+    thinned: 0,
     lastFase: null,
+    start: null,
     droppedEvents: 0,
     droppedFrames: 0,
     uploaded: false
@@ -55,15 +69,15 @@ export function recordEvent(rec: MatchRecording, entry: DebugLogEntry): void {
 /** Catat pergantian fase (event) dan frame posisi tiap 100 ms selama fase "main". */
 export function recordFrame(rec: MatchRecording, state: FutsalLiveState, nowMs: number): void {
   const fase = state.fase ?? null;
+  if (rec.start === null) {
+    rec.start = { fase, sisa: state.sisa !== null ? Math.round(state.sisa * 10) / 10 : null, skor: [state.skor[0] ?? 0, state.skor[1] ?? 0] };
+  }
   if (fase !== rec.lastFase) {
     rec.lastFase = fase;
     recordEvent(rec, { t: nowMs, event: "fase", fase, sisa: state.sisa, skor: [...state.skor] });
   }
-  if (fase !== "main" || nowMs - rec.lastFrameAt < FRAME_INTERVAL_MS) return;
-  if (rec.frames.length >= MAX_FRAMES) {
-    rec.droppedFrames++;
-    return;
-  }
+  if (fase !== "main" || nowMs - rec.lastFrameAt < rec.frameIntervalMs) return;
+  if (rec.frames.length >= MAX_FRAMES) thinFrames(rec);
   rec.lastFrameAt = nowMs;
   const b = state.bola;
   rec.frames.push([
@@ -77,6 +91,13 @@ export function recordFrame(rec: MatchRecording, state: FutsalLiveState, nowMs: 
       p.id, p.tim, p.kiper ? 1 : 0, r2(p.x), r2(p.z), r2(p.vx), r2(p.vz), r2(p.stamina), r2(p.huyungT), r2(p.jedaRebut)
     ])
   ]);
+}
+
+/** Jarangkan frame: pertahankan frame ke-0, 2, 4, … dan gandakan interval frame berikutnya. */
+function thinFrames(rec: MatchRecording): void {
+  rec.frames = rec.frames.filter((_, i) => i % 2 === 0);
+  rec.frameIntervalMs *= 2;
+  rec.thinned++;
 }
 
 export interface MatchLogMeta {
@@ -96,7 +117,12 @@ export function buildMatchLogPayload(mode: string, stats: MatchStats, rec: Match
       ...meta,
       startedAt: new Date(rec.startedAt).toISOString(),
       builtAt: new Date(nowMs).toISOString(),
-      frameIntervalMs: FRAME_INTERVAL_MS,
+      /** Interval frame terakhir; frame awal laga bisa lebih rapat bila thinned > 0 (pakai dtMs per frame). */
+      frameIntervalMs: rec.frameIntervalMs,
+      thinned: rec.thinned,
+      startFase: rec.start ? rec.start.fase : null,
+      sisaAwal: rec.start ? rec.start.sisa : null,
+      skorAwal: rec.start ? [...rec.start.skor] : null,
       playerFields: [...PLAYER_FIELDS],
       droppedEvents: rec.droppedEvents,
       droppedFrames: rec.droppedFrames
@@ -109,6 +135,22 @@ export function buildMatchLogPayload(mode: string, stats: MatchStats, rec: Match
 }
 
 export type MatchLogPayload = ReturnType<typeof buildMatchLogPayload>;
+
+/** Jeda sebelum percobaan ulang upload ke-1, ke-2 (ms). */
+export const UPLOAD_RETRY_DELAYS_MS = [5000, 20000] as const;
+
+/**
+ * Upload gagal yang layak dicoba ulang: gangguan jaringan, timeout, 5xx, atau 429. Penolakan 4xx lain
+ * (payload ditolak, terlalu besar) tidak akan berubah bila dikirim ulang.
+ */
+export function uploadRetryDelayMs(error: string, attempt: number): number | null {
+  const delay = UPLOAD_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) return null;
+  const code = /^HTTP (\d{3})/.exec(error)?.[1];
+  if (code && code !== "429" && code.startsWith("4")) return null;
+  if (error === "Log terlalu besar") return null;
+  return delay;
+}
 
 /** Laga layak diunggah: belum terkirim dan cukup lama bermain. */
 export function shouldUploadMatch(rec: MatchRecording): boolean {

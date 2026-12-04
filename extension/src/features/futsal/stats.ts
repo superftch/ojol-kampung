@@ -22,7 +22,9 @@ export interface ShotDetail {
   jx: number;
   jy: number;
   /**
-   * charging → (lost_in_charge | gk_grab | no_release | pending) → goal | gk_save | blocked | miss.
+   * charging → (lost_in_charge | gk_grab | no_release | superseded | pending) → goal | gk_save | blocked | miss.
+   * no_release = tombol tidak pernah dilepas (fase berganti); superseded = tembakan baru dimulai sebelum
+   * bola tembakan ini tampak lepas. Keduanya bukan tendangan nyata dan tidak dipakai menilai model.
    */
   outcome: string;
   tickMs: number;
@@ -98,6 +100,8 @@ export interface ShotStartTelemetry {
 
 export interface ShotReleaseTelemetry {
   holdActualMs: number;
+  /** Perintah lepas → bola tampak lepas di snapshot (ms); null bila waktu perintah lepas tidak tercatat. */
+  latencyMs: number | null;
   ballX: number;
   ballZ: number;
   /** Laju tertinggi 0.4 s pertama (sampel pertama sering masih interpolasi). */
@@ -132,7 +136,16 @@ export interface PendingShot {
   firedAtMs: number;
   /** Saat bola benar-benar lepas dari kaki (tembakan sendiri); null selama charge. */
   releasedAtMs: number | null;
+  /** Saat perintah lepas tombol dikirim (tembakan sendiri); null selama tombol ditahan. */
+  releaseSentAtMs: number | null;
 }
+
+/** Outcome tembakan sendiri yang bukan tendangan nyata (tidak dipakai menilai model). */
+const NOT_A_KICK = new Set(["no_release", "superseded"]);
+/** Batas tunggu bola tampak lepas setelah perintah lepas sebelum dianggap tidak menendang. */
+const RELEASE_SEEN_TIMEOUT_MS = 1200;
+/** Jeda lepas terukur di atas ini dianggap salah atribusi, bukan sampel latensi. */
+const MAX_LATENCY_SAMPLE_MS = 700;
 
 export interface MatchStats {
   startedAt: number;
@@ -163,6 +176,8 @@ export interface MatchStats {
   possessionTicks: number;
   totalTicks: number;
   lastTackleAt: number;
+  /** Tekel terakhir sudah dihitung menang (satu tekel paling banyak satu kemenangan). */
+  lastTackleCredited: boolean;
   prevHuyung: number;
   prevSkor: number[];
   prevGkHold: boolean;
@@ -182,12 +197,15 @@ export interface MatchStats {
   prevMeZ: number | null;
   prevBolaX: number | null;
   prevBolaZ: number | null;
+  /** Waktu dinding fase main sejak patokan drift terakhir (ms). */
   mainWallMs: number;
+  /** Sisa waktu game di patokan drift; dipatok ulang saat babak baru atau tick terputus lama. */
   mainStartSisa: number | null;
+  prevSisa: number | null;
   lastSisaDriftMs: number;
   lastTickGapMs: number;
   lastStaleMs: number;
-  /** Frame keputusan tendang yang ditahan: alasan → jumlah frame (stale / no_ball). */
+  /** Frame keputusan tendang yang ditahan: alasan → jumlah frame (stale / no_ball / in_flight). */
   kicksSkipped: Record<string, number>;
   /** Charge yang dihentikan karena bola sudah direbut. */
   chargeAborts: number;
@@ -233,6 +251,7 @@ export function createMatchStats(nowMs: number): MatchStats {
     possessionTicks: 0,
     totalTicks: 0,
     lastTackleAt: 0,
+    lastTackleCredited: true,
     prevHuyung: 0,
     prevSkor: [0, 0],
     prevGkHold: false,
@@ -254,6 +273,7 @@ export function createMatchStats(nowMs: number): MatchStats {
     prevBolaZ: null,
     mainWallMs: 0,
     mainStartSisa: null,
+    prevSisa: null,
     lastSisaDriftMs: 0,
     lastTickGapMs: 0,
     lastStaleMs: 0,
@@ -334,6 +354,17 @@ export function shotCalibration(s: MatchStats): ShotCalibration {
 
 const safeLog = (p: number): number => Math.log(Math.min(0.99, Math.max(0.01, p)));
 
+/**
+ * Jeda perintah lepas → bola tampak lepas (ms) satu tembakan, atau null bila tidak layak jadi sampel.
+ * Diukur dari waktu perintah lepas bila tercatat; telemetri lama memakai selisih tahan nyata − rencana.
+ */
+function releaseLatencySample(d: ShotDetail): number | null {
+  const rel = d.release;
+  if (!rel) return null;
+  const lat = rel.latencyMs ?? (d.plan ? rel.holdActualMs - d.plan.holdMs : null);
+  return lat !== null && lat > 0 && lat < MAX_LATENCY_SAMPLE_MS ? lat : null;
+}
+
 /** Perbarui kalibrasi dari satu tembakan sendiri yang sudah punya outcome final. */
 function learnFromShot(s: MatchStats, d: ShotDetail): void {
   const plan = d.plan;
@@ -341,8 +372,8 @@ function learnFromShot(s: MatchStats, d: ShotDetail): void {
   const rel = d.release;
   const cleanRelease = rel !== null && rel.ballSpeed >= CLEAN_RELEASE_SPEED;
   if (cleanRelease) {
-    const lat = rel.holdActualMs - plan.holdMs;
-    if (lat > 0 && lat < 450) {
+    const lat = releaseLatencySample(d);
+    if (lat !== null) {
       s.releaseLatencyMs = s.latencySamples === 0 ? lat : s.releaseLatencyMs * 0.75 + lat * 0.25;
       s.latencySamples++;
     }
@@ -410,11 +441,12 @@ export function shootingSummary(s: MatchStats): ShootingSummary {
     if (d.release && d.release.ballSpeed >= CLEAN_RELEASE_SPEED) {
       actual.push(d.release.holdActualMs);
       speeds.push(d.release.ballSpeed);
-      if (d.plan) latency.push(d.release.holdActualMs - d.plan.holdMs);
+      const lat = releaseLatencySample(d);
+      if (lat !== null) latency.push(lat);
       // Galat bidik hanya untuk bola yang benar-benar melaju (bukan dicolong saat lepas).
       if (d.release.aimErrZ !== null) aimErr.push(Math.abs(d.release.aimErrZ));
     }
-    if (d.outcome === "pending" || d.outcome === "charging" || d.goalProb === null) continue;
+    if (d.outcome === "pending" || d.outcome === "charging" || NOT_A_KICK.has(d.outcome) || d.goalProb === null) continue;
     resolved++;
     predicted += d.goalProb;
     const isGoal = d.outcome === "goal";
@@ -526,7 +558,20 @@ function resolvePending(s: MatchStats, outcome: string, nowMs: number): void {
 /** Tembakan baru menggantikan yang masih terbuka: tutup dulu agar tidak tertinggal "pending". */
 function supersedePending(s: MatchStats, nowMs: number): void {
   const p = s.pendingShot;
-  if (p) resolvePending(s, p.releasedAtMs === null ? "no_release" : "team_recovered", nowMs);
+  if (!p) return;
+  if (p.releasedAtMs !== null) resolvePending(s, "team_recovered", nowMs);
+  // Tombol sudah dilepas tapi bola belum tampak pergi: tendangan mungkin sudah terjadi di server.
+  else resolvePending(s, p.releaseSentAtMs !== null ? "superseded" : "no_release", nowMs);
+}
+
+/**
+ * Perintah lepas tembakan sendiri baru dikirim. Jeda lepas diukur dari sini (bukan dari mulai charge)
+ * dan batas tunggu no_release dihitung ulang dari waktu ini.
+ */
+export function noteShotReleaseSent(s: MatchStats, nowMs: number): void {
+  const p = s.pendingShot;
+  if (!p || p.shooter !== "me" || p.releasedAtMs !== null || p.releaseSentAtMs !== null) return;
+  p.releaseSentAtMs = nowMs;
 }
 
 /**
@@ -556,6 +601,7 @@ function trackMyShot(s: MatchStats, state: FutsalLiveState, me: Player, nowMs: n
       d.outcome = "pending";
       d.release = {
         holdActualMs: Math.round(elapsed),
+        latencyMs: p.releaseSentAtMs !== null ? Math.round(nowMs - p.releaseSentAtMs) : null,
         ballX: round2(bola.x),
         ballZ: round2(bola.z),
         ballSpeed: 0,
@@ -565,7 +611,8 @@ function trackMyShot(s: MatchStats, state: FutsalLiveState, me: Player, nowMs: n
         gkZ: gk ? round2(gk.z) : null,
         nearestOppDist: opp ? opp.d : null
       };
-    } else if (elapsed > (d.plan ? d.plan.holdMs : d.chargeMs) + 1500) {
+    } else if (p.releaseSentAtMs !== null ? nowMs - p.releaseSentAtMs > RELEASE_SEEN_TIMEOUT_MS
+      : elapsed > (d.plan ? d.plan.holdMs : d.chargeMs) + 1500) {
       resolvePending(s, "no_release", nowMs);
       return;
     }
@@ -623,6 +670,8 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
       if (dtMs > 75) s.lagSpikes++;
       if (dtMs > 150) s.severeLagSpikes++;
       if (dtMs < 500) s.mainWallMs += dtMs;
+      // Tick terputus lama (tab di latar, freeze): waktu dinding tak tercatat, patok ulang drift.
+      else s.mainStartSisa = null;
 
       const moving = Math.hypot(me.vx || 0, me.vz || 0) > 0.5 || Math.hypot(bola.vx || 0, bola.vz || 0) > 0.5;
       const samePos =
@@ -648,8 +697,12 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
     s.prevBolaZ = bola.z;
 
     if (state.sisa !== null) {
+      // Babak baru: sisa waktu kembali penuh, patok ulang drift.
+      if (s.prevSisa !== null && state.sisa > s.prevSisa + 0.5) s.mainStartSisa = null;
+      s.prevSisa = state.sisa;
       if (s.mainStartSisa === null) {
         s.mainStartSisa = state.sisa;
+        s.mainWallMs = 0;
       } else {
         const gameElapsedMs = (s.mainStartSisa - state.sisa) * 1000;
         s.lastSisaDriftMs = s.mainWallMs - gameElapsedMs;
@@ -697,8 +750,9 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
   const prevPemilik = s.prevPemilik;
   const prevOwnerObj = prevPemilik >= 0 ? state.pemain.find((p) => p.id === prevPemilik) : undefined;
   const wasOppOwner = Boolean(prevOwnerObj && prevOwnerObj.tim !== me.tim);
-  if (wasOppOwner && (bola.pemilik === -1 || bola.pemilik === me.id) && nowMs - s.lastTackleAt < 700) {
+  if (wasOppOwner && !s.lastTackleCredited && (bola.pemilik === -1 || bola.pemilik === me.id) && nowMs - s.lastTackleAt < 700) {
     s.tacklesWon++;
+    s.lastTackleCredited = true;
   }
 
   // Deteksi tembakan rekan setim & resolve outcome shot yang sedang terbang
@@ -737,7 +791,7 @@ export function recordMatchTick(s: MatchStats, state: FutsalLiveState, me: Playe
       });
       if (s.teammateShotsDetail.length > 60) s.teammateShotsDetail.shift();
       s.pendingShot = {
-        list: "teammateShotsDetail", index: s.teammateShotsDetail.length - 1, shooter: "teammate", firedAtMs: nowMs, releasedAtMs: nowMs
+        list: "teammateShotsDetail", index: s.teammateShotsDetail.length - 1, shooter: "teammate", firedAtMs: nowMs, releasedAtMs: nowMs, releaseSentAtMs: null
       };
     }
   }
@@ -905,12 +959,13 @@ export function recordKick(s: MatchStats, state: FutsalLiveState, me: Player | u
       resolveMs: null
     });
     if (s.shotsDetail.length > 60) s.shotsDetail.shift();
-    s.pendingShot = { list: "shotsDetail", index: s.shotsDetail.length - 1, shooter: "me", firedAtMs: nowMs, releasedAtMs: null };
+    s.pendingShot = { list: "shotsDetail", index: s.shotsDetail.length - 1, shooter: "me", firedAtMs: nowMs, releasedAtMs: null, releaseSentAtMs: null };
   } else if (kick.role === "pass") {
     s.passes++;
   } else if (kick.role === "tackle") {
     s.tackles++;
     s.lastTackleAt = nowMs;
+    s.lastTackleCredited = false;
   }
 }
 

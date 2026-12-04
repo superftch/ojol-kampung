@@ -417,7 +417,11 @@ export interface TackleTerm {
   chase: number;
 }
 
-export const DEFAULT_RELEASE_LATENCY_SEC = 0.17;
+/**
+ * Jeda awal perintah lepas → bola tampak lepas sebelum ada sampel laga ini. Log liga 3 Des 2026:
+ * 17 tembakan berpasangan 214–487 ms (median ±265 ms); nilai lama 0,17 berasal dari atribusi yang salah.
+ */
+export const DEFAULT_RELEASE_LATENCY_SEC = 0.24;
 
 interface ShotCtx {
   attackDir: number;

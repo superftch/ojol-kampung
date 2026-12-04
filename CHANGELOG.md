@@ -27,6 +27,19 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 ### Fixed
 - **HUD — reset posisi**: dobel-klik header HUD yang tidak memakai dock (Mancing, Diving, Berburu)
   mengembalikan posisi bawaan, tidak lagi membuat HUD kehilangan posisi atasnya.
+- **Futsal — tembakan ganda**: bola baru tampak lepas 200–500 ms setelah tombol dilepas (log liga
+  3 Des 2026), sementara bot sudah menekan tendang lagi setelah 180 ms. Tekanan kedua itu tidak menendang
+  apa-apa di server. Tendangan baru kini ditahan sampai bola tampak lepas (paling lama 650 ms).
+- **Futsal — telemetri tembakan**: bola yang lepas terlambat tetap dicatat milik tembakan yang
+  menendangnya, jeda lepas diukur dari perintah lepas, dan tembakan yang tergantikan sebelum bola tampak
+  lepas diberi outcome `superseded`. `superseded`/`no_release` tidak lagi dihitung saat menilai model.
+  Jeda lepas awal model dinaikkan dari 0,17 s ke 0,24 s sesuai pengukuran.
+- **Futsal — log laga**: laga panjang tidak lagi terpotong di 10 menit (frame dijarangkan saat penuh),
+  batas event 18.000, log menyimpan sisa waktu/skor saat mulai rekam (masuk di tengah laga), dan upload
+  dicoba ulang dua kali untuk gangguan jaringan/5xx/429. Daftar log admin menampilkan `myId`, `sisaAwal`,
+  dan `skorAwal`.
+- **Futsal — statistik**: satu tekel paling banyak satu kemenangan (persentase tidak lagi di atas 100%),
+  dan drift jam dipatok ulang saat babak baru atau tab di latar.
 
 ## [Unreleased] — Extension v3.7.0
 

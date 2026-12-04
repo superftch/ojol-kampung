@@ -92,7 +92,7 @@ test("futsal stats: tembakan, gol, stun, jitter, dan ringkasan lag", () => {
 
   recordKick(s, state, me, { role: "shoot", distToGoal: 8, shotType: "Lob", chargeMs: 300, targetZ: 1.234, jx: 0.5, jy: 0 }, 2000);
   assert.equal(s.shots, 1);
-  assert.deepEqual(s.pendingShot, { list: "shotsDetail", index: 0, shooter: "me", firedAtMs: 2000, releasedAtMs: null });
+  assert.deepEqual(s.pendingShot, { list: "shotsDetail", index: 0, shooter: "me", firedAtMs: 2000, releasedAtMs: null, releaseSentAtMs: null });
   assert.equal(s.shotsDetail[0].outcome, "charging");
   assert.equal(s.shotsDetail[0].oppGkZ, 0);
   assert.equal(s.shotsDetail[0].targetZ, 1.23);

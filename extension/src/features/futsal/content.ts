@@ -9,12 +9,13 @@ import {
   worldDirToJoystick
 } from "./engine.ts";
 import {
-  abortKick, beginKick, createKickState, createSmoothState, idleSmoothState, kickRemainingSec, resetSmoothState, smoothDecisionMove,
-  stepActiveKick, tackleCooldownSec, type FutsalCommand
+  abortKick, beginKick, createKickState, createSmoothState, idleSmoothState, kickRemainingSec, resetSmoothState, shotInFlight,
+  smoothDecisionMove, stepActiveKick, tackleCooldownSec, type FutsalCommand
 } from "./control.ts";
 import { createFutsalHud, type FutsalHud } from "./hud.ts";
 import {
-  buildMatchLogPayload, createMatchRecording, recordEvent, recordFrame, shouldUploadMatch, type MatchRecording
+  buildMatchLogPayload, createMatchRecording, recordEvent, recordFrame, shouldUploadMatch, uploadRetryDelayMs, type MatchLogPayload,
+  type MatchRecording
 } from "./recorder.ts";
 import {
   DEFAULT_SETTINGS, findMe, isFutsalMode, mergeSyncedSettings, parseFutsalMode, parseFutsalState, type FutsalEventState, type FutsalMode,
@@ -22,7 +23,7 @@ import {
 } from "./snapshot.ts";
 import {
   buildTelemetryPayload, createMatchStats, debugSummaryLines, formatDebugSummary, noteChargeAbort, noteKickSkipped, noteShotReaim,
-  recordJoystick, recordKick, recordMatchTick, round1, round2, shotCalibration, type DebugLogEntry, type ShotModelContext
+  noteShotReleaseSent, recordJoystick, recordKick, recordMatchTick, round1, round2, shotCalibration, type DebugLogEntry, type ShotModelContext
 } from "./stats.ts";
 
 const MODE_KEY = "ks_futsal_mode";
@@ -174,15 +175,23 @@ export function start(): () => void {
     function uploadMatchLog(): void {
       if (!uploadEnabled || !shouldUploadMatch(recording) || !chrome.runtime?.sendMessage) return;
       recording.uploaded = true;
-      hud?.setUploadStatus("☁️ Mengirim log laga…");
-      chrome.runtime.sendMessage({ type: "ks_futsal_upload_log", payload: matchLog() }).then((res: unknown) => {
+      // Payload dibekukan sekarang: laga berikutnya boleh mulai saat percobaan ulang masih menunggu.
+      sendMatchLog(matchLog(), 0);
+    }
+
+    function sendMatchLog(payload: MatchLogPayload, attempt: number): void {
+      hud?.setUploadStatus(attempt === 0 ? "☁️ Mengirim log laga…" : `☁️ Mengirim ulang log laga (${attempt})…`);
+      const onFail = (detail: string) => {
         if (life.disposed) return;
-        const ok = isObject(res) && res.ok === true;
-        const detail = isObject(res) && typeof res.error === "string" ? res.error : "tidak ada respons";
-        hud?.setUploadStatus(ok ? "☁️ Log laga terkirim" : `⚠️ Gagal kirim log: ${detail}`);
-      }, () => {
-        if (!life.disposed) hud?.setUploadStatus("⚠️ Gagal kirim log");
-      });
+        const delay = uploadRetryDelayMs(detail, attempt);
+        hud?.setUploadStatus(`⚠️ Gagal kirim log: ${detail}${delay !== null ? " — dicoba lagi" : ""}`);
+        if (delay !== null) life.timeout(() => sendMatchLog(payload, attempt + 1), delay);
+      };
+      chrome.runtime.sendMessage({ type: "ks_futsal_upload_log", payload }).then((res: unknown) => {
+        if (life.disposed) return;
+        if (isObject(res) && res.ok === true) hud?.setUploadStatus("☁️ Log laga terkirim");
+        else onFail(isObject(res) && typeof res.error === "string" ? res.error : "tidak ada respons");
+      }, () => onFail("tidak ada respons"));
     }
 
     exposeGlobal(life, "__KS_FUTSAL_LOGS", debugLogs);
@@ -195,6 +204,12 @@ export function start(): () => void {
 
     function sendCmd(detail: FutsalCommand): void {
       window.dispatchEvent(new CustomEvent("ks_futsal_cmd", { detail }));
+    }
+
+    /** Kirim langkah tendangan aktif; catat waktu perintah lepas tembakan untuk telemetri. */
+    function sendKickStep(cmd: FutsalCommand): void {
+      if (cmd.action === "input" && !cmd.tendang && kickState.role === "shoot") noteShotReleaseSent(matchStats, Date.now());
+      sendCmd(cmd);
     }
 
     function syncDebugToMainWorld(): void {
@@ -376,6 +391,8 @@ export function start(): () => void {
       }
 
       const now = performance.now();
+      // Tembakan sudah dilepas tapi bola belum tampak pergi di snapshot: jangan mulai tendangan baru.
+      const inFlight = shotInFlight(kickState, state.bola ? state.bola.pemilik : null, state.myId, now);
       const effectiveLindungT = updateBallProtectionTracker(ballProtectionTracker, state, Date.now());
       // Parameter model tembakan yang dikalibrasi dari hasil tembakan laga ini.
       const calib = shotCalibration(matchStats);
@@ -428,7 +445,7 @@ export function start(): () => void {
         recordJoystick(matchStats, joy.jx, joy.jy);
       }
 
-      if (decision.role !== lastLogRole || now - lastLogAt > 250 || (decision.kick && !kickState.active && now >= kickState.cooldownUntil)) {
+      if (decision.role !== lastLogRole || now - lastLogAt > 250 || (decision.kick && !kickState.active && !inFlight && now >= kickState.cooldownUntil)) {
         lastLogRole = decision.role;
         lastLogAt = now;
         pushDebugLog(decision.role, {
@@ -496,15 +513,17 @@ export function start(): () => void {
           // Joystick dibaca game saat bola lepas (sisa tahan + jeda kirim): bidik dari posisi bola saat itu.
           const lead = kickRemainingSec(kickState, now) + calib.releaseLatencySec;
           const aimBall = { x: bola.x + (me.vx || 0) * lead, z: bola.z + (me.vz || 0) * lead };
-          sendCmd(stepActiveKick(kickState, aimBall, state.arahLayar, now));
+          sendKickStep(stepActiveKick(kickState, aimBall, state.arahLayar, now));
           return;
         }
-        sendCmd(stepActiveKick(kickState, bola, state.arahLayar, now));
+        sendKickStep(stepActiveKick(kickState, bola, state.arahLayar, now));
         return;
       }
 
       const needsBall = decision.role === "shoot" || decision.role === "pass";
-      if (decision.kick && now >= kickState.cooldownUntil && needsBall && state.bola?.pemilik !== state.myId) {
+      if (decision.kick && now >= kickState.cooldownUntil && needsBall && inFlight) {
+        noteKickSkipped(matchStats, "in_flight");
+      } else if (decision.kick && now >= kickState.cooldownUntil && needsBall && state.bola?.pemilik !== state.myId) {
         noteKickSkipped(matchStats, "no_ball");
       } else if (decision.kick && now >= kickState.cooldownUntil && needsBall && matchStats.lastStaleMs >= 120) {
         // Snapshot macet: keputusan dari data basi, tunggu data segar.
