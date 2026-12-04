@@ -5,31 +5,10 @@ import type { FishSpawn, HudShell, PotensiStats, RouteMode } from "./hud-model.t
 import { ROUTE_MODE_LABELS } from "./hud-model.ts";
 
 export const COMPASS_HUD_HTML = `
-      <div id="ks-compass-drag-handle" aria-hidden="true" style="
-        cursor: grab;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0 2px 0 4px;
-        opacity: 0.65;
-        font-size: 13px;
-        color: #00e5ff;
-        user-select: none;
-      " title="Geser HUD (Klik & Geser Bebas)">⠿</div>
+      <div id="ks-compass-drag-handle" aria-hidden="true" title="Geser HUD (Klik & Geser Bebas)">⠿</div>
 
-      <div id="ks-arrow-box" style="
-        width: 44px;
-        height: 44px;
-        flex: none;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        cursor: pointer;
-      ">
-        <svg id="ks-arrow-svg" aria-hidden="true" viewBox="0 0 24 24" width="34" height="34" style="
-          fill: #00e5ff;
-          transform: rotate(0deg);
-        ">
+      <div id="ks-arrow-box">
+        <svg id="ks-arrow-svg" aria-hidden="true" viewBox="0 0 24 24" width="34" height="34">
           <!-- Panah Navigasi Segitiga Presisi -->
           <path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/>
         </svg>
@@ -88,7 +67,7 @@ export function radarHudHtml(s: RadarHudInitial): string {
           <button id="ks-radar-toggle" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-radar-content" aria-expanded="true"></button>
         </div>
       </header>
-      <div id="ks-radar-content" class="ks-hud__body" style="overflow-y: auto; flex: 1;">
+      <div id="ks-radar-content" class="ks-hud__body">
         <div class="ks-hud__status ks-diving-live">
           <div id="ks-diving-live-action" class="ks-diving-live__text" role="status">⏸️ Idle (Auto-Pilot tidak aktif)</div>
           <span id="ks-diving-live-pill" class="ks-hud__badge" data-live="false">IDLE</span>
@@ -136,11 +115,11 @@ export function radarHudHtml(s: RadarHudInitial): string {
             <div id="ks-stat-skipped" role="status" class="ks-diving-warn" hidden></div>
             <div class="ks-diving-seg ks-diving-seg--2">
               <div class="ks-diving-stat">
-                <div class="ks-hud__row"><span class="ks-diving-stat__label" style="color:var(--hud-accent);">💎 300</span><span id="ks-stat-langka-count" class="ks-diving-stat__value">-- sisa</span></div>
+                <div class="ks-hud__row"><span class="ks-diving-stat__label ks-hud__tone-accent">💎 300</span><span id="ks-stat-langka-count" class="ks-diving-stat__value">-- sisa</span></div>
                 <div id="ks-stat-langka-prob" class="ks-diving-stat__sub">Peluang: --%</div>
               </div>
               <div class="ks-diving-stat">
-                <div class="ks-hud__row"><span class="ks-diving-stat__label" style="color:#facc15;">🟡 100</span><span id="ks-stat-biasa-count" class="ks-diving-stat__value">-- sisa</span></div>
+                <div class="ks-hud__row"><span class="ks-diving-stat__label ks-hud__tone-warn">🟡 100</span><span id="ks-stat-biasa-count" class="ks-diving-stat__value">-- sisa</span></div>
                 <div id="ks-stat-biasa-prob" class="ks-diving-stat__sub">Peluang: --%</div>
               </div>
             </div>
@@ -233,7 +212,7 @@ export function radarHudHtml(s: RadarHudInitial): string {
               <button type="button" id="ks-fish-wh-flt-mahal" data-fish-flt="mahal" aria-pressed="false">💎 Mahal</button>
             </div>`)}
           ${group("🛟 Lainnya", `
-            <div class="ks-diving-hint"><b style="color:var(--hud-danger);">⚠️ Hiu:</b> aman di &lt; 6 m · otomatis pindah ke kerang aman lain saat hiu muncul.</div>
+            <div class="ks-diving-hint"><b class="ks-hud__tone-danger">⚠️ Hiu:</b> aman di &lt; 6 m · otomatis pindah ke kerang aman lain saat hiu muncul.</div>
             <button type="button" id="ks-copy-log-btn" class="ks-diving-wide">📋 Salin Log Diagnostik</button>`)}
         </div>
       </div>
@@ -249,9 +228,9 @@ export function fishSpawnListHtml(spawns: readonly FishSpawn[]): string {
   const rows = spawns.map((s) => {
     const koin = (s.jualMilli / 1000).toFixed(1).replace(/\.0$/, "");
     const icon = FISH_ICONS.get(s.jenis) ?? "🐟";
-    return `<div style="display:flex;justify-content:space-between;gap:6px;"><span>${icon} ${escapeHtml(s.nama)} <span style="color:#fbbf24;">(${escapeHtml(koin)} koin)</span></span><span style="color:${s.sisa > 0 ? "#4ade80" : "#64748b"};">${escapeHtml(s.sisa)}/${escapeHtml(s.total)}</span></div>`;
+    return `<div class="ks-diving-spawn"><span>${icon} ${escapeHtml(s.nama)} <span class="ks-hud__tone-warn">(${escapeHtml(koin)} koin)</span></span><span class="${s.sisa > 0 ? "ks-hud__tone-ok" : "ks-diving-dim"}">${escapeHtml(s.sisa)}/${escapeHtml(s.total)}</span></div>`;
   }).join("");
-  return `<div style="font-weight:bold;color:#bae6fd;margin-bottom:2px;">Total Spawn Laut: ${escapeHtml(totalSisa)}/${escapeHtml(totalSpawn)}</div>${rows}`;
+  return `<div class="ks-diving-spawn__total">Total Spawn Laut: ${escapeHtml(totalSisa)}/${escapeHtml(totalSpawn)}</div>${rows}`;
 }
 
 export const targetTitleText = (k: HudShell): string =>
@@ -282,7 +261,7 @@ export interface RouteSummaryInput {
 export function routeSummaryHtml(r: RouteSummaryInput): string {
   const distStr = Math.round(r.totalDist || 0);
   const etaHtml = r.eta && r.activeCount > 0
-    ? `<span style="color:#4ade80; font-weight:700;">⏱️ ~${escapeHtml(r.eta.text)}${r.teleport ? "" : ` (${escapeHtml(r.eta.effectiveSpeedMps)}m/s)`}</span>`
+    ? `<b class="ks-hud__tone-ok">⏱️ ~${escapeHtml(r.eta.text)}${r.teleport ? "" : ` (${escapeHtml(r.eta.effectiveSpeedMps)}m/s)`}</b>`
     : `<span>~${distStr}m</span>`;
   return `<span>🗺️ Rute ${ROUTE_MODE_LABELS[r.mode]}: <b>${r.activeCount}</b> kerang (~${distStr}m)</span>${etaHtml}`;
 }
@@ -295,9 +274,9 @@ export const compassDistHtml = (dist3D: number): string => `📍 Jarak: <b>${dis
 /** Petunjuk kedalaman kompas: teks + warna. */
 export function compassDepth(dd: number, targetD: number): { html: string; color: string } {
   const d = escapeHtml(targetD);
-  if (dd > 1.2) return { html: `⬇ Turun: <b>${dd.toFixed(1)}m</b> (Target ${d}m)`, color: "#38bdf8" };
-  if (dd < -1.2) return { html: `⬆ Naik: <b>${Math.abs(dd).toFixed(1)}m</b> (Target ${d}m)`, color: "#fbbf24" };
-  return { html: `🎯 Kedalaman Pas (<b>${d}m</b>)`, color: "#4ade80" };
+  if (dd > 1.2) return { html: `⬇ Turun: <b>${dd.toFixed(1)}m</b> (Target ${d}m)`, color: "var(--hud-accent)" };
+  if (dd < -1.2) return { html: `⬆ Naik: <b>${Math.abs(dd).toFixed(1)}m</b> (Target ${d}m)`, color: "var(--hud-warning)" };
+  return { html: `🎯 Kedalaman Pas (<b>${d}m</b>)`, color: "var(--hud-success)" };
 }
 
 export interface KerangItemInput {
@@ -330,13 +309,13 @@ export function kerangItemStyle(r: KerangItemInput): string {
 
 export function kerangItemHtml(r: KerangItemInput): string {
   const { k } = r;
-  const rankBadge = r.rank ? `<span style="background: rgba(56,189,248,0.2); color: #38bdf8; padding: 1px 4px; border-radius: 3px; font-size: 10px; margin-right: 4px;">#${r.rank}</span>` : "";
+  const rankBadge = r.rank ? `<span class="ks-diving-rank">#${r.rank}</span>` : "";
   return `
-        <span style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-          <span style="font-weight: bold; color: ${r.opened ? "#94a3b8" : escapeHtml(k.badgeColor)};">${rankBadge}Kerang #${k.i}</span>
-          <span class="ks-dist-val" style="font-size: 11px; color: #38bdf8; font-weight: bold;">📍 ${escapeHtml(r.dist)}m</span>
+        <span class="ks-diving-item__head">
+          <span class="ks-diving-item__name" style="color: ${r.opened ? "var(--hud-muted)" : escapeHtml(k.badgeColor)};">${rankBadge}Kerang #${k.i}</span>
+          <span class="ks-dist-val ks-diving-item__dist">📍 ${escapeHtml(r.dist)}m</span>
         </span>
-        <span style="display:block; font-size: 11px; color: #cbd5e1;">${escapeHtml(k.labelKategori)}</span>
-        <span style="display:block; font-size: 10px; color: #94a3b8;">X: ${escapeHtml(k.x)}, Z: ${escapeHtml(k.z)} (Kedalaman ${escapeHtml(k.d)}m)</span>
+        <span class="ks-diving-item__line ks-hud__strong">${escapeHtml(k.labelKategori)}</span>
+        <span class="ks-diving-item__line ks-hud__tone-muted">X: ${escapeHtml(k.x)}, Z: ${escapeHtml(k.z)} (Kedalaman ${escapeHtml(k.d)}m)</span>
       `;
 }

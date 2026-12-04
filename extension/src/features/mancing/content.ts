@@ -6,6 +6,7 @@ import { createGameApi } from "./game-api.ts";
 import { createKulkasStore, getCheapestTasFish, getTasFishId, type TasFish } from "./kulkas.ts";
 import { bindIkanPanel, renderIkanPanel as renderIkanPanelView } from "./kulkas-panel.ts";
 import { makeDraggable, makeResizable } from "../../shared/draggable.ts";
+import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { ensureMancingHudStyles } from "./hud-styles.ts";
 import { MANCING_HUD_TABS, renderMancingHudMarkup } from "./hud.ts";
 import { renderPlanHtml, renderPlanPendingHtml } from "./plan.ts";
@@ -2233,17 +2234,21 @@ function boot(life: Lifecycle): void {
       };
     }
 
-    let minimized = false;
-    hudEl("ks-mancing-toggle").onclick = () => {
-      minimized = !minimized;
-      hudEl("ks-mancing-content").style.display = minimized ? "none" : "flex";
-      hudEl("ks-mancing-toggle").ariaExpanded = String(!minimized);
+    const applyHudHeight = (minimized: boolean): void => {
       if (minimized) {
         hud.style.height = "auto";
       } else if (hud.dataset.ksSavedHeight) {
         hud.style.height = hud.dataset.ksSavedHeight;
       }
     };
+    const minimize = bindMinimize({
+      button: hudEl("ks-mancing-toggle"),
+      body: hudEl("ks-mancing-content"),
+      storageKey: minimizeStorageKey("ks_hud_pos_mancing"),
+      shownDisplay: "flex",
+      onChange: applyHudHeight
+    });
+    applyHudHeight(minimize.isMinimized());
 
     const btnMiniWin = document.getElementById("ks-mancing-mini-win");
     if (btnMiniWin) {

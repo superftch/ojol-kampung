@@ -1,6 +1,7 @@
 // KampungSebelah - Auto-Farm Minigame HUD (presentasi & adapter DOM)
 import { makeDraggable } from "../../shared/draggable.ts";
-import { escapeHtml } from "../../shared/html.ts";
+import { refreshDock } from "../../shared/hud-dock.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import {
   ALL_MINIGAMES,
@@ -50,15 +51,15 @@ export function createMinigameHud(
   hud.setAttribute?.("aria-labelledby", "ks-minigame-hud-title");
   hud.setAttribute?.("role", "region");
   hud.style.cssText =
-    "position:fixed;--hud-top:min(90px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 18px);width:320px;z-index:999998;display:none;";
+    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:320px;display:none;";
 
   const rowsHtml = ALL_MINIGAMES.map((key) => {
     const m = MINIGAME_META[key];
     const checked = config.enabledGames[key] !== false ? "checked" : "";
     return `
       <label class="ks-hud__row">
-        <span style="display:flex;align-items:center;gap:6px;">
-          <input type="checkbox" id="ks-mg-chk-${key}" ${checked} style="margin:0;" />
+        <span class="ks-hud__inline">
+          <input type="checkbox" id="ks-mg-chk-${key}" ${checked} />
           <span>${m.icon} ${m.name}</span>
         </span>
         <span id="ks-mg-quota-${key}" class="ks-mg-quota" title="Sisa main hari ini">-/-</span>
@@ -89,14 +90,14 @@ export function createMinigameHud(
           <span id="ks-mg-session" class="ks-hud__stat-value">0x · +0.00</span>
         </div>
       </div>
-      <div class="ks-hud__section" style="display:grid;gap:2px;">
+      <div class="ks-hud__section ks-hud__list">
         ${rowsHtml}
       </div>
-      <div class="ks-hud__options" style="grid-template-columns:1fr;">
-        <label><input type="checkbox" id="ks-mg-stop-cap" ${config.stopAtDailyCap ? "checked" : ""} style="margin:0;" /><span>Stop saat batas koin harian penuh</span></label>
-        <label><input type="checkbox" id="ks-mg-claim-prize" ${config.autoClaimPrize ? "checked" : ""} style="margin:0;" /><span>Klaim hadiah juara mingguan</span></label>
+      <div class="ks-hud__options ks-hud__options--single">
+        <label><input type="checkbox" id="ks-mg-stop-cap" ${config.stopAtDailyCap ? "checked" : ""} /><span>Stop saat batas koin harian penuh</span></label>
+        <label><input type="checkbox" id="ks-mg-claim-prize" ${config.autoClaimPrize ? "checked" : ""} /><span>Klaim hadiah juara mingguan</span></label>
       </div>
-      <div class="ks-hud__actions ks-hud__actions--tools" style="grid-template-columns:1fr auto;">
+      <div class="ks-hud__actions ks-hud__actions--tools ks-hud__actions--pair">
         <button type="button" id="ks-mg-btn-start" class="ks-hud__primary">▶ Mulai Farm</button>
         <button type="button" id="ks-mg-btn-refresh" class="ks-hud__icon-btn" title="Perbarui kuota" aria-label="Perbarui kuota">🔄</button>
       </div>
@@ -112,7 +113,7 @@ export function createMinigameHud(
   });
 
   const header = document.getElementById("ks-mg-header") ?? undefined;
-  life.add(makeDraggable(hud, { handle: header, storageKey: HUD_POS_STORAGE_KEY, margin: 8 }));
+  life.add(makeDraggable(hud, { handle: header, storageKey: HUD_POS_STORAGE_KEY, margin: 8, dock: { order: 40 } }));
 
   for (const key of ALL_MINIGAMES) {
     const chk = document.getElementById(`ks-mg-chk-${key}`) as HTMLInputElement | null;
@@ -137,16 +138,12 @@ export function createMinigameHud(
   const refreshBtn = document.getElementById("ks-mg-btn-refresh");
   if (refreshBtn) refreshBtn.onclick = () => handlers.onRefresh();
 
-  let minimized = false;
-  const minBtn = document.getElementById("ks-mg-min");
-  if (minBtn) {
-    minBtn.onclick = () => {
-      minimized = !minimized;
-      const body = document.getElementById("ks-mg-body");
-      if (body) body.style.display = minimized ? "none" : "";
-      minBtn.ariaExpanded = String(!minimized);
-    };
-  }
+  bindMinimize({
+    button: document.getElementById("ks-mg-min"),
+    body: document.getElementById("ks-mg-body"),
+    storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY)
+  });
+  const renderLogs = createLogRenderer(document.getElementById("ks-mg-log-list"));
 
   const closeBtn = document.getElementById("ks-mg-close");
   if (closeBtn) closeBtn.onclick = () => handlers.onClose();
@@ -154,6 +151,7 @@ export function createMinigameHud(
   return {
     setVisible(visible: boolean): void {
       hud.style.display = visible ? "block" : "none";
+      refreshDock();
     },
 
     update(state: MinigameHudState): void {
@@ -211,11 +209,6 @@ export function createMinigameHud(
       }
     },
 
-    renderLogs(logs: readonly string[]): void {
-      const list = document.getElementById("ks-mg-log-list");
-      if (list) {
-        list.innerHTML = logs.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
-      }
-    }
+    renderLogs
   };
 }

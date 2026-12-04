@@ -1660,7 +1660,7 @@ test("Auto-Mancing Engine & Smart Tension Controller", async (t) => {
     assert.match(hudMarkup, />Ringkasan<\/button>/);
     assert.match(hudMarkup, />Gas Aja<\/button>/);
     assert.match(planFor({ strategi: "just-go", target: { minDepth: 25, maxDepth: null } }), /2\. Ke &gt;30m \(5\/5\)/);
-    assert.match(hudMarkup, /#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
+    assert.match(hudStyles.MANCING_HUD_CSS, /--mancing-teal:\s*#2dd4bf/, "HUD must use Slate Carbon + Seafoam Mint colorway");
     assert.match(hudMarkup, /id="ks-tab-main"/);
     assert.match(hudMarkup, /id="ks-tab-ikan"/);
     assert.match(hudMarkup, /id="ks-tab-history"/);

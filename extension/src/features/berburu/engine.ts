@@ -847,16 +847,6 @@ export function canAutoShoot(snapshot: BerburuSnapshot | null | undefined, targe
   return true;
 }
 
-export function clampHudPos(x: number, y: number, width: number, height: number, winW: number, winH: number): { x: number; y: number } {
-  const margin = 8;
-  const maxX = Math.max(margin, winW - width - margin);
-  const maxY = Math.max(margin, winH - height - margin);
-  return {
-    x: Math.min(maxX, Math.max(margin, x)),
-    y: Math.min(maxY, Math.max(margin, y))
-  };
-}
-
 export interface WalkOpts {
   x?: number;
   z?: number;

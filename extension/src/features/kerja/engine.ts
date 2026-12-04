@@ -739,31 +739,6 @@ export function readUrusanResult(data: unknown): UrusanResultLog {
 export const formatKoin = (milli: number): string => (milli / 1000).toFixed(2);
 export const bonusText = (bonusMilli: number): string => (bonusMilli > 0 ? ` (+${formatKoin(bonusMilli)} koin ditabung)` : "");
 
-// ==========================================
-// Posisi HUD tersimpan (`ks_auto_kerja_hud_pos`)
-// ==========================================
-
-export interface HudViewport {
-  width: number;
-  height: number;
-}
-
-/** Posisi tersimpan dipulihkan: kiri ke [8, lebar-60], atas ke [8, tinggi-60]. */
-export function clampRestoredHudPos(left: number, top: number, view: HudViewport): { left: number; top: number } {
-  return {
-    left: Math.max(8, Math.min(view.width - 60, left)),
-    top: Math.max(8, Math.min(view.height - 60, top))
-  };
-}
-
-/** Posisi saat digeser: kiri ke [8, lebar-60], atas ke [8, tinggi-40] (sebagian header tetap terlihat). */
-export function clampDraggedHudPos(left: number, top: number, view: HudViewport): { left: number; top: number } {
-  return {
-    left: Math.max(8, Math.min(view.width - 60, left)),
-    top: Math.max(8, Math.min(view.height - 40, top))
-  };
-}
-
 // =========================================================================
 // Pemecah SVG Polyline Captcha (428 CEK_MANUSIA) memakai Bank Angka server
 // =========================================================================

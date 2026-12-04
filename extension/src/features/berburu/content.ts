@@ -5,13 +5,14 @@
 // Orkestrasi runtime saja: logika murni di engine.ts, markup/render di hud.ts. Snapshot
 // ks_berburu_state dari dunia halaman (berburu/page.ts) divalidasi parseBerburuSnapshot sebelum dipakai.
 // Seperti sebelumnya, fitur hanya aktif bila halaman pertama kali dimuat di /berburu.
+import { makeDraggable } from "../../shared/draggable.ts";
+import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import { isValidBerburuConfig } from "../../core/messaging/contract.ts";
 import {
   applyBerburuConfig,
   berburuTuning,
   canAutoShoot,
-  clampHudPos,
   computeRelativeDirection,
   createCommandGate,
   createManualOverride,
@@ -111,16 +112,19 @@ function readStorage(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
-/** Posisi HUD tersimpan ({x, y}); format lama ini dipertahankan agar posisi pengguna tetap terbaca. */
-function parseSavedHudPos(raw: string | null): { x: number; y: number } | null {
+/**
+ * Posisi HUD lama disimpan sebagai {x, y}; ubah sekali ke format {left, top} shared/draggable agar
+ * posisi pengguna tetap terbaca.
+ */
+function migrateSavedHudPos(): void {
   try {
-    const saved: unknown = JSON.parse(raw || "null");
-    if (saved && typeof saved === "object") {
-      const { x, y } = saved as Record<string, unknown>;
-      if (typeof x === "number" && typeof y === "number") return { x, y };
+    const saved: unknown = JSON.parse(readStorage(HUD_POS_KEY) || "null");
+    if (!saved || typeof saved !== "object") return;
+    const { x, y } = saved as Record<string, unknown>;
+    if (typeof x === "number" && typeof y === "number") {
+      localStorage.setItem(HUD_POS_KEY, JSON.stringify({ left: x, top: y }));
     }
-  } catch { /* JSON rusak */ }
-  return null;
+  } catch { /* JSON rusak / storage diblokir: pakai posisi bawaan */ }
 }
 
 function runRuntime(life: Lifecycle): void {
@@ -211,72 +215,16 @@ function runRuntime(life: Lifecycle): void {
     return document.getElementById(BERBURU_HUD_ID);
   }
 
-  function setupHudDrag(hud: HTMLElement, hdr: HTMLElement): void {
-    // Drag lokal (bukan shared/draggable.ts): posisi disimpan sebagai {x, y} dengan margin 8 dan
-    // dobel-klik mengembalikan posisi kanan-atas; format & perilaku lama dipertahankan. Semua
-    // listener ada di elemen header sehingga ikut hilang bersama HUD.
-    let dragging = false;
-    let startX = 0, startY = 0, origX = 0, origY = 0;
-
-    hdr.addEventListener("pointerdown", (e) => {
-      if (e.target instanceof Element && e.target.closest("button")) return;
-      dragging = true;
-      hdr.style.cursor = "grabbing";
-      const rect = hud.getBoundingClientRect();
-      startX = e.clientX;
-      startY = e.clientY;
-      origX = rect.left;
-      origY = rect.top;
-      hdr.setPointerCapture(e.pointerId);
-    });
-    hdr.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      const clamped = clampHudPos(
-        origX + (e.clientX - startX),
-        origY + (e.clientY - startY),
-        hud.offsetWidth,
-        hud.offsetHeight,
-        window.innerWidth,
-        window.innerHeight
-      );
-      hud.style.left = `${clamped.x}px`;
-      hud.style.top = `${clamped.y}px`;
-      hud.style.right = "auto";
-    });
-    hdr.addEventListener("pointerup", () => {
-      if (!dragging) return;
-      dragging = false;
-      hdr.style.cursor = "grab";
-      const rect = hud.getBoundingClientRect();
-      try {
-        localStorage.setItem(HUD_POS_KEY, JSON.stringify({ x: rect.left, y: rect.top }));
-      } catch { /* storage penuh/diblokir */ }
-    });
-    hdr.addEventListener("dblclick", () => {
-      hud.style.left = "auto";
-      hud.style.right = "16px";
-      hud.style.top = "16px";
-      try { localStorage.removeItem(HUD_POS_KEY); } catch { /* abaikan */ }
-    });
-  }
-
   function createHud(): void {
     if (getHud()) return;
 
     const hud = document.createElement("div");
     hud.id = BERBURU_HUD_ID;
-    hud.className = "ks-hud";
+    // Di atas overlay game berburu (canvas & dialog bawaan memakai z-index tinggi).
+    hud.className = "ks-hud ks-hud--top";
     hud.setAttribute?.("aria-labelledby", "ks-berburu-hud-title");
     hud.setAttribute?.("role", "region");
-    hud.style.cssText = "position:fixed;--hud-top:min(16px, 18dvh);top:var(--hud-top);right:16px;width:340px;z-index:2147483640;";
-
-    const saved = parseSavedHudPos(readStorage(HUD_POS_KEY));
-    if (saved) {
-      const clamped = clampHudPos(saved.x, saved.y, 320, 420, window.innerWidth, window.innerHeight);
-      hud.style.left = `${clamped.x}px`;
-      hud.style.top = `${clamped.y}px`;
-      hud.style.right = "auto";
-    }
+    hud.style.cssText = "position:fixed;--hud-top:min(16px, 18dvh);top:var(--hud-top);right:16px;width:340px;";
 
     hud.innerHTML = hudMarkup(uiState.planDraft, uiState);
     document.body.appendChild(hud);
@@ -284,16 +232,20 @@ function runRuntime(life: Lifecycle): void {
 
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => hud.querySelector<T>(sel);
     const hdr = q("#ks-berburu-hdr");
-    if (hdr) setupHudDrag(hud, hdr);
+    if (hdr) {
+      migrateSavedHudPos();
+      life.add(makeDraggable(hud, { handle: hdr, storageKey: HUD_POS_KEY, margin: 8 }));
+    }
 
     // Controls
-    q("#ks-berburu-min")?.addEventListener("click", () => {
-      uiState.minimized = !uiState.minimized;
-      const body = q("#ks-berburu-body");
-      if (body) body.style.display = uiState.minimized ? "none" : "flex";
-      const min = q("#ks-berburu-min");
-      if (min) min.ariaExpanded = String(!uiState.minimized);
+    const minimize = bindMinimize({
+      button: q("#ks-berburu-min"),
+      body: q("#ks-berburu-body"),
+      storageKey: minimizeStorageKey(HUD_POS_KEY),
+      shownDisplay: "flex",
+      onChange: (minimized) => { uiState.minimized = minimized; }
     });
+    uiState.minimized = minimize.isMinimized();
 
     function syncFilterButtons(): void {
       hud.querySelectorAll<HTMLElement>(".ks-bb-flt").forEach((b) => {

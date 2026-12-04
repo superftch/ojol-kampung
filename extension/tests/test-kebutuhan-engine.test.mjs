@@ -5,8 +5,6 @@ import {
   CHARACTER_NEEDS,
   OJOL_NEEDS,
   clampCharThreshold,
-  clampDraggedHudPos,
-  clampRestoredHudPos,
   evaluateAllKebutuhan,
   gymWaitMs,
   meterLevel,
@@ -152,14 +150,10 @@ test("Auto-Kebutuhan Engine (Karakter & Ojol) - Unit Tests", async (t) => {
     assert.equal(clampCharThreshold("3"), 10);
   });
 
-  await t.test("HUD helpers: meter level and position clamping", () => {
+  await t.test("HUD helpers: meter level", () => {
     assert.equal(meterLevel(40, 50), "crit");
     assert.equal(meterLevel(60, 50), "warn");
     assert.equal(meterLevel(70, 50), "ok");
-    const view = { width: 1000, height: 700 };
-    assert.deepEqual(clampRestoredHudPos(5000, 5000, view), { left: 740, top: 600 });
-    assert.deepEqual(clampRestoredHudPos(-5, -5, view), { left: 8, top: 8 });
-    assert.deepEqual(clampDraggedHudPos(5000, 5000, 288, view), { left: 704, top: 640 });
   });
 
   await t.test("directory parsing and distance sort", () => {
@@ -369,13 +363,13 @@ test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everythi
   const hud = appended[0];
   assert.equal(hud.id, "ks-kebutuhan-hud");
   assert.equal(hud.style.display, "none", "HUD tersembunyi bila ks_kebutuhan_hud_visible false");
-  assert.equal(hud.style.left, "940px", "posisi tersimpan dijepit ke innerWidth - 260");
+  assert.equal(hud.style.left, "904px", "posisi tersimpan dijepit ke innerWidth - lebar HUD - margin 8");
   assert.equal(hud.style.top, "8px");
   assert.match(hud.innerHTML, /id="ks-keb-btn-start"/);
   assert.deepEqual([...live.values()].map((t) => t.ms), [15000], "satu poll 15 detik");
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["mousemove", "mouseup"]);
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["resize"]);
   assert.equal(storageListeners.size, 1);
-  assert.equal(hud.querySelector("#ks-keb-header").count(), 1, "mousedown pada header");
+  assert.ok(hud.querySelector("#ks-keb-header").count() > 0, "drag lewat makeDraggable pada header");
 
   stop();
   assert.equal(win.count(), 0, "listener window dilepas");

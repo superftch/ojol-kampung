@@ -87,12 +87,6 @@ test("Berburu Radar & Sniper Engine", async (t) => {
     assert.ok(berburu.computeRelativeDirection(-Math.PI / 4).startsWith("➡ Kanan"));
   });
 
-  await t.test("clampHudPos keeps HUD inside viewport boundaries", () => {
-    const clamped = berburu.clampHudPos(-50, 900, 320, 400, 1280, 720);
-    assert.equal(clamped.x, 8);
-    assert.equal(clamped.y, 312);
-  });
-
   await t.test("decideAutoHuntAction orchestrates dodge, ambil, corpse walk, aim_shoot, and approach", () => {
     const baseState = { jatuh: false, ambil: null, peluru: 10, kokang: null, teropong: true };
     const snapWalk = {

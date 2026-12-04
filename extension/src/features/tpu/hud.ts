@@ -1,6 +1,8 @@
 // KampungSebelah - TPU Radar: HUD (presentasi & adapter DOM). Struktur dibuat sekali; pembaruan
 // memakai textContent/dataset. Log memuat teks dari halaman: di-escape sebelum masuk innerHTML.
 import { makeDraggable } from "../../shared/draggable.ts";
+import { refreshDock } from "../../shared/hud-dock.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import { BENDA_TPU, type BendaTpu, type JamAngker, type TpuStatus } from "./engine.ts";
@@ -44,11 +46,6 @@ export interface TpuHud {
   renderLogs(logs: readonly string[]): void;
 }
 
-/** HTML daftar log (di-escape). */
-export function logsHtml(logs: readonly string[]): string {
-  return logs.length === 0 ? "<span>Belum ada aktivitas</span>" : logs.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
-}
-
 function hudMarkup(): string {
   return `
       <header id="ks-tpu-drag-handle" class="ks-hud__header">
@@ -80,7 +77,7 @@ function hudMarkup(): string {
           </div>
         </div>
 
-        <div class="ks-hud__actions" style="grid-template-columns:1fr 1fr;">
+        <div class="ks-hud__actions">
           <button type="button" id="ks-btn-auto-geledah" class="ks-hud__primary">▶ Geledah 12 Benda</button>
           <button type="button" id="ks-btn-mode-tpu" title="Kilat: pindah instan. Jalan: navigasi alami.">⚡ Kilat</button>
           <button type="button" id="ks-btn-refresh-tpu" title="Sinkron ulang checklist dari game. Checklist tersimpan per sesi dan tidak bisa dikosongkan.">🔄 Refresh</button>
@@ -110,7 +107,7 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
   root.className = "ks-hud";
   root.setAttribute("role", "region");
   root.setAttribute("aria-labelledby", "ks-tpu-title");
-  root.style.cssText = "position:fixed;--hud-top:min(75px,18dvh);top:var(--hud-top);left:var(--hud-gutter,20px);width:350px;z-index:999999;display:none;";
+  root.style.cssText = "position:fixed;top:var(--hud-top,76px);left:var(--hud-gutter,16px);width:350px;display:none;";
   root.innerHTML = hudMarkup();
 
   const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => root.querySelector<T>(sel);
@@ -128,19 +125,14 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
   onClick("#ks-btn-refresh-tpu", handlers.onRefresh);
   onClick("#ks-btn-garis-tpu", handlers.onToggleGaris);
 
-  const body = q("#ks-tpu-body");
-  const toggle = q("#ks-tpu-min");
-  if (body && toggle) {
-    toggle.onclick = () => {
-      body.hidden = !body.hidden;
-      toggle.setAttribute("aria-expanded", String(!body.hidden));
-    };
-  }
+  bindMinimize({ button: q("#ks-tpu-min"), body: q("#ks-tpu-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY), mode: "hidden" });
+  // Log memuat teks dari halaman: renderer selalu meng-escape.
+  const renderLogs = createLogRenderer(q("#ks-tpu-log-list"), { emptyText: "Belum ada aktivitas" });
 
   document.body.appendChild(root);
   life.add(() => root.remove());
   // Geser & simpan posisi (kunci & format {left, top} sama), jarak 10 px dari tepi seperti versi lama.
-  life.add(makeDraggable(root, { handle: q("#ks-tpu-drag-handle") ?? root, storageKey: HUD_POS_STORAGE_KEY, margin: 10 }));
+  life.add(makeDraggable(root, { handle: q("#ks-tpu-drag-handle") ?? root, storageKey: HUD_POS_STORAGE_KEY, margin: 10, dock: { side: "left", order: 10 } }));
 
   const setText = (sel: string, text: string): void => {
     const el = q(sel);
@@ -151,7 +143,10 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
     root,
     setVisible(visible) {
       const display = visible ? "block" : "none";
-      if (root.style.display !== display) root.style.display = display;
+      if (root.style.display !== display) {
+        root.style.display = display;
+        refreshDock();
+      }
     },
     render(view) {
       const jamBadge = q("#ks-tpu-jam-badge");
@@ -202,9 +197,6 @@ export function createTpuHud(handlers: TpuHudHandlers, life: Lifecycle): TpuHud 
         checkEl.textContent = sudah ? "✓" : "○";
       }
     },
-    renderLogs(logs) {
-      const logList = q("#ks-tpu-log-list");
-      if (logList) logList.innerHTML = logsHtml(logs);
-    }
+    renderLogs
   };
 }

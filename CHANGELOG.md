@@ -6,6 +6,28 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **HUD — dock bersama**: HUD yang belum pernah digeser (Ojol, Kerja, Kebutuhan, Minigame, Airsoft,
+  Futsal di kanan; TPU di kiri) kini disusun bertumpuk otomatis di satu sisi layar dan pindah ke kolom
+  baru bila layar penuh, sehingga tidak saling menimpa. Menggeser HUD mengeluarkannya dari dock (posisi
+  tetap tersimpan); dobel-klik header mengembalikannya ke dock. HUD Ojol kini berada di dock kanan-atas,
+  bukan pojok kanan-bawah.
+- **HUD — status lipat tersimpan**: status lipat/buka setiap HUD (termasuk Mancing, Diving, Berburu)
+  disimpan di `localStorage` (`<kunci posisi>__min`) dan dipulihkan setelah navigasi atau muat ulang.
+  Tombol lipat kini berlabel "Lipat panel"/"Buka panel" sesuai keadaannya.
+- **HUD — log bertahap**: log aktivitas hanya menambah baris baru di depan dan memangkas baris lama,
+  jadi posisi scroll dan seleksi teks tidak lagi meloncat setiap pembaruan.
+- **HUD — tampilan konsisten**: z-index semua HUD disatukan di `hud.css` (`.ks-hud--top` untuk halaman
+  futsal/berburu); warna dan ukuran huruf di markup HUD memakai token tema, minimal 11px.
+- Drag Kerja, Kebutuhan, dan Berburu memakai `shared/draggable.ts` (posisi Berburu `{x, y}` lama
+  dimigrasi otomatis ke `{left, top}`).
+
+### Fixed
+- **HUD — reset posisi**: dobel-klik header HUD yang tidak memakai dock (Mancing, Diving, Berburu)
+  mengembalikan posisi bawaan, tidak lagi membuat HUD kehilangan posisi atasnya.
+
 ## [Unreleased] — Extension v3.7.0
 
 ### Added

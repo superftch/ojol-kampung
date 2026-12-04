@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as tpu from "../src/features/tpu/engine.ts";
-import { logsHtml } from "../src/features/tpu/hud.ts";
+import { logsHtml } from "../src/shared/hud-shell.ts";
 import { runModule } from "./helpers/bundle.mjs";
 
 /** 23:30 WIB, 3 Des 2026 (jam angker). */
@@ -439,7 +439,7 @@ describe("TPU helper murni", () => {
   });
 
   it("log HUD di-escape", () => {
-    assert.strictEqual(logsHtml([]), "<span>Belum ada aktivitas</span>");
+    assert.strictEqual(logsHtml([], "Belum ada aktivitas"), "<span>Belum ada aktivitas</span>");
     assert.strictEqual(logsHtml(["<img src=x>"]), "<div>&lt;img src=x&gt;</div>");
   });
 });

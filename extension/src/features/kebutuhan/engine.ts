@@ -640,27 +640,3 @@ export function sortByDistanceFromHome<T extends Point2>(list: readonly T[], hom
   return [...list].sort((a, b) => dist(a) - dist(b));
 }
 
-// ==========================================
-// Posisi HUD tersimpan (`ks_hud_pos_kebutuhan`)
-// ==========================================
-
-export interface HudViewport {
-  width: number;
-  height: number;
-}
-
-/** Posisi tersimpan dipulihkan: kiri ke [8, lebar-260], atas ke [8, tinggi-100]. */
-export function clampRestoredHudPos(left: number, top: number, view: HudViewport): { left: number; top: number } {
-  return {
-    left: Math.max(8, Math.min(view.width - 260, left)),
-    top: Math.max(8, Math.min(view.height - 100, top))
-  };
-}
-
-/** Posisi saat digeser: kiri ke [8, lebar-lebarHUD-8], atas ke [8, tinggi-60] (header tetap terlihat). */
-export function clampDraggedHudPos(left: number, top: number, hudWidth: number, view: HudViewport): { left: number; top: number } {
-  return {
-    left: Math.max(8, Math.min(view.width - hudWidth - 8, left)),
-    top: Math.max(8, Math.min(view.height - 60, top))
-  };
-}

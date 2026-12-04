@@ -1,9 +1,9 @@
 // KampungSebelah - Auto-Kerja HUD (presentasi & adapter DOM)
+import { makeDraggable } from "../../shared/draggable.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import {
-  clampDraggedHudPos,
-  clampRestoredHudPos,
   countLampuMati,
   formatKoin,
   isRecord,
@@ -79,7 +79,7 @@ export function renderKerjaHudHtml(config: KerjaConfig): string {
           </div>
         </header>
         <div id="ks-kerja-body" class="ks-hud__body ks-hud__stack">
-          <div class="ks-hud__section" style="display:grid;gap:2px;">
+          <div class="ks-hud__section ks-hud__list">
             <div id="ks-kerja-job">Memuat pekerjaan...</div>
             <div id="ks-kerja-progress" class="ks-hud__meta">-</div>
             <div id="ks-kerja-session" class="ks-hud__meta">Sesi ini: 0 urusan · +0 poin · +0.00 koin</div>
@@ -96,13 +96,13 @@ export function renderKerjaHudHtml(config: KerjaConfig): string {
           <details class="ks-hud__section">
             <summary>Opsi</summary>
             <div class="ks-hud__options">
-              <label class="ks-hud__wide" title="Jalankan tombol UI kantor asli agar karakter 3D berjalan ke tiap meja/pos."><input type="checkbox" id="ks-kerja-opt-walk" ${checked(config.walkInUi)} style="margin:0;"><span>🚶 Jalan 3D di kantor</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-urusan" ${checked(config.autoUrusan)} style="margin:0;"><span>Urusan</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-kejadian" ${checked(config.autoKejadian)} style="margin:0;"><span>Kejadian</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-bersama" ${checked(config.autoBersama)} style="margin:0;"><span>Kerja bersama</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-absen" ${checked(config.autoSesiAbsen)} style="margin:0;"><span>Absen sesi</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-stop" ${checked(config.stopWhenDone)} style="margin:0;"><span>Stop saat selesai</span></label>
-              <label><input type="checkbox" id="ks-kerja-opt-wait" ${checked(config.autoWaitSchedule)} style="margin:0;"><span>Tunggu jam buka</span></label>
+              <label class="ks-hud__wide" title="Jalankan tombol UI kantor asli agar karakter 3D berjalan ke tiap meja/pos."><input type="checkbox" id="ks-kerja-opt-walk" ${checked(config.walkInUi)}><span>🚶 Jalan 3D di kantor</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-urusan" ${checked(config.autoUrusan)}><span>Urusan</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-kejadian" ${checked(config.autoKejadian)}><span>Kejadian</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-bersama" ${checked(config.autoBersama)}><span>Kerja bersama</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-absen" ${checked(config.autoSesiAbsen)}><span>Absen sesi</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-stop" ${checked(config.stopWhenDone)}><span>Stop saat selesai</span></label>
+              <label><input type="checkbox" id="ks-kerja-opt-wait" ${checked(config.autoWaitSchedule)}><span>Tunggu jam buka</span></label>
             </div>
             <label class="ks-hud__field" for="ks-kerja-target-poin">Target poin
               <input type="number" id="ks-kerja-target-poin" min="1" max="999" placeholder="Bawaan kantor" value="${escapeHtml(config.customTargetPoin)}">
@@ -178,58 +178,6 @@ export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKa
   };
 }
 
-function viewport(): { width: number; height: number } {
-  return { width: window.innerWidth, height: window.innerHeight };
-}
-
-/**
- * HUD bisa digeser lewat header; posisi disimpan di `ks_auto_kerja_hud_pos`. Clamping sengaja
- * berbeda dari shared/draggable (cukup 60px HUD tetap terlihat), jadi tetap lokal; semua listener
- * didaftarkan lewat lifecycle.
- */
-function attachDrag(el: HTMLElement, handle: HTMLElement, life: Lifecycle): void {
-  try {
-    const pos: unknown = JSON.parse(localStorage.getItem(HUD_POS_STORAGE_KEY) || "null");
-    if (isRecord(pos) && typeof pos.left === "number" && typeof pos.top === "number") {
-      const p = clampRestoredHudPos(pos.left, pos.top, viewport());
-      el.style.left = `${p.left}px`;
-      el.style.top = `${p.top}px`;
-      el.style.right = "auto";
-    }
-  } catch { /* posisi tersimpan rusak: pakai default */ }
-
-  let dragging = false;
-  let startX = 0;
-  let startY = 0;
-  let origLeft = 0;
-  let origTop = 0;
-  life.listen<MouseEvent>(handle, "mousedown", (e) => {
-    if (e.target instanceof Element && e.target.tagName === "BUTTON") return;
-    dragging = true;
-    const rect = el.getBoundingClientRect();
-    startX = e.clientX;
-    startY = e.clientY;
-    origLeft = rect.left;
-    origTop = rect.top;
-    el.style.right = "auto";
-    e.preventDefault();
-  });
-  life.listen<MouseEvent>(window, "mousemove", (e) => {
-    if (!dragging) return;
-    const p = clampDraggedHudPos(origLeft + (e.clientX - startX), origTop + (e.clientY - startY), viewport());
-    el.style.left = `${p.left}px`;
-    el.style.top = `${p.top}px`;
-  });
-  life.listen(window, "mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    const rect = el.getBoundingClientRect();
-    try {
-      localStorage.setItem(HUD_POS_STORAGE_KEY, JSON.stringify({ left: rect.left, top: rect.top }));
-    } catch { /* storage penuh/diblokir */ }
-  });
-}
-
 export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, life: Lifecycle): KerjaHudController | null {
   if (document.getElementById(KERJA_HUD_ID)) return null;
 
@@ -239,14 +187,15 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
   hud.setAttribute("aria-labelledby", "ks-kerja-hud-title");
   hud.setAttribute("role", "region");
   hud.style.cssText =
-    "position:fixed;--hud-top:min(120px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 18px);width:336px;z-index:999997;display:none;";
+    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:336px;display:none;";
   hud.innerHTML = renderKerjaHudHtml(config);
   document.body.appendChild(hud);
   life.add(() => hud.remove());
 
   const q = <T extends HTMLElement = HTMLElement>(id: string): T | null => hud.querySelector<T>(`#${id}`);
   const header = q("ks-kerja-header");
-  if (header) attachDrag(hud, header, life);
+  // Cukup header (60px) yang wajib terlihat; badan panel boleh melewati tepi bawah.
+  if (header) life.add(makeDraggable(hud, { handle: header, storageKey: HUD_POS_STORAGE_KEY, margin: 8, keepVisible: 60, dock: { order: 20 } }));
 
   for (const [id, key] of TOGGLE_INPUTS) {
     const input = q<HTMLInputElement>(id);
@@ -264,23 +213,14 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
   const btnClose = q("ks-kerja-close");
   if (btnClose) btnClose.onclick = () => handlers.onClose();
 
-  let minimized = false;
-  const minBtn = q("ks-kerja-min");
-  const body = q("ks-kerja-body");
-  if (minBtn) {
-    minBtn.onclick = () => {
-      minimized = !minimized;
-      if (body) body.style.display = minimized ? "none" : "";
-      minBtn.setAttribute("aria-expanded", String(!minimized));
-    };
-  }
+  bindMinimize({ button: q("ks-kerja-min"), body: q("ks-kerja-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY) });
 
   const badge = q("ks-kerja-badge");
   const jobEl = q("ks-kerja-job");
   const progressEl = q("ks-kerja-progress");
   const sessEl = q("ks-kerja-session");
   const statusEl = q("ks-kerja-status");
-  const logsEl = q("ks-kerja-logs");
+  const renderLogs = createLogRenderer(q("ks-kerja-logs"));
 
   return {
     element: hud,
@@ -310,8 +250,6 @@ export function createKerjaHud(config: KerjaConfig, handlers: KerjaHudHandlers, 
       }
       hud.dataset.run = state.isRunning ? "on" : "off";
     },
-    renderLogs(logs) {
-      if (logsEl) logsEl.innerHTML = logs.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
-    }
+    renderLogs
   };
 }

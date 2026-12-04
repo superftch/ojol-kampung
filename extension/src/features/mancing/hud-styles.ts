@@ -449,6 +449,112 @@ export const MANCING_HUD_CSS = `
   #ks-mancing-hud .ks-hero-row { flex-wrap: wrap; }
   #ks-mancing-hud .ks-hero-info { flex-basis: 172px; }
   #ks-mancing-hud .ks-scroll { overscroll-behavior: contain; }
+
+  /* Token warna khusus Mancing (aksen Seafoam Mint) di atas token --hud-* bersama. */
+  #ks-mancing-hud {
+    --mancing-teal: #2dd4bf;
+    --mancing-mint: #5eead4;
+    --mancing-ice: #67e8f9;
+    --mancing-soft: #d1d5db;
+    --mancing-ok-soft: #86efac;
+    --mancing-warn-soft: #fde68a;
+    --mancing-sky: #60a5fa;
+    --mancing-sky-soft: #93c5fd;
+    --mancing-loss: #f87171;
+  }
+
+  /* Tata letak markup HUD (pengganti inline style). */
+  #ks-mancing-hud .ks-content { display: flex; flex-direction: column; overflow: hidden; flex: 1; }
+  #ks-mancing-hud .ks-tabs--5 { grid-template-columns: repeat(5, 1fr); }
+  #ks-mancing-hud .ks-panel-fill { flex-direction: column; flex: 1; min-height: 0; }
+  #ks-mancing-hud .ks-hrow { display: flex; align-items: center; gap: 6px; }
+  #ks-mancing-hud .ks-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  #ks-mancing-hud .ks-head--spaced { margin-bottom: 6px; }
+  #ks-mancing-hud .ks-stack-end { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; }
+  #ks-mancing-hud .ks-field-row { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+  #ks-mancing-hud .ks-field-inline { display: flex; align-items: center; gap: 4px; }
+  #ks-mancing-hud .ks-opts { gap: 5px; align-items: center; }
+  #ks-mancing-hud .ks-opts--wrap { gap: 6px; justify-content: space-between; flex-wrap: wrap; }
+  #ks-mancing-hud .ks-seg2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex-shrink: 0; }
+  #ks-mancing-hud .ks-tpl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  #ks-mancing-hud .ks-reel-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #ks-mancing-hud .ks-lobby-guest { flex: 1; min-width: 0; display: flex; gap: 4px; }
+  #ks-mancing-hud .ks-hist-card { padding: 6px 7px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #ks-mancing-hud .ks-card--flush { margin-bottom: 0; }
+  #ks-mancing-hud .ks-span-all { grid-column: 1 / -1; }
+  #ks-mancing-hud .ks-grow { flex: 1; min-width: 0; }
+  #ks-mancing-hud .ks-shrink-0 { flex-shrink: 0; }
+  #ks-mancing-hud .ks-mt-5 { margin-top: 5px; }
+  #ks-mancing-hud .ks-mt-8 { margin-top: 8px; }
+  #ks-mancing-hud .ks-mb-6 { margin-bottom: 6px; }
+  #ks-mancing-hud .ks-rule { padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+  #ks-mancing-hud .ks-rule-sm { margin-top: 4px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+
+  /* Tipografi berulang. */
+  #ks-mancing-hud .ks-fs-12 { font-size: 12px; }
+  #ks-mancing-hud .ks-sec-title {
+    font-weight: 800;
+    color: var(--mancing-mint);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  #ks-mancing-hud .ks-status-title { font-size: 12px; font-weight: 800; color: var(--mancing-teal); overflow-wrap: anywhere; }
+  #ks-mancing-hud .ks-status-detail { font-size: 12px; color: var(--hud-muted); margin-top: 2px; line-height: 1.3; overflow-wrap: anywhere; }
+  #ks-mancing-hud .ks-reel-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--hud-muted); margin-bottom: 3px; }
+  #ks-mancing-hud .ks-aux { font-size: 12px; color: var(--hud-muted); }
+  #ks-mancing-hud .ks-aux--semibold { font-weight: 600; }
+  #ks-mancing-hud .ks-aux--bold { font-weight: 700; }
+  #ks-mancing-hud .ks-note { font-size: 12px; color: var(--hud-muted); line-height: 1.35; }
+  #ks-mancing-hud .ks-plan-line { margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, 0.07); line-height: 1.4; }
+  #ks-mancing-hud .ks-soft { font-size: 12px; color: var(--mancing-soft); }
+  #ks-mancing-hud .ks-kv-val { color: var(--hud-text); font-size: 12px; text-align: right; }
+  #ks-mancing-hud .ks-mini-tag { font-size: 11px; font-weight: 700; }
+  #ks-mancing-hud .ks-mini-tag--light { font-weight: 600; }
+  #ks-mancing-hud .ks-sep-bar { color: var(--hud-muted); opacity: 0.6; font-size: 12px; }
+  #ks-mancing-hud .ks-empty { color: var(--hud-muted); font-size: 12px; text-align: center; padding: 8px 0; }
+  #ks-mancing-hud .ks-chk-hint { font-size: 12px; color: var(--mancing-mint); opacity: 0.9; }
+  #ks-mancing-hud .ks-footer-hint { font-size: 12px; color: var(--hud-muted); opacity: 0.75; text-align: center; padding-top: 2px; }
+  #ks-mancing-hud .ks-action-status {
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  /* Kontrol. */
+  #ks-mancing-hud .ks-btn-seg { padding: 5px 8px; font-size: 12px; }
+  #ks-mancing-hud .ks-btn-compact { padding: 3px 8px; font-size: 12px; }
+  #ks-mancing-hud .ks-btn-xs { padding: 2px 6px; font-size: 11px; }
+  #ks-mancing-hud .ks-btn-solid { color: #fff; font-weight: 700; padding: 4px 8px; font-size: 11px; }
+  #ks-mancing-hud .ks-btn-solid--host { background: #0284c7; }
+  #ks-mancing-hud .ks-btn-solid--join { background: #059669; }
+  #ks-mancing-hud .ks-btn-ghost-wide { margin-top: 6px; width: 100%; padding: 4px 6px; font-size: 11px; opacity: 0.75; }
+  #ks-mancing-hud .ks-code-input { flex: 1; min-width: 0; padding: 3px 6px; font-size: 11px; text-transform: uppercase; }
+  #ks-mancing-hud .ks-num-sm { width: 52px; text-align: right; padding: 3px 5px; font-size: 12px; }
+  #ks-mancing-hud .ks-num-md { width: 68px; text-align: right; }
+  #ks-mancing-hud .ks-select-full { width: 100%; margin-bottom: 4px; }
+  #ks-mancing-hud .ks-bar-fill--ok { background: var(--hud-success); }
+  #ks-mancing-hud .ks-bar-fill--teal { background: var(--mancing-teal); }
+
+  /* Nada warna (setelah aturan komponen agar menang pada spesifisitas sama; JS boleh menimpa inline). */
+  #ks-mancing-hud .ks-tone-text { color: var(--hud-text); }
+  #ks-mancing-hud .ks-tone-soft { color: var(--mancing-soft); }
+  #ks-mancing-hud .ks-tone-muted { color: var(--hud-muted); }
+  #ks-mancing-hud .ks-tone-ok { color: var(--hud-success); }
+  #ks-mancing-hud .ks-tone-ok-soft { color: var(--mancing-ok-soft); }
+  #ks-mancing-hud .ks-tone-warn { color: var(--hud-warning); }
+  #ks-mancing-hud .ks-tone-warn-soft { color: var(--mancing-warn-soft); }
+  #ks-mancing-hud .ks-tone-danger { color: var(--hud-danger); }
+  #ks-mancing-hud .ks-tone-loss { color: var(--mancing-loss); }
+  #ks-mancing-hud .ks-tone-teal { color: var(--mancing-teal); }
+  #ks-mancing-hud .ks-tone-mint { color: var(--mancing-mint); }
+  #ks-mancing-hud .ks-tone-ice { color: var(--mancing-ice); }
+  #ks-mancing-hud .ks-tone-sky { color: var(--mancing-sky); }
+  #ks-mancing-hud .ks-tone-sky-soft { color: var(--mancing-sky-soft); }
 `;
 
 /** Pasang <style> HUD sekali per dokumen. */

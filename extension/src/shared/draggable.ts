@@ -3,6 +3,7 @@
 //
 // Perhitungan posisi/ukuran murni (clamp*, parse*) dipisah dari pemasangan listener DOM agar bisa
 // diuji langsung.
+import { dockHud, isDocked, type DockOptions } from "./hud-dock.ts";
 
 export interface Point { left: number; top: number }
 export interface Viewport { width: number; height: number }
@@ -89,26 +90,54 @@ export interface DraggableOptions {
   storageKey?: string | null;
   /** Jarak minimum (px) dari tepi viewport; bawaan 0. */
   margin?: number;
+  /**
+   * Tinggi (px) yang wajib tetap terlihat saat dijepit ke viewport; bawaan seluruh tinggi elemen.
+   * Mis. 60 = cukup header yang terlihat, badan panel boleh melewati tepi bawah.
+   */
+  keepVisible?: number;
+  /**
+   * Masukkan ke dock bersama selama belum ada posisi tersimpan (lihat shared/hud-dock). Menggeser
+   * mengeluarkannya dari dock; dobel-klik header mengembalikannya.
+   */
+  dock?: DockOptions;
 }
 
 /**
  * Jadikan elemen bisa digeser lewat handle. Posisi tersimpan dipulihkan (dijepit ke viewport),
- * dobel-klik handle mengembalikan posisi default. Listener resize window dilepas sendiri saat
+ * dobel-klik handle mengembalikan posisi inline semula (atau ke dock). Listener resize window dilepas sendiri saat
  * elemen sudah tidak terpasang di dokumen (HUD dibuat ulang setelah navigasi SPA); fungsi yang
- * dikembalikan melepasnya segera (dipakai pemilik lifecycle saat stop()). Listener pada handle
- * ikut hilang bersama elemennya.
+ * dikembalikan melepas semua listener (window & handle) dan mengeluarkan HUD dari dock (dipakai
+ * pemilik lifecycle saat stop()).
  */
 export function makeDraggable(element: HTMLElement | null, options: DraggableOptions = {}): () => void {
   const handle = options.handle ?? element;
   const storageKey = options.storageKey ?? null;
   const margin = options.margin ?? 0;
   if (!element || !handle) return () => {};
+  // Posisi bawaan (inline) sebelum dipulihkan/digeser; dobel-klik mengembalikan nilai ini.
+  const initial = {
+    left: element.style.left ?? "",
+    top: element.style.top ?? "",
+    right: element.style.right ?? "",
+    bottom: element.style.bottom ?? "",
+    transform: element.style.transform ?? ""
+  };
+  const visibleHeight = (h: number): number => (options.keepVisible ? Math.min(h, options.keepVisible) : h);
 
-  if (storageKey) {
-    const saved = parseSavedPosition(readStorage(storageKey));
-    if (saved) {
-      placeAt(element, clampPosition(saved.left, saved.top, element.offsetWidth || 280, element.offsetHeight || 50, viewport(), margin));
-    }
+  let undock: (() => void) | null = null;
+  const enterDock = (): void => {
+    if (options.dock && !undock) undock = dockHud(element, options.dock);
+  };
+  const leaveDock = (): void => {
+    undock?.();
+    undock = null;
+  };
+
+  const saved = storageKey ? parseSavedPosition(readStorage(storageKey)) : null;
+  if (saved) {
+    placeAt(element, clampPosition(saved.left, saved.top, element.offsetWidth || 280, visibleHeight(element.offsetHeight || 50), viewport(), margin));
+  } else {
+    enterDock();
   }
 
   const onResize = (): void => {
@@ -116,17 +145,27 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
       window.removeEventListener("resize", onResize);
       return;
     }
-    if (!element.style.left) return;
+    if (!element.style.left || isDocked(element)) return;
     const currentLeft = parseInt(element.style.left, 10);
     const currentTop = parseInt(element.style.top, 10);
     if (Number.isNaN(currentLeft) || Number.isNaN(currentTop)) return;
     const rect = element.getBoundingClientRect();
-    const clamped = clampPosition(currentLeft, currentTop, rect.width, rect.height, viewport(), margin);
+    const clamped = clampPosition(currentLeft, currentTop, rect.width, visibleHeight(rect.height), viewport(), margin);
     if (clamped.left !== currentLeft) element.style.left = `${clamped.left}px`;
     if (clamped.top !== currentTop) element.style.top = `${clamped.top}px`;
   };
   window.addEventListener("resize", onResize);
-  const release = (): void => window.removeEventListener("resize", onResize);
+  const handleListeners: [string, EventListener][] = [];
+  const onHandle = <E extends Event>(type: string, fn: (e: E) => void): void => {
+    handle.addEventListener(type, fn as EventListener);
+    handleListeners.push([type, fn as EventListener]);
+  };
+  const release = (): void => {
+    window.removeEventListener("resize", onResize);
+    for (const [type, fn] of handleListeners) handle.removeEventListener(type, fn);
+    handleListeners.length = 0;
+    leaveDock();
+  };
 
   let isDragging = false;
   let hasMoved = false;
@@ -138,19 +177,20 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
   handle.style.cursor = "grab";
   handle.style.touchAction = "none";
 
-  handle.addEventListener("dblclick", (e) => {
+  onHandle<MouseEvent>("dblclick", (e) => {
     if (isNoDragTarget(e.target)) return;
     if (storageKey) {
       try { localStorage.removeItem(storageKey); } catch { /* abaikan */ }
     }
-    element.style.left = "";
-    element.style.top = "";
-    element.style.right = "";
-    element.style.bottom = "";
-    element.style.transform = "";
+    element.style.left = initial.left;
+    element.style.top = initial.top;
+    element.style.right = initial.right;
+    element.style.bottom = initial.bottom;
+    element.style.transform = initial.transform;
+    enterDock();
   });
 
-  handle.addEventListener("pointerdown", (e) => {
+  onHandle<PointerEvent>("pointerdown", (e) => {
     if (isNoDragTarget(e.target) || e.button !== 0) return;
     isDragging = true;
     hasMoved = false;
@@ -166,14 +206,17 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     document.body.style.userSelect = "none";
   });
 
-  handle.addEventListener("pointermove", (e) => {
+  onHandle<PointerEvent>("pointermove", (e) => {
     if (!isDragging) return;
     const deltaX = e.clientX - startX;
     const deltaY = e.clientY - startY;
-    if (!hasMoved && exceedsDragThreshold(deltaX, deltaY)) hasMoved = true;
+    if (!hasMoved && exceedsDragThreshold(deltaX, deltaY)) {
+      hasMoved = true;
+      leaveDock();
+    }
     if (!hasMoved) return;
     const rect = element.getBoundingClientRect();
-    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, rect.height, viewport(), margin));
+    placeAt(element, clampPosition(initialElemX + deltaX, initialElemY + deltaY, rect.width, visibleHeight(rect.height), viewport(), margin));
   });
 
   const endDrag = (e: PointerEvent): void => {
@@ -199,8 +242,8 @@ export function makeDraggable(element: HTMLElement | null, options: DraggableOpt
     window.addEventListener("click", suppressClick, true);
     setTimeout(() => window.removeEventListener("click", suppressClick, true), 80);
   };
-  handle.addEventListener("pointerup", endDrag);
-  handle.addEventListener("pointercancel", endDrag);
+  onHandle("pointerup", endDrag);
+  onHandle("pointercancel", endDrag);
   return release;
 }
 

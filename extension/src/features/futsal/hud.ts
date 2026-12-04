@@ -1,5 +1,7 @@
 // KampungSebelah - Futsal: HUD radar (presentasi & adapter DOM). Semua teks dinamis lewat textContent.
 import { makeDraggable } from "../../shared/draggable.ts";
+import { refreshDock } from "../../shared/hud-dock.ts";
+import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import { FIELD } from "./engine.ts";
 import { findMe, formatScoreLine, staminaLevel, type FutsalLiveState, type FutsalMode } from "./snapshot.ts";
@@ -108,10 +110,11 @@ function drawRadar(canvas: HTMLCanvasElement, state: FutsalLiveState): void {
 export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, life: Lifecycle): FutsalHud {
   const hud = document.createElement("div");
   hud.id = FUTSAL_HUD_ID;
-  hud.className = "ks-hud";
+  // Di atas overlay game futsal (canvas & dialog bawaan memakai z-index tinggi).
+  hud.className = "ks-hud ks-hud--top";
   hud.setAttribute("role", "region");
   hud.setAttribute("aria-labelledby", "ks-futsal-title");
-  hud.style.cssText = "position:fixed;--hud-top:min(68px,18dvh);top:var(--hud-top);right:var(--hud-gutter,14px);width:280px;z-index:2147483640;display:none;";
+  hud.style.cssText = "position:fixed;top:var(--hud-top,76px);right:var(--hud-gutter,16px);width:280px;display:none;";
 
   const header = document.createElement("header");
   header.className = "ks-hud__header";
@@ -124,13 +127,7 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   const body = document.createElement("div");
   body.id = "ks-futsal-body";
   body.className = "ks-hud__body ks-hud__stack";
-  const collapse = header.querySelector("button");
-  if (collapse) {
-    collapse.onclick = () => {
-      body.hidden = !body.hidden;
-      collapse.setAttribute("aria-expanded", String(!body.hidden));
-    };
-  }
+  bindMinimize({ button: header.querySelector("button"), body, storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY), mode: "hidden" });
   hud.append(header, body);
 
   const scoreEl = document.createElement("div");
@@ -201,13 +198,13 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   uploadRow.append(uploadCheck, uploadText);
   body.appendChild(uploadRow);
   const uploadStatusEl = document.createElement("div");
-  uploadStatusEl.style.cssText = "display:none;font-size:10px;color:var(--hud-muted);";
+  uploadStatusEl.style.cssText = "display:none;font-size:11px;color:var(--hud-muted);";
   body.appendChild(uploadStatusEl);
 
   const debugBoxEl = document.createElement("div");
   debugBoxEl.style.cssText = "display:none;padding:7px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid rgba(250,204,21,0.35);font-size:11px;line-height:1.45;color:#fef08a;";
   const debugTextEl = document.createElement("pre");
-  debugTextEl.style.cssText = "margin:0 0 6px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;color:#e2e8f0;";
+  debugTextEl.style.cssText = "margin:0 0 6px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--hud-text);";
   const telemetryLabel = "Unduh telemetri JSON";
   const btnCopyDebug = document.createElement("button");
   btnCopyDebug.type = "button";
@@ -221,12 +218,13 @@ export function createFutsalHud(mode: FutsalMode, handlers: FutsalHudHandlers, l
   document.body.appendChild(hud);
   life.add(() => hud.remove());
   // Geser & simpan posisi (kunci & format sama seperti sebelumnya) lewat util bersama.
-  life.add(makeDraggable(hud, { handle: header, storageKey: HUD_POS_STORAGE_KEY, margin: 4 }));
+  life.add(makeDraggable(hud, { handle: header, storageKey: HUD_POS_STORAGE_KEY, margin: 4, dock: { order: 5 } }));
 
   return {
     root: hud,
     setVisible(visible) {
       hud.style.display = visible ? "block" : "none";
+      refreshDock();
     },
     setMode(next) {
       modeSelect.value = next;

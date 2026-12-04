@@ -35,7 +35,11 @@
   scroll-padding-block-start: calc(var(--hud-height) + 24px);
   max-width: calc(100vw - 2 * var(--hud-inset));
   max-height: calc(100dvh - var(--hud-top, var(--hud-inset)) - var(--hud-inset));
+  /* Satu lapisan untuk semua HUD; dock (shared/hud-dock.ts) mencegah HUD saling menimpa. */
+  z-index: 999998;
 }
+/* Halaman game dengan overlay ber-z-index tinggi (futsal, berburu). */
+.ks-hud.ks-hud--top { z-index: 2147483640; }
 
 .ks-hud::-webkit-scrollbar { width: 5px; height: 5px; }
 .ks-hud::-webkit-scrollbar-thumb {
@@ -157,9 +161,10 @@
   outline-offset: -2px;
 }
 .ks-hud :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
-  accent-color: #38bdf8;
+  accent-color: var(--hud-accent);
   flex: none;
 }
+.ks-hud :is(input[type="checkbox"], input[type="radio"]) { margin: 0; }
 .ks-hud label:has(input:is([type="checkbox"], [type="radio"])) { min-height: 26px; cursor: pointer; }
 .ks-hud :is(button, input, select):disabled {
   cursor: not-allowed;
@@ -310,7 +315,7 @@
 #ks-diving-radar-hud .ks-diving-toggle:hover { background: var(--hud-raised); }
 #ks-diving-radar-hud .ks-diving-toggle > input { margin: 2px 0 0; flex: none; cursor: pointer; accent-color: var(--hud-accent); }
 #ks-diving-radar-hud .ks-diving-toggle__text { display: grid; gap: 1px; min-width: 0; font-size: 12px; color: var(--hud-text); }
-#ks-diving-radar-hud .ks-diving-toggle__text > small { font-size: 10.5px; color: var(--hud-muted); }
+#ks-diving-radar-hud .ks-diving-toggle__text > small { font-size: 11px; color: var(--hud-muted); }
 #ks-diving-radar-hud .ks-diving-toggle[data-tone="warn"] b { color: #fed7aa; }
 #ks-diving-radar-hud .ks-diving-toggle[data-tone="safe"] b { color: #86efac; }
 #ks-diving-radar-hud .ks-diving-sub {
@@ -327,7 +332,7 @@
 #ks-diving-radar-hud .ks-diving-seg--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #ks-diving-radar-hud .ks-diving-seg--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #ks-diving-radar-hud .ks-diving-seg > button { cursor: pointer; padding-inline: 4px; }
-#ks-diving-radar-hud .ks-diving-seg > button > small { display: block; font-size: 9.5px; opacity: 0.75; }
+#ks-diving-radar-hud .ks-diving-seg > button > small { display: block; font-size: 11px; opacity: 0.75; }
 #ks-diving-radar-hud .ks-diving-seg > button[aria-pressed="true"] {
   color: var(--hud-text);
   background: rgba(56, 189, 248, 0.18);
@@ -336,7 +341,7 @@
 #ks-diving-radar-hud .ks-diving-stat { display: grid; gap: 2px; padding: 5px 7px; border-radius: 6px; background: var(--hud-raised); }
 #ks-diving-radar-hud .ks-diving-stat__label { font-size: 11px; font-weight: 700; }
 #ks-diving-radar-hud .ks-diving-stat__value { font-size: 11px; font-weight: 800; }
-#ks-diving-radar-hud .ks-diving-stat__sub { font-size: 10px; color: var(--hud-muted); text-align: right; }
+#ks-diving-radar-hud .ks-diving-stat__sub { font-size: 11px; color: var(--hud-muted); text-align: right; }
 #ks-diving-radar-hud .ks-diving-toolbar { gap: 6px; }
 #ks-diving-radar-hud .ks-diving-list {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start;
@@ -359,6 +364,33 @@
   gap: 8px;
   min-width: 0;
 }
+.ks-hud__row--start { justify-content: flex-start; gap: 6px; }
+
+/* Utilitas kecil pengganti style inline di markup HUD (warna lewat token, bukan hex). */
+.ks-hud__list { display: grid; gap: 2px; }
+.ks-hud__inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ks-hud__strong { color: var(--hud-text); }
+.ks-hud__small { font-size: 11px; line-height: 1.4; }
+.ks-hud__label { font-size: 11px; font-weight: 700; color: var(--hud-muted); }
+.ks-hud__divider { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.ks-hud__panel {
+  background: var(--hud-surface);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ks-hud__scroll { overflow-y: auto; overscroll-behavior: contain; }
+.ks-hud__ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ks-hud__grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; }
+.ks-hud__tone-muted { color: var(--hud-muted); }
+.ks-hud__tone-ok { color: var(--hud-success); }
+.ks-hud__tone-warn { color: var(--hud-warning); }
+.ks-hud__tone-danger { color: var(--hud-danger); }
+.ks-hud__tone-accent { color: var(--hud-accent); }
+.ks-hud .ks-hud__num { width: 64px; text-align: right; }
+.ks-hud__options--single { grid-template-columns: 1fr; }
+.ks-hud__actions--pair { grid-template-columns: 1fr auto; }
 
 .ks-hud .ks-hud__status {
   position: relative;
@@ -532,3 +564,104 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
+
+/* Berburu: tata letak HUD (dulu style inline di berburu/hud.ts). */
+#ks-berburu-hud #ks-berburu-body { flex-direction: column; gap: 8px; }
+#ks-berburu-hud .ks-bb-radar-wrap {
+  display: flex; align-items: center; gap: 10px; padding: 7px;
+  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: 10px;
+}
+#ks-berburu-hud #ks-berburu-radar {
+  flex-shrink: 0; border-radius: 50%;
+  background: var(--hud-surface); border: 1px solid var(--hud-control);
+}
+#ks-berburu-hud .ks-bb-readout { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+#ks-berburu-hud #ks-berburu-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; color: var(--hud-muted); }
+#ks-berburu-hud .ks-bb-span2 { grid-column: span 2; }
+#ks-berburu-hud .ks-bb-card {
+  background: var(--hud-surface); border: 1px solid var(--hud-control); border-radius: 8px; overflow: hidden;
+}
+#ks-berburu-hud #ks-bb-plan-toggle {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; font-weight: 700;
+}
+#ks-berburu-hud #ks-bb-plan-body { flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid var(--hud-control); }
+#ks-berburu-hud .ks-bb-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+#ks-berburu-hud .ks-bb-plan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 12px; }
+#ks-berburu-hud .ks-bb-plan-opts {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-size: 12px; color: var(--hud-muted);
+}
+#ks-berburu-hud .ks-bb-plan-opts > label { display: flex; align-items: center; gap: 4px; }
+#ks-berburu-hud #ks-bb-plan-apply { width: 100%; font-weight: 700; }
+#ks-berburu-hud .ks-bb-sum-row { display: flex; justify-content: space-between; }
+#ks-berburu-hud .ks-bb-sum-total {
+  align-items: center; margin-top: 2px; padding-top: 3px; border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+#ks-berburu-hud .ks-bb-profit { font-weight: 700; }
+#ks-berburu-hud .ks-bb-sum-warn { margin-top: 3px; }
+#ks-berburu-hud .ks-bb-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+#ks-berburu-hud .ks-bb-toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#ks-berburu-hud #ks-berburu-list { display: flex; flex-direction: column; gap: 5px; max-height: 240px; }
+#ks-berburu-hud .ks-bb-empty { text-align: center; padding: 8px; }
+#ks-berburu-hud .ks-bb-animal {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 7px;
+}
+#ks-berburu-hud .ks-bb-animal__main { flex: 1; min-width: 0; }
+#ks-berburu-hud .ks-bb-animal__name { font-weight: 600; }
+#ks-berburu-hud .ks-bb-animal__actions { display: flex; gap: 4px; flex-shrink: 0; }
+#ks-berburu-hud :is(.ks-bb-aim-one, .ks-bb-walk-one) {
+  border: none; border-radius: 5px; padding: 4px 7px; font-size: 11px;
+  background: var(--hud-raised); color: var(--hud-text);
+}
+#ks-berburu-hud .ks-bb-aim-one { background: #0284c7; color: #fff; }
+
+/* Airsoft: tata letak HUD (dulu style inline di airsoft/hud.ts). */
+#ks-airsoft-hud #ks-as-tiket { font-weight: 700; color: var(--hud-warning); margin-bottom: 4px; }
+#ks-airsoft-hud :is(#ks-as-ruang, #ks-as-laga, #ks-as-rekap) { margin-bottom: 6px; }
+#ks-airsoft-hud #ks-as-rekap { font-size: 12px; }
+#ks-airsoft-hud .ks-as-radar { border-top: 1px solid var(--hud-control); padding-top: 6px; margin-bottom: 6px; }
+#ks-airsoft-hud .ks-as-radar__head { margin-bottom: 4px; }
+#ks-airsoft-hud .ks-as-radar__title { font-size: 12px; font-weight: 700; }
+#ks-airsoft-hud #ks-as-3d-status { font-size: 12px; color: var(--hud-muted); }
+#ks-airsoft-hud #ks-as-3d-status[data-tone="ok"] { color: var(--hud-success); }
+#ks-airsoft-hud #ks-as-3d-status[data-tone="warn"] { color: var(--hud-warning); }
+#ks-airsoft-hud .ks-as-opts {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; margin-bottom: 5px;
+  font-size: 12px; color: var(--hud-muted);
+}
+#ks-airsoft-hud .ks-as-alerts {
+  display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px;
+  font-size: 12px; color: var(--hud-muted);
+}
+#ks-airsoft-hud :is(.ks-as-opts, .ks-as-alerts) > label { display: flex; align-items: center; gap: 6px; }
+#ks-airsoft-hud #ks-as-radar-list { max-height: 115px; padding: 4px 6px; }
+#ks-airsoft-hud #ks-as-warn {
+  width: 42px; padding: 1px 3px; border-radius: 4px;
+  background: var(--hud-surface); color: var(--hud-text); border: 1px solid var(--hud-control);
+}
+#ks-airsoft-hud .ks-as-actions { display: flex; gap: 6px; }
+#ks-airsoft-hud #ks-as-refresh { flex: 1; }
+
+/* Diving: kompas & daftar (dulu style inline di diving/hud.ts). */
+#ks-compass-hud #ks-compass-drag-handle {
+  display: flex; align-items: center; justify-content: center; padding: 0 2px 0 4px;
+  opacity: 0.65; font-size: 13px; color: #00e5ff; cursor: grab; user-select: none;
+}
+#ks-compass-hud #ks-arrow-box {
+  width: 44px; height: 44px; flex: none;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+#ks-compass-hud #ks-arrow-svg { fill: #00e5ff; transform: rotate(0deg); }
+#ks-diving-radar-hud #ks-radar-content { flex: 1; overflow-y: auto; }
+#ks-diving-radar-hud .ks-diving-spawn { display: flex; justify-content: space-between; gap: 6px; }
+#ks-diving-radar-hud .ks-diving-spawn__total { font-weight: 700; color: #bae6fd; margin-bottom: 2px; }
+#ks-diving-radar-hud .ks-diving-dim { color: #64748b; }
+#ks-diving-radar-hud .ks-diving-rank {
+  margin-right: 4px; padding: 1px 4px; border-radius: 3px; font-size: 11px;
+  background: rgba(56, 189, 248, 0.2); color: var(--hud-accent);
+}
+#ks-diving-radar-hud .ks-diving-item__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
+#ks-diving-radar-hud .ks-diving-item__name { font-weight: 700; }
+#ks-diving-radar-hud .ks-diving-item__dist { font-size: 11px; font-weight: 700; color: var(--hud-accent); }
+#ks-diving-radar-hud .ks-diving-item__line { display: block; font-size: 11px; }

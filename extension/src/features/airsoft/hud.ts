@@ -1,5 +1,7 @@
 // KampungSebelah - Radar & Sniper Airsoft HUD (presentasi & adapter DOM)
 import { makeDraggable } from "../../shared/draggable.ts";
+import { refreshDock } from "../../shared/hud-dock.ts";
+import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import {
@@ -67,7 +69,7 @@ export function createAirsoftHud(
   hud.setAttribute?.("aria-labelledby", "ks-airsoft-hud-title");
   hud.setAttribute?.("role", "region");
   hud.style.cssText =
-    "position:fixed;--hud-top:min(90px, 18dvh);top:var(--hud-top);right:var(--hud-gutter, 18px);width:300px;z-index:999998;display:none;";
+    "position:fixed;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:300px;display:none;";
 
   // Klik di HUD tidak boleh ikut menembak / mengunci pointer di kanvas game.
   for (const ev of ["pointerdown", "mousedown", "click", "touchstart"] as const) {
@@ -85,42 +87,42 @@ export function createAirsoftHud(
       </div>
     </header>
     <div id="ks-as-body" class="ks-hud__body">
-      <div id="ks-as-tiket" style="font-weight:bold;color:#facc15;margin-bottom:4px;">🎟 Tiket: -</div>
-      <div id="ks-as-ruang" style="color:var(--hud-muted);margin-bottom:6px;">-</div>
-      <div id="ks-as-laga" style="font-size:12px;background:var(--hud-surface);padding:5px 7px;border-radius:5px;margin-bottom:6px;line-height:1.45;" role="status">-</div>
-      <div style="border-top:1px solid var(--hud-control);padding-top:6px;margin-bottom:6px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-          <span style="font-weight:bold;color:#4ade80;font-size:12px;">🎯 Radar & Sniper 3D</span>
-          <span id="ks-as-3d-status" style="font-size:12px;color:var(--hud-muted);">Menunggu arena...</span>
+      <div id="ks-as-tiket">🎟 Tiket: -</div>
+      <div id="ks-as-ruang" class="ks-hud__tone-muted">-</div>
+      <div id="ks-as-laga" class="ks-hud__panel" role="status">-</div>
+      <div class="ks-as-radar">
+        <div class="ks-hud__row ks-as-radar__head">
+          <span class="ks-as-radar__title ks-hud__tone-ok">🎯 Radar & Sniper 3D</span>
+          <span id="ks-as-3d-status" data-tone="muted">Menunggu arena...</span>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 6px;font-size:12px;color:var(--hud-muted);margin-bottom:5px;">
-          <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-esp2d" style="margin:0;"> ESP 2D</label>
-          <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-chams3d" style="margin:0;"> Chams 3D</label>
-          <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoaim" style="margin:0;"> Auto-Bidik</label>
-          <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoshoot" style="margin:0;"> Auto-Tembak</label>
-          <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-autoreload" style="margin:0;"> Auto-Reload</label>
-          <label style="display:flex;gap:4px;align-items:center;">Target:
+        <div class="ks-as-opts">
+          <label><input type="checkbox" id="ks-as-esp2d"> ESP 2D</label>
+          <label><input type="checkbox" id="ks-as-chams3d"> Chams 3D</label>
+          <label><input type="checkbox" id="ks-as-autoaim"> Auto-Bidik</label>
+          <label><input type="checkbox" id="ks-as-autoshoot"> Auto-Tembak</label>
+          <label><input type="checkbox" id="ks-as-autoreload"> Auto-Reload</label>
+          <label>Target:
             <select id="ks-as-zona">
               <option value="dada">Dada</option>
               <option value="kepala">Kepala</option>
             </select>
           </label>
         </div>
-        <div id="ks-as-radar-list" style="max-height:115px;overflow-y:auto;background:var(--hud-surface);border-radius:5px;padding:4px 6px;font-size:12px;line-height:1.45;color:var(--hud-muted);">
+        <div id="ks-as-radar-list" class="ks-hud__panel ks-hud__scroll ks-hud__tone-muted">
           Belum ada target terdeteksi.
         </div>
       </div>
-      <div id="ks-as-rekap" style="color:var(--hud-muted);font-size:12px;margin-bottom:6px;">-</div>
-      <div style="display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--hud-muted);margin-bottom:6px;">
-        <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-poll" style="margin:0;"> Pantau loket (GET tiap 60 dtk)</label>
-        <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-start" style="margin:0;"> Ingatkan saat laga akan mulai</label>
-        <label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="checkbox" id="ks-as-beep" style="margin:0;"> Bunyi pengingat</label>
-        <label style="display:flex;gap:6px;align-items:center;">Ingatkan tiket sisa
-          <input type="number" id="ks-as-warn" min="0" max="60" style="width:42px;background:var(--hud-surface);color:var(--hud-text);border:1px solid var(--hud-control);border-radius:4px;padding:1px 3px;"> menit</label>
+      <div id="ks-as-rekap" class="ks-hud__tone-muted">-</div>
+      <div class="ks-as-alerts">
+        <label><input type="checkbox" id="ks-as-poll"> Pantau loket (GET tiap 60 dtk)</label>
+        <label><input type="checkbox" id="ks-as-start"> Ingatkan saat laga akan mulai</label>
+        <label><input type="checkbox" id="ks-as-beep"> Bunyi pengingat</label>
+        <label>Ingatkan tiket sisa
+          <input type="number" id="ks-as-warn" min="0" max="60"> menit</label>
       </div>
-      <div style="display:flex;gap:6px;">
-        <button type="button" id="ks-as-refresh" style="flex:1;cursor:pointer;" class="ks-hud__primary">🔄 Cek loket</button>
-        <button type="button" id="ks-as-reset" style="cursor:pointer;">Hapus riwayat</button>
+      <div class="ks-as-actions">
+        <button type="button" id="ks-as-refresh" class="ks-hud__primary">🔄 Cek loket</button>
+        <button type="button" id="ks-as-reset">Hapus riwayat</button>
       </div>
     </div>
   `;
@@ -131,7 +133,7 @@ export function createAirsoftHud(
   });
 
   const header = (hud.querySelector?.("#ks-as-header") ?? document.getElementById("ks-as-header")) as HTMLElement | null;
-  life.add(makeDraggable(hud, { handle: header ?? undefined, storageKey: HUD_POS_STORAGE_KEY, margin: 8 }));
+  life.add(makeDraggable(hud, { handle: header ?? undefined, storageKey: HUD_POS_STORAGE_KEY, margin: 8, dock: { order: 5 } }));
 
   const q = (id: string): HTMLElement | null =>
     (hud.querySelector?.(`#${id}`) ?? document.getElementById(id)) as HTMLElement | null;
@@ -183,16 +185,7 @@ export function createAirsoftHud(
   const resetBtn = q("ks-as-reset");
   if (resetBtn) resetBtn.onclick = () => handlers.onResetHistory();
 
-  let minimized = false;
-  const minBtn = q("ks-as-min");
-  const bodyEl = q("ks-as-body");
-  if (minBtn) {
-    minBtn.onclick = () => {
-      minimized = !minimized;
-      if (bodyEl) bodyEl.style.display = minimized ? "none" : "";
-      minBtn.ariaExpanded = String(!minimized);
-    };
-  }
+  bindMinimize({ button: q("ks-as-min"), body: q("ks-as-body"), storageKey: minimizeStorageKey(HUD_POS_STORAGE_KEY) });
 
   const closeBtn = q("ks-as-close");
   if (closeBtn) closeBtn.onclick = () => handlers.onClose();
@@ -205,7 +198,7 @@ export function createAirsoftHud(
 
     if (!snap3d || !snap3d.ready) {
       statusEl.textContent = "Menunggu arena...";
-      statusEl.style.color = "#94a3b8";
+      statusEl.dataset.tone = "muted";
       listEl.textContent = "Masuk laga atau latihan untuk melihat radar 3D.";
       return;
     }
@@ -213,7 +206,7 @@ export function createAirsoftHud(
     statusEl.textContent = snap3d.mode === "latihan"
       ? `Latihan (${snap3d.targets.length} sasaran)`
       : `Laga · ${snap3d.st} (${snap3d.targets.length} lawan)`;
-    statusEl.style.color = snap3d.st === "main" ? "#4ade80" : "#facc15";
+    statusEl.dataset.tone = snap3d.st === "main" ? "ok" : "warn";
 
     if (!snap3d.targets || snap3d.targets.length === 0) {
       listEl.textContent = snap3d.mode === "latihan" ? "Semua sasaran jatuh." : "Belum ada lawan aktif.";
@@ -225,10 +218,10 @@ export function createAirsoftHud(
       const dir = computeRelativeDirection(t.relAngle);
       const dist = Math.round(t.dist);
       const losBadge = t.los
-        ? '<span style="color:#4ade80;">[LOS]</span>'
-        : '<span style="color:#f59e0b;">[HALANG]</span>';
+        ? '<span class="ks-hud__tone-ok">[LOS]</span>'
+        : '<span class="ks-hud__tone-warn">[HALANG]</span>';
       const jkBadge = t.jongkok ? " [JK]" : "";
-      const lockBadge = best && best.id === t.id && currentCfg.autoAim ? ' <span style="color:#f87171;">🎯</span>' : "";
+      const lockBadge = best && best.id === t.id && currentCfg.autoAim ? ' <span class="ks-hud__tone-danger">🎯</span>' : "";
       return `<div>${escapeHtml(t.nama)} · ${dist}m ${escapeHtml(dir)} ${losBadge}${jkBadge}${lockBadge}</div>`;
     }).join("");
   }
@@ -238,6 +231,7 @@ export function createAirsoftHud(
 
     setDisplay(shown: boolean): void {
       hud.style.display = shown ? "block" : "none";
+      refreshDock();
     },
 
     isShown(): boolean {

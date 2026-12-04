@@ -1,14 +1,13 @@
 // Auto-Ojol HUD: markup statis, render state, dan adapter DOM. Listener dan penutup didaftarkan
 // ke lifecycle pemilik sehingga stop() mencabut HUD dan seluruh listenernya.
-import { makeDraggable, NO_DRAG_SELECTOR } from "../../shared/draggable.ts";
-import { escapeHtml } from "../../shared/html.ts";
+import { makeDraggable } from "../../shared/draggable.ts";
+import { refreshDock } from "../../shared/hud-dock.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
 import type { OjolBars } from "./engine.ts";
 
 export const OJOL_HUD_ID = "ks-ojol-hud";
 export const OJOL_HUD_POS_KEY = "ks_hud_pos_ojol";
-/** Posisi bawaan HUD (dipulihkan saat dobel-klik header). */
-const DEFAULT_GUTTER = "24px";
 
 export interface OjolHudHandlers {
   onToggleRun(): void;
@@ -87,13 +86,13 @@ const HUD_HTML = `
           <span id="ks-ojol-val-kuota" class="ks-hud__meter-value">--%</span>
           <div class="ks-hud__meter-track"><div id="ks-ojol-bar-kuota" class="ks-hud__meter-fill"></div></div>
         </div>
-      <label class="ks-hud__row" style="justify-content:flex-start;gap:6px;">
-        <input type="checkbox" id="ks-ojol-chk-auto-kebutuhan" style="margin:0;" />
+      <label class="ks-hud__row ks-hud__row--start">
+        <input type="checkbox" id="ks-ojol-chk-auto-kebutuhan" />
         <span>Isi otomatis saat menipis</span>
       </label>
     </div>
 
-    <div class="ks-hud__meta">Rute: <span id="ks-ojol-last-route" style="color:var(--hud-text);">-</span></div>
+    <div class="ks-hud__meta">Rute: <span id="ks-ojol-last-route" class="ks-hud__strong">-</span></div>
 
     <div class="ks-hud__actions">
       <button type="button" id="ks-ojol-btn-start" class="ks-hud__primary">▶ Mulai Narik</button>
@@ -118,21 +117,13 @@ export function createOjolHud(handlers: OjolHudHandlers, life: Lifecycle): OjolH
   hud.className = "ks-hud";
   hud.setAttribute?.("aria-labelledby", "ks-ojol-hud-title");
   hud.setAttribute?.("role", "region");
-  hud.style.cssText = "position:fixed;display:none;bottom:var(--hud-gutter, 24px);right:var(--hud-gutter, 24px);width:334px;z-index:999999;";
+  hud.style.cssText = "position:fixed;display:none;top:var(--hud-top, 76px);right:var(--hud-gutter, 16px);width:334px;";
   hud.innerHTML = HUD_HTML;
   document.body.appendChild(hud);
   life.add(() => hud.remove());
 
   const header = byId("ks-ojol-header");
-  if (header) {
-    life.add(makeDraggable(hud, { handle: header, storageKey: OJOL_HUD_POS_KEY }));
-    // makeDraggable mengosongkan posisi saat dobel-klik; HUD ini kembali ke pojok kanan-bawah.
-    life.listen<MouseEvent>(header, "dblclick", (e) => {
-      if (e.target instanceof Element && e.target.closest(NO_DRAG_SELECTOR)) return;
-      hud.style.right = DEFAULT_GUTTER;
-      hud.style.bottom = DEFAULT_GUTTER;
-    });
-  }
+  if (header) life.add(makeDraggable(hud, { handle: header, storageKey: OJOL_HUD_POS_KEY, dock: { order: 10 } }));
 
   const btnStart = byId<HTMLButtonElement>("ks-ojol-btn-start");
   if (btnStart) btnStart.onclick = () => handlers.onToggleRun();
@@ -142,16 +133,8 @@ export function createOjolHud(handlers: OjolHudHandlers, life: Lifecycle): OjolH
   const chkAutoKebutuhan = byId<HTMLInputElement>("ks-ojol-chk-auto-kebutuhan");
   if (chkAutoKebutuhan) chkAutoKebutuhan.onchange = () => handlers.onToggleAutoKebutuhan(!!chkAutoKebutuhan.checked);
 
-  let minimized = false;
-  const toggleMin = byId<HTMLButtonElement>("ks-ojol-toggle-min");
-  if (toggleMin) {
-    toggleMin.onclick = () => {
-      minimized = !minimized;
-      const body = byId("ks-ojol-body");
-      if (body) body.style.display = minimized ? "none" : "";
-      toggleMin.ariaExpanded = String(!minimized);
-    };
-  }
+  bindMinimize({ button: byId("ks-ojol-toggle-min"), body: byId("ks-ojol-body"), storageKey: minimizeStorageKey(OJOL_HUD_POS_KEY) });
+  const renderLogs = createLogRenderer(byId("ks-ojol-log-list"));
   const closeHudBtn = byId<HTMLButtonElement>("ks-ojol-close-hud");
   if (closeHudBtn) closeHudBtn.onclick = () => handlers.onClose();
 
@@ -169,6 +152,7 @@ export function createOjolHud(handlers: OjolHudHandlers, life: Lifecycle): OjolH
   return {
     setVisible(visible) {
       hud.style.display = visible ? "block" : "none";
+      refreshDock();
     },
     update(state) {
       const badge = byId("ks-ojol-badge-status");
@@ -197,10 +181,6 @@ export function createOjolHud(handlers: OjolHudHandlers, life: Lifecycle): OjolH
       if (statKoin) statKoin.textContent = `+${(state.totalEarnedKoin / 1000).toFixed(1)} 🪙`;
       if (lastRoute) lastRoute.textContent = state.lastRoute || "-";
     },
-    // Log memuat teks dari server (nama toko, pesan error): selalu di-escape sebelum masuk innerHTML.
-    renderLogs(logs) {
-      const logList = byId("ks-ojol-log-list");
-      if (logList) logList.innerHTML = logs.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
-    }
+    renderLogs
   };
 }

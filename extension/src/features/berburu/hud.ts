@@ -59,29 +59,29 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
             <button id="ks-berburu-min" class="ks-hud__icon" type="button" aria-label="Lipat atau buka panel" aria-controls="ks-berburu-body" aria-expanded="true"></button>
           </div>
         </header>
-        <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;flex-direction:column;gap:8px;">
+        <div id="ks-berburu-body" class="ks-hud__body" style="display:flex;">
           <div id="ks-berburu-alert" class="ks-hud__alert" role="alert" style="display:none;"></div>
-          <div style="display:flex;align-items:center;gap:10px;background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:10px;padding:7px;">
-            <canvas id="ks-berburu-radar" width="116" height="116" style="flex-shrink:0;border-radius:50%;background:var(--hud-surface);border:1px solid var(--hud-control);"></canvas>
-            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;font-size:12px;">
-              <div id="ks-berburu-stats" style="display:grid;grid-template-columns:1fr 1fr;gap:3px 6px;color:var(--hud-muted);">
-                <span style="grid-column:span 2;">Menunggu hutan 3D...</span>
+          <div class="ks-bb-radar-wrap">
+            <canvas id="ks-berburu-radar" width="116" height="116"></canvas>
+            <div class="ks-bb-readout">
+              <div id="ks-berburu-stats">
+                <span class="ks-bb-span2">Menunggu hutan 3D...</span>
               </div>
-              <div id="ks-berburu-compass" style="font-size:12px;color:var(--hud-accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🧭 Radar siap</div>
-              <div id="ks-berburu-autostatus" style="font-size:12px;color:#4ade80;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" aria-live="polite">Mode: Manual</div>
+              <div id="ks-berburu-compass" class="ks-hud__ellipsis ks-hud__tone-accent">🧭 Radar siap</div>
+              <div id="ks-berburu-autostatus" class="ks-hud__ellipsis ks-hud__tone-ok" aria-live="polite">Mode: Manual</div>
             </div>
           </div>
-          <div style="background:var(--hud-surface);border:1px solid var(--hud-control);border-radius:8px;overflow:hidden;">
-            <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:700;">
+          <div class="ks-bb-card">
+            <button type="button" id="ks-bb-plan-toggle" aria-controls="ks-bb-plan-body" aria-expanded="false">
               <span>📋 Rencana &amp; Estimasi Profit</span>
-              <span id="ks-bb-plan-badge" style="color:var(--hud-success);">+44.5k</span>
+              <span id="ks-bb-plan-badge" class="ks-hud__tone-ok">+44.5k</span>
             </button>
-            <div id="ks-bb-plan-body" style="padding:8px;display:none;flex-direction:column;gap:6px;border-top:1px solid var(--hud-control);">
-              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
-                ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button type="button" class="ks-bb-preset" data-preset="${escapeHtml(p.id)}" style="cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(p.label)}</button>`).join("")}
+            <div id="ks-bb-plan-body" style="display:none;">
+              <div class="ks-bb-presets">
+                ${Object.values(HUNTING_PLAN_PRESETS).map((p) => `<button type="button" class="ks-bb-preset ks-hud__ellipsis" data-preset="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`).join("")}
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:12px;">
-                <label class="ks-hud__field" style="grid-column:span 2;">
+              <div class="ks-bb-plan-grid">
+                <label class="ks-hud__field ks-bb-span2">
                   <span>🐗 Celeng (13k, max 2)</span>
                   <input id="ks-bb-plan-celeng" type="number" min="0" max="5" value="${num(planDraft.celeng)}" class="ks-bb-num">
                 </label>
@@ -102,12 +102,12 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
                   <input id="ks-bb-plan-tikus" type="number" min="0" max="5" value="${num(planDraft.tikus)}" class="ks-bb-num">
                 </label>
               </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--hud-muted);">
-                <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+              <div class="ks-bb-plan-opts">
+                <label>
                   <input id="ks-bb-plan-izin" type="checkbox" ${planDraft.pakaiIzin ? "checked" : ""}>
                   <span>Izin Hutan (5k)</span>
                 </label>
-                <label style="display:flex;align-items:center;gap:4px;">
+                <label>
                   <span>Peluru/ekor:</span>
                   <select id="ks-bb-plan-peluru">
                     <option value="1" ${planDraft.peluruPerSatwa === 1 ? "selected" : ""}>1x (Tepat)</option>
@@ -116,62 +116,66 @@ export function hudMarkup(planDraft: PlanDraft, toggles: HudToggles): string {
                   </select>
                 </label>
               </div>
-              <div id="ks-bb-plan-summary" style="background:var(--hud-surface);border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.45;"></div>
-              <button type="button" id="ks-bb-plan-apply" style="width:100%;cursor:pointer;font-weight:700;">✅ Terapkan Rencana &amp; Filter</button>
+              <div id="ks-bb-plan-summary" class="ks-hud__panel"></div>
+              <button type="button" id="ks-bb-plan-apply">✅ Terapkan Rencana &amp; Filter</button>
             </div>
           </div>
-          <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            <button type="button" class="ks-bb-flt" data-flt="celeng" style="cursor:pointer;">🐗 Celeng</button>
-            <button type="button" class="ks-bb-flt" data-flt="babi" style="cursor:pointer;font-weight:600;">🐗 Babi</button>
-            <button type="button" class="ks-bb-flt" data-flt="high-roi" style="cursor:pointer;">🔥 Cuan</button>
-            <button type="button" class="ks-bb-flt" data-flt="ayam" style="cursor:pointer;">🐔 Ayam</button>
-            <button type="button" class="ks-bb-flt" data-flt="all" style="cursor:pointer;">Semua</button>
+          <div class="ks-bb-filters">
+            <button type="button" class="ks-bb-flt" data-flt="celeng">🐗 Celeng</button>
+            <button type="button" class="ks-bb-flt" data-flt="babi">🐗 Babi</button>
+            <button type="button" class="ks-bb-flt" data-flt="high-roi">🔥 Cuan</button>
+            <button type="button" class="ks-bb-flt" data-flt="ayam">🐔 Ayam</button>
+            <button type="button" class="ks-bb-flt" data-flt="all">Semua</button>
           </div>
           ${toggleButton("ks-bb-autohunt", "autoHunt", toggles.autoHunt, "ks-hud__primary")}
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <div class="ks-bb-toggles">
             ${toggleButton("ks-bb-autoaim", "autoAim", toggles.autoAim)}
             ${toggleButton("ks-bb-autoshoot", "autoShoot", toggles.autoShoot)}
             ${toggleButton("ks-bb-autoambil", "autoAmbil", toggles.autoAmbil)}
             ${toggleButton("ks-bb-esp2d", "esp2d", toggles.esp2d)}
             ${toggleButton("ks-bb-chams3d", "chams3d", toggles.chams3d)}
           </div>
-          <div id="ks-berburu-list" style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;"></div>
+          <div id="ks-berburu-list" class="ks-hud__scroll"></div>
         </div>
       `;
 }
 
 export const profitColor = (netProfit: number): string =>
-  netProfit > 0 ? "#4ade80" : netProfit < 0 ? "#f87171" : "#facc15";
+  netProfit > 0 ? "var(--hud-success)" : netProfit < 0 ? "var(--hud-danger)" : "var(--hud-warning)";
+
+/** Kelas warna (token) untuk nilai profit. */
+const profitTone = (netProfit: number): string =>
+  netProfit > 0 ? "ks-hud__tone-ok" : netProfit < 0 ? "ks-hud__tone-danger" : "ks-hud__tone-warn";
 
 export const profitBadge = (netProfit: number): string => `${netProfit > 0 ? "+" : ""}${netProfit}k`;
 
 /** Ringkasan rencana (isi #ks-bb-plan-summary). */
 export function planSummaryHtml(plan: HuntingPlan): string {
   const sign = plan.netProfit > 0 ? "+" : "";
-  const color = profitColor(plan.netProfit);
+  const tone = profitTone(plan.netProfit);
   const firstWarning = plan.warnings[0];
   const warnHtml = firstWarning !== undefined
-    ? `<div style="color:#fbbf24;font-size:10px;margin-top:3px;">⚠️ ${escapeHtml(firstWarning)}</div>`
+    ? `<div class="ks-hud__small ks-hud__tone-warn ks-bb-sum-warn">⚠️ ${escapeHtml(firstWarning)}</div>`
     : "";
   return `
-            <div style="display:flex;justify-content:space-between;">
+            <div class="ks-bb-sum-row">
               <span>Target: <b>${plan.totalTarget}/${berburuEconomy().kuotaHarianWarga}</b> (${plan.totalPorsi} porsi)</span>
               <span>Peluru: <b>${plan.estimasiPeluru}</b> (${plan.packPeluru} pack)</span>
             </div>
-            <div style="display:flex;justify-content:space-between;">
+            <div class="ks-bb-sum-row">
               <span>Omzet: <b>${plan.omzetKoin}k</b></span>
               <span>Biaya: <b>${plan.totalBiaya}k</b> (Izin ${plan.biayaIzin}k + Plr ${plan.biayaPeluru}k)</span>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;padding-top:3px;border-top:1px solid rgba(255,255,255,0.08);">
+            <div class="ks-bb-sum-row ks-bb-sum-total">
               <span>Estimasi Profit:</span>
-              <span style="font-weight:700;color:${color};">${sign}${plan.netProfit}k (${plan.roiPersen}% ROI · ${plan.statusLabel})</span>
+              <span class="ks-bb-profit ${tone}">${sign}${plan.netProfit}k (${plan.roiPersen}% ROI · ${plan.statusLabel})</span>
             </div>
             ${warnHtml}
           `;
 }
 
-export const WAITING_STATS_HTML = `<span style="grid-column:span 2;">Masuk ke hutan buru (atau mode Latihan) untuk mengaktifkan radar.</span>`;
-export const EMPTY_LIST_HTML = `<div class="ks-hud__meta" style="text-align:center;padding:8px;">Tidak ada satwa pada filter ini.</div>`;
+export const WAITING_STATS_HTML = `<span class="ks-bb-span2">Masuk ke hutan buru (atau mode Latihan) untuk mengaktifkan radar.</span>`;
+export const EMPTY_LIST_HTML = `<div class="ks-hud__meta ks-bb-empty">Tidak ada satwa pada filter ini.</div>`;
 
 /** Statistik pemain (isi #ks-berburu-stats) untuk snapshot siap. */
 export function statsHtml(snap: BerburuSnapshot): string {
@@ -179,10 +183,10 @@ export function statsHtml(snap: BerburuSnapshot): string {
   const windSpeed = (snap.wind?.laju || 0).toFixed(1);
   const kokangTxt = st.kokang != null ? "⏳ Kokang" : ((st.peluru ?? NaN) > 0 ? "✅ Siap" : "❌ Habis");
   const soundLevel = getSoundLevel(st.suara);
-  const soundColor =
-    soundLevel === "Berisik" ? "#f87171" :
-    soundLevel === "Terdengar" ? "#fbbf24" :
-    soundLevel === "Pelan" ? "#38bdf8" : "#4ade80";
+  const soundTone =
+    soundLevel === "Berisik" ? "ks-hud__tone-danger" :
+    soundLevel === "Terdengar" ? "ks-hud__tone-warn" :
+    soundLevel === "Pelan" ? "ks-hud__tone-accent" : "ks-hud__tone-ok";
   const coverTag = st.diSemak ? " 🌿" : st.diAir ? " 💧" : "";
   const animalSummary = summarizeAnimalStatuses(snap.animals);
   const statusSummaryParts: string[] = [];
@@ -194,7 +198,7 @@ export function statsHtml(snap: BerburuSnapshot): string {
   return `
         <div>🔫 <b>${st.peluru ?? 0}</b> · ${kokangTxt}</div>
         <div>💨 <b>${windSpeed} m/s</b> · 🧍 ${escapeHtml(st.sikap || "-")}</div>
-        <div>🔊 <b style="color:${soundColor};">${soundLevel}</b> (${Math.round(st.suara || 0)}m${coverTag})</div>
+        <div>🔊 <b class="${soundTone}">${soundLevel}</b> (${Math.round(st.suara || 0)}m${coverTag})</div>
         <div>🐾 <b>${statusSummaryTxt}</b></div>
       `;
 }
@@ -214,14 +218,14 @@ function animalRowHtml(a: BerburuAnimal): string {
   const waspadaPct = (a.waspada ?? NaN) > 0 ? ` ${Math.round((a.waspada ?? 0) * 100)}%` : "";
   const speedTag = a.hidup && (a.laju || 0) > 0.3 ? ` · ${a.laju}m/s` : "";
   const statusBadge = !a.hidup
-    ? `<span style="color:#4ade80;font-weight:700;">💀 MATI</span>`
+    ? `<b class="ks-hud__tone-ok">💀 MATI</b>`
     : a.keadaan === "seruduk"
-    ? `<span style="color:#f87171;font-weight:700;">⚠️ SERUDUK</span>`
+    ? `<b class="ks-hud__tone-danger">⚠️ SERUDUK</b>`
     : a.keadaan === "kabur"
-    ? `<span style="color:#fbbf24;">💨 Kabur${speedTag}</span>`
+    ? `<span class="ks-hud__tone-warn">💨 Kabur${speedTag}</span>`
     : a.keadaan === "waspada"
-    ? `<span style="color:#facc15;">👀 Waspada${waspadaPct}${speedTag}</span>`
-    : `<span style="color:#94a3b8;">🌿 Tenang${speedTag}</span>`;
+    ? `<span class="ks-hud__tone-warn">👀 Waspada${waspadaPct}${speedTag}</span>`
+    : `<span class="ks-hud__tone-muted">🌿 Tenang${speedTag}</span>`;
 
   const losIcon = !a.hidup
     ? "📦"
@@ -231,22 +235,22 @@ function animalRowHtml(a: BerburuAnimal): string {
         : "⚠️ Jauh")
     : "🌲";
   const reachTag = isUnreachable(a)
-    ? ` · <span style="color:#38bdf8;" title="Terpisah sungai: tidak bisa didatangi">🌊 Seberang${a.hidup && typeof a.reachDist === "number" ? ` ${Math.round(a.reachDist)}m` : ""}</span>`
+    ? ` · <span class="ks-hud__tone-accent" title="Terpisah sungai: tidak bisa didatangi">🌊 Seberang${a.hidup && typeof a.reachDist === "number" ? ` ${Math.round(a.reachDist)}m` : ""}</span>`
     : "";
 
   return `
-            <div style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);border-radius:7px;padding:5px 7px;gap:6px;">
-              <div style="min-width:0;flex:1;">
-                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                  ${eco.icon} ${escapeHtml(String(a.nama))} <span style="color:#4ade80;">(${eco.jualKoin}k)</span>
+            <div class="ks-bb-animal">
+              <div class="ks-bb-animal__main">
+                <div class="ks-bb-animal__name ks-hud__ellipsis">
+                  ${eco.icon} ${escapeHtml(String(a.nama))} <span class="ks-hud__tone-ok">(${eco.jualKoin}k)</span>
                 </div>
-                <div style="font-size:10px;color:#94a3b8;">
+                <div class="ks-hud__small ks-hud__tone-muted">
                   <b>${a.dist}m</b> · ${dir} · ${statusBadge} · ${losIcon}${reachTag}
                 </div>
               </div>
-              <div style="display:flex;gap:4px;flex-shrink:0;">
-                ${a.hidup ? `<button class="ks-bb-aim-one" data-id="${a.i}" style="background:#0284c7;border:none;color:#fff;border-radius:5px;padding:4px 7px;cursor:pointer;font-size:11px;">🎯</button>` : ""}
-                <button class="ks-bb-walk-one" data-x="${a.x}" data-z="${a.z}" data-dead="${!a.hidup}" style="background:#334155;border:none;color:#e2e8f0;border-radius:5px;padding:4px 7px;cursor:pointer;font-size:11px;">🚶</button>
+              <div class="ks-bb-animal__actions">
+                ${a.hidup ? `<button class="ks-bb-aim-one" data-id="${a.i}">🎯</button>` : ""}
+                <button class="ks-bb-walk-one" data-x="${a.x}" data-z="${a.z}" data-dead="${!a.hidup}">🚶</button>
               </div>
             </div>
           `;

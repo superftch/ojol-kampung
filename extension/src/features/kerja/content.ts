@@ -6,6 +6,7 @@
 // - Proteksi 428 Verifikasi Manusia: loop dijeda; pemain menyelesaikan & mengirim verifikasi sendiri,
 //   lalu melanjutkan lewat tombol HUD. Extension tidak pernah mengisi atau mengirim verifikasi.
 // Logika murni di engine.ts, HUD di hud.ts; modul ini orkestrasi runtime & adapter DOM game.
+import { refreshDock } from "../../shared/hud-dock.ts";
 import { startFeature } from "../../shared/lifecycle.ts";
 import {
   bonusText,
@@ -910,6 +911,7 @@ export function start(): () => void {
       function applyVisibility(visible: boolean): void {
         reattach();
         hudEl.style.display = visible ? "block" : "none";
+        refreshDock();
         if (visible) void refreshStatus(false);
       }
       const onKerjaPage = (): boolean => isKerjaPage(window.location?.pathname);

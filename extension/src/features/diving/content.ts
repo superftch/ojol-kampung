@@ -5,6 +5,7 @@
 // oleh entrypoint main-world.
 import { isValidDivingConfig, type ShellOpenPayload, type SkipShell } from "../../core/messaging/contract.ts";
 import { makeDraggable } from "../../shared/draggable.ts";
+import { bindMinimize, minimizeStorageKey } from "../../shared/hud-shell.ts";
 import { startFeature, type Disposer } from "../../shared/lifecycle.ts";
 
 import humanApiModule from "./human.ts";
@@ -1110,16 +1111,12 @@ export function start(): () => void {
         storageKey: "ks_hud_pos_diving_radar"
       })));
 
-      let minimized = false;
-      const toggle = byId("ks-radar-toggle");
-      if (toggle) {
-        toggle.onclick = () => {
-          minimized = !minimized;
-          const content = byId("ks-radar-content");
-          if (content) content.style.display = minimized ? "none" : "block";
-          toggle.ariaExpanded = String(!minimized);
-        };
-      }
+      bindMinimize({
+        button: byId("ks-radar-toggle"),
+        body: byId("ks-radar-content"),
+        storageKey: minimizeStorageKey("ks_hud_pos_diving_radar"),
+        shownDisplay: "block"
+      });
 
       const savedTab = storageGet(STORAGE_KEYS.activeTab);
       const initialTab: DivingTab = isDivingTab(savedTab) ? savedTab : "main";

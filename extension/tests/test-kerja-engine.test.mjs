@@ -354,12 +354,6 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
     assert.equal(closed.progressText, "Hari libur");
   });
 
-  await t.test("HUD position clamping keeps the header reachable", () => {
-    const view = { width: 1000, height: 700 };
-    assert.deepEqual(kerja.clampRestoredHudPos(5000, 5000, view), { left: 940, top: 640 });
-    assert.deepEqual(kerja.clampDraggedHudPos(5000, 5000, view), { left: 940, top: 660 });
-    assert.deepEqual(kerja.clampDraggedHudPos(-1, -1, view), { left: 8, top: 8 });
-  });
 });
 
 function fakeTarget() {
@@ -458,7 +452,7 @@ test("Auto-Kerja runtime: 428 menjeda loop tanpa /api/cek, dan stop() melepas se
   assert.equal(storageListeners.size, 1);
   assert.equal(observers.length, 1);
   assert.equal(observers[0].active, true);
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["ks_kantor_api_event", "mousemove", "mouseup"]);
+  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["ks_kantor_api_event", "resize"]);
 
   // Event halaman palsu diabaikan tanpa melempar.
   win.dispatchEvent({ type: "ks_kantor_api_event", detail: "rusak" });
