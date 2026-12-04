@@ -159,6 +159,12 @@ class FleetSupervisor:
         if self.closing or self.fleet.settings.env == "testing":
             return
         for row in self.fleet.registry.list():
+            now_ts = time.time()
+            next_ts = next_check_cache.get(row["id"])
+            # Not due yet: skip before the per-account SQLite and file reads below,
+            # which would otherwise run for every account on each 2s tick.
+            if next_ts is not None and now_ts < next_ts:
+                continue
             if not self.fleet.registry.allowed(row["owner"]):
                 continue
             service = self.fleet.service(row["id"])
@@ -168,8 +174,6 @@ class FleetSupervisor:
             cfg = load_config(directory)
             if not cfg.get("enabled"):
                 continue
-            now_ts = time.time()
-            next_ts = next_check_cache.get(row["id"])
             if next_ts is None:
                 st = load_state(directory)
                 next_iso = st.get("next_check_at")

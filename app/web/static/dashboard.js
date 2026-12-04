@@ -330,20 +330,43 @@ function applyDashboard(data) {
     if (freshness.textContent !== label) freshness.textContent = label;
 }
 
+let liveSource = null;
+let liveReconnectTimer = null;
+
+function stopLiveStream() {
+    clearTimeout(liveReconnectTimer);
+    liveReconnectTimer = null;
+    if (liveSource) {
+        liveSource.close();
+        liveSource = null;
+    }
+    streamConnected = false;
+}
+
+// Hidden tabs hold no stream, so background tabs cost the server nothing.
 function startLiveStream() {
-    if (!window.EventSource) return;
+    if (!window.EventSource || liveSource || document.hidden) return;
     const source = new EventSource('/api/dashboard/stream');
+    liveSource = source;
     source.onmessage = event => {
         const data = JSON.parse(event.data);
         streamConnected = true;
         applyDashboard(data);
     };
     source.onerror = () => {
-        streamConnected = false;
-        source.close();
-        setTimeout(startLiveStream, 5000);
+        stopLiveStream();
+        liveReconnectTimer = setTimeout(startLiveStream, 5000);
     };
 }
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        stopLiveStream();
+        return;
+    }
+    refreshDashboard();
+    startLiveStream();
+});
 
 async function refreshDashboard() {
     const controller = new AbortController();
@@ -2633,7 +2656,7 @@ async function openExtensionModal() {
 loadNotifications();
 refreshDashboard();
 startLiveStream();
-setInterval(() => { if (!streamConnected) refreshDashboard(); }, 5000);
+setInterval(() => { if (!streamConnected && !document.hidden) refreshDashboard(); }, 5000);
 
 // ================= LOWONGAN PEKERJAAN =================
 let jobsPayload = null;

@@ -26,6 +26,7 @@ from app.modules.notifications import router as notifications
 from app.modules.worker import router as control
 from app.web import mancing_lobby
 from app.web import router as dashboard
+from app.web.dashboard_stream import DashboardStreamCache
 from app.web.deps import WebContext, get_all_fleet_directories
 
 logger = logging.getLogger(__name__)
@@ -114,10 +115,15 @@ def create_app(settings, service=None) -> FastAPI:
     app.state.manager = manager
     app.state.service = service
     app.state.management = manager
+    app.state.dashboard_stream_cache = stream_cache = DashboardStreamCache()
 
     @app.middleware("http")
     async def protect(request, call_next):
         response = await call_next(request)
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            # A write may change any dashboard; never let the live stream push a
+            # payload built before it over the fresh state the client just fetched.
+            stream_cache.invalidate()
         response.headers.update(
             {
                 "Referrer-Policy": "no-referrer",

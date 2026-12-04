@@ -8,6 +8,18 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diubah
+- **Live stream dashboard lebih hemat CPU**: `/api/dashboard/stream` membangun payload sekali per interval untuk
+  semua tab milik pengguna yang sama, mengirim ulang hanya saat isinya berubah (atau tiap 15 detik), dan
+  pencarian sesi tidak lagi memblokir event loop. Tab dashboard yang tersembunyi menutup stream-nya dan
+  memuat ulang data saat terlihat lagi.
+- **Siklus Job/Land Sniper**: akun yang jadwal cek berikutnya belum tiba dilewati sebelum membaca SQLite dan
+  file konfigurasi, sehingga loop supervisor 2 detik tidak lagi membaca ulang semua akun.
+
+### Ditambahkan
+- **Backup state runtime**: `scripts/backup-state.sh` (snapshot SQLite konsisten via online backup API +
+  file runtime, retensi lokal, salin offsite opsional via rclone) beserta panduan cron dan restore.
+
 ## [4.1.0] — Extension v4.1.0 — 2026-12-05
 
 Naik MINOR: fitur baru yang terlihat pengguna (cek versi, akun web & Sync cookie) dan tetap kompatibel.
