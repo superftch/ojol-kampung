@@ -18,8 +18,8 @@ test("manifest MV3 valid dan versi SemVer dari package.json", () => {
   }
 });
 
-test("izin minimum: hanya storage & power, tanpa web_accessible_resources", () => {
-  assert.deepEqual([...manifest.permissions].sort(), ["power", "storage"]);
+test("izin minimum: storage, power & cookies (Sync cookie akun web), tanpa web_accessible_resources", () => {
+  assert.deepEqual([...manifest.permissions].sort(), ["cookies", "power", "storage"]);
   assert.equal(manifest.web_accessible_resources, undefined, "dunia halaman dimuat via world: MAIN, bukan WAR");
   for (const host of GAME_MATCHES) assert.ok(manifest.host_permissions.includes(host));
 });

@@ -85,10 +85,17 @@ def _alert_html(kind: str, message: str) -> str:
     return f'<div class="alert alert-{kind}">{html.escape(message)}</div>'
 
 
-def login_html(error: str = "", success: str = "", *, can_return_to_admin: bool = False) -> str:
+def login_html(
+    error: str = "", success: str = "", *, can_return_to_admin: bool = False, next_path: str = ""
+) -> str:
     return _render_template(
         "login.html",
         {
+            "__NEXT_FIELD__": (
+                f'<input type="hidden" name="next" value="{html.escape(next_path)}">'
+                if next_path
+                else ""
+            ),
             "__BRAND_MARK__": BRAND_MARK,
             "__ERROR_ALERT__": _alert_html("danger", error),
             "__SUCCESS_ALERT__": _alert_html("success", success),
@@ -119,6 +126,16 @@ def setup_password_html(user: dict[str, Any], error: str = "") -> str:
         {
             "__BRAND_MARK__": BRAND_MARK,
             "__ERROR_ALERT__": _alert_html("danger", error),
+            "__CURRENT_USERNAME__": html.escape(str(user.get("username", ""))),
+        },
+    )
+
+
+def connect_extension_html(user: dict[str, Any]) -> str:
+    return _render_template(
+        "connect_extension.html",
+        {
+            "__BRAND_MARK__": BRAND_MARK,
             "__CURRENT_USERNAME__": html.escape(str(user.get("username", ""))),
         },
     )

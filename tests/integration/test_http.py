@@ -1573,6 +1573,8 @@ async def test_transport_retries_only_reads(settings, monkeypatch, method):
 
 @pytest.mark.parametrize("status", [302, 401, 403])
 async def test_auth_never_retries_or_follows_redirect(settings, status):
+    settings.runtime_dir.mkdir(parents=True, exist_ok=True)
+    (settings.runtime_dir / "http-session.json").write_text("fixture-session")
     handle = Mock(
         return_value=httpx.Response(status, headers={"location": "https://accounts.google.com/"})
     )
@@ -1582,6 +1584,30 @@ async def test_auth_never_retries_or_follows_redirect(settings, status):
             await api.request("/api/ojol")
         assert error.value.category == "auth" and not error.value.recoverable
         assert handle.call_count == 1
+    marker = settings.runtime_dir / "http-session.rejected"
+    from app.modules.worker.status import session_rejected
+
+    if status != 401:
+        assert not marker.exists(), "403/3xx di endpoint gameplay bukan bukti sesi mati"
+        async with httpx.AsyncClient(
+            base_url=ORIGIN, transport=httpx.MockTransport(handle)
+        ) as client:
+            api = OjolHttpApi(settings.runtime_dir, client=client)
+            with pytest.raises(HttpCoreError):
+                await api.request("/api/game/me")
+    assert marker.is_file(), "sesi akun ditolak: penanda untuk status web/extension"
+    assert session_rejected(settings.runtime_dir)
+    (settings.runtime_dir / "http-session.json").write_text("fresh-session")
+    assert not session_rejected(settings.runtime_dir), "penanda hanya untuk cookie yang ditolak"
+
+    marker.unlink()
+    async with httpx.AsyncClient(base_url=ORIGIN, transport=httpx.MockTransport(handle)) as client:
+        probe = OjolHttpApi(
+            settings.runtime_dir, session_file=settings.runtime_dir / "probe.json", client=client
+        )
+        with pytest.raises(HttpCoreError):
+            await probe.request("/api/ojol")
+    assert not marker.exists(), "probe/sesi sementara tidak menandai sesi akun"
 
 
 async def test_expired_cookie_is_rejected_before_client_or_worker_starts(settings, monkeypatch):

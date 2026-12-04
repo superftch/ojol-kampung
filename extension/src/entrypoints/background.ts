@@ -2,6 +2,8 @@
 // membangunkan worker tidak terlewat (siklus hidup MV3). State penting ada di chrome.storage.
 import { LOBBY_WS_PORT } from "../core/messaging/contract.ts";
 import { createMessageListener } from "../core/messaging/router.ts";
+import { latestVersionHandler } from "../core/update-check.ts";
+import { webAccountHandler } from "../core/web-account.ts";
 import { berburuConfigHandler } from "../features/berburu/background.ts";
 import { divingConfigHandler, divingStatsHandler, divingTrackOpenHandler } from "../features/diving/background.ts";
 import { futsalUploadHandler } from "../features/futsal/background.ts";
@@ -21,7 +23,9 @@ chrome.runtime.onMessage.addListener(createMessageListener({
   ks_kerja_get_bank_angka: kerjaBankAngkaHandler,
   ks_futsal_upload_log: futsalUploadHandler,
   ks_mancing_lobby_req: lobbyRequestHandler,
-  ks_mancing_protection: mancingProtectionHandler
+  ks_mancing_protection: mancingProtectionHandler,
+  ks_extension_latest: latestVersionHandler,
+  ks_web_account: webAccountHandler
 }));
 
 chrome.runtime.onConnect.addListener((port) => {

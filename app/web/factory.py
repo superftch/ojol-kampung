@@ -15,6 +15,7 @@ from app.modules.admin import router as admin
 from app.modules.auth import import_router as cookie_import
 from app.modules.auth import router as auth
 from app.modules.captcha import router as bank_angka
+from app.modules.extension_link import router as extension_link
 from app.modules.gameplay import ayam_router as ayam
 from app.modules.gameplay import cuti_router as cuti
 from app.modules.gameplay import kursus_router as kursus
@@ -68,6 +69,7 @@ def register_web_routes(app: FastAPI, settings, manager=None, service=None) -> N
         kursus,
         cuti,
         mancing_lobby,
+        extension_link,
     ):
         app.include_router(router_module.router)
 

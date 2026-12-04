@@ -11,6 +11,7 @@ from app.core.storage import write_private
 from app.integrations.kampung.cookies import (
     COOKIE_NAME,
     DOMAIN,
+    REJECTED_MARKER,
     parse_cookie_input,
     session_cookie,
     session_expired,
@@ -27,6 +28,7 @@ __all__ = [
     "import_session",
     "main",
     "parse_cookie_input",
+    "probe_profile",
     "session_cookie",
     "session_expired",
 ]
@@ -62,6 +64,7 @@ async def import_session(settings, payload):
                         "Nickname profil game tidak dapat diverifikasi.", category="schema"
                     ) from exc
             candidate.replace(settings.runtime_dir / "http-session.json")
+            (settings.runtime_dir / REJECTED_MARKER).unlink(missing_ok=True)
             save_profile(settings.runtime_dir, profile)
         finally:
             candidate.unlink(missing_ok=True)
@@ -73,6 +76,41 @@ async def import_session(settings, payload):
         "Kembali ke dashboard web dan tekan Jalankan Ojol untuk mulai.",
     )
     return profile
+
+
+async def probe_profile(directory, payload, *, env="production"):
+    """Verifikasi cookie lewat /api/game/me tanpa memasang sesi ke akun mana pun (rekonsiliasi extension).
+
+    ``directory`` adalah direktori kerja khusus probe (identitas browser sendiri); file sesi sementara
+    selalu dihapus.
+    """
+    from uuid import uuid4
+
+    from app.integrations.kampung.http_api import OjolHttpApi
+
+    if env == "testing":
+        raise ValueError("Probe sesi live diblokir dalam testing")
+    cookies = [session_cookie(item) for item in payload["cookies"]]
+    if len(cookies) != 1:
+        raise ValueError("Hanya satu cookie sesi game diizinkan")
+    if session_expired({"cookies": cookies}):
+        raise HttpCoreError("Cookie sesi game sudah kedaluwarsa.", category="auth")
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    candidate = directory / f"probe-{uuid4().hex}.json"
+    try:
+        write_private(candidate, {"cookies": cookies})
+        async with OjolHttpApi(directory, session_file=candidate) as api:
+            account = await api.request("/api/game/me")
+        if not isinstance(account, dict):
+            raise HttpCoreError("Profil game tidak dapat diverifikasi.", category="schema")
+        try:
+            return verified_profile(account)
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise HttpCoreError(
+                "Nickname profil game tidak dapat diverifikasi.", category="schema"
+            ) from exc
+    finally:
+        candidate.unlink(missing_ok=True)
 
 
 def main():

@@ -16,6 +16,7 @@ import { localRunStates, RUN_FEATURES, type RunStates } from "../run-state.ts";
 import { applyTabSelection, bindTabKeyboard } from "../tabs.ts";
 import { DEFAULT_THEME, isTheme, saveTheme, THEME_ATTR, THEME_STORAGE_KEY, type Theme } from "../theme.ts";
 import { EXECUTION_LABEL, UI_TEXT, type ExecutionState } from "../ui-text.ts";
+import { parseUpdateCache, UPDATE_DOWNLOAD_URL, UPDATE_TEXT, updateState, type UpdateCache } from "../update-check.ts";
 import { mountWorkspaceDock, PANEL_WIDTH, type WorkspaceDock } from "./dock.ts";
 import { WORKSPACE_DOCK_POS_KEY, WORKSPACE_POS_KEY } from "./flags.ts";
 import { workspaceHost, type WorkspaceHost } from "./host.ts";
@@ -25,6 +26,8 @@ import {
 } from "./model.ts";
 import { parseStoredOpenRequest, startOpenRequestResponder, WORKSPACE_OPEN_REQUEST_KEY, type OpenWorkspaceRequest } from "./open-request.ts";
 import { WORKSPACE_TEXT as T } from "./text.ts";
+import { webAboutHtml, webNoticeHtml, type WebUiStatus } from "./web-account-ui.ts";
+import { parseWebState, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountState } from "../web-account.ts";
 
 export const WORKSPACE_ROOT_ID = "ks-workspace";
 export const WORKSPACE_NAV_KEY = "ks_workspace_nav";
@@ -71,6 +74,8 @@ function shellMarkup(): string {
       <button id="ks-ws-min" class="ks-hud__icon" type="button" aria-controls="ks-ws-body"></button>
     </header>
     <div id="ks-ws-body" class="ks-hud__body ks-hud__stack">
+      <div id="ks-ws-web" class="ks-hud__stack" hidden></div>
+      <div id="ks-ws-update" class="kp-callout" data-tone="warn" role="status" hidden></div>
       <div class="ks-hud__tabs" role="tablist" aria-label="${T.tablistLabel}">${tabs}
       </div>${panels}
     </div>`;
@@ -80,6 +85,10 @@ export interface WorkspaceOptions {
   host?: WorkspaceHost;
   runStates?: Pick<typeof localRunStates, "snapshot" | "subscribe">;
   storage?: { get(keys: string[], cb: (items: Record<string, unknown>) => void): void; set(items: Record<string, unknown>, cb?: () => void): void } | null;
+  /** Versi build terbaru di server (bawaan: pesan `ks_extension_latest` ke service worker). */
+  latestVersion?: (() => Promise<unknown>) | null;
+  /** Aksi akun web (bawaan: pesan `ks_web_account` ke service worker). */
+  webAccount?: ((action: WebAccountAction) => Promise<unknown>) | null;
   onStorageChanged?: { addListener(fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void; removeListener(fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void): void } | null;
 }
 
@@ -91,6 +100,17 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
   const chromeStorage = typeof chrome !== "undefined" ? chrome.storage : undefined;
   const storage = options.storage !== undefined ? options.storage : chromeStorage?.local ?? null;
   const onStorageChanged = options.onStorageChanged !== undefined ? options.onStorageChanged : chromeStorage?.onChanged ?? null;
+  const latestVersion = options.latestVersion !== undefined
+    ? options.latestVersion
+    : typeof chrome !== "undefined" && chrome.runtime?.sendMessage
+      ? () => chrome.runtime.sendMessage({ type: "ks_extension_latest" })
+      : null;
+  const webAccount = options.webAccount !== undefined
+    ? options.webAccount
+    : typeof chrome !== "undefined" && chrome.runtime?.sendMessage
+      ? (action: WebAccountAction) => chrome.runtime.sendMessage({ type: "ks_web_account", action })
+      : null;
+  const currentVersion = typeof chrome !== "undefined" && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : "";
 
   return startFeature((life) => {
     let nav: NavState = parseNav(readStorage(WORKSPACE_NAV_KEY));
@@ -106,6 +126,12 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     let dock: WorkspaceDock | null = null;
     /** R7A.2: fokus yang dipindahkan setelah tampilan berikutnya terpasang ("activity" atau "row:<id>"). */
     let pendingFocus: string | null = null;
+    /** Hasil cek versi: undefined = belum selesai, null = gagal/tidak tersedia. */
+    let update: UpdateCache | null | undefined;
+    /** Akun web (null = belum dibaca dari service worker). */
+    let web: WebAccountState | null = null;
+    const webUi: WebUiStatus = { busy: null, message: null, failed: false };
+    let stopPairPoll: (() => void) | null = null;
 
     const q = <E extends HTMLElement = HTMLElement>(sel: string): E | null => root?.querySelector<E>(sel) ?? null;
     const currentArea = (): string | null =>
@@ -115,6 +141,107 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       nav = next;
       writeStorage(WORKSPACE_NAV_KEY, serializeNav(nav));
       renderNav();
+    }
+
+    /** Peringatan "Update available" di atas tab + baris Latest di About (bila Settings terpasang). */
+    function renderUpdate(): void {
+      const state = update ? updateState(currentVersion, update.latest) : "unknown";
+      const notice = q("#ks-ws-update");
+      if (notice) {
+        const show = state === "outdated" && Boolean(update);
+        notice.hidden = !show;
+        notice.innerHTML = show && update
+          ? `<span data-icon="warning">${icon("warning", { size: "sm" })}</span><div><b>${escapeHtml(UPDATE_TEXT.noticeTitle)}</b> ` +
+            `${escapeHtml(UPDATE_TEXT.noticeBody(currentVersion, update.latest))}` +
+            `<div class="kp-callout__actions"><a class="kp-btn kp-btn--sm kp-with-icon" href="${UPDATE_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">${icon("export", { size: "sm" })}${escapeHtml(UPDATE_TEXT.download)}</a></div></div>`
+          : "";
+      }
+      const latestEl = q("#ks-ws-about-latest");
+      if (latestEl) {
+        latestEl.textContent = update === undefined ? UPDATE_TEXT.checking
+          : update === null ? UPDATE_TEXT.unavailable
+          : `${update.latest} · ${state === "outdated" ? UPDATE_TEXT.outdated : UPDATE_TEXT.upToDate}`;
+        latestEl.classList.toggle("ks-hud__tone-warn", state === "outdated");
+      }
+    }
+
+    function renderWeb(): void {
+      const box = q("#ks-ws-web");
+      if (box) {
+        const markup = webNoticeHtml(web, webUi);
+        box.hidden = !markup;
+        if (box.innerHTML !== markup) {
+          box.innerHTML = markup;
+          fillPairCode(box);
+        }
+      }
+      const about = q("#ks-ws-about-account");
+      if (about) about.innerHTML = webAboutHtml(web, webUi);
+      schedulePairPoll();
+    }
+
+    /** Kode pairing hanya di shadow root tertutup (tidak terbaca skrip halaman game). */
+    function fillPairCode(box: HTMLElement): void {
+      const slot = box.querySelector<HTMLElement>("[data-ws-pair-code]");
+      const code = web?.mode === "pairing" ? web.pairing?.code : null;
+      if (!slot || !code || typeof slot.attachShadow !== "function") return;
+      try {
+        slot.attachShadow({ mode: "closed" }).textContent = code;
+      } catch { /* sudah terpasang */ }
+    }
+
+    function applyWebResult(res: unknown): void {
+      const r = typeof res === "object" && res !== null ? res as Record<string, unknown> : null;
+      if (r && "state" in r) web = parseWebState(r.state);
+      const message = typeof r?.message === "string" ? r.message.slice(0, 300) : null;
+      webUi.message = message;
+      webUi.failed = Boolean(message) && r?.ok !== true;
+    }
+
+    function webAction(action: WebAccountAction, busy: WebUiStatus["busy"] = null): void {
+      if (!webAccount) return;
+      if (busy) { webUi.busy = busy; webUi.message = null; renderWeb(); }
+      let pending: Promise<unknown>;
+      try { pending = webAccount(action); } catch { pending = Promise.reject(new Error("context")); }
+      void pending.then(applyWebResult, () => {
+        if (busy) { webUi.message = WEB_TEXT.failed; webUi.failed = true; }
+      }).then(() => {
+        if (life.disposed) return;
+        if (busy) webUi.busy = null;
+        renderWeb();
+      });
+    }
+
+    /** Selama pairing: tanya service worker tiap 3 dtk (hanya saat tab terlihat). */
+    function schedulePairPoll(): void {
+      const pairing = web?.mode === "pairing";
+      if (!pairing) { stopPairPoll?.(); stopPairPoll = null; return; }
+      if (stopPairPoll || document.visibilityState === "hidden") return;
+      stopPairPoll = life.timeout(() => { stopPairPoll = null; webAction("pairPoll"); }, 3000);
+    }
+
+    /** Aksi akun web hanya dari klik pengguna sungguhan (bukan click() skrip halaman game). */
+    function onWebAction(action: string, e: MouseEvent): boolean {
+      if (!action.startsWith("web-")) return false;
+      if (!e.isTrusted) return true;
+      if (action === "web-connect") webAction("pairStart", "connect");
+      else if (action === "web-guest") webAction("guest");
+      else if (action === "web-cancel") webAction("pairCancel");
+      else if (action === "web-sync") webAction("syncCookie", "sync");
+      else if (action === "web-disconnect") webAction("unlink");
+      else return false;
+      return true;
+    }
+
+    function checkLatest(): void {
+      if (!latestVersion) { update = null; renderUpdate(); return; }
+      let pending: Promise<unknown>;
+      try { pending = latestVersion(); } catch { pending = Promise.resolve(null); }
+      void pending.then(parseUpdateCache, () => null).then((res) => {
+        if (life.disposed) return;
+        update = res;
+        renderUpdate();
+      });
     }
 
     function renderHeader(states: RunStates = runStates.snapshot()): void {
@@ -171,13 +298,13 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
 
 
     /** Klik delegasi di dalam panel tampilan (dilepas bersama tampilan). */
-    function onAction(panel: HTMLElement, vl: Lifecycle, fn: (action: string, el: HTMLElement) => void): void {
+    function onAction(panel: HTMLElement, vl: Lifecycle, fn: (action: string, el: HTMLElement, e: MouseEvent) => void): void {
       vl.listen<MouseEvent>(panel, "click", (e) => {
         const el = (e.target as Element | null)?.closest?.<HTMLElement>("[data-ws-action]");
         if (!el || !panel.contains(el)) return;
         e.preventDefault();
         e.stopPropagation();
-        fn(el.dataset.wsAction ?? "", el);
+        fn(el.dataset.wsAction ?? "", el, e);
       });
     }
 
@@ -353,12 +480,16 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
         <div class="ks-hud__section ks-hud__stack" role="group" aria-labelledby="ks-ws-about-title">
           <div class="ks-hud__label" id="ks-ws-about-title">${T.aboutTitle}</div>
           <div class="ks-hud__row"><span class="ks-hud__small ks-hud__tone-muted">${T.aboutVersion}</span><span class="ks-hud__small" id="ks-ws-about-version">${escapeHtml(manifest?.version ?? "–")}</span></div>
+          <div id="ks-ws-about-account" class="ks-hud__stack"></div>
+          <div class="ks-hud__row"><span class="ks-hud__small ks-hud__tone-muted">${UPDATE_TEXT.latest}</span><span class="ks-hud__small" id="ks-ws-about-latest" role="status"></span></div>
           <div class="ks-hud__row"><span class="ks-hud__small ks-hud__tone-muted">${T.aboutBuild}</span><span class="ks-hud__small">${isDevBuild() ? T.buildDev : T.buildRelease}</span></div>
         </div>`;
       const syncTheme = (current: Theme = theme()): void => {
         for (const b of panel.querySelectorAll<HTMLElement>('[data-ws-action="theme"]')) b.setAttribute("aria-pressed", String(b.dataset.theme === current));
       };
       syncTheme();
+      renderUpdate();
+      renderWeb();
       const stayOnline = panel.querySelector<HTMLInputElement>("#ks-ws-stay-online");
       const readStayOnline = (v: unknown): boolean => v !== false;
       storage?.get([STAY_ONLINE_KEY], (res) => {
@@ -386,7 +517,8 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
         const moved = resetHudPositions(keys);
         if (positionsStatus) positionsStatus.textContent = moved > 0 ? UI_TEXT.resetDone : UI_TEXT.resetDeferred;
       };
-      onAction(panel, vl, (action, el) => {
+      onAction(panel, vl, (action, el, e) => {
+        if (onWebAction(action, e)) return;
         if (action === "theme" && isTheme(el.dataset.theme)) {
           const next = el.dataset.theme;
           void saveTheme(storage, next, () => (typeof chrome !== "undefined" ? chrome.runtime?.lastError : undefined)).then((ok) => {
@@ -507,6 +639,25 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       areaActivity = currentArea();
       renderHeader();
       renderNav();
+      checkLatest();
+      const webBox = q("#ks-ws-web");
+      if (webBox) onAction(webBox, life, (action, _el, e) => { onWebAction(action, e); });
+      webAction("state");
+      life.listen(document, "visibilitychange", () => {
+        if (document.visibilityState === "visible") webAction("state");
+      });
+      // Tab lain (pairing selesai, sync, disconnect) memperbarui state publik yang sama.
+      if (onStorageChanged) {
+        const onWebChanged = (changes: Record<string, { newValue?: unknown }>, area: string): void => {
+          if (area !== "local" || !changes || !(WEB_STATE_KEY in changes) || life.disposed) return;
+          web = parseWebState(changes[WEB_STATE_KEY]?.newValue);
+          renderWeb();
+        };
+        try {
+          onStorageChanged.addListener(onWebChanged);
+          life.add(() => { try { onStorageChanged.removeListener(onWebChanged); } catch { /* konteks hilang */ } });
+        } catch { /* konteks extension tidak valid */ }
+      }
     }
 
     ctx = watchGameContext(life, (next) => {

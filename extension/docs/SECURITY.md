@@ -16,6 +16,12 @@ Tipe TypeScript bukan validasi: data yang melewati batas konteks bertipe `unknow
 
 - **Izin minimum**: `storage`, `power`; host hanya domain game, backend `ojol.jnck.pl`, dan
   `localhost`/`127.0.0.1` (server lobby lokal). Tanpa `web_accessible_resources`.
+- **Izin `cookies` & akun web**: hanya `core/web-account.ts` (service worker) membaca cookie sesi game
+  `__Secure-better-auth.session_token`, dan hanya saat pengguna menekan *Sync cookie* dengan extension
+  ter-link ke akun web. Cookie dikirim hanya ke `https://ojol.jnck.pl/api/extension/cookie-sync`.
+  Token extension (dari pairing device code, disetujui di `/extension/connect`) dan kode perangkat
+  disimpan di `ks_web_link`/`ks_web_pair` dan tidak pernah dikirim ke content script/popup; yang
+  dibagikan hanya state publik `ks_web_state`. Token bisa dicabut lewat *Disconnect*.
 - **Validasi sender**: handler menerima hanya frame utama halaman game (dan path fitur yang relevan);
   `chrome.runtime.id` dicek untuk proxy lobby.
 - **URL keluar dibatasi**: proxy lobby hanya ke `isAllowedLobbyUrl` (https `ojol.jnck.pl`, atau

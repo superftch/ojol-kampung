@@ -3,9 +3,16 @@
 import contextlib
 import re
 import secrets
+import sqlite3
 import time
 
 from app.core.security import hash_password, verify_password
+
+
+def _revoke_extension_tokens(db, user_id: int) -> None:
+    """Token extension Chrome ikut dicabut bersama sesi web (tabel dibuat modul extension_link)."""
+    with contextlib.suppress(sqlite3.OperationalError):
+        db.execute("DELETE FROM extension_tokens WHERE user_id=?", (user_id,))
 
 
 def web_owner_id(user):
@@ -254,6 +261,7 @@ class WebAuth:
                 (digest, salt, user["id"]),
             )
             db.execute("DELETE FROM web_sessions WHERE user_id=?", (user["id"],))
+            _revoke_extension_tokens(db, user["id"])
 
     def get_owner_for_user(self, user: dict) -> int:
         if user.get("telegram_id"):
@@ -334,6 +342,7 @@ class WebAuth:
             )
             if not approve:
                 db.execute("DELETE FROM web_sessions WHERE user_id=?", (user_id,))
+                _revoke_extension_tokens(db, user_id)
 
             updated = db.execute(
                 "SELECT id, username, name, telegram_id, status, role, created_at FROM web_users WHERE id=?",

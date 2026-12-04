@@ -33,7 +33,8 @@ const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), today: new S
 
 // API chrome.* yang boleh dipakai tiap konteks (prefiks rantai anggota).
 const CHROME_API = {
-  background: ["chrome.runtime.", "chrome.storage.", "chrome.tabs.", "chrome.power."],
+  // chrome.cookies: hanya core/web-account.ts (Sync cookie ke akun web yang ter-link).
+  background: ["chrome.runtime.", "chrome.storage.", "chrome.tabs.", "chrome.power.", "chrome.cookies."],
   content: ["chrome.runtime.sendMessage", "chrome.runtime.connect", "chrome.runtime.onMessage", "chrome.runtime.id",
     "chrome.runtime.lastError", "chrome.runtime.getManifest", "chrome.storage.local", "chrome.storage.onChanged"],
   popup: ["chrome.runtime.getManifest", "chrome.runtime.lastError", "chrome.storage.local", "chrome.tabs.", "chrome.windows."]

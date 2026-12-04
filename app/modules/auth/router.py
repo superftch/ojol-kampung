@@ -23,6 +23,12 @@ from app.web.payloads import parse_body, validate_payload
 router = APIRouter()
 logger = logging.getLogger(__name__)
 ADMIN_RETURN_COOKIE = "ojol_admin_return"
+# Tujuan setelah login yang diizinkan (daftar tetap: tanpa open redirect).
+LOGIN_NEXT_PATHS = frozenset({"/extension/connect"})
+
+
+def safe_next(value: object) -> str:
+    return value if isinstance(value, str) and value in LOGIN_NEXT_PATHS else ""
 
 
 def _set_session_cookie(
@@ -102,16 +108,18 @@ async def login_page(
     request: Request,
     error: str = "",
     success: str = "",
+    next: str = "",
     *,
     user: Annotated[dict | None, Depends(get_current_user)],
     ctx: Annotated[WebContext, Depends(get_ctx)],
 ):
     if user and user.get("status") == "approved":
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse(safe_next(next) or "/", status_code=303)
     return login_html(
         error=error,
         success=success,
         can_return_to_admin=bool(request.cookies.get(ADMIN_RETURN_COOKIE)),
+        next_path=safe_next(next),
     )
 
 
@@ -169,7 +177,7 @@ async def login_api(request: Request, ctx: Annotated[WebContext, Depends(get_ctx
         res: Response = (
             JSONResponse({"success": True, "user": public_user(user)})
             if is_json
-            else RedirectResponse("/", status_code=303)
+            else RedirectResponse(safe_next(body.get("next")) or "/", status_code=303)
         )
         _set_session_cookie(res, request, token)
         res.delete_cookie(ADMIN_RETURN_COOKIE)
@@ -177,7 +185,9 @@ async def login_api(request: Request, ctx: Annotated[WebContext, Depends(get_ctx
     except ValueError as exc:
         if is_json:
             raise HTTPException(400, str(exc)) from None
-        return RedirectResponse("/login?error=" + quote_plus(str(exc)), status_code=303)
+        next_path = safe_next(body.get("next"))
+        suffix = f"&next={quote_plus(next_path)}" if next_path else ""
+        return RedirectResponse("/login?error=" + quote_plus(str(exc)) + suffix, status_code=303)
 
 
 @router.post("/api/auth/logout")

@@ -7,6 +7,8 @@ import {
   collectRemote, describeRemote, REMOTE_TEXT, renderRemoteGroups, runPrimary, WORKSPACE_OPEN_REQUEST_KEY,
   type RemoteApi, type RemoteNavApi, type RemoteReport
 } from "./remote.ts";
+import { accountDisplayName, accountsNeedingSync, parseWebState, WEB_STATE_KEY, WEB_TEXT } from "../../shared/web-account.ts";
+import { parseUpdateCache, UPDATE_CACHE_KEY, UPDATE_DOWNLOAD_URL, UPDATE_TEXT, updateState } from "../../shared/update-check.ts";
 import { applyTheme, isTheme, parseTheme, readTheme, type Theme, type ThemeStorageArea, type ThemeTarget } from "../../shared/theme.ts";
 
 export const GAME_URL = "https://www.kampungsebelah.com";
@@ -60,6 +62,40 @@ function bindVersion(): void {
   const version = chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : "";
   const versionEl = byId("popup-version");
   if (versionEl && version) versionEl.textContent = `v${version}`;
+}
+
+/**
+ * Peringatan update dari cache cek versi (ditulis service worker saat workspace di tab game bertanya).
+ * Popup tidak melakukan request sendiri.
+ */
+function bindUpdateNotice(): void {
+  const version = chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : "";
+  const box = byId("popup-update");
+  if (!box || !version || !chrome.storage?.local) return;
+  void chrome.storage.local.get(UPDATE_CACHE_KEY).then((res: Record<string, unknown>) => {
+    const cache = parseUpdateCache(res[UPDATE_CACHE_KEY]);
+    if (!cache || updateState(version, cache.latest) !== "outdated") return;
+    const set = (id: string, text: string): void => { const el = byId(id); if (el) el.textContent = text; };
+    set("popup-update-title", UPDATE_TEXT.noticeTitle);
+    set("popup-update-body", UPDATE_TEXT.noticeBody(version, cache.latest));
+    set("popup-update-link-label", UPDATE_TEXT.download);
+    byId<HTMLAnchorElement>("popup-update-link")?.setAttribute("href", UPDATE_DOWNLOAD_URL);
+    box.hidden = false;
+  }, () => { /* storage tidak tersedia */ });
+}
+
+/** Peringatan sesi web kedaluwarsa dari state publik terakhir (aksi Sync ada di workspace tab game). */
+function bindWebSessionNotice(): void {
+  const box = byId("popup-web-session");
+  if (!box || !chrome.storage?.local) return;
+  void chrome.storage.local.get(WEB_STATE_KEY).then((res: Record<string, unknown>) => {
+    const stale = accountsNeedingSync(parseWebState(res[WEB_STATE_KEY]));
+    if (stale.length === 0) return;
+    const set = (id: string, text: string): void => { const el = byId(id); if (el) el.textContent = text; };
+    set("popup-web-session-title", WEB_TEXT.sessionTitle);
+    set("popup-web-session-body", `${WEB_TEXT.sessionBody(stale.map(accountDisplayName).join(", "))} ${WEB_TEXT.popupSyncHint}`);
+    box.hidden = false;
+  }, () => { /* storage tidak tersedia */ });
 }
 
 // --- R7A.2: remote (popup minimal) -----------------------------------------------------------------
@@ -137,6 +173,8 @@ export function startPopup(): void {
   // Tema dibaca dari chrome.storage (pemiliknya workspace Settings) dan cermin diperbarui.
   syncThemeDom();
   bindVersion();
+  bindUpdateNotice();
+  bindWebSessionNotice();
   startRemote();
   hydrateIcons(document);
 }

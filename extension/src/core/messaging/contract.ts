@@ -1,3 +1,5 @@
+import { WEB_ACCOUNT_ACTIONS, type WebAccountAction, type WebAccountResult } from "../../shared/web-account.ts";
+
 // Kontrak pesan runtime (content script -> service worker). Satu-satunya definisi tipe pesan;
 // background memvalidasi payload saat runtime karena pengirim bisa saja skrip lama/rusak.
 
@@ -85,7 +87,9 @@ export type RuntimeRequest =
   | { type: "ks_kerja_get_bank_angka" }
   | { type: "ks_futsal_upload_log"; payload: FutsalMatchLog }
   | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
-  | { type: "ks_mancing_protection"; active: boolean };
+  | { type: "ks_mancing_protection"; active: boolean }
+  | { type: "ks_extension_latest" }
+  | { type: "ks_web_account"; action: WebAccountAction };
 
 export type RuntimeRequestType = RuntimeRequest["type"];
 
@@ -98,6 +102,9 @@ export interface RuntimeResponseMap {
   ks_futsal_upload_log: FutsalUploadResult;
   ks_mancing_lobby_req: LobbyResponse;
   ks_mancing_protection: ProtectionStatus | null;
+  /** Versi build terbaru di server + waktu cek (null bila belum pernah berhasil). */
+  ks_extension_latest: { latest: string; checkedAt: number } | null;
+  ks_web_account: WebAccountResult;
 }
 
 export type RequestOf<T extends RuntimeRequestType> = Extract<RuntimeRequest, { type: T }>;
@@ -110,7 +117,9 @@ export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
   "ks_kerja_get_bank_angka",
   "ks_futsal_upload_log",
   "ks_mancing_lobby_req",
-  "ks_mancing_protection"
+  "ks_mancing_protection",
+  "ks_extension_latest",
+  "ks_web_account"
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -149,6 +158,12 @@ export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
       };
     case "ks_mancing_protection":
       return typeof message.active === "boolean" ? { type: "ks_mancing_protection", active: message.active } : null;
+    case "ks_extension_latest":
+      return { type: "ks_extension_latest" };
+    case "ks_web_account":
+      return typeof message.action === "string" && (WEB_ACCOUNT_ACTIONS as readonly string[]).includes(message.action)
+        ? { type: "ks_web_account", action: message.action as WebAccountAction }
+        : null;
     default:
       return null;
   }

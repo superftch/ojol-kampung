@@ -7,6 +7,16 @@ from typing import Any
 
 COOKIE_NAME = "__Secure-better-auth.session_token"
 DOMAIN = "www.kampungsebelah.com"
+# Berisi hash cookie yang ditolak game (401, atau 403/3xx pada /api/game/me). Hanya berlaku selama cookie
+# terpasang masih sama; dihapus saat cookie baru dipasang.
+REJECTED_MARKER = "http-session.rejected"
+
+
+def cookie_digest(payload: dict[str, Any]) -> str:
+    """Hash nilai cookie sesi (sama dengan accounts.cookie_hash)."""
+    import hashlib
+
+    return hashlib.sha256(payload["cookies"][0]["value"].encode()).hexdigest()
 
 
 def parse_cookie_input(value: str) -> dict[str, list[dict[str, Any]]]:

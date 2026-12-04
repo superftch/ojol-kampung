@@ -126,6 +126,20 @@
 
   <!-- R7A.2 (Architecture B): popup minimal. Remote lintas tab; aplikasi utama = workspace di halaman game. -->
   <main class="content remote" id="popup-remote" hidden>
+    <div class="sec" id="popup-web-session" hidden>
+      <div class="kp-callout" data-tone="warn" role="status">
+        <span data-icon="warning"></span>
+        <div><b id="popup-web-session-title"></b> <span id="popup-web-session-body"></span></div>
+      </div>
+    </div>
+    <div class="sec" id="popup-update" hidden>
+      <div class="kp-callout" data-tone="warn" role="status">
+        <span data-icon="warning"></span>
+        <div><b id="popup-update-title"></b> <span id="popup-update-body"></span>
+          <div class="kp-callout__actions"><a class="kp-btn kp-btn--sm" id="popup-update-link" target="_blank" rel="noopener noreferrer"><span data-icon="export"></span><span id="popup-update-link-label"></span></a></div>
+        </div>
+      </div>
+    </div>
     <div class="sec">
       <p class="remote-conn" id="remote-conn" role="status">Checking game tabs…</p>
       <button type="button" class="kp-btn kp-btn--primary kp-btn--block remote-primary" id="btn-open-workspace"><span data-icon="hud"></span><span id="btn-open-workspace-label">Open workspace</span></button>

@@ -14,6 +14,7 @@ from app.core.formatting import format_koin as koin
 from app.core.locks import running
 from app.core.models import AUTO_SUBJECT, NEEDS, STUDY_LABELS, SUBJECTS, Settings, now
 from app.core.storage import status_record, status_timestamp
+from app.integrations.kampung.cookies import REJECTED_MARKER, cookie_digest
 from app.integrations.kampung.http_api import coin, display
 from app.integrations.kampung.identity import cached_profile
 from app.integrations.kampung.session_transfer import parse_cookie_input, session_expired
@@ -113,11 +114,21 @@ def _account_display_name(directory: Path, settings: Settings) -> str:
     return profile["nickname"] if profile else settings.account_name or "Utama"
 
 
+def session_rejected(directory: Path) -> bool:
+    """Game menolak cookie yang sedang terpasang (hash di penanda = hash cookie terpasang)."""
+    try:
+        marker = json.loads((directory / REJECTED_MARKER).read_text())
+        current = parse_cookie_input((directory / "http-session.json").read_text())
+        return isinstance(marker, dict) and marker.get("cookie_hash") == cookie_digest(current)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def _read_cookie_meta(directory: Path) -> tuple[bool, bool, int | float | None]:
     try:
         cookie = parse_cookie_input((directory / "http-session.json").read_text())
         expires = cookie["cookies"][0].get("expires")
-        return True, not session_expired(cookie), expires
+        return True, not session_expired(cookie) and not session_rejected(directory), expires
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return False, False, None
 

@@ -25,8 +25,9 @@ export function createManifest(version: string): chrome.runtime.ManifestV3 {
     icons: ICONS,
     // content_scripts world "MAIN" butuh Chrome 111+; bundle ditarget ke chrome120 (scripts/build.ts).
     minimum_chrome_version: "120",
-    // storage: setelan & cache OTA; power: Anti Sleep saat Auto Mancing.
-    permissions: ["storage", "power"],
+    // storage: setelan & cache OTA; power: Anti Sleep saat Auto Mancing; cookies: baca cookie sesi game
+    // (httpOnly) hanya untuk "Sync cookie" ke akun web ojol.jnck.pl yang ter-link, atas klik pengguna.
+    permissions: ["storage", "power", "cookies"],
     background: { service_worker: OUTPUT.background },
     host_permissions: [
       ...GAME_MATCHES,

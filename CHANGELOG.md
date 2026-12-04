@@ -9,6 +9,34 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 ## [Unreleased]
 
 ### Ditambahkan
+- **Cek versi extension**: Settings › About menampilkan baris *Latest* (versi build terbaru dari
+  `GET /api/extension/info`, status *Up to date* / *Update available*). Bila versi terpasang lebih lama,
+  workspace dan popup menampilkan peringatan *Update available* dengan tautan *Download update*
+  (`/download/extension.zip`). Service worker menyimpan hasil cek di `ks_extension_update` (cache 1 jam,
+  fallback ke hasil terakhir saat offline); pesan runtime baru `ks_extension_latest`.
+- **Akun web ojol.jnck.pl di extension**: onboarding di workspace (*Connect* atau *Use as guest*). Connect memakai
+  pairing kode: extension menampilkan kode, pengguna yang login di web memasukkannya di `/extension/connect`,
+  lalu extension menerima token sendiri (password tidak diketik di extension; *Disconnect* mencabut token).
+  Settings › About menampilkan *Account* (*Verified · username*, *Pending approval*, *Guest*) beserta status
+  sesi tiap akun game di web.
+- **Sync cookie**: bila sesi akun game di web kedaluwarsa atau ditolak game, workspace (dan popup) menampilkan
+  peringatan *Web session expired* dengan tombol *Sync cookie*. Extension membaca cookie sesi game di browser
+  (izin baru `cookies`, Chrome meminta persetujuan saat update) dan server merekonsiliasi ke akun yang sudah
+  ada (cookie sama → nickname profil → satu-satunya akun draf); akun game yang belum terdaftar di web ditolak.
+- Server: endpoint `/api/extension/pair/{start,poll,approve}`, `/api/extension/me`, `/api/extension/unlink`,
+  `/api/extension/cookie-sync`, halaman `/extension/connect`; worker menandai `http-session.rejected` saat game
+  menolak cookie terpasang (401, atau 403/3xx pada `/api/game/me`; berisi hash cookie itu) sehingga status web
+  menjadi *Sesi kedaluwarsa* sampai cookie lain dipasang.
+- **Kelola extension terhubung (web)**: halaman `/extension/connect` kini juga menampilkan daftar extension yang
+  terhubung (label browser · OS, waktu terhubung & terakhir dipakai) dengan tombol *Putuskan* per extension dan
+  *Putuskan semua* (`GET /api/extension/tokens`, `POST /api/extension/tokens/revoke`, JSON saja). Dashboard
+  menautkannya dari panel unduh extension. Login dari halaman ini kembali ke `/extension/connect` (`next`
+  hanya dari daftar tetap, tanpa open redirect); pengguna yang menunggu persetujuan mendapat pesan yang jelas.
+- Keamanan: aksi akun web di workspace hanya menerima klik pengguna asli (`isTrusted`); kode pairing ditampilkan
+  di shadow root tertutup sehingga skrip halaman game tidak bisa membacanya; tombol Sync menyebut akun web tujuan.
+  Server membatasi pairing per IP, menukar kode perangkat tepat sekali, mencabut token extension saat pemulihan
+  password/penolakan user, tidak membocorkan nama akun pemilik lain pada konflik cookie, dan tidak menghentikan
+  worker bila cookie yang dikirim sama dan masih valid.
 - **Auto Listrik (token PLN)**: toggle baru di kartu *Kebutuhan karakter* dashboard (flag `listrik`, default ON).
   Mengikuti update game #367 (4 Des 2026), saat toggle aktif worker memeriksa `GET /api/listrik` paling sering 30 menit sekali dan membeli 1 masa token (`POST /api/listrik`) bila
   listrik padam atau tinggal ≤ 1 hari, supaya mandi di rumah tetap bisa dipakai. Inventaris API mencatat

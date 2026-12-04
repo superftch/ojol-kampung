@@ -24,7 +24,13 @@ from app.core.models import (
     now,
 )
 from app.core.storage import write_private
-from app.integrations.kampung.cookies import DOMAIN, parse_cookie_input, session_expired
+from app.integrations.kampung.cookies import (
+    DOMAIN,
+    REJECTED_MARKER,
+    cookie_digest,
+    parse_cookie_input,
+    session_expired,
+)
 from app.integrations.kampung.facility_workflows import FacilityWorkflows
 from app.integrations.kampung.game_parsers import (
     CAR_SERVICE,
@@ -258,6 +264,7 @@ class OjolHttpApi:
         self.usage = None
         self.retries = 0
         self.expires_at = None
+        self.cookie_hash = None
         self.browser_identity = ensure_browser_identity(self.directory)
         self.accept_language = (
             self.browser_identity.get("accept_language")
@@ -362,6 +369,17 @@ class OjolHttpApi:
         headers["Referer"] = f"{ORIGIN}/kampung"
         return headers
 
+    def _mark_session_rejected(self) -> None:
+        """Tandai sesi akun ditolak game (dibaca status web/extension). Probe/sesi sementara diabaikan."""
+        if self.session_file != self.directory / "http-session.json":
+            return
+        # Hash cookie yang dipakai request ini: request lama yang gagal setelah cookie baru dipasang
+        # tidak menandai cookie baru.
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+            digest = cookie_digest(parse_cookie_input(self.session_file.read_text()))
+            if self.cookie_hash in {None, digest}:
+                write_private(self.directory / REJECTED_MARKER, {"cookie_hash": digest})
+
     async def __aenter__(self):
         logging.getLogger("httpx").setLevel(logging.WARNING)
         if self.client is None:
@@ -375,6 +393,7 @@ class OjolHttpApi:
             if session_expired(payload):
                 raise HttpCoreError("Cookie sesi game sudah kedaluwarsa.", category="auth")
             self.expires_at = payload["cookies"][0].get("expires")
+            self.cookie_hash = cookie_digest(payload)
             for cookie in payload["cookies"]:
                 cookies.set(cookie["name"], cookie["value"], domain=DOMAIN, path="/")
             self.client = httpx.AsyncClient(
@@ -532,6 +551,8 @@ class OjolHttpApi:
                         "Rumah belum menerima tamu untuk akun ini", category="blocked"
                     )
                 if response.status_code in {401, 403} or 300 <= response.status_code < 400:
+                    if response.status_code == 401 or path == "/api/game/me":
+                        self._mark_session_rejected()
                     raise HttpCoreError(
                         "Sesi ditolak/kedaluwarsa. Gunakan Import Cookie.", category="auth"
                     )

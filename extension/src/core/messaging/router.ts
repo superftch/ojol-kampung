@@ -44,6 +44,10 @@ export function createMessageListener(handlers: HandlerTable) {
         return run(handlers.ks_mancing_lobby_req, request, sender, sendResponse);
       case "ks_mancing_protection":
         return run(handlers.ks_mancing_protection, request, sender, sendResponse);
+      case "ks_extension_latest":
+        return run(handlers.ks_extension_latest, request, sender, sendResponse);
+      case "ks_web_account":
+        return run(handlers.ks_web_account, request, sender, sendResponse);
     }
   };
 }
