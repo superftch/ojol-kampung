@@ -8,6 +8,13 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [4.2.0] — Extension v4.2.0 — 2026-12-05
+
+Naik MINOR: fitur baru yang terlihat pengguna (`Activities -> Usaha` lengkap dengan filter `Below Tahap 4`,
+`Go to location`, `Start upgrade` vs `Speed up · Percepat`, tab `Expand`, tab `Suppliers` #359, dan
+Workspace `Wide` mode `560px`) serta optimasi server/skrip backup tanpa perubahan breaking atau protokol lobby
+(`LOBBY_PROTOCOL_VERSION` 2, `manifest` izin tidak berubah).
+
 ### Diubah
 - **Live stream dashboard lebih hemat CPU**: `/api/dashboard/stream` membangun payload sekali per interval untuk
   semua tab milik pengguna yang sama, mengirim ulang hanya saat isinya berubah (atau tiap 15 detik), dan
