@@ -147,8 +147,11 @@ test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 den
     nowMs: nightMs
   });
   assert.equal(livePartial.serverRemaining, 1);
-  assert.equal(livePartial.prob300Pct, 10);
-  assert.equal(livePartial.prob100Pct, 5);
+  // 6 temuan server tanpa tracker: 1 mutiara tersisa, dibagi 2:5 menurut kategori yang sudah spawn.
+  assert.equal(livePartial.estLangka, 0.29);
+  assert.equal(livePartial.estBiasa, 0.71);
+  assert.equal(livePartial.prob300Pct, 2.9);
+  assert.equal(livePartial.prob100Pct, 3.6);
 
   // Tracker mencatat 2 mutiara 300 sudah ditemukan oleh user -> peluang 300 menjadi 0%
   const withTracker = R.computePearlProbabilities({
@@ -162,6 +165,63 @@ test("diving-route: computePearlProbabilities menghitung peluang 300 dan 100 den
   assert.equal(withTracker.prob300Pct, 0);
   assert.equal(withTracker.estBiasa, 4);
   assert.equal(withTracker.prob100Pct, 20);
+  assert.equal(withTracker.trackerTrusted, true);
+});
+
+test("diving-route: computePearlProbabilities memakai jumlah server bila tracker tercemar atau kosong", () => {
+  // 08:25 WIB: jendela biasa 06–10 terbuka 60%, langka 07–14 terbuka 20%; server: 1 ditemukan.
+  const morningMs = Date.UTC(2026, 11, 5, 1, 25, 0);
+  const pearls = Array.from({ length: 18 }, (_, i) => ({ langka: i >= 15 && i < 17, username: "x", shellIndex: String(i), jamWib: "08:20:00" }));
+  const polluted = R.computePearlProbabilities({
+    langkaAvailable: 15,
+    biasaAvailable: 31,
+    mutiara: { perHari: 7, ketemu: 1, langka: { perHari: 2 } },
+    trackerStats: { langkaFound: 2, biasaFound: 16, pearlsFound: pearls },
+    nowMs: morningMs
+  });
+  assert.equal(polluted.trackerTrusted, false);
+  assert.equal(polluted.serverFound, 1);
+  assert.ok(polluted.prob300Pct > 0, "peluang 300 tetap dihitung walau tracker tercemar");
+  assert.ok(polluted.prob100Pct > 0, "peluang 100 tetap dihitung walau tracker tercemar");
+  assert.ok(polluted.waitingPct > 0 && polluted.waitingPct < 50);
+
+  const noTracker = R.computePearlProbabilities({
+    langkaAvailable: 15,
+    biasaAvailable: 31,
+    mutiara: { perHari: 7, ketemu: 1, langka: { perHari: 2 } },
+    trackerStats: null,
+    nowMs: morningMs
+  });
+  assert.deepEqual([noTracker.prob300Pct, noTracker.prob100Pct], [polluted.prob300Pct, polluted.prob100Pct]);
+
+  // Tanpa temuan sama sekali: harapan = jumlah peluang spawn tiap jendela.
+  const none = R.computePearlProbabilities({
+    langkaAvailable: 10,
+    biasaAvailable: 10,
+    mutiara: { perHari: 7, ketemu: 0, langka: { perHari: 2 } },
+    nowMs: morningMs
+  });
+  assert.equal(none.estLangka, none.spawnedLangka);
+  assert.equal(none.estBiasa, none.spawnedBiasa);
+
+  // Tracker dedupe per kerang: dua catatan kerang yang sama = satu temuan.
+  const dup = R.computePearlProbabilities({
+    langkaAvailable: 10,
+    biasaAvailable: 10,
+    mutiara: { perHari: 7, ketemu: 1, langka: { perHari: 2 } },
+    trackerStats: { pearlsFound: [{ langka: false, shellIndex: "4" }, { langka: false, shellIndex: "4" }] },
+    nowMs: morningMs
+  });
+  assert.equal(dup.trackerFound, 1);
+  assert.equal(dup.trackerTrusted, true);
+});
+
+test("diving-route: pearlSpawnSchedule menandai jendela selesai, terbuka, dan berikutnya", () => {
+  const rows = R.pearlSpawnSchedule(Date.UTC(2026, 11, 5, 1, 30, 0)); // 08:30 WIB
+  assert.equal(rows.length, 7);
+  assert.deepEqual(rows.map((r) => r.state), ["active", "active", "upcoming", "upcoming", "upcoming", "upcoming", "upcoming"]);
+  assert.equal(rows[0].startH, 6);
+  assert.equal(rows[1].langka, true);
 });
 
 test("diving-route: estimateRouteEtaSeconds menghitung estimasi selesai dinamis sesuai kecepatan", () => {

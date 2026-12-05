@@ -7,6 +7,12 @@
 // (id halte, rid = UUID acak); GET yang sama mengembalikan `tarif` (koin) dan `kades`. Kapal: Dermaga Pantai
 // Sebelah `pantai` <-> pelabuhan `pulau-seberang`; pesawat: Bandara Kampung Sebelah `sebelah` <-> bandara
 // `pulau-seberang`. Keduanya ±30 detik di layar.
+//
+// Tetap di Pulau Seberang (statis, snapshot `.local/all-chunks-20261204/`, 5 Des 2026): tombol "Pulang" aktivitas
+// hanya membuka `/kampung`. Peta memulihkan tempat pemain dari `localStorage["ks-here"]`
+// (`{plot: me.home.plotId, t: {door, place, ...}, until}`); tanpa kunci itu peta memakai rumah lalu
+// `POST /api/posisi {rumah: true}`, jadi pemain langsung pulang. Tiket game sendiri menulis `ks-here` = halte tiba;
+// tiket dari extension tidak. Opsi "Stay" menulis penanda yang sama (Pelabuhan Pulau Seberang) saat tiba.
 import { escapeHtml } from "./html.ts";
 import { icon } from "./icons/icon.ts";
 import type { Lifecycle } from "./lifecycle.ts";
@@ -57,6 +63,63 @@ export function boolField(data: unknown, key: string): boolean | null {
   return isRecord(data) && typeof data[key] === "boolean" ? data[key] : null;
 }
 
+/** Halte kapal Pulau Seberang (config peta-terpisah `pelabuhan`); bandara pulau dihitung runtime oleh game. */
+export const ISLAND_HARBOUR = { x: 1120, y: 122 } as const;
+/** Lama penanda "di sini" (sama dengan `ks-walk-last` game, 6 jam): cukup untuk satu sesi aktivitas. */
+export const STAY_MARKER_MS = 6 * 60 * 60 * 1000;
+export const STAY_MARKER_KEY = "ks-here";
+/** Preferensi extension (chrome.storage.local): true = tetap di Pulau Seberang setelah aktivitas. */
+export const STAY_STORAGE_KEY = "ks_island_stay";
+
+/** Isi `ks-here` yang meniru target halte tiba game (`pelabuhan:pulau-seberang`). */
+export function buildStayMarker(homePlotId: PlotId, nowMs: number): Record<string, unknown> {
+  const place = "pelabuhan:pulau-seberang";
+  const { x, y } = ISLAND_HARBOUR;
+  return {
+    plot: homePlotId,
+    t: {
+      place,
+      group: "jalan",
+      icon: "⚓", // ui-text-allow: data game (ikon halte kapal), bukan teks UI extension
+      title: "Pelabuhan Pulau Seberang", // ui-text-allow: data game (nama halte), bukan teks UI extension
+      sub: "Pelabuhan kapal", // ui-text-allow: data game (jenis halte), bukan teks UI extension
+      words: "pelabuhan pulau seberang", // ui-text-allow: kata cari game, bukan teks UI extension
+      x,
+      y,
+      door: { x, y },
+      open: { kind: "jalan", id: place }
+    },
+    until: nowMs + STAY_MARKER_MS
+  };
+}
+
+/** Kotak Pulau Seberang di peta terpisah (config peta-terpisah `pulau: {x: 1000, y: 0, w: 262, h: 123}`). */
+const ISLAND_BOX = { x0: 1000, x1: 1262, y0: 0, y1: 123 } as const;
+
+export type PlotId = string | number;
+
+/**
+ * true = penanda `ks-here` tersimpan masih dipakai game untuk akun ini (plot sama, `until` belum lewat) dan pintunya
+ * di Pulau Seberang: jangan ditimpa. Penanda basi, akun lain, atau di desa lain ditimpa.
+ */
+export function validIslandMarker(raw: string | null, plot: PlotId, nowMs: number): boolean {
+  try {
+    const m = JSON.parse(raw ?? "null") as { plot?: unknown; until?: unknown; t?: { door?: { x?: unknown; y?: unknown } } } | null;
+    const door = m?.t?.door;
+    return m?.plot === plot && typeof m.until === "number" && m.until > nowMs &&
+      typeof door?.x === "number" && typeof door.y === "number" &&
+      door.x >= ISLAND_BOX.x0 && door.x <= ISLAND_BOX.x1 && door.y >= ISLAND_BOX.y0 && door.y <= ISLAND_BOX.y1;
+  } catch {
+    return false;
+  }
+}
+
+/** `home.plotId` dari GET /api/game/me (tipe dipertahankan: game membandingkan ketat); null bila tidak ada rumah. */
+export function homePlotId(me: unknown): PlotId | null {
+  const id = isRecord(me) && isRecord(me.home) ? me.home.plotId : null;
+  return (typeof id === "string" && id) || (typeof id === "number" && Number.isFinite(id)) ? id : null;
+}
+
 /** Teks perjalanan (English; nama tujuan/desa = nama game). */
 export const TRAVEL_TEXT = {
   checking: (place: string): string => `Checking where you are for ${place}…`,
@@ -71,7 +134,9 @@ export const TRAVEL_TEXT = {
   arrived: (dest: string): string => `Arrived. Opening ${dest}…`,
   slow: (dest: string): string => `Still travelling. Open ${dest} from the map when you arrive.`,
   failed: (msg: string): string => `Couldn't travel. ${msg}`,
-  checkFailed: "Couldn't check where you are. Try again."
+  checkFailed: "Couldn't check where you are. Try again.",
+  stay: "Stay on Pulau Seberang",
+  stayDesc: "When you leave the activity, you stay at the island harbour instead of going home."
 } as const;
 
 export interface TravelDeps {
@@ -82,6 +147,8 @@ export interface TravelDeps {
   sleep(ms: number): Promise<void>;
   /** false = tampilan sudah dilepas: hentikan polling (perjalanan tetap berjalan di server). */
   alive?(): boolean;
+  /** Dipanggil setelah tiba lewat tiket dari alur ini, tepat sebelum membuka halaman (mis. tulis penanda "Stay"). */
+  arrived?(dest: TravelDestination): Promise<void> | void;
 }
 
 export type TravelState =
@@ -237,6 +304,8 @@ export function createIslandTravel(
         if (await isHere(dest)) {
           activeTrip = null;
           set({ kind: "arrived", dest });
+          if (!alive()) return;
+          try { await deps.arrived?.(dest); } catch { /* penanda opsional: tetap buka halaman */ }
           if (alive()) deps.navigate(dest.path);
           return;
         }
@@ -255,7 +324,13 @@ export interface TravelNoticeOptions {
   label?(dest: TravelDestination): string;
 }
 
-function stateHtml(s: TravelState, o: TravelNoticeOptions): string {
+/** Opsi "Stay" ditampilkan saat menawarkan / dalam perjalanan ke Pulau Seberang (bisa diubah sampai tiba). */
+function stayHtml(s: TravelState, stay: boolean): string {
+  if ((s.kind !== "offer" && s.kind !== "travelling") || s.dest.desa !== "pulau-seberang") return "";
+  return `<label class="kp-row"><span class="kp-row__text"><span class="kp-t-label">${escapeHtml(TRAVEL_TEXT.stay)}</span><span class="kp-t-desc">${escapeHtml(TRAVEL_TEXT.stayDesc)}</span></span><input type="checkbox" role="switch" class="kp-switch" data-travel-stay${stay ? " checked" : ""}></label>`;
+}
+
+function stateHtml(s: TravelState, o: TravelNoticeOptions, stay = false): string {
   const btn = (attrs: string, ic: Parameters<typeof icon>[0], label: string, disabled = false): string =>
     `<button type="button" class="kp-btn kp-btn--sm" ${attrs}${disabled ? " disabled" : ""}>${icon(ic, { size: "sm" })}${escapeHtml(label)}</button>`;
   const locked = s.kind === "checking" || s.kind === "travelling" || s.kind === "arrived";
@@ -279,7 +354,22 @@ function stateHtml(s: TravelState, o: TravelNoticeOptions): string {
   const status = `<div class="ks-hud__small${tone}" role="status" aria-live="polite"${s.kind === "travelling" ? ' aria-busy="true"' : ""}>${escapeHtml(body)}</div>`;
   return `${heading}
     <div class="ks-hud__inline ks-ws-notice-actions" role="group" aria-label="${groupLabel}">${dests}</div>
-    ${status}${offer}`;
+    ${status}${offer}${stayHtml(s, stay)}`;
+}
+
+interface StayStorage {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+}
+
+const stayStorage = (): StayStorage | null =>
+  (globalThis as { chrome?: { storage?: { local?: StayStorage } } }).chrome?.storage?.local ?? null;
+
+/** Tulis penanda "Stay" di localStorage halaman game (dibaca peta `/kampung` saat Pulang). */
+async function writeStayMarker(get: (path: string) => Promise<unknown>): Promise<void> {
+  const plot = homePlotId(await get("/api/game/me"));
+  if (plot === null || validIslandMarker(localStorage.getItem(STAY_MARKER_KEY), plot, Date.now())) return;
+  localStorage.setItem(STAY_MARKER_KEY, JSON.stringify(buildStayMarker(plot, Date.now())));
 }
 
 async function sameOriginJson(path: string, init?: RequestInit): Promise<unknown> {
@@ -291,16 +381,29 @@ async function sameOriginJson(path: string, init?: RequestInit): Promise<unknown
 
 /** Pasang pemberitahuan perjalanan di `container` (workspace, di luar halaman aktivitas). */
 export function mountTravelNotice(container: HTMLElement, life: Lifecycle, o: TravelNoticeOptions): void {
+  let stay = false;
+  const render = (): void => { if (!life.disposed) container.innerHTML = stateHtml(travel.state, o, stay); };
   const travel = createIslandTravel(o.destinations, {
     get: (path) => sameOriginJson(path),
     post: (path, body) => sameOriginJson(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     navigate: (path) => { if (!life.disposed) location.assign(`${location.origin}${path}`); },
     uuid: () => crypto.randomUUID(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    alive: () => !life.disposed
-  }, (s) => { if (!life.disposed) container.innerHTML = stateHtml(s, o); });
-  container.innerHTML = stateHtml(travel.state, o);
+    alive: () => !life.disposed,
+    arrived: (dest) => (stay && dest.desa === "pulau-seberang" ? writeStayMarker((path) => sameOriginJson(path)) : undefined)
+  }, render);
+  render();
   travel.resume();
+  void stayStorage()?.get(STAY_STORAGE_KEY).then((v) => {
+    stay = v[STAY_STORAGE_KEY] === true;
+    render();
+  }, () => {});
+  life.listen<Event>(container, "change", (e) => {
+    const el = e.target as HTMLInputElement | null;
+    if (!e.isTrusted || !el?.matches?.("[data-travel-stay]")) return;
+    stay = el.checked;
+    void stayStorage()?.set({ [STAY_STORAGE_KEY]: stay }).catch(() => {});
+  });
   life.listen<MouseEvent>(container, "click", (e) => {
     // Hanya klik pengguna asli: halaman game berbagi DOM dan bisa mengirim event sintetis.
     if (!e.isTrusted) return;

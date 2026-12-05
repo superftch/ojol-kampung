@@ -62,6 +62,8 @@ import {
   parseAutopilotStatus,
   parseAvoidMode,
   parseDivingApi,
+  parseGameMeNickname,
+  uniquePearlFinds,
   parseDumpText,
   parseKerangLoaded,
   parseOpenedList,
@@ -201,6 +203,8 @@ export function start(options: DivingStartOptions = {}): () => void {
     let selectedKerang: HudShell | null = null;
     let activeShell: HudShell | null = null;
     let isAutopilotRunning = false;
+    /** Autopilot sedang memburu target ikan-saja yang dimulai oleh "Fish only" (bukan sisa ikan di akhir rute). */
+    let fishOnlyRunFromForce = false;
 
     // Rantai otomatis: jeda alami antar kerang. Selama jeda ini HUD tetap berstatus aktif
     // (tombol STOP + hitung mundur) supaya tidak terlihat "berhenti sendiri".
@@ -243,6 +247,13 @@ export function start(options: DivingStartOptions = {}): () => void {
 
     let liveMutiara: Record<string, unknown> | null = null;
     let playerUsername = "";
+    /** Nama tempat dari `/api/diving` (mis. "Diving Laut Seberang"); baris tracker lama memakainya sebagai nama. */
+    let divingVenueName = "";
+    /** serverTime − jam lokal; jadwal spawn mengikuti jam server. */
+    let serverClockOffsetMs = 0;
+    let nicknameFetched = false;
+    /** Dialog mutiara game tetap terbuka sampai ditutup; hanya kemunculan baru yang dihitung temuan. */
+    let pearlDialogOpenAtLastReport = false;
     let liveTrackerStats: TrackerStats | null = null;
     let trackerLoadFailed = false;
     let lastPearlShellIndex: number | null = null;
@@ -323,6 +334,7 @@ export function start(options: DivingStartOptions = {}): () => void {
     function startNextChain(): void {
       if (fishHuntEnabled && fishForceEnabled && fishQuotaLeft()) {
         sendAutopilotCommand("start", { i: -1, fishOnly: true }, false, false);
+        fishOnlyRunFromForce = true;
         setNote(DIVING_TEXT.forceFishHunt, "info", 30000);
         return;
       }
@@ -562,6 +574,7 @@ export function start(options: DivingStartOptions = {}): () => void {
       const st = parseAutopilotStatus(e.detail);
       if (!st) return;
       isAutopilotRunning = st.active;
+      if (!st.active) fishOnlyRunFromForce = false;
       activeShell = st.active ? findCurrentShell(st.target) : null;
       if (!st.active) autopilotAvoidMode = "none";
       updateAutopilotUI();
@@ -721,6 +734,13 @@ export function start(options: DivingStartOptions = {}): () => void {
       const cb = byId<HTMLInputElement>("ks-fish-force-check");
       if (cb) cb.checked = fishForceEnabled;
       broadcastFishHuntConfig();
+      // Target ikan-saja tidak punya kerang; tanpa ganti target autopilot terus memburu ikan setelah
+      // "Fish only" dimatikan. Lanjutkan ke kerang berikutnya di rute.
+      if (!enabled && isAutopilotRunning && fishOnlyRunFromForce) {
+        startNextChain();
+        // Tidak ada kerang/ikan untuk dilanjutkan: hentikan target ikan-saja.
+        if (fishOnlyRunFromForce) sendAutopilotCommand("stop");
+      }
     }
 
     function setFishHuntEnabled(enabled: boolean): void {
@@ -754,6 +774,7 @@ export function start(options: DivingStartOptions = {}): () => void {
     }
 
     function sendAutopilotCommand(action: AutopilotAction, target?: AutopilotTarget | null, autoOpen = true, autoChain = true): void {
+      fishOnlyRunFromForce = false;
       window.dispatchEvent(new CustomEvent("ks_autopilot_command", {
         detail: {
           action,
@@ -1216,6 +1237,10 @@ export function start(options: DivingStartOptions = {}): () => void {
           if (panel) panel.style.display = id === tabId ? "block" : "none";
         }
         applyTabSelection(DIVING_TABS, tabId, divingTab);
+        if (tabId === "pearls") {
+          void refreshMutiaraStatus(true);
+          void refreshTrackerStats();
+        }
         if (tabId === "tracker") {
           // C-01: memasang ulang tampilan pada tab History menyegarkan paling cepat sekali per 15 dtk; klik tab tetap langsung.
           const now = Date.now();
@@ -1277,6 +1302,10 @@ export function start(options: DivingStartOptions = {}): () => void {
 
       const resetBtn = byId("ks-reset-opened-btn");
       if (resetBtn) bindResetOpened(resetBtn);
+      const pearlRefreshBtn = byId("ks-pearl-refresh-btn");
+      if (pearlRefreshBtn) {
+        pearlRefreshBtn.onclick = () => { void refreshMutiaraStatus(true); void refreshTrackerStats(); };
+      }
       const trackerRefreshBtn = byId("ks-tracker-refresh-btn");
       if (trackerRefreshBtn) {
         trackerRefreshBtn.onclick = () => { void refreshTrackerStats(); };
@@ -1413,6 +1442,13 @@ export function start(options: DivingStartOptions = {}): () => void {
       return row;
     }
 
+    /** Nama penemu untuk tampilan; baris lama yang tercatat dengan nama tempat ditampilkan anonim. */
+    function finderName(username: string): string {
+      const name = username.trim();
+      if (!name || (divingVenueName && name === divingVenueName)) return DIVING_TEXT.anonymous;
+      return name;
+    }
+
     function renderTrackerPanel(): void {
       const sumEl = byId("ks-tracker-summary");
       const pearlsEl = byId("ks-tracker-pearls-list");
@@ -1431,13 +1467,14 @@ export function start(options: DivingStartOptions = {}): () => void {
       }
 
       if (pearlsEl) {
-        if (st.pearlsFound.length === 0) {
+        const finds = uniquePearlFinds(st.pearlsFound);
+        if (finds.length === 0) {
           pearlsEl.textContent = DIVING_TEXT.noPearlsToday;
         } else {
           pearlsEl.innerHTML = "";
-          for (const p of st.pearlsFound) {
+          for (const p of finds) {
             pearlsEl.appendChild(trackerRow(
-              DIVING_TEXT.pearlRow(p.langka, p.username || DIVING_TEXT.anonymous, String(p.shellIndex)),
+              DIVING_TEXT.pearlLogRow(finderName(p.username), p.langka, String(p.shellIndex)),
               p.langka ? "ks-hud__tone-accent" : "ks-hud__tone-warn",
               p.jamWib,
               true
@@ -1494,7 +1531,11 @@ export function start(options: DivingStartOptions = {}): () => void {
         if (!chrome?.runtime?.sendMessage) return;
         const pearlEl = document.querySelector('[data-testid="diving-mutiara"]');
         const pearlText = pearlEl?.textContent || "";
-        const hasPearl = lastPearlShellIndex === k.i || Boolean(pearlEl);
+        // Dialog mutiara game bertahan sampai pemain menekan "Simpan dulu"/jual; tanpa pembanding ini
+        // setiap kerang berikutnya ikut tercatat berisi mutiara.
+        const dialogIsNew = Boolean(pearlEl) && !pearlDialogOpenAtLastReport;
+        pearlDialogOpenAtLastReport = Boolean(pearlEl);
+        const hasPearl = lastPearlShellIndex === k.i || dialogIsNew;
         const isLangka = hasPearl && (pearlText.toLowerCase().includes("langka") || k.kategori === "langka");
         const payload: ShellOpenPayload = {
           username: playerUsername || "Anonim", // ui-text-allow: nilai payload server (tracker), bukan teks UI
@@ -1524,7 +1565,9 @@ export function start(options: DivingStartOptions = {}): () => void {
         if (!res.ok) return;
         const data: unknown = await res.json().catch(() => null);
         const parsed = parseDivingApi(data);
-        if (parsed.nama) playerUsername = parsed.nama;
+        if (parsed.nama) divingVenueName = parsed.nama;
+        if (parsed.serverTimeMs !== null) serverClockOffsetMs = parsed.serverTimeMs - Date.now();
+        if (!nicknameFetched) void refreshPlayerNickname();
         if (parsed.mutiara) {
           liveMutiara = parsed.mutiara;
           updatePotensiStatsUI();
@@ -1532,9 +1575,43 @@ export function start(options: DivingStartOptions = {}): () => void {
       } catch { /* jaringan / bukan JSON */ }
     }
 
+    /** Nickname pemain (`/api/game/me` → `profile.nickname`) untuk nama penemu di tracker. */
+    async function refreshPlayerNickname(): Promise<void> {
+      nicknameFetched = true;
+      try {
+        const res = await fetch("/api/game/me", { credentials: "same-origin", cache: "no-store" });
+        if (!res.ok) { nicknameFetched = false; return; }
+        const nick = parseGameMeNickname(await res.json().catch(() => null));
+        if (nick) playerUsername = nick;
+        else nicknameFetched = false;
+      } catch { nicknameFetched = false; }
+    }
+
     function setTextById(id: string, text: string): void {
       const el = byId(id);
       if (el) el.textContent = text;
+    }
+
+    function renderPearlSchedule(nowMs: number, spawnedLangka: number, spawnedBiasa: number): void {
+      setTextById("ks-pearl-reset", DIVING_TEXT.resetIn(nowMs));
+      setTextById("ks-pearl-expected", DIVING_TEXT.expectedSpawned(spawnedLangka, spawnedBiasa));
+      const list = byId("ks-pearl-schedule");
+      if (!list) return;
+      list.innerHTML = "";
+      for (const w of routeApiModule.pearlSpawnSchedule(nowMs)) {
+        const row = document.createElement("div");
+        row.className = "ks-diving-row";
+        row.dataset.state = w.state;
+        const left = document.createElement("span");
+        left.textContent = DIVING_TEXT.windowRow(w.langka, w.startH, w.endH);
+        left.className = w.langka ? "ks-hud__tone-accent" : "ks-hud__tone-warn";
+        const right = document.createElement("span");
+        right.textContent = DIVING_TEXT.windowState(w.state, Math.round(w.spawned * 100));
+        right.className = w.state === "active" ? "ks-hud__tone-ok" : w.state === "done" ? "ks-hud__tone-muted" : "";
+        row.appendChild(left);
+        row.appendChild(right);
+        list.appendChild(row);
+      }
     }
 
     function updatePotensiStatsUI(): void {
@@ -1544,40 +1621,50 @@ export function start(options: DivingStartOptions = {}): () => void {
       setTextById("ks-stat-langka-count", DIVING_TEXT.potentialLeft(stats.langkaAvailable, stats.langkaTotal));
       setTextById("ks-stat-biasa-count", DIVING_TEXT.potentialLeft(stats.biasaAvailable, stats.biasaTotal));
 
+      const nowMs = Date.now() + serverClockOffsetMs;
       const prob = routeApiModule.computePearlProbabilities({
         langkaAvailable: stats.langkaAvailable,
         biasaAvailable: stats.biasaAvailable,
         mutiara: liveMutiara,
-        trackerStats: liveTrackerStats
+        trackerStats: liveTrackerStats,
+        nowMs
       });
-      const elLangkaProb = byId("ks-stat-langka-prob");
-      if (elLangkaProb) {
-        elLangkaProb.textContent = DIVING_TEXT.chance(prob.prob300Pct);
-        elLangkaProb.dataset.tone = prob.prob300Pct > 0 ? "ok" : "fail";
-      }
-      const elBiasaProb = byId("ks-stat-biasa-prob");
-      if (elBiasaProb) {
-        elBiasaProb.textContent = DIVING_TEXT.chance(prob.prob100Pct);
-        elBiasaProb.dataset.tone = prob.prob100Pct > 0 ? "ok" : "fail";
-      }
+      const setChance = (id: string, pct: number): void => {
+        const el = byId(id);
+        if (!el) return;
+        el.textContent = DIVING_TEXT.chance(pct);
+        el.dataset.tone = pct >= 1 ? "ok" : pct > 0 ? "warn" : "fail";
+      };
+      setChance("ks-stat-langka-prob", prob.prob300Pct);
+      setChance("ks-stat-biasa-prob", prob.prob100Pct);
+      setTextById("ks-stat-waiting", DIVING_TEXT.waitingNow(prob.waitingPct));
+
       const elServer = byId("ks-stat-mutiara-server");
       if (elServer) {
-        const pearlsList = liveTrackerStats?.pearlsFound ?? [];
-        const trackerSummary = pearlsList.length > 0
-          ? DIVING_TEXT.foundBy(pearlsList.map((p) => DIVING_TEXT.finder(p.username, p.langka, p.jamWib.slice(0, 5))).join(", "))
-          : ((liveTrackerStats?.totalOpened ?? 0) > 0 ? DIVING_TEXT.openedToday(liveTrackerStats?.totalOpened ?? 0) : "");
         if (prob.serverRemaining !== null) {
-          elServer.hidden = false;
-          elServer.textContent = `${DIVING_TEXT.mutiaraToday(prob.serverRemaining, prob.serverTotal)}${trackerSummary}`;
+          elServer.textContent = DIVING_TEXT.mutiaraToday(prob.serverRemaining, prob.serverTotal);
           elServer.dataset.tone = prob.serverRemaining > 0 ? "ok" : "fail";
-        } else if (trackerSummary) {
-          elServer.hidden = false;
-          elServer.textContent = trackerSummary.replace(/^ · /, "");
-          delete elServer.dataset.tone;
         } else {
-          elServer.hidden = true;
+          elServer.textContent = "–";
+          delete elServer.dataset.tone;
         }
       }
+      setTextById("ks-pearl-pool-found", prob.serverFound !== null
+        ? DIVING_TEXT.poolFound(prob.serverFound, prob.serverTotal)
+        : DIVING_TEXT.poolUnknown);
+      const elNote = byId("ks-pearl-pool-note");
+      if (elNote) {
+        let note = "";
+        if (prob.serverFound !== null && prob.trackerFound !== null) {
+          if (!prob.trackerTrusted) note = DIVING_TEXT.trackerMismatch(prob.trackerFound, prob.serverFound);
+          else if (prob.serverFound > prob.trackerFound) note = DIVING_TEXT.missingFromTracker(prob.serverFound - prob.trackerFound);
+        } else if (prob.serverFound !== null && prob.serverFound > 0) {
+          note = DIVING_TEXT.missingFromTracker(prob.serverFound);
+        }
+        elNote.hidden = !note;
+        elNote.textContent = note;
+      }
+      renderPearlSchedule(nowMs, prob.spawnedLangka, prob.spawnedBiasa);
 
       setTextById("ks-stat-total-opened", DIVING_TEXT.openedCount(stats.totalOpened, allKerang.length));
 

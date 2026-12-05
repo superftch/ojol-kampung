@@ -8,6 +8,26 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diving (extension)
+- **Tab Mutiara baru**: potensi mutiara (300/100 koin) dipindah dari Overview ke tab sendiri, digabung dengan
+  kuota hari ini (temuan server semua pemain), jadwal spawn per jendela WIB (Spawned / Open · % / Upcoming),
+  hitung mundur reset 00:00 WIB, dan daftar penemu mutiara (dipindah dari History).
+- **Peluang mutiara dihitung ulang**: tiap jendela spawn diperlakukan sebagai peluang Bernoulli (menit acak
+  seragam), lalu dikondisikan pada jumlah temuan server `mutiara.ketemu` (kolam bersama). Mutiara yang tidak
+  tercatat di tracker tetap dihitung; tracker hanya membagi kategori bila tidak melebihi jumlah server.
+  Ditambah "Chance a Mutiara is waiting now".
+- **Fix tracker**: dialog mutiara game yang masih terbuka tidak lagi membuat setiap kerang berikutnya tercatat
+  berisi mutiara; catatan ganda per kerang digabung. Nama penemu kini nickname pemain (`/api/game/me`),
+  bukan nama tempat "Diving Laut Seberang" (baris lama tampil Anonymous).
+- **Fix Fish only**: mematikan "Fish only" saat autopilot sedang memburu target ikan-saja kini langsung
+  melanjutkan ke kerang berikutnya di rute (atau berhenti bila tidak ada), bukan terus memburu ikan.
+
+### Perjalanan pulau (extension)
+- **Pilihan tetap di Pulau Seberang**: tawaran tiket kapal/pesawat ke Pulau Seberang (Diving, Hutan Buru Seberang)
+  kini punya switch **Stay on Pulau Seberang** (tersimpan, bawaan mati). Bila aktif, saat tiba extension menandai
+  pemain di Pelabuhan Pulau Seberang seperti tiket game sendiri, jadi tombol **Pulang** aktivitas kembali ke peta
+  pulau, bukan langsung ke rumah. Bila mati, perilaku lama (Pulang = ke rumah). Bukti statis bundle 4 Des 2026.
+
 ## [5.3.1] — Extension v5.3.1 — 2026-12-05
 
 Naik PATCH: perbaikan tata letak tanpa fitur baru, perubahan breaking, atau perubahan protokol lobby

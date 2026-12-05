@@ -69,6 +69,15 @@ const isRockLike = (b: unknown): b is RockLike => {
 };
 const finiteOr = (v: unknown, fallback: number): number => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 
+export interface SpawnWindowState {
+  langka: boolean;
+  startH: number;
+  endH: number;
+  state: "done" | "active" | "upcoming";
+  /** Peluang mutiara jendela ini sudah dispawn (0..1). */
+  spawned: number;
+}
+
 const api = (function () {
   const depthOf = (p: RoutePoint): number =>
     typeof p.d === "number" ? p.d : (typeof p.kedalaman === "number" ? p.kedalaman : 0);
@@ -780,16 +789,47 @@ const api = (function () {
     return segCount * 12;
   }
 
+  /** Jendela spawn mutiara WIB [jam mulai, jam selesai): server mengundi satu menit acak per jendela. */
   const LANGKA_SPAWN_WINDOWS: readonly [number, number][] = [[7, 14], [15, 22]];
   const BIASA_SPAWN_WINDOWS: readonly [number, number][] = [[6, 10], [9, 13], [12, 16], [15, 19], [18, 22]];
 
-  function expectedSpawnedInWindows(windows: readonly [number, number][], wibHour: number): number {
-    let sum = 0;
-    for (const [startH, endH] of windows) {
-      if (wibHour >= endH) sum += 1;
-      else if (wibHour > startH) sum += (wibHour - startH) / Math.max(1, endH - startH);
+  /** Peluang mutiara satu jendela sudah dispawn pada jam WIB (menit acak seragam di jendela). */
+  function spawnedFraction([startH, endH]: readonly [number, number], wibHour: number): number {
+    if (wibHour >= endH) return 1;
+    if (wibHour <= startH) return 0;
+    return (wibHour - startH) / Math.max(1, endH - startH);
+  }
+
+  function wibHourOf(nowMs: number): number {
+    const wibDate = new Date(nowMs + 7 * 3600 * 1000);
+    return wibDate.getUTCHours() + wibDate.getUTCMinutes() / 60;
+  }
+
+  /** Distribusi jumlah sukses Bernoulli independen (Poisson-binomial). */
+  function countDistribution(ps: readonly number[]): number[] {
+    let dist = [1];
+    for (const p of ps) {
+      const next = new Array<number>(dist.length + 1).fill(0);
+      dist.forEach((q, k) => {
+        next[k] = (next[k] ?? 0) + q * (1 - p);
+        next[k + 1] = (next[k + 1] ?? 0) + q * p;
+      });
+      dist = next;
     }
-    return sum;
+    return dist;
+  }
+
+  /** Jadwal spawn mutiara hari ini (WIB), urut jam mulai. */
+  function pearlSpawnSchedule(nowMs?: unknown): SpawnWindowState[] {
+    const wibHour = wibHourOf(finiteOr(nowMs, Date.now()));
+    const rows = [
+      ...LANGKA_SPAWN_WINDOWS.map((w) => ({ w, langka: true })),
+      ...BIASA_SPAWN_WINDOWS.map((w) => ({ w, langka: false }))
+    ].map(({ w, langka }): SpawnWindowState => {
+      const spawned = spawnedFraction(w, wibHour);
+      return { langka, startH: w[0], endH: w[1], spawned, state: spawned >= 1 ? "done" : spawned > 0 ? "active" : "upcoming" };
+    });
+    return rows.sort((a, b) => a.startH - b.startH || Number(b.langka) - Number(a.langka));
   }
 
   interface MutiaraInfo {
@@ -798,9 +838,38 @@ const api = (function () {
     langka?: { perHari?: unknown; ketemu?: unknown } | null;
   }
 
+  interface TrackerCounts {
+    langkaFound?: unknown;
+    biasaFound?: unknown;
+    pearlsFound?: unknown;
+  }
+
+  /** Temuan tracker per kategori; satu kerang hanya bisa berisi satu mutiara (dedupe per shellIndex). */
+  function trackerFound(tr: TrackerCounts | null): { langka: number; biasa: number } | null {
+    if (!tr) return null;
+    if (Array.isArray(tr.pearlsFound) && tr.pearlsFound.length > 0) {
+      const byShell = new Map<string, boolean>();
+      for (const p of tr.pearlsFound as unknown[]) {
+        if (!p || typeof p !== "object") continue;
+        const rec = p as { shellIndex?: unknown; langka?: unknown };
+        const key = String(rec.shellIndex);
+        byShell.set(key, Boolean(byShell.get(key)) || Boolean(rec.langka));
+      }
+      let langka = 0;
+      for (const v of byShell.values()) if (v) langka++;
+      return { langka, biasa: byShell.size - langka };
+    }
+    return { langka: Math.max(0, finiteOr(tr.langkaFound, 0)), biasa: Math.max(0, finiteOr(tr.biasaFound, 0)) };
+  }
+
   /**
-   * Hitung estimasi probabilitas per kerang untuk mutiara langka (300) dan biasa (100)
-   * berdasarkan sisa kerang, kuota mutiara, tracker user, dan jadwal jam spawn WIB.
+   * Estimasi peluang per kerang untuk mutiara langka (300) dan biasa (100).
+   *
+   * Model: tiap jendela spawn = satu mutiara yang sudah muncul dengan peluang `spawnedFraction`.
+   * Jumlah temuan global `mutiara.ketemu` dari server (kolam bersama semua pemain) adalah acuan;
+   * tracker hanya dipakai untuk membagi temuan per kategori bila jumlahnya tidak melebihi server.
+   * Tanpa data server, temuan tracker dianggap lengkap; tanpa tracker, temuan dianggap nol.
+   * Hasil = harapan mutiara yang sudah muncul tapi belum ditemukan, dibagi kerang kandidat tersisa.
    */
   function computePearlProbabilities(opts?: {
     langkaAvailable?: unknown;
@@ -813,46 +882,72 @@ const api = (function () {
     const langkaAvail = Math.max(0, Number(o.langkaAvailable) || 0);
     const biasaAvail = Math.max(0, Number(o.biasaAvailable) || 0);
     const m = o.mutiara && typeof o.mutiara === "object" ? (o.mutiara as MutiaraInfo) : null;
-    const tr = o.trackerStats && typeof o.trackerStats === "object"
-      ? (o.trackerStats as { langkaFound?: unknown; biasaFound?: unknown })
-      : null;
+    const tr = trackerFound(o.trackerStats && typeof o.trackerStats === "object" ? (o.trackerStats as TrackerCounts) : null);
     const nowMs = finiteOr(o.nowMs, Date.now());
-    const wibDate = new Date(nowMs + 7 * 3600 * 1000);
-    const wibHour = wibDate.getUTCHours() + wibDate.getUTCMinutes() / 60;
+    const wibHour = wibHourOf(nowMs);
     const nonNeg = (v: unknown, fallback: number) => Math.max(0, finiteOr(v, fallback));
 
     const serverTotal = m ? nonNeg(m.perHari, 7) : 7;
-    const ketemu = m ? nonNeg(m.ketemu, 0) : 0;
-    const serverRemaining = m ? Math.max(0, serverTotal - ketemu) : null;
+    const ketemu = m ? Math.min(serverTotal, nonNeg(m.ketemu, 0)) : null;
+    const serverRemaining = ketemu !== null ? Math.max(0, serverTotal - ketemu) : null;
 
-    const langkaMax = m ? nonNeg(m.langka?.perHari, 2) : 2;
+    const langkaMax = Math.min(serverTotal, m ? nonNeg(m.langka?.perHari, 2) : 2);
     const biasaMax = Math.max(0, serverTotal - langkaMax);
+    const apiLangka = m && m.langka && Number.isFinite(Number(m.langka.ketemu)) ? nonNeg(m.langka.ketemu, 0) : null;
 
-    const trackerLangkaFound = tr ? nonNeg(tr.langkaFound, 0) : 0;
-    const trackerBiasaFound = tr ? nonNeg(tr.biasaFound, 0) : 0;
-    const apiLangkaFound = m ? nonNeg(m.langka?.ketemu, 0) : 0;
-    const langkaFound = Math.max(trackerLangkaFound, apiLangkaFound);
+    // Temuan yang kategorinya diketahui + temuan server yang tidak tercatat di tracker.
+    const trackerTotal = tr ? tr.langka + tr.biasa : 0;
+    const trackerTrusted = tr !== null && (ketemu === null || trackerTotal <= ketemu);
+    let knownL = Math.max(trackerTrusted && tr ? tr.langka : 0, apiLangka ?? 0);
+    let knownB = trackerTrusted && tr ? tr.biasa : 0;
+    if (ketemu !== null) knownL = Math.min(knownL, ketemu);
+    knownL = Math.min(knownL, langkaMax);
+    knownB = Math.min(knownB, biasaMax, ketemu !== null ? ketemu - knownL : Infinity);
+    const unattributed = ketemu !== null ? Math.max(0, ketemu - knownL - knownB) : 0;
 
-    const spawnedLangka = Math.min(langkaMax, expectedSpawnedInWindows(LANGKA_SPAWN_WINDOWS, wibHour));
-    const spawnedBiasa = Math.min(biasaMax, expectedSpawnedInWindows(BIASA_SPAWN_WINDOWS, wibHour));
-
-    let estLangka = Math.max(0, Math.min(langkaMax - langkaFound, spawnedLangka - langkaFound));
-    let estBiasa = Math.max(0, Math.min(biasaMax - trackerBiasaFound, spawnedBiasa - trackerBiasaFound));
-    if (serverRemaining !== null) {
-      estLangka = Math.min(estLangka, serverRemaining);
-      estBiasa = Math.min(estBiasa, serverRemaining);
+    // Enumerasi (spawned langka, spawned biasa), syarat konsisten dengan temuan.
+    const langkaWindows = LANGKA_SPAWN_WINDOWS.slice(0, langkaMax).map((w) => spawnedFraction(w, wibHour));
+    const biasaWindows = BIASA_SPAWN_WINDOWS.slice(0, biasaMax).map((w) => spawnedFraction(w, wibHour));
+    const distL = countDistribution(langkaWindows);
+    const distB = countDistribution(biasaWindows);
+    let weight = 0, sumL = 0, sumB = 0, pWaiting = 0;
+    for (const [sl, pl] of distL.entries()) {
+      for (const [sb, pb] of distB.entries()) {
+        const w = pl * pb;
+        if (w <= 0 || sl < knownL || sb < knownB) continue;
+        const excessL = sl - knownL, excessB = sb - knownB;
+        const unfound = excessL + excessB - unattributed;
+        if (unfound < 0) continue;
+        weight += w;
+        if (unfound > 0) {
+          const total = excessL + excessB;
+          sumL += w * unfound * (excessL / total);
+          sumB += w * unfound * (excessB / total);
+          pWaiting += w;
+        }
+      }
     }
+    const estLangka = weight > 0 ? sumL / weight : 0;
+    const estBiasa = weight > 0 ? sumB / weight : 0;
 
-    const prob300Pct = langkaAvail > 0 ? Math.min(100, Math.round((estLangka / langkaAvail) * 1000) / 10) : 0;
-    const prob100Pct = biasaAvail > 0 ? Math.min(100, Math.round((estBiasa / biasaAvail) * 1000) / 10) : 0;
+    const pct = (est: number, avail: number) => (avail > 0 ? Math.min(100, Math.round((est / avail) * 1000) / 10) : 0);
+    const expected = (ps: readonly number[]) => ps.reduce((a, p) => a + p, 0);
 
     return {
-      prob300Pct,
-      prob100Pct,
+      prob300Pct: pct(estLangka, langkaAvail),
+      prob100Pct: pct(estBiasa, biasaAvail),
       estLangka: Math.round(estLangka * 100) / 100,
       estBiasa: Math.round(estBiasa * 100) / 100,
+      /** Peluang minimal satu mutiara sudah muncul dan belum ditemukan siapa pun (%). */
+      waitingPct: weight > 0 ? Math.round((pWaiting / weight) * 1000) / 10 : 0,
+      spawnedLangka: Math.round(expected(langkaWindows) * 100) / 100,
+      spawnedBiasa: Math.round(expected(biasaWindows) * 100) / 100,
       serverRemaining,
       serverTotal,
+      serverFound: ketemu,
+      trackerFound: tr ? trackerTotal : null,
+      /** false bila tracker mencatat lebih banyak temuan daripada server (data tracker diabaikan). */
+      trackerTrusted,
       wibHour: Math.round(wibHour * 100) / 100
     };
   }
@@ -904,7 +999,7 @@ const api = (function () {
     };
   }
 
-  return { dist3, legTime, pathDistance, pathTime, solveTSP, planRoute, planPath3D, buildRoutePoints3D, buildRouteRibbonVertices, computePearlProbabilities, estimateRouteEtaSeconds };
+  return { dist3, legTime, pathDistance, pathTime, solveTSP, planRoute, planPath3D, buildRoutePoints3D, buildRouteRibbonVertices, computePearlProbabilities, pearlSpawnSchedule, estimateRouteEtaSeconds };
 })();
 
 export default api;

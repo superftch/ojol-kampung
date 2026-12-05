@@ -512,6 +512,46 @@ test("HUD: skip target aktif meminta penghentian dan lanjut satu kali", () => {
   assert.equal(env.commands.at(-1).target.i, 51);
 });
 
+test("HUD: mematikan Fish only saat memburu ikan-saja langsung lanjut ke kerang", () => {
+  const env = makeEnv({ ks_diving_fish_hunt: "1", ks_diving_fish_force: "1" }, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL, NEXT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: false, reason: "manual_skip", target, autoChain: true });
+  env.advance(3500);
+  const fishCmd = env.commands.at(-1);
+  assert.equal(fishCmd.action, "start");
+  assert.equal(fishCmd.target.fishOnly, true, "Fish only memulai target ikan-saja");
+  env.send("ks_autopilot_status", { active: true, target: fishCmd.target });
+
+  const force = env.get("ks-fish-force-check");
+  force.checked = false;
+  force.onchange();
+  const next = env.commands.at(-1);
+  assert.equal(next.action, "start");
+  assert.equal(next.target.fishOnly, undefined, "target berikutnya kerang, bukan ikan");
+  assert.equal(next.target.i, 51);
+  assert.equal(next.fishHunt.force, false);
+});
+
+test("HUD: mematikan Fish only tanpa kerang tersisa menghentikan buru ikan-saja", () => {
+  const env = makeEnv({ ks_diving_fish_hunt: "1", ks_diving_fish_force: "1" }, { initialClock: REPORT_CLOCK });
+  showShells(env, [REPORT_SHELL]);
+  env.get("ks-item-36").onclick();
+  env.get("ks-hud-autopilot-btn").onclick({ stopPropagation() {} });
+  const target = env.commands.at(-1).target;
+  env.send("ks_autopilot_status", { active: false, reason: "manual_skip", target, autoChain: true });
+  env.advance(3500);
+  assert.equal(env.commands.at(-1).target.fishOnly, true);
+  env.send("ks_autopilot_status", { active: true, target: env.commands.at(-1).target });
+
+  const force = env.get("ks-fish-force-check");
+  force.checked = false;
+  force.onchange();
+  assert.equal(env.commands.at(-1).action, "stop");
+});
+
 test("HUD: gagal buka diteruskan di rantai aktif tanpa menyimpan skip harian", () => {
   const env = makeEnv({}, { initialClock: REPORT_CLOCK });
   showShells(env, [REPORT_SHELL, NEXT_SHELL]);

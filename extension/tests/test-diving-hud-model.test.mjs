@@ -127,9 +127,23 @@ test("statistik tracker, respons track_open, dan /api/diving divalidasi", () => 
   assert.equal(model.parseTrackOpenResponse({ ok: true }), null);
   assert.equal(model.parseTrackOpenResponse({ stats: { totalOpened: 2 } }).totalOpened, 2);
 
-  assert.deepEqual(model.parseDivingApi({ nama: "  Budi ", mutiara: { perHari: 7 } }), { nama: "Budi", mutiara: { perHari: 7 } });
-  assert.deepEqual(model.parseDivingApi({ nama: "   ", mutiara: 5 }), { nama: null, mutiara: null });
-  assert.deepEqual(model.parseDivingApi("x"), { nama: null, mutiara: null });
+  assert.deepEqual(model.parseDivingApi({ nama: "  Budi ", mutiara: { perHari: 7 } }), { nama: "Budi", mutiara: { perHari: 7 }, serverTimeMs: null });
+  assert.deepEqual(model.parseDivingApi({ nama: "   ", mutiara: 5 }), { nama: null, mutiara: null, serverTimeMs: null });
+  assert.deepEqual(model.parseDivingApi("x"), { nama: null, mutiara: null, serverTimeMs: null });
+  assert.equal(model.parseDivingApi({ serverTime: "2026-12-05T01:25:00.000Z" }).serverTimeMs, Date.UTC(2026, 11, 5, 1, 25));
+  assert.equal(model.parseDivingApi({ serverTime: 1234 }).serverTimeMs, 1234);
+  assert.equal(model.parseDivingApi({ serverTime: "bukan tanggal" }).serverTimeMs, null);
+  // Nama pemain dari /api/game/me (profile.nickname), bukan `nama` tempat diving.
+  assert.equal(model.parseGameMeNickname({ profile: { nickname: "  Sari " } }), "Sari");
+  assert.equal(model.parseGameMeNickname({ profile: { nickname: " " } }), null);
+  assert.equal(model.parseGameMeNickname({ nickname: "x" }), null);
+  // Satu kerang = satu mutiara: catatan ganda per kerang digabung, urutan pertama dipertahankan.
+  const finds = model.uniquePearlFinds([
+    { langka: false, username: "A", shellIndex: "3", jamWib: "08:17:00" },
+    { langka: false, username: "A", shellIndex: "3", jamWib: "08:18:00" },
+    { langka: true, username: "B", shellIndex: "40", jamWib: "08:24:00" }
+  ]);
+  assert.deepEqual(finds.map((p) => p.shellIndex), ["3", "40"]);
   assert.equal(model.parseDumpText({ text: "LOG" }), "LOG");
   assert.equal(model.parseDumpText({ text: 5 }), "");
 });

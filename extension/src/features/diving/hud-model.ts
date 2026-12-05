@@ -92,7 +92,7 @@ export function readDivingSettings(get: (key: string) => string | null): { setti
   };
 }
 
-export const DIVING_TABS = ["main", "fish", "shells", "tracker", "settings"] as const;
+export const DIVING_TABS = ["main", "pearls", "fish", "shells", "tracker", "settings"] as const;
 export type DivingTab = (typeof DIVING_TABS)[number];
 export const isDivingTab = (value: unknown): value is DivingTab =>
   typeof value === "string" && (DIVING_TABS as readonly string[]).includes(value);
@@ -381,11 +381,35 @@ export function parseTrackOpenResponse(value: unknown): TrackerStats | null {
   return isRecord(value) ? parseTrackerStats(value.stats) : null;
 }
 
-/** Respons `/api/diving` game: nama pemain dan info mutiara (divalidasi lagi oleh route.ts). */
-export function parseDivingApi(value: unknown): { nama: string | null; mutiara: Record<string, unknown> | null } {
-  if (!isRecord(value)) return { nama: null, mutiara: null };
+/**
+ * Respons `/api/diving` game. `nama` adalah nama tempat ("Diving Laut Seberang"), bukan pemain;
+ * nama pemain diambil dari `/api/game/me` (`parseGameMeNickname`).
+ */
+export function parseDivingApi(value: unknown): { nama: string | null; mutiara: Record<string, unknown> | null; serverTimeMs: number | null } {
+  if (!isRecord(value)) return { nama: null, mutiara: null, serverTimeMs: null };
   const nama = typeof value.nama === "string" && value.nama.trim() ? value.nama.trim() : null;
-  return { nama, mutiara: isRecord(value.mutiara) ? value.mutiara : null };
+  const raw = value.serverTime;
+  const parsed = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN;
+  return { nama, mutiara: isRecord(value.mutiara) ? value.mutiara : null, serverTimeMs: Number.isFinite(parsed) ? parsed : null };
+}
+
+/** Nickname pemain dari `GET /api/game/me` (`profile.nickname`); null bila tidak ada. */
+export function parseGameMeNickname(value: unknown): string | null {
+  if (!isRecord(value) || !isRecord(value.profile)) return null;
+  const nick = value.profile.nickname;
+  return typeof nick === "string" && nick.trim() ? nick.trim().slice(0, 64) : null;
+}
+
+/** Penemu mutiara unik per kerang (satu kerang = maksimal satu mutiara), urut waktu. */
+export function uniquePearlFinds(pearls: readonly TrackerPearl[]): TrackerPearl[] {
+  const seen = new Set<string>();
+  const out: TrackerPearl[] = [];
+  for (const p of pearls) {
+    if (seen.has(p.shellIndex)) continue;
+    seen.add(p.shellIndex);
+    out.push(p);
+  }
+  return out;
 }
 
 export interface PotensiStats {

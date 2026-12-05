@@ -141,7 +141,11 @@ test("pesan dinamis HUD: alasan berhenti, rantai, kuota, tracker", () => {
   assert.equal(T.openingRow("Ani", "12", T.contents("kosong")), "Ani opened #12 (empty)");
   assert.equal(T.openingRow("Ani", "12", T.openedContents("mutiara", true)), "Ani opened #12 (Mutiara, 300 koin)");
   assert.equal(T.pearlRow(false, "Budi", "3"), "100 koin · Budi (#3)");
-  assert.equal(T.finder("Budi", true, "09:15"), "Budi (300, 09:15)");
+  assert.equal(T.pearlLogRow("Budi", true, "41"), "Budi · 300 koin (Kerang #41)");
+  assert.equal(T.windowRow(false, 6, 10), "100 koin · 06:00–10:00");
+  assert.equal(T.windowState("active", 60), "Open · 60% spawned");
+  assert.equal(T.resetIn(Date.UTC(2026, 11, 5, 1, 25)), "Resets 00:00 WIB (15h 35m)");
+  assert.match(T.trackerMismatch(18, 1), /server counts 1/);
   assert.equal(T.contents("mutiara"), "Mutiara");
   assert.equal(T.contents("<lain>"), "<lain>", "nilai server tak dikenal tampil apa adanya (textContent)");
   assert.equal(T.resetOpened, "Reset Kerang");

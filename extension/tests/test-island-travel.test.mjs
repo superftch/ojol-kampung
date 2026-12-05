@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createIslandTravel, resetTravelForTests } from "../src/shared/island-travel.ts";
+import {
+  ISLAND_HARBOUR, buildStayMarker, createIslandTravel, homePlotId, resetTravelForTests, validIslandMarker
+} from "../src/shared/island-travel.ts";
 import { DIVING_DESTINATION } from "../src/features/diving/travel.ts";
 import { FOREST_DESTINATIONS } from "../src/features/berburu/travel.ts";
 
@@ -116,4 +118,48 @@ test("A 5xx purchase response keeps the trip lock; a 4xx releases it", async () 
   const after4xx = createIslandTravel([DIVING_DESTINATION], fakeDeps().deps, () => {});
   await after4xx.choose("diving");
   assert.equal(after4xx.state.kind, "offer");
+});
+
+test("Stay: arrived() runs after a paid trip lands, before the page opens", async () => {
+  const { deps, calls } = fakeDeps({ arriveAfter: 2 });
+  const t = createIslandTravel([DIVING_DESTINATION], { ...deps, arrived: (dest) => { calls.push(["ARRIVED", dest.id]); } }, () => {}, { pollMs: 1, maxWaitMs: 50 });
+  await t.choose("diving");
+  await t.accept("kapal");
+  assert.deepEqual(calls.slice(-2), [["ARRIVED", "diving"], ["NAV", "/diving"]]);
+});
+
+test("Stay: no arrived() when already on the island, and a failing arrived() still opens the page", async () => {
+  const here = fakeDeps({ diPulau: true });
+  let called = false;
+  await createIslandTravel([DIVING_DESTINATION], { ...here.deps, arrived: () => { called = true; } }, () => {}).choose("diving");
+  assert.equal(called, false);
+  assert.deepEqual(here.calls.at(-1), ["NAV", "/diving"]);
+
+  const trip = fakeDeps({ arriveAfter: 1 });
+  const t = createIslandTravel([DIVING_DESTINATION], { ...trip.deps, arrived: async () => { throw new Error("no me"); } }, () => {}, { pollMs: 1, maxWaitMs: 50 });
+  await t.choose("diving");
+  await t.accept("pesawat");
+  assert.deepEqual(trip.calls.at(-1), ["NAV", "/diving"]);
+});
+
+test("Stay marker copies the game's arrival target at the Pulau Seberang harbour", () => {
+  const m = buildStayMarker("P1-R01", 1000);
+  assert.equal(m.plot, "P1-R01");
+  assert.equal(m.until, 1000 + 6 * 60 * 60 * 1000);
+  assert.deepEqual(m.t.door, ISLAND_HARBOUR);
+  assert.equal(m.t.place, "pelabuhan:pulau-seberang");
+  assert.deepEqual(m.t.open, { kind: "jalan", id: "pelabuhan:pulau-seberang" });
+  const raw = JSON.stringify(m);
+  assert.equal(validIslandMarker(raw, "P1-R01", 2000), true);
+  assert.equal(validIslandMarker(raw, "P1-R01", m.until + 1), false, "expired marker is overwritten");
+  assert.equal(validIslandMarker(raw, "P9-R09", 2000), false, "another account's marker is overwritten");
+  assert.equal(validIslandMarker(JSON.stringify({ ...m, t: { door: { x: 120, y: 40 } } }), "P1-R01", 2000), false);
+  assert.equal(validIslandMarker(JSON.stringify({ ...m, t: { door: { x: 1500, y: 40 } } }), "P1-R01", 2000), false, "outside the island box");
+  assert.equal(validIslandMarker(null, "P1-R01", 2000), false);
+  assert.equal(validIslandMarker("{bad", "P1-R01", 2000), false);
+  assert.equal(homePlotId({ home: { plotId: "G46-R02" } }), "G46-R02");
+  assert.equal(homePlotId({ home: null }), null);
+  assert.equal(homePlotId({ home: { plotId: 42 } }), 42);
+  assert.equal(homePlotId({ home: { plotId: "" } }), null);
+  assert.equal(homePlotId(null), null);
 });

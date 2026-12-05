@@ -78,7 +78,7 @@ test("tabs: applyTabSelection = roving tabindex + aria-selected", () => {
 test("diving: setiap tab menunjuk panelnya (aria-controls) dan panel ber-role tabpanel", () => {
   const html = divingHud.radarHudHtml({ fishHunt: true, fishMode: "all", fishForce: false, antiRugi: false, humanize: true, randomTargets: false, route3D: false, teleport: false });
   const tabTags = [...html.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(tabTags.length, 5);
+  assert.equal(tabTags.length, 6);
   for (const tag of tabTags) {
     const panel = tag.match(/aria-controls="([^"]+)"/)?.[1];
     const tabId = tag.match(/id="([^"]+)"/)?.[1];

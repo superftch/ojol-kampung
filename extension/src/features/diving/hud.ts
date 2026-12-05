@@ -59,8 +59,28 @@ export const DIVING_TEXT = {
   mutiaraToday: (remaining: number, total: number): string => `Mutiara today: ${remaining}/${total} left`,
   historySummary: (opened: number, langka: number, biasa: number): string =>
     `Kerang opened: ${opened} · 300 koin: ${langka}/2 · 100 koin: ${biasa}/5`,
-  foundBy: (list: string): string => ` · Found by: ${list}`,
-  openedToday: (n: number): string => ` · ${n} Kerang opened today`,
+  waitingNow: (pct: number): string => `Chance a Mutiara is waiting now: ~${pct}%`,
+  poolFound: (found: number, total: number): string => `Found today (all players): ${found}/${total}`,
+  poolUnknown: "Server count not loaded yet. Estimate uses the tracker only.",
+  trackerMismatch: (tracker: number, server: number): string =>
+    `Tracker logged ${tracker} finds but the server counts ${server}. The chance uses the server count.`,
+  missingFromTracker: (n: number): string => `${n} found by players without the extension (not in the tracker).`,
+  expectedSpawned: (langka: number, biasa: number): string => `Expected spawned so far: 300 koin ${langka} · 100 koin ${biasa}`,
+  windowRow: (langka: boolean, start: number, end: number): string =>
+    `${langka ? "300 koin" : "100 koin"} · ${String(start).padStart(2, "0")}:00–${String(end).padStart(2, "0")}:00`,
+  windowState: (state: "done" | "active" | "upcoming", spawnedPct: number): string =>
+    (state === "done" ? "Spawned" : state === "active" ? `Open · ${spawnedPct}% spawned` : "Upcoming"),
+  /** Kuota mutiara memakai tanggal layout WIB (`hari`), jadi direset 00:00 WIB. */
+  resetIn: (nowMs: number): string => {
+    const dayMs = 86_400_000;
+    const into = (((nowMs + 7 * 3_600_000) % dayMs) + dayMs) % dayMs;
+    const mins = Math.max(1, Math.ceil((dayMs - into) / 60_000));
+    const h = Math.floor(mins / 60);
+    return `Resets 00:00 WIB (${h > 0 ? `${h}h ${mins % 60}m` : `${mins % 60}m`})`;
+  },
+  scheduleHint: "Each window spawns one Mutiara at a random minute (WIB). The shared pool resets daily.",
+  pearlLogRow: (user: string, langka: boolean, shellIndex: string): string =>
+    `${user} · ${langka ? "300 koin" : "100 koin"} (Kerang #${shellIndex})`,
   /** Isi kerang dari tracker ("mutiara"/"kosong"); nilai lain ditampilkan apa adanya. */
   contents: (isi: string): string => (isi === "mutiara" ? "Mutiara" : isi === "kosong" ? "empty" : isi),
   /** Isi + nilai mutiara (pengganti ikon kategori lama). */
@@ -69,7 +89,6 @@ export const DIVING_TEXT = {
   openingRow: (user: string, shellIndex: string, isi: string): string => `${user} opened #${shellIndex} (${isi})`,
   pearlRow: (langka: boolean, user: string, shellIndex: string): string =>
     `${langka ? "300 koin" : "100 koin"} · ${user} (#${shellIndex})`,
-  finder: (user: string, langka: boolean, time: string): string => `${user} (${langka ? "300" : "100"}, ${time})`,
   /** Jarak 3D ke kerang di daftar. */
   shellDist: (dist: string): string => `${dist} m`
 } as const;
@@ -191,6 +210,7 @@ function radarBodyHtml(s: RadarHudInitial): string {
 
         <div class="ks-hud__tabs" role="tablist" aria-label="Diving sections">
           <button type="button" id="ks-diving-tab-main" class="ks-hud__tab" role="tab" aria-controls="ks-diving-panel-main" aria-selected="true">Overview</button>
+          <button type="button" id="ks-diving-tab-pearls" class="ks-hud__tab" role="tab" aria-controls="ks-diving-panel-pearls" aria-selected="false">Mutiara</button>
           <button type="button" id="ks-diving-tab-fish" class="ks-hud__tab" role="tab" aria-controls="ks-diving-panel-fish" aria-selected="false">Fish</button>
           <button type="button" id="ks-diving-tab-shells" class="ks-hud__tab" role="tab" aria-controls="ks-diving-panel-shells" aria-selected="false">Kerang</button>
           <button type="button" id="ks-diving-tab-tracker" class="ks-hud__tab" role="tab" aria-controls="ks-diving-panel-tracker" aria-selected="false">History</button>
@@ -223,6 +243,11 @@ function radarBodyHtml(s: RadarHudInitial): string {
             <div class="ks-diving-hint">Auto-open and auto-continue are in Setup.</div>
           </section>
 
+          <div class="ks-diving-hint">Pearl potential, chance and spawn schedule are in the Mutiara tab.</div>
+        </div>
+
+        <!-- TAB MUTIARA: potensi → kuota hari ini → jadwal spawn → log penemu -->
+        <div id="ks-diving-panel-pearls" class="ks-diving-panel" role="tabpanel" aria-labelledby="ks-diving-tab-pearls" style="display: none;">
           <section class="ks-hud__section ks-diving-group">
             <div class="ks-diving-group__head">
               <h3 class="ks-diving-group__title">Pearl potential <span id="ks-potensi-available-num" class="ks-diving-num">–</span></h3>
@@ -239,7 +264,31 @@ function radarBodyHtml(s: RadarHudInitial): string {
                 <div id="ks-stat-biasa-prob" class="ks-diving-stat__sub">Chance: –</div>
               </div>
             </div>
-            <div id="ks-stat-mutiara-server" class="ks-diving-hint" hidden></div>
+            <div id="ks-stat-waiting" class="ks-diving-stat__sub" role="status">–</div>
+          </section>
+          <section class="ks-hud__section ks-diving-group">
+            <div class="ks-diving-group__head">
+              <h3 class="ks-diving-group__title">Today's pool</h3>
+              <span id="ks-stat-mutiara-server" class="ks-diving-hint">–</span>
+            </div>
+            <div id="ks-pearl-pool-found" class="ks-diving-hint">–</div>
+            <div id="ks-pearl-pool-note" class="ks-diving-warn" hidden></div>
+          </section>
+          <section class="ks-hud__section ks-diving-group">
+            <div class="ks-diving-group__head">
+              <h3 class="ks-diving-group__title">Spawn schedule</h3>
+              <span id="ks-pearl-reset" class="ks-diving-hint">–</span>
+            </div>
+            <div id="ks-pearl-schedule" class="ks-diving-list"></div>
+            <div id="ks-pearl-expected" class="ks-diving-hint">–</div>
+            <div class="ks-diving-hint">${DIVING_TEXT.scheduleHint}</div>
+          </section>
+          <section class="ks-hud__section ks-diving-group">
+            <div class="ks-diving-group__head">
+              <h3 class="ks-diving-group__title">Mutiara finders</h3>
+              <button type="button" id="ks-pearl-refresh-btn" class="kp-with-icon">${icon("refresh", { size: "sm" })}Refresh</button>
+            </div>
+            <div id="ks-tracker-pearls-list" class="ks-diving-list">${DIVING_TEXT.noPearlsToday}</div>
           </section>
         </div>
 
@@ -286,10 +335,6 @@ function radarBodyHtml(s: RadarHudInitial): string {
               <button type="button" id="ks-tracker-refresh-btn" class="kp-with-icon">${icon("refresh", { size: "sm" })}Refresh</button>
             </div>
             <div id="ks-tracker-summary" class="ks-diving-hint">${MESSAGE.loading}</div>
-          </section>
-          <section class="ks-hud__section ks-diving-group">
-            <h3 class="ks-diving-group__title">Mutiara finders</h3>
-            <div id="ks-tracker-pearls-list" class="ks-diving-list ks-diving-list--short">${DIVING_TEXT.noPearlsToday}</div>
           </section>
           <section class="ks-hud__section ks-diving-group">
             <h3 class="ks-diving-group__title">Recent openings</h3>
