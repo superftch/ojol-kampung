@@ -8,6 +8,11 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.3.1] — Extension v5.3.1 — 2026-12-05
+
+Naik PATCH: perbaikan tata letak tanpa fitur baru, perubahan breaking, atau perubahan protokol lobby
+(`LOBBY_PROTOCOL_VERSION` tetap, izin `manifest` tidak berubah).
+
 ### Diperbaiki
 - **Workspace › pemberitahuan di atas tab** (sesi web kedaluwarsa, onboarding/pairing, update): kini sejajar
   dengan inset 12px tab dan konten, diberi jarak sebelum tab, dan judulnya di baris sendiri agar lebih mudah dibaca.
