@@ -466,6 +466,27 @@
                     </div>
                     <label class="switch"><input type="checkbox" id="autoListrik" aria-label="Auto Listrik" onchange="toggleAuto('listrik', this.checked)"><span class="slider"></span></label>
                 </div>
+                <div class="toggle-item">
+                    <div class="toggle-info">
+                        <span class="toggle-title">Auto Bensin <small style="color: var(--text-muted);">(kebutuhan Ojol)</small></span>
+                        <span class="toggle-desc" data-vehicle-desc>Isi bensin saat di bawah ambang</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="autoBensin" aria-label="Auto Bensin" onchange="toggleAuto('bensin', this.checked)"><span class="slider"></span></label>
+                </div>
+                <div class="toggle-item">
+                    <div class="toggle-info">
+                        <span class="toggle-title">Auto Mesin <small style="color: var(--text-muted);">(kebutuhan Ojol)</small></span>
+                        <span class="toggle-desc" data-vehicle-desc>Servis kendaraan saat kondisi di bawah ambang</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="autoKendaraan" aria-label="Auto Mesin" onchange="toggleAuto('kendaraan', this.checked)"><span class="slider"></span></label>
+                </div>
+                <div class="toggle-item">
+                    <div class="toggle-info">
+                        <span class="toggle-title">Auto Kuota <small style="color: var(--text-muted);">(kebutuhan Ojol)</small></span>
+                        <span class="toggle-desc" data-vehicle-desc>Isi kuota HP saat di bawah ambang</span>
+                    </div>
+                    <label class="switch"><input type="checkbox" id="autoKuota" aria-label="Auto Kuota" onchange="toggleAuto('kuota', this.checked)"><span class="slider"></span></label>
+                </div>
             </div>
 
             <div class="card" style="margin-top: 20px;">

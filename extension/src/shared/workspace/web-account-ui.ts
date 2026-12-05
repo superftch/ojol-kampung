@@ -35,11 +35,10 @@ export function webNoticeHtml(state: WebAccountState | null, ui: WebUiStatus): s
       messageLine(ui));
   }
   if (state.mode === "pairing" && state.pairing) {
-    const { url } = state.pairing;
-    // Kode pairing tidak ditulis ke DOM halaman: shell mengisinya di shadow root tertutup
-    // (skrip halaman game tidak bisa membacanya lalu menyetujuinya dengan akun lain).
+    // Kode pairing & link auto-connect tidak ditulis ke DOM halaman: kode diisi shell di shadow root tertutup,
+    // link hanya dibuka service worker (skrip halaman game tidak bisa menyetujuinya dengan akun lain).
     return callout("info", "info", WEB_TEXT.pairTitle, escapeHtml(WEB_TEXT.pairBody),
-      `<a class="kp-btn kp-btn--sm kp-btn--primary kp-with-icon" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${icon("open", { size: "sm" })}${escapeHtml(WEB_TEXT.pairOpen)}</a>` +
+      btn("web-open", WEB_TEXT.pairOpen, { primary: true, iconName: "open" }) +
       btn("web-cancel", WEB_TEXT.cancel),
       `<div class="ks-hud__strong" data-ws-pair-code></div><div class="ks-hud__small ks-hud__tone-muted" role="status">${escapeHtml(WEB_TEXT.pairWaiting)}</div>`);
   }

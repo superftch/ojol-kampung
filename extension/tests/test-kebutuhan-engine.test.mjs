@@ -1,292 +1,130 @@
+// Kebutuhan: auto kebutuhan dijalankan worker server; extension = tampilan setelan server + relay request game.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ALL_NEEDS,
   CHARACTER_NEEDS,
   OJOL_NEEDS,
-  clampCharThreshold,
-  evaluateAllKebutuhan,
-  gymWaitMs,
   meterLevel,
-  parseKebutuhanConfig,
-  parseKebutuhanResponse,
-  parseOjolBarsResponse,
-  parseUsahaList,
-  pickBestShopItem,
-  solveFotoShots,
-  solveGymHolds,
-  solveNampanPicks,
-  sortByDistanceFromHome
+  parseRemoteState
 } from "../src/features/kebutuhan/engine.ts";
-import { fulfillCharacterNeed, fulfillOjolNeed } from "../src/features/kebutuhan/actions.ts";
+import {
+  executeRelayRequest,
+  parseRelayRequest,
+  relayAllowed
+} from "../src/features/kebutuhan/relay-routes.ts";
+import { kebutuhanRunState, kebutuhanStatusMessage, KEBUTUHAN_STATUS } from "../src/features/kebutuhan/content.ts";
 import { runModule } from "./helpers/bundle.mjs";
 
-test("Auto-Kebutuhan Engine (Karakter & Ojol) - Unit Tests", async (t) => {
-  await t.test("parseKebutuhanResponse handles needs array and kondisi/bersih", () => {
-    const parsed = parseKebutuhanResponse({
-      enabled: true,
-      asleep: false,
-      needs: [
-        { id: "makan", value: 42 },
-        { id: "kesehatan", value: 88 },
-        { id: "wc", value: 15 },
-        { id: "__proto__", value: 1 },
-        { id: "fisik", value: "70" }
-      ],
-      rumah: 33,
-      bersih: { mandi: 1, mandiMaks: 2, sikat: "x", sikatMaks: 3 },
-      kondisi: { bau: false, kebelet: true }
-    });
-    assert.equal(parsed.asleep, false);
-    assert.deepEqual(parsed.needs, { makan: 42, kesehatan: 88, wc: 15, rumah: 33 });
-    assert.equal(parsed.kondisi.kebelet, true);
-    assert.deepEqual(parsed.bersih, { mandi: 1, mandiMaks: 2, sikatMaks: 3 });
-    assert.deepEqual(parseKebutuhanResponse(null), { asleep: false, needs: {}, bersih: {}, kondisi: {} });
-    assert.deepEqual(parseKebutuhanResponse({ needs: "rusak", bersih: [1], kondisi: "x" }).needs, {});
-  });
+/** Objek dari konteks vm punya prototipe lain; bandingkan sebagai JSON biasa. */
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const UUID = "c30281d2-de01-4fdc-a7a2-20aa039112a0";
+const ID = "0123456789abcdef0123456789abcdef";
 
-  await t.test("evaluateAllKebutuhan returns empty when asleep", () => {
-    const charData = { asleep: true, needs: { makan: 10, wc: 5 }, kondisi: { kebelet: true } };
-    const ojolData = { trip: null, bars: { bensin: 5, kendaraan: 10, kuota: 5 } };
-    assert.deepEqual(evaluateAllKebutuhan(charData, ojolData, { autoOjolNeeds: true }), []);
-  });
+const SERVER_STATE = {
+  account: { id: "a1", name: "Tester" },
+  worker: "running",
+  executor: "browser",
+  relay: true,
+  enabled: true,
+  flags: { makan: true, kesehatan: true, fisik: false, rekreasi: true, penampilan: true, rumah: true, kebersihan: true, wc: true, listrik: true, bensin: false, kendaraan: true, kuota: false, ojol: false },
+  thresholds: { makan: 50, kesehatan: 50, fisik: 45, rekreasi: 50, penampilan: 50, rumah: 50, kebersihan: 50, wc: 50 },
+  needs: { makan: 42, wc: 130, fisik: "x" },
+  bars: { bensin: 70, kendaraan: null, kuota: 33 },
+  asleep: false,
+  observed_at: "2026-12-05T01:00:00+00:00"
+};
 
-  await t.test("evaluateAllKebutuhan evaluates both Ojol and Karakter needs", () => {
-    const charData = {
-      asleep: false,
-      needs: { makan: 30, kesehatan: 90, fisik: 80, rekreasi: 80, kebersihan: 80, wc: 80, penampilan: 80, rumah: 80 },
-      kondisi: { bau: false, kebelet: false }
-    };
-    const ojolData = { trip: null, bars: { bensin: 15, kendaraan: 80, kuota: 90 } };
-    const queue = evaluateAllKebutuhan(charData, ojolData, { autoOjolNeeds: true, defaultCharThreshold: 50 });
-    assert.deepEqual(queue.map((q) => q.resource), ["makan", "bensin"]);
-    assert.equal(queue[0].priority, 50 - 30 + 7);
-    assert.equal(queue[1].priority, 20 - 15 + 12);
-  });
-
-  await t.test("evaluateAllKebutuhan respects disabled needs and custom thresholds", () => {
-    const charData = { needs: { makan: 30, rumah: 60 } };
-    const queue = evaluateAllKebutuhan(charData, null, {
-      enabledNeeds: { makan: false },
-      thresholds: { rumah: 70 }
-    });
-    assert.deepEqual(queue.map((q) => q.resource), ["rumah"]);
-  });
-
-  await t.test("evaluateAllKebutuhan skips Ojol needs during active trip", () => {
-    const charData = { asleep: false, needs: { makan: 90 }, kondisi: {} };
-    const ojolData = { trip: { id: "trip-1" }, bars: { bensin: 10, kendaraan: 10, kuota: 10 } };
-    assert.equal(evaluateAllKebutuhan(charData, ojolData, { autoOjolNeeds: true }).length, 0);
-  });
-
-  await t.test("evaluateAllKebutuhan forces wc/kebersihan when kebelet/bau is true", () => {
-    const charData = { asleep: false, needs: { wc: 75, kebersihan: 75 }, kondisi: { kebelet: true, bau: true } };
-    const resources = evaluateAllKebutuhan(charData, null, { defaultCharThreshold: 50 }).map((q) => q.resource);
-    assert.ok(resources.includes("wc"));
-    assert.ok(resources.includes("kebersihan"));
-  });
-
-  await t.test("solveNampanPicks picks balanced 5-group healthy items avoiding junk", () => {
-    const items = [
-      { id: "gorengan" }, { id: "mi-instan" }, { id: "nasi" }, { id: "ayam" },
-      { id: "bayam" }, { id: "pisang" }, { id: "susu" }, { id: "es-sirup" }
-    ];
-    assert.deepEqual(solveNampanPicks(items, 5), ["nasi", "ayam", "bayam", "pisang", "susu"]);
-    // Nama properti prototipe bukan golongan makanan; diisi terakhir.
-    assert.deepEqual(solveNampanPicks(["constructor", "nasi"], 2), ["nasi", "constructor"]);
-    assert.deepEqual(solveNampanPicks("rusak"), []);
-  });
-
-  await t.test("solveFotoShots & solveGymHolds compute exact target timings", () => {
-    assert.deepEqual(solveFotoShots([2000, 1600], 600), [1100, 1000]);
-    assert.deepEqual(solveGymHolds([{ fill: 1000, center: 0.7 }, { fill: 1400, center: 0.5 }]), [700, 700]);
-    assert.deepEqual(solveGymHolds([null, { fill: "x" }]), [980, 980]);
-    assert.equal(gymWaitMs([700, 700]), 2500);
-    assert.equal(gymWaitMs([9000, 9000]), 15000);
-    assert.equal(gymWaitMs([]), 0);
-  });
-
-  await t.test("pickBestShopItem chooses lowest cost per usable gain point", () => {
-    const menu = [
-      { id: "mahal", name: "Steak", priceMilli: 5000, service: true, rasa: { isi: { makan: 50 } } },
-      { id: "hemat", name: "Nasi Uduk", priceMilli: 800, service: true, rasa: { isi: { makan: 40 } } },
-      { id: "habis", name: "Bubur", priceMilli: 200, stock: 0, service: true, rasa: { isi: { makan: 40 } } },
-      { id: "simpan", name: "Beras", priceMilli: 300, service: false, eaten: false, effects: { makan: 50 } },
-      null,
-      "string"
-    ];
-    const best = pickBestShopItem(menu, "makan", 40);
-    assert.equal(best?.id, "hemat");
-    assert.equal(pickBestShopItem(menu, "makan", 40, { maxPriceMilli: 500 }), null);
-    assert.equal(pickBestShopItem([], "makan"), null);
-    // Barang rumah memakai efek cadangan berdasarkan id.
-    assert.equal(pickBestShopItem([{ item: "cat-tembok", priceMilli: 100 }], "rumah", 0)?.gain, 40);
-  });
-
-  await t.test("parseOjolBarsResponse handles /api/ojol shape", () => {
-    const ojol = parseOjolBarsResponse({
-      enabled: true, mitra: true, vehicle: "mobil", trip: null, bars: { bensin: 45, kendaraan: 70, kuota: 80 }
-    });
-    assert.equal(ojol.vehicle, "mobil");
-    assert.deepEqual(ojol.bars, { bensin: 45, kendaraan: 70, kuota: 80 });
-    assert.deepEqual(parseOjolBarsResponse({ vehicle: 5, bars: { bensin: "1" } }).bars, { bensin: null, kendaraan: null, kuota: null });
-    assert.equal(parseOjolBarsResponse({ vehicle: 5 }).vehicle, "motor");
-  });
-
-  await t.test("parseKebutuhanConfig merges valid saved fields onto defaults", () => {
-    const cfg = parseKebutuhanConfig({
-      enabled: true, defaultCharThreshold: 40, minBalanceKoin: "9", enabledNeeds: { wc: false, hack: true }, extra: 1
-    });
-    assert.equal(cfg.enabled, true);
-    assert.equal(cfg.defaultCharThreshold, 40);
-    assert.equal(cfg.minBalanceKoin, 5);
-    assert.equal(cfg.enabledNeeds.wc, false);
-    assert.equal(cfg.enabledNeeds.makan, true);
-    assert.equal("hack" in cfg.enabledNeeds, false);
-    assert.equal("extra" in cfg, false);
-    assert.deepEqual(Object.keys(parseKebutuhanConfig(null).enabledNeeds), [...ALL_NEEDS]);
-    assert.equal(clampCharThreshold("200"), 95);
-    assert.equal(clampCharThreshold("abc"), 50);
-    assert.equal(clampCharThreshold("3"), 10);
-  });
-
-  await t.test("HUD helpers: meter level", () => {
-    assert.equal(meterLevel(40, 50), "crit");
-    assert.equal(meterLevel(60, 50), "warn");
-    assert.equal(meterLevel(70, 50), "ok");
-  });
-
-  await t.test("directory parsing and distance sort", () => {
-    const usaha = parseUsahaList([{ item: "spbu-pertamina", x: 10, y: 0, plotId: "far" }, { item: "spbu-pertamina", x: 1, plotId: "near" }, { x: 0 }, "x"]);
-    assert.deepEqual(usaha.map((u) => u.plotId), ["far", "near"]);
-    assert.deepEqual(sortByDistanceFromHome(usaha, { x: 0, y: 0 }).map((u) => u.plotId), ["near", "far"]);
-  });
-
-  await t.test("CHARACTER_NEEDS and OJOL_NEEDS cover all 11 needs", () => {
-    assert.equal(CHARACTER_NEEDS.length, 8);
-    assert.equal(OJOL_NEEDS.length, 3);
-  });
+test("Kebutuhan: daftar kebutuhan dan tingkat meter", () => {
+  assert.equal(ALL_NEEDS.length, CHARACTER_NEEDS.length + OJOL_NEEDS.length);
+  assert.equal(meterLevel(20, 30), "crit");
+  assert.equal(meterLevel(40, 30), "warn");
+  assert.equal(meterLevel(80, 30), "ok");
 });
 
-function fakeDeps(routes) {
+test("Kebutuhan: state server divalidasi (data tidak tepercaya)", () => {
+  assert.equal(parseRemoteState(null), null);
+  assert.equal(parseRemoteState({ account: {} }), null, "tanpa flags bukan state Kebutuhan");
+  const state = parseRemoteState(SERVER_STATE);
+  assert.equal(state.accountName, "Tester");
+  assert.equal(state.executor, "browser");
+  assert.equal(state.worker, "running");
+  assert.equal(state.enabled, true);
+  assert.equal(state.flags.fisik, false);
+  assert.equal(state.listrik, true, "Auto Listrik ikut setelan web");
+  assert.deepEqual(plain(state.vehicleFlags), { bensin: false, kendaraan: true, kuota: false });
+  assert.equal(state.ojolForced, false);
+  assert.equal(parseRemoteState({ ...SERVER_STATE, flags: { ...SERVER_STATE.flags, ojol: true } }).ojolForced, true);
+  assert.equal(state.thresholds.fisik, 45);
+  assert.deepEqual(state.needs, { makan: 42, wc: 100 }, "nilai dijepit 0..100, tipe salah dibuang");
+  assert.deepEqual(state.bars, { bensin: 70, kendaraan: null, kuota: 33 });
+  assert.equal(state.observedAt, Date.parse("2026-12-05T01:00:00+00:00"));
+  const odd = parseRemoteState({ ...SERVER_STATE, executor: "evil", worker: 1, flags: { makan: "yes" } });
+  assert.equal(odd.executor, "off");
+  assert.equal(odd.worker, "stopped");
+  assert.equal(odd.enabled, false, "hanya true literal yang menyalakan kebutuhan");
+  assert.equal(odd.listrik, false);
+});
+
+test("Kebutuhan: status eksekusi & teks mengikuti server dan tautan tab", () => {
+  const state = parseRemoteState(SERVER_STATE);
+  assert.equal(kebutuhanRunState(state), "running");
+  assert.equal(kebutuhanRunState({ ...state, asleep: true }), "waiting");
+  assert.equal(kebutuhanRunState({ ...state, executor: "off", worker: "starting" }), "waiting");
+  assert.equal(kebutuhanRunState({ ...state, executor: "off", worker: "stopped" }), "ready");
+  assert.equal(kebutuhanRunState(null), "ready");
+  assert.equal(kebutuhanStatusMessage(state, null).text, KEBUTUHAN_STATUS.inBrowser);
+  assert.equal(kebutuhanStatusMessage({ ...state, executor: "server" }, null).text, KEBUTUHAN_STATUS.onServer);
+  assert.equal(kebutuhanStatusMessage({ ...state, asleep: true }, null).text, KEBUTUHAN_STATUS.asleep);
+  assert.equal(kebutuhanStatusMessage(state, "unlinked").text, KEBUTUHAN_STATUS.unlinked);
+  assert.equal(kebutuhanStatusMessage(state, "account").text, KEBUTUHAN_STATUS.account);
+  assert.equal(kebutuhanStatusMessage(null, "offline").text, KEBUTUHAN_STATUS.offline);
+  assert.equal(kebutuhanStatusMessage(state, "offline").text, KEBUTUHAN_STATUS.inBrowser, "WS putus tidak menutupi state server");
+});
+
+test("Kebutuhan relay: allowlist ketat, bukan proxy URL bebas", () => {
+  assert.equal(relayAllowed("GET", "/api/kebutuhan"), true);
+  assert.equal(relayAllowed("GET", "/api/kebutuhan?tempat=fisik"), true);
+  assert.equal(relayAllowed("POST", `/api/shops/${UUID}/buy`), true);
+  assert.equal(relayAllowed("POST", `/api/facilities/${UUID}/use`), true);
+  assert.equal(relayAllowed("POST", "/api/kebutuhan"), false, "metode ikut diperiksa");
+  assert.equal(relayAllowed("POST", "/api/ojol"), false);
+  assert.equal(relayAllowed("GET", "https://evil.example/api/kebutuhan"), false);
+  assert.equal(relayAllowed("GET", "/api/kebutuhan?tempat=fisik&x=1"), false);
+  assert.equal(relayAllowed("GET", `/api/shops/${UUID}/../buy`), false);
+  assert.equal(relayAllowed("DELETE", "/api/kebutuhan"), false);
+
+  assert.deepEqual(parseRelayRequest({ type: "req", id: ID, method: "POST", path: "/api/minigame", body: "{}" }),
+    { id: ID, method: "POST", path: "/api/minigame", body: "{}" });
+  assert.equal(parseRelayRequest({ type: "req", id: ID, method: "GET", path: "/api/me/koin" }), null);
+  assert.equal(parseRelayRequest({ type: "req", id: "x", method: "GET", path: "/api/kebutuhan" }), null);
+  assert.equal(parseRelayRequest({ type: "req", id: ID, method: "GET", path: "/api/kebutuhan", body: "{}" }), null, "GET tanpa body");
+});
+
+const response = (status, body, { type = "basic", contentType = "application/json" } = {}) => ({
+  status, type, text: async () => body, headers: { get: (k) => (k === "content-type" ? contentType : null) }
+});
+
+test("Kebutuhan relay: fetch same-origin dengan cookie, redirect tidak diikuti", async () => {
   const calls = [];
-  const respond = (method, url, body) => {
-    calls.push({ method, url, body });
-    const r = routes[`${method} ${url}`];
-    const res = typeof r === "function" ? r(body) : r;
-    return Promise.resolve(res ?? { ok: false, status: 404, data: null });
-  };
-  return {
-    calls,
-    deps: {
-      get: (url) => respond("GET", url),
-      post: (url, body) => respond("POST", url, body),
-      sleep: async () => {},
-      requestId: () => "rid"
-    }
-  };
-}
+  const fetchImpl = async (url, init) => { calls.push([url, init]); return response(200, "{\"ok\":true}"); };
+  assert.deepEqual(await executeRelayRequest({ id: ID, method: "GET", path: "/api/kebutuhan" }, fetchImpl),
+    { code: 200, body: "{\"ok\":true}", contentType: "application/json" });
+  assert.deepEqual(calls[0], ["/api/kebutuhan", { method: "GET", credentials: "same-origin", redirect: "manual", cache: "no-store" }]);
 
-test("Auto-Kebutuhan actions: fulfil needs through the injected API client", async (t) => {
-  await t.test("bensin: nearest SPBU with plotId, datang -> isi -> pamit", async () => {
-    const { calls, deps } = fakeDeps({
-      "GET /api/kendaraan": { ok: true, status: 200, data: { items: [{ family: "motor", kode: "M1" }, { family: "mobil", kode: "C1" }] } },
-      "GET /api/game/me": { ok: true, status: 200, data: { home: { x: 0, y: 0 }, balanceMilli: 9000 } },
-      "GET /api/tujuan": {
-        ok: true, status: 200,
-        data: { usaha: [{ item: "spbu-pertamina", x: 1, y: 1 }, { item: "spbu-pertamina", x: 5, y: 5, plotId: "p-1", name: "SPBU A" }] }
-      },
-      "POST /api/spbu/p-1": (body) => ({ ok: true, status: 200, data: body.aksi === "isi" ? { item: "pertalite" } : {} })
-    });
-    const res = await fulfillOjolNeed(deps, "bensin", "mobil");
-    assert.deepEqual(res, { success: true, detail: "SPBU A (pertalite)" });
-    const spbuCalls = calls.filter((c) => c.url === "/api/spbu/p-1").map((c) => c.body.aksi);
-    assert.deepEqual(spbuCalls, ["datang", "isi", "pamit"]);
-    assert.equal(calls.find((c) => c.body?.aksi === "datang").body.kode, "C1");
+  await executeRelayRequest({ id: ID, method: "POST", path: "/api/bpjs/bayar", body: "{\"a\":1}" }, fetchImpl);
+  assert.deepEqual(calls[1][1], {
+    method: "POST", credentials: "same-origin", redirect: "manual", cache: "no-store",
+    headers: { "Content-Type": "application/json" }, body: "{\"a\":1}"
   });
 
-  await t.test("kuota: cheapest directory shop is chosen, ties randomized, and non-400/404 error reported", async () => {
-    const { deps } = fakeDeps({
-      "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "desa-utara" }, balanceMilli: 10000 } },
-      "GET /api/tujuan": {
-        ok: true,
-        status: 200,
-        data: {
-          usaha: [
-            { item: "konter-pulsa", businessId: "ak-1", plotId: "A01-U01", name: "Akademis.ai Konter", x: 1, y: 1 },
-            { item: "konter-pulsa", businessId: "k-mahal", plotId: "B02-U02", name: "Konter Mahal", x: 2, y: 2 },
-            { item: "konter-pulsa", businessId: "k-murah-1", plotId: "C03-U03", name: "Konter Murah 1", x: 50, y: 50 },
-            { item: "konter-pulsa", businessId: "k-murah-2", plotId: "D04-U04", name: "Konter Murah 2", x: 80, y: 80 }
-          ]
-        }
-      },
-      "GET /api/shops/k-mahal": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 900 }] } },
-      "GET /api/shops/k-murah-1": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 500 }] } },
-      "GET /api/shops/k-murah-2": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 500 }] } },
-      "POST /api/shops/k-murah-1/buy": { ok: false, status: 500, data: { error: "Saldo kurang" } },
-      "POST /api/shops/k-murah-2/buy": { ok: true, status: 200, data: {} }
-    });
-    // rng = 0.5 -> Akademis.ai dilewati (0.5 >= 0.03), pilih salah satu toko termurah yang setara
-    const errRes = await fulfillOjolNeed(deps, "kuota", "motor", () => 0.5);
-    if (errRes.success) {
-      assert.equal(errRes.detail, "Konter Murah 2 (pulsa)");
-    } else {
-      assert.deepEqual(errRes, { success: false, error: "Saldo kurang" });
-    }
-  });
+  const redirect = await executeRelayRequest({ id: ID, method: "GET", path: "/api/game/me" }, async () => response(0, "", { type: "opaqueredirect", contentType: null }));
+  assert.deepEqual(redirect, { code: 0, body: "" });
+  assert.deepEqual(await executeRelayRequest({ id: ID, method: "GET", path: "/api/game/me" }, async () => { throw new Error("x"); }), { error: "network" });
 
-  await t.test("makan: skips Akademis.ai by default, randomizes equal-price shops, and falls back to Akademis.ai", async () => {
-    const { deps } = fakeDeps({
-      "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "pulau-seberang" }, balanceMilli: 20000 } },
-      "GET /api/tujuan": {
-        ok: true,
-        status: 200,
-        data: {
-          usaha: [
-            { item: "warung", businessId: "ak-food", name: "Akademis.ai Warung", x: 0, y: 0 },
-            { item: "warung", businessId: "w-1", name: "Warung A", x: 10, y: 10 },
-            { item: "warung", businessId: "w-2", name: "Warung B", x: 90, y: 90 }
-          ]
-        }
-      },
-      "GET /api/facilities/a2c2d43b-d560-4a0d-a393-aa6ae71877b9": { ok: true, status: 200, data: { state: "DONE", service: { open: true }, nextAt: "soon" } },
-      "GET /api/shops/ak-food": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 200, service: true, rasa: { isi: { makan: 30 } } }] } },
-      "GET /api/shops/w-1": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 1000, service: true, rasa: { isi: { makan: 30 } } }] } },
-      "GET /api/shops/w-2": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ id: "nasi", name: "Nasi", priceMilli: 1000, service: true, rasa: { isi: { makan: 30 } } }] } },
-      "POST /api/shops/w-1/buy": { ok: true, status: 200, data: {} },
-      "POST /api/shops/w-2/buy": { ok: true, status: 200, data: {} },
-      "POST /api/shops/ak-food/buy": { ok: true, status: 200, data: {} }
-    });
-    const res = await fulfillCharacterNeed(deps, "makan", 20, null);
-    assert.equal(res.success, true);
-    assert.ok(res.detail === "Warung A (Nasi)" || res.detail === "Warung B (Nasi)", `Expected non-Akademis shop, got ${res.detail}`);
-  });
-
-  await t.test("kebersihan: buys soap when mandi fails for missing sabun", async () => {
-    let attempts = 0;
-    const { calls, deps } = fakeDeps({
-      "POST /api/rumah/kamar-mandi": (body) => {
-        if (body.beli) return { ok: true, status: 200, data: {} };
-        attempts += 1;
-        return attempts === 1 ? { ok: false, status: 400, data: { error: "Sabun habis" } } : { ok: true, status: 200, data: {} };
-      }
-    });
-    const charData = parseKebutuhanResponse({ bersih: { mandi: 0, mandiMaks: 2 } });
-    assert.deepEqual(await fulfillCharacterNeed(deps, "kebersihan", 10, charData), { success: true, detail: "Bathroom (shower)" });
-    assert.deepEqual(calls.map((c) => c.body.aksi ?? c.body.beli), ["mandi", "sabun", "mandi"]);
-  });
-
-  await t.test("makan: falls back to the cheapest directory shop when SPPG is cooling down", async () => {
-    const { calls, deps } = fakeDeps({
-      "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "pulau-seberang" }, balanceMilli: 20000 } },
-      "GET /api/tujuan": { ok: true, status: 200, data: { usaha: [{ item: "warung", businessId: "w/1", name: "Warung <b>" }] } },
-      "GET /api/facilities/a2c2d43b-d560-4a0d-a393-aa6ae71877b9": { ok: true, status: 200, data: { state: "DONE", service: { open: true }, nextAt: "soon" } },
-      "GET /api/shops/w%2F1": { ok: true, status: 200, data: { menu: [{ id: "nasi", name: "Nasi", priceMilli: 1000, service: true, rasa: { isi: { makan: 30 } } }] } },
-      "POST /api/shops/w%2F1/buy": { ok: true, status: 200, data: {} }
-    });
-    assert.deepEqual(await fulfillCharacterNeed(deps, "makan", 20, null), { success: true, detail: "Warung <b> (Nasi)" });
-    assert.ok(!calls.some((c) => c.url.includes("/use")), "fasilitas yang masih cooldown tidak dipakai");
-  });
+  const before = calls.length;
+  assert.deepEqual(await executeRelayRequest({ id: ID, method: "GET", path: "/api/me/koin" }, fetchImpl), { error: "rejected" });
+  assert.equal(calls.length, before, "di luar allowlist tidak pernah di-fetch");
 });
 
 function fakeTarget() {
@@ -323,7 +161,17 @@ function fakeElement(tag = "div") {
   return el;
 }
 
-test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everything", () => {
+function fakePort() {
+  const port = { posted: [], disconnected: false, msg: new Set(), disc: new Set() };
+  port.onMessage = { addListener: (fn) => port.msg.add(fn) };
+  port.onDisconnect = { addListener: (fn) => port.disc.add(fn) };
+  port.postMessage = (m) => port.posted.push(m);
+  port.disconnect = () => { port.disconnected = true; };
+  port.emit = (m) => { for (const fn of port.msg) fn(m); };
+  return port;
+}
+
+test("Kebutuhan runtime: HUD dari state server, Port relay menjalankan request, stop() melepas semuanya", async () => {
   let seq = 0;
   const live = new Map();
   const win = fakeTarget();
@@ -336,12 +184,15 @@ test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everythi
   win.location = { pathname: "/kampung" };
   win.innerWidth = 1200;
   win.innerHeight = 800;
-  const store = new Map([["ks_kebutuhan_config", "{bukan json"], ["ks_hud_pos_kebutuhan", JSON.stringify({ left: 5000, top: 2 })]]);
+  const store = new Map([["ks_hud_pos_kebutuhan", JSON.stringify({ left: 5000, top: 2 })]]);
   const storageListeners = new Set();
+  const messages = [];
+  const ports = [];
+  const fetches = [];
   const sandbox = {
     console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
     window: win,
-    navigation: fakeTarget(), // Navigation API seperti di Chrome
+    navigation: fakeTarget(),
     document: doc,
     Element: class {},
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
@@ -349,39 +200,72 @@ test("Auto-Kebutuhan runtime: start() boots the HUD and stop() releases everythi
       storage: {
         local: { get: (_k, cb) => cb({ ks_kebutuhan_hud_visible: false }), set() {} },
         onChanged: { addListener: (fn) => storageListeners.add(fn), removeListener: (fn) => storageListeners.delete(fn) }
+      },
+      runtime: {
+        lastError: undefined,
+        sendMessage: (m, cb) => { messages.push(m); cb({ ok: true, state: SERVER_STATE, issue: null }); },
+        connect: (info) => { const p = fakePort(); p.name = info.name; ports.push(p); return p; }
       }
     },
     setInterval: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
     clearInterval: (h) => live.delete(h),
     setTimeout: (fn, ms) => { live.set(++seq, { fn, ms }); return seq; },
     clearTimeout: (h) => live.delete(h),
-    fetch: async () => ({ ok: false, status: 0, json: async () => null })
+    fetch: async (url, init) => { fetches.push([url, init.method]); return response(200, "{}"); }
   };
   const ns = runModule("features/kebutuhan/content.ts", sandbox);
   const stop = ns.start({ presentation: "legacy" });
+  await new Promise((r) => setImmediate(r));
 
   assert.equal(appended.length, 1);
   const hud = appended[0];
   assert.equal(hud.id, "ks-kebutuhan-hud");
-  assert.equal(hud.style.display, "none", "HUD tersembunyi bila ks_kebutuhan_hud_visible false");
-  assert.equal(hud.style.left, "904px", "posisi tersimpan dijepit ke innerWidth - lebar HUD - margin 8");
-  assert.equal(hud.style.top, "8px");
-  assert.match(hud.innerHTML, /id="ks-keb-btn-start"/);
-  assert.deepEqual([...live.values()].map((t) => t.ms), [15000], "satu poll 15 detik");
-  assert.deepEqual([...win.listeners].filter(([, s]) => s.size).map(([type]) => type).sort(), ["resize"]);
-  assert.equal(storageListeners.size, 1);
-  assert.ok(hud.querySelector("#ks-keb-header").count() > 0, "drag lewat makeDraggable pada header");
+  assert.equal(hud.style.display, "none");
+  assert.equal(hud.style.left, "904px");
+  assert.doesNotMatch(hud.innerHTML, /ks-keb-thr|ks-keb-btn-now/, "ambang & cek manual milik server");
+  assert.deepEqual(plain(messages[0]), { type: "ks_kebutuhan_remote", action: "state" }, "state awal dari server");
+  assert.deepEqual([...live.values()].map((t) => t.ms), [15000]);
+  assert.equal(ports.length, 1);
+  assert.equal(ports[0].name, "ks_kebutuhan_relay");
+
+  // Request relay yang sah dijalankan dengan fetch tab ini; di luar allowlist ditolak tanpa fetch.
+  ports[0].emit({ type: "relay_exec", id: ID, method: "GET", path: "/api/kebutuhan" });
+  ports[0].emit({ type: "relay_exec", id: ID.replace("0", "1"), method: "POST", path: "/api/ojol", body: "{}" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(fetches, [["/api/kebutuhan", "GET"]]);
+  assert.deepEqual(plain(ports[0].posted).map((m) => [m.id, m.code ?? m.error]), [[ID.replace("0", "1"), "rejected"], [ID, 200]]);
+
+  // Start/Stop = kontrol server (setelan yang sama dengan web).
+  hud.querySelector("#ks-keb-btn-start").onclick();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plain(messages.at(-1)), { type: "ks_kebutuhan_remote", action: "stop" }, "berjalan di server -> tombol menghentikan");
+  hud.querySelector("#ks-keb-chk-makan").checked = false;
+  hud.querySelector("#ks-keb-chk-makan").onchange();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plain(messages.at(-1)), { type: "ks_kebutuhan_remote", action: "need", need: "makan", enabled: false });
+  const listrik = hud.querySelector("#ks-keb-chk-listrik");
+  assert.ok(listrik, "toggle Auto Listrik ada di panel");
+  listrik.checked = false;
+  listrik.onchange();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plain(messages.at(-1)), { type: "ks_kebutuhan_remote", action: "need", need: "listrik", enabled: false });
+  const kuota = hud.querySelector("#ks-keb-chk-kuota");
+  assert.ok(kuota, "kebutuhan Ojol punya toggle sendiri");
+  kuota.checked = true;
+  kuota.onchange();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(plain(messages.at(-1)), { type: "ks_kebutuhan_remote", action: "need", need: "kuota", enabled: true });
 
   stop();
-  assert.equal(win.count(), 0, "listener window dilepas");
-  assert.equal(hud.querySelector("#ks-keb-header").count(), 0, "listener drag pada header dilepas");
-  assert.equal(live.size, 0, "poll berhenti");
-  assert.equal(storageListeners.size, 0, "listener chrome.storage dilepas");
-  assert.equal(hud.removed, true, "HUD dicabut");
+  assert.equal(ports[0].disconnected, true, "Port relay ditutup: server kembali request langsung");
+  assert.equal(win.count(), 0);
+  assert.equal(live.size, 0);
+  assert.equal(storageListeners.size, 0);
+  assert.equal(hud.removed, true);
   stop();
 });
 
-test("Auto-Kebutuhan runtime: tidak aktif di halaman minigame berat", () => {
+test("Kebutuhan runtime: tidak aktif di halaman minigame berat", () => {
   const appended = [];
   const ns = runModule("features/kebutuhan/content.ts", {
     console: { log() {} },
@@ -391,4 +275,65 @@ test("Auto-Kebutuhan runtime: tidak aktif di halaman minigame berat", () => {
   const stop = ns.start({ presentation: "legacy" });
   assert.equal(typeof stop, "function");
   assert.equal(appended.length, 0);
+});
+
+test("Kebutuhan runtime: belum tertaut -> tombol Connect memulai pairing (link auto-connect)", async () => {
+  const doc = fakeTarget();
+  const appended = [];
+  doc.readyState = "complete";
+  doc.getElementById = () => null;
+  doc.createElement = (tag) => fakeElement(tag);
+  doc.body = { appendChild: (el) => appended.push(el) };
+  const win = fakeTarget();
+  win.location = { pathname: "/kampung" };
+  win.innerWidth = 1200;
+  win.innerHeight = 800;
+  const messages = [];
+  const timers = [];
+  let linked = false;
+  let polls = 0;
+  const reply = (m) => {
+    if (m.type === "ks_kebutuhan_remote") {
+      return linked ? { ok: true, state: { account: "a", worker: "stopped", executor: "off", relay: false, enabled: false, flags: {}, thresholds: {}, needs: {}, bars: {}, asleep: false } } : { ok: false, issue: "unlinked" };
+    }
+    if (m.action === "pairStart") return { ok: true, state: { mode: "pairing" } };
+    if (m.action === "pairPoll") { polls += 1; if (polls >= 2) linked = true; return { ok: true, state: { mode: linked ? "linked" : "pairing" } }; }
+    return {};
+  };
+  const ns = runModule("features/kebutuhan/content.ts", {
+    console: { log() {}, warn() {}, info() {}, debug() {}, error() {} },
+    window: win,
+    navigation: fakeTarget(),
+    document: doc,
+    Element: class {},
+    localStorage: { getItem: () => null, setItem() {} },
+    chrome: {
+      storage: { local: { get: (_k, cb) => cb({}), set() {} }, onChanged: { addListener() {}, removeListener() {} } },
+      runtime: {
+        lastError: undefined,
+        sendMessage: (m, cb) => { messages.push(m); cb(reply(m)); },
+        connect: () => fakePort()
+      }
+    },
+    setInterval: () => 1, clearInterval() {}, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {},
+    fetch: async () => response(200, "{}")
+  });
+  const stop = ns.start({ presentation: "legacy" });
+  await new Promise((r) => setImmediate(r));
+  const hud = appended[0];
+  const button = hud.querySelector("#ks-keb-btn-start");
+  assert.equal(button.textContent, "Connect");
+  assert.equal(button.disabled, false, "Connect selalu bisa ditekan saat belum tertaut");
+  assert.equal(button.dataset.action, "connect");
+  button.onclick();
+  assert.deepEqual(plain(messages.at(-1)), { type: "ks_web_account", action: "pairStart" });
+  // Persetujuan web masuk walau workspace tertutup: panel sendiri menanyakan pairPoll tiap 3 dtk.
+  const runPairTimer = () => { const i = timers.findIndex((t) => t.ms === 3000); assert.ok(i >= 0, "pairPoll terjadwal"); timers.splice(i, 1)[0].fn(); };
+  runPairTimer();
+  runPairTimer();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(polls, 2);
+  assert.notEqual(button.textContent, "Connect", "setelah tertaut tombol kembali ke Start");
+  assert.equal(timers.filter((t) => t.ms === 3000).length, 0, "polling berhenti setelah tertaut");
+  stop();
 });

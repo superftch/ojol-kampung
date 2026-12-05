@@ -13,6 +13,7 @@ function background(routes, { cookie = null } = {}) {
   let listener;
   const storage = new Map();
   const calls = [];
+  const tabsOpened = [];
   const cookieCalls = [];
   const event = { addListener() {} };
   runModule("entrypoints/background.ts", {
@@ -34,14 +35,14 @@ function background(routes, { cookie = null } = {}) {
         }
       },
       cookies: { get: async (details) => { cookieCalls.push(details); return cookie; } },
-      tabs: { onRemoved: event, onReplaced: event, onUpdated: event }
+      tabs: { onRemoved: event, onReplaced: event, onUpdated: event, create: async (props) => { tabsOpened.push(props); return {}; } }
     }
   });
   const send = (action, sender = gameTab) => new Promise((resolve) => {
     const handled = listener({ type: "ks_web_account", action }, sender, resolve);
     if (handled === undefined) resolve(undefined);
   });
-  return { send, calls, cookieCalls, storage };
+  return { send, calls, cookieCalls, storage, tabsOpened };
 }
 
 const ME = [200, {
@@ -53,10 +54,12 @@ const ME = [200, {
   ]
 }];
 
+const LINK = "L".repeat(32);
+
 test("pairing: kode pengguna tampil, kode perangkat & token tidak pernah masuk state publik", async () => {
   let approved = false;
   const client = background({
-    "POST /api/extension/pair/start": [200, { device_code: "DEVICE-SECRET", user_code: "ABCD-EFGH", expires_in: 600, verify_path: "/extension/connect" }],
+    "POST /api/extension/pair/start": [200, { device_code: "DEVICE-SECRET", user_code: "ABCD-EFGH", expires_in: 600, verify_path: "/extension/connect", link_path: `/extension/connect?pair=${LINK}` }],
     "POST /api/extension/pair/poll": () => approved
       ? [200, { state: "linked", token: "TOKEN-SECRET", user: ME[1].user }]
       : [200, { state: "pending" }],
@@ -68,7 +71,11 @@ test("pairing: kode pengguna tampil, kode perangkat & token tidak pernah masuk s
   const started = await client.send("pairStart");
   assert.equal(started.state.mode, "pairing");
   assert.equal(started.state.pairing.code, "ABCD-EFGH");
-  assert.equal(started.state.pairing.url, `${BASE}/extension/connect`);
+  assert.equal(started.state.pairing.url, `${BASE}/extension/connect`, "URL publik tanpa token link");
+  assert.deepEqual(plain(client.tabsOpened), [{ url: `${BASE}/extension/connect?pair=${LINK}`, active: true }], "link auto-connect dibuka otomatis");
+  assert.doesNotMatch(JSON.stringify(client.storage.get(W.WEB_STATE_KEY)), new RegExp(LINK), "token link hanya di service worker");
+  await client.send("pairOpen");
+  assert.equal(client.tabsOpened.length, 2, "Open approval page membuka link lagi");
   assert.equal((await client.send("pairPoll")).state.mode, "pairing");
   assert.deepEqual(client.calls.at(-1).body, { device_code: "DEVICE-SECRET" });
 
@@ -148,7 +155,8 @@ test("UI: onboarding, pairing, sesi kedaluwarsa & About; data server di-escape",
   assert.match(UI.webNoticeHtml(W.parseWebState({ mode: "unset" }), idle), /data-ws-action="web-connect".*data-ws-action="web-guest"/s);
   assert.equal(UI.webNoticeHtml(W.parseWebState({ mode: "guest" }), idle), "");
   const pairing = W.parseWebState({ mode: "pairing", pairing: { code: "ABCD-EFGH", url: `${BASE}/extension/connect`, expiresAt: 1 } });
-  assert.match(UI.webNoticeHtml(pairing, idle), /href="https:\/\/ojol\.jnck\.pl\/extension\/connect" target="_blank" rel="noopener noreferrer"/);
+  assert.match(UI.webNoticeHtml(pairing, idle), /data-ws-action="web-open"[^>]*>.*Open approval page/s, "link dibuka service worker, bukan href di DOM halaman");
+  assert.doesNotMatch(UI.webNoticeHtml(pairing, idle), /href=|pair=/);
   assert.doesNotMatch(UI.webNoticeHtml(pairing, idle), /ABCD-EFGH/, "kode pairing tidak pernah ada di DOM halaman (diisi di shadow root tertutup)");
   assert.match(UI.webNoticeHtml(pairing, idle), /data-ws-pair-code/);
   assert.equal(W.parseWebState({ mode: "pairing", pairing: { code: "A", url: "https://evil.example/", expiresAt: 1 } }).pairing, null, "URL pairing hanya ojol.jnck.pl");

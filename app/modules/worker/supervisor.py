@@ -20,6 +20,7 @@ from app.core.config import load_settings
 from app.core.locks import running
 from app.core.models import ROOT, Settings
 from app.core.storage import write_private
+from app.integrations.kampung.relay import RELAY_SOCKET_ENV, RELAY_SOCKET_NAME
 from app.modules.accounts.repository import Accounts
 from app.modules.worker.capacity import worker_capacity_error
 from app.modules.worker.maintenance import SCHEDULE_FILE, held_window
@@ -40,15 +41,21 @@ def root_runtime_dir(runtime_dir: Path) -> Path:
     return cur
 
 
-def get_socket_path(runtime_dir: Path) -> Path:
+def get_socket_path(runtime_dir: Path, name: str = SOCKET_NAME) -> Path:
     base = root_runtime_dir(runtime_dir)
-    target = base / SOCKET_NAME
+    target = base / name
     # AF_UNIX limit is 104 bytes on macOS and 108 bytes on Linux.
     # If the path is too long (e.g. deeply nested pytest directory), use a deterministic short path in tmp.
     if len(str(target).encode("utf-8")) >= 95:
-        digest = hashlib.sha256(str(base).encode()).hexdigest()[:12]
+        key = str(base) if name == SOCKET_NAME else f"{base}/{name}"
+        digest = hashlib.sha256(key.encode()).hexdigest()[:12]
         return Path(tempfile.gettempdir()) / f"ojol_{digest}.sock"
     return target
+
+
+def get_relay_socket_path(runtime_dir: Path) -> Path:
+    """Unix socket hub relay extension (dibuat control app, dipakai worker akun)."""
+    return get_socket_path(runtime_dir, RELAY_SOCKET_NAME)
 
 
 def get_commands_dir(runtime_dir: Path) -> Path:
@@ -233,6 +240,7 @@ class WorkerService:
                 # The CLI resolves --account against the root registry before scoping settings.
                 "OJOL_RUNTIME_DIR": str(self.runtime_dir),
                 "OJOL_ACCOUNT_ID": acc_id,
+                RELAY_SOCKET_ENV: str(get_relay_socket_path(self.runtime_dir)),
                 "OJOL_WORKER_AUTO_START": "1" if auto_start else "0",
                 "OJOL_MAINTENANCE_FILE": str(self.maintenance_file),
                 **({"OJOL_OJOL_MODE": mode} if mode in {"kendara", "otomatis"} else {}),

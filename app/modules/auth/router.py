@@ -1,6 +1,7 @@
 """HTML auth pages and web session routes."""
 
 import logging
+import re
 from typing import Annotated
 from urllib.parse import quote_plus, urlsplit
 
@@ -27,8 +28,14 @@ ADMIN_RETURN_COOKIE = "ojol_admin_return"
 LOGIN_NEXT_PATHS = frozenset({"/extension/connect"})
 
 
+# Link auto-connect extension: token pairing sekali pakai di query (tetap path tetap, tanpa open redirect).
+_CONNECT_LINK_NEXT = re.compile(r"/extension/connect\?pair=[A-Za-z0-9_-]{32}")
+
+
 def safe_next(value: object) -> str:
-    return value if isinstance(value, str) and value in LOGIN_NEXT_PATHS else ""
+    if not isinstance(value, str):
+        return ""
+    return value if value in LOGIN_NEXT_PATHS or _CONNECT_LINK_NEXT.fullmatch(value) else ""
 
 
 def _set_session_cookie(

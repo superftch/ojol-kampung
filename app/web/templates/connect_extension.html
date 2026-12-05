@@ -17,6 +17,16 @@
 
         <div id="result"></div>
 
+        <section id="linkConfirm" data-pair="__PAIR_TOKEN__" hidden>
+            <div class="alert alert-info">
+                Extension <strong>__PAIR_LABEL__</strong> di browser ini meminta akses ke akun web Anda.
+                Lanjutkan hanya jika Anda baru saja menekan <strong>Connect</strong> di extension Kampung Pocket.
+            </div>
+            <button type="button" class="btn" id="linkBtn">Hubungkan extension ini</button>
+            <p class="footer-links"><a href="#" id="useCodeLink">Pakai kode saja</a></p>
+        </section>
+
+        <div id="codeSection">
         <div class="alert alert-info">
             Ketik kode yang <strong>sedang tampil di extension Kampung Pocket Anda sendiri</strong>.
             Jangan memasukkan kode yang dikirim orang lain: extension tersebut akan mendapat akses ke akun web ini.
@@ -29,6 +39,7 @@
             </div>
             <button type="submit" class="btn" id="submitBtn">Setujui</button>
         </form>
+        </div>
 
         <section aria-labelledby="linkedTitle" style="margin-top: 24px;">
             <h2 id="linkedTitle" style="font-size: 16px; margin: 0 0 8px;">Extension terhubung</h2>
@@ -99,6 +110,46 @@
         revokeAll.addEventListener("click", () => { revokeAll.disabled = true; revoke({ all: true }).finally(() => { revokeAll.disabled = false; }); });
         loadLinked();
 
+        const codeSection = document.getElementById("codeSection");
+        const linkConfirm = document.getElementById("linkConfirm");
+        const pairToken = linkConfirm.dataset.pair || "";
+        const useCode = (message) => {
+            linkConfirm.hidden = true;
+            codeSection.hidden = false;
+            if (message) show("info", message);
+            document.getElementById("code").focus();
+        };
+        if (pairToken) {
+            // Link auto-connect: satu klik konfirmasi; kode tetap tersedia sebagai cadangan.
+            linkConfirm.hidden = false;
+            codeSection.hidden = true;
+            document.getElementById("useCodeLink").addEventListener("click", (event) => { event.preventDefault(); useCode(""); });
+            document.getElementById("linkBtn").addEventListener("click", async () => {
+                const button = document.getElementById("linkBtn");
+                button.disabled = true;
+                try {
+                    const response = await fetch("/api/extension/pair/approve", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "same-origin",
+                        body: JSON.stringify({ link: pairToken })
+                    });
+                    const data = await response.json().catch(() => ({}));
+                    if (response.ok) {
+                        linkConfirm.hidden = true;
+                        show("success", "Extension terhubung. Tab ini boleh ditutup; kembali ke tab game.");
+                        history.replaceState(null, "", "/extension/connect");
+                        setTimeout(loadLinked, 4000);
+                    } else {
+                        useCode(typeof data.detail === "string" ? data.detail : "Link tidak bisa dipakai. Ketik kode dari extension.");
+                    }
+                } catch {
+                    show("danger", "Koneksi gagal. Coba lagi.");
+                } finally {
+                    button.disabled = false;
+                }
+            });
+        }
         form.addEventListener("submit", async (event) => {
             event.preventDefault();
             const button = document.getElementById("submitBtn");

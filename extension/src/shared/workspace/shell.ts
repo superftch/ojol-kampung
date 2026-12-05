@@ -226,6 +226,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       if (!e.isTrusted) return true;
       if (action === "web-connect") webAction("pairStart", "connect");
       else if (action === "web-guest") webAction("guest");
+      else if (action === "web-open") webAction("pairOpen");
       else if (action === "web-cancel") webAction("pairCancel");
       else if (action === "web-sync") webAction("syncCookie", "sync");
       else if (action === "web-disconnect") webAction("unlink");

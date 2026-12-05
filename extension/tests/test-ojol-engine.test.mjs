@@ -737,7 +737,7 @@ test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak mema
   btn.onclick();
   const saved = JSON.parse(env.store.get("ks_ojol_config"));
   assert.equal(saved.autoOjol, true);
-  assert.equal(saved.autoKebutuhan, false);
+  assert.equal(saved.autoKebutuhan, true, "isi Bensin/Mesin/Kuota dipaksa selama Auto Ojol (sama dengan web)");
   assert.equal(saved.minBensin, 20);
   assert.equal(btn.textContent, "Stop");
   btn.onclick();

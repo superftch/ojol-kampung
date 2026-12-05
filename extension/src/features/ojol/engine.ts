@@ -423,6 +423,8 @@ export function parseOjolConfig(raw: unknown): OjolConfig {
     if (isFiniteNumber(v)) config[key] = v;
   }
   if (typeof raw.mode === "string") config.mode = raw.mode;
+  // Sama dengan Auto Ojol web: selama Auto Ojol jalan, Bensin/Mesin/Kuota selalu diisi (tidak bisa dimatikan).
+  config.autoKebutuhan = true;
   return config;
 }
 

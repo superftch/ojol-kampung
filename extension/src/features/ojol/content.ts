@@ -768,7 +768,9 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   const handlers: OjolHudHandlers = {
     onToggleRun: () => toggleAutoOjol(),
     onOpenSheet: () => openOjolSheet(),
-    onToggleAutoKebutuhan(enabled) {
+    onToggleAutoKebutuhan() {
+      // Dipaksa selama Auto Ojol jalan (sama dengan web); toggle hanya menampilkan status.
+      const enabled = true;
       ojolConfig.autoKebutuhan = enabled;
       saveSettings();
       addLog(OJOL_STATUS.refillOption(enabled), "info");

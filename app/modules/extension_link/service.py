@@ -7,6 +7,7 @@ Hanya hash token/kode perangkat yang disimpan.
 
 import contextlib
 import hashlib
+import ipaddress
 import re
 import secrets
 import sqlite3
@@ -65,6 +66,20 @@ def format_user_code(code: str) -> str:
     return f"{code[:4]}-{code[4:]}"
 
 
+LINK_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32}")
+
+
+def _network(client: str) -> str:
+    """Jaringan klien untuk link auto-connect: IPv4 per alamat, IPv6 per /64 (alamat privasi berganti)."""
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return client
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
+
+
 class ExtensionLinks:
     """Penyimpanan pairing & token extension di database akun (accounts.sqlite3)."""
 
@@ -90,14 +105,19 @@ class ExtensionLinks:
             """)
             with contextlib.suppress(sqlite3.OperationalError):
                 db.execute("ALTER TABLE extension_tokens ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+            # Link auto-connect: token sekali pakai (hash) + label perangkat yang memulai pairing.
+            for column in ("link_hash TEXT", "label TEXT NOT NULL DEFAULT ''"):
+                with contextlib.suppress(sqlite3.OperationalError):
+                    db.execute(f"ALTER TABLE extension_pairings ADD COLUMN {column}")
 
     def _purge(self, db, current: float) -> None:
         db.execute("DELETE FROM extension_pairings WHERE expires_at <= ?", (current,))
         db.execute("DELETE FROM extension_tokens WHERE expires_at <= ?", (current,))
 
-    def start_pairing(self, client: str = "") -> dict:
+    def start_pairing(self, client: str = "", label: str = "") -> dict:
         current = time.time()
         device_code = secrets.token_urlsafe(32)
+        link_token = secrets.token_urlsafe(24)
         client = client[:64]
         with self.accounts.db() as db:
             self._purge(db, current)
@@ -119,15 +139,52 @@ class ExtensionLinks:
             else:
                 raise RuntimeError("Kode pairing tidak dapat dibuat. Coba lagi.")
             db.execute(
-                "INSERT INTO extension_pairings(device_hash, user_code, user_id, client, expires_at) "
-                "VALUES(?,?,NULL,?,?)",
-                (_digest(device_code), user_code, client, current + PAIR_TTL_SECONDS),
+                "INSERT INTO extension_pairings"
+                "(device_hash, user_code, user_id, client, expires_at, link_hash, label) "
+                "VALUES(?,?,NULL,?,?,?,?)",
+                (
+                    _digest(device_code),
+                    user_code,
+                    client,
+                    current + PAIR_TTL_SECONDS,
+                    _digest(link_token),
+                    label[:64],
+                ),
             )
         return {
             "device_code": device_code,
             "user_code": format_user_code(user_code),
+            "link_token": link_token,
             "expires_in": PAIR_TTL_SECONDS,
         }
+
+    def link_pairing(self, link_token: str) -> dict | None:
+        """Pairing aktif untuk link auto-connect (belum disetujui)."""
+        if not LINK_TOKEN_RE.fullmatch(link_token or ""):
+            return None
+        with self.accounts.db() as db:
+            row = db.execute(
+                "SELECT client, label FROM extension_pairings "
+                "WHERE link_hash=? AND user_id IS NULL AND expires_at > ?",
+                (_digest(link_token), time.time()),
+            ).fetchone()
+        return {"client": row["client"], "label": row["label"] or "Extension"} if row else None
+
+    def approve_link(self, link_token: str, user_id: int, client: str) -> str:
+        """ "approved" | "invalid" | "other_network". Link hanya berlaku dari jaringan (IP) yang sama
+        dengan extension yang memulai pairing; selain itu pengguna diminta mengetik kode."""
+        pairing = self.link_pairing(link_token)
+        if not pairing:
+            return "invalid"
+        if not client or _network(pairing["client"]) != _network(client[:64]):
+            return "other_network"
+        with self.accounts.db() as db:
+            updated = db.execute(
+                "UPDATE extension_pairings SET user_id=?, link_hash=NULL "
+                "WHERE link_hash=? AND user_id IS NULL AND expires_at > ?",
+                (user_id, _digest(link_token), time.time()),
+            )
+        return "approved" if updated.rowcount == 1 else "invalid"
 
     def approve(self, user_code: str, user_id: int) -> bool:
         code = normalize_user_code(user_code)
@@ -135,7 +192,7 @@ class ExtensionLinks:
             return False
         with self.accounts.db() as db:
             updated = db.execute(
-                "UPDATE extension_pairings SET user_id=? "
+                "UPDATE extension_pairings SET user_id=?, link_hash=NULL "
                 "WHERE user_code=? AND user_id IS NULL AND expires_at > ?",
                 (user_id, code, time.time()),
             )

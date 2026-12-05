@@ -9,7 +9,6 @@ const minigameEngine = await import("../src/features/minigame/engine.ts");
 const minigameHud = await import("../src/features/minigame/hud.ts");
 const kebutuhanHud = await import("../src/features/kebutuhan/hud.ts");
 const kebutuhanContent = await import("../src/features/kebutuhan/content.ts");
-const kebutuhanActions = await import("../src/features/kebutuhan/actions.ts");
 const ojolHud = await import("../src/features/ojol/hud.ts");
 const ojolEngine = await import("../src/features/ojol/engine.ts");
 const ojolContent = await import("../src/features/ojol/content.ts");
@@ -284,42 +283,65 @@ for (const presentation of PRESENTATIONS) test(`minigame runtime: server menolak
 
 // --- Kebutuhan ---------------------------------------------------------------------------------
 
-test("kebutuhan: status eksekusi Ready/Running/Waiting (tidur) dan teks status English", () => {
-  assert.equal(kebutuhanContent.kebutuhanRunState(false, false), "ready");
-  assert.equal(kebutuhanContent.kebutuhanRunState(false, true), "ready");
-  assert.equal(kebutuhanContent.kebutuhanRunState(true, false), "running");
-  assert.equal(kebutuhanContent.kebutuhanRunState(true, true), "waiting");
+test("kebutuhan: teks status English dan tanpa emoji", () => {
   const S = kebutuhanContent.KEBUTUHAN_STATUS;
-  assert.equal(S.refilling("Makan", 30), "Refilling Makan (30%)…");
-  assert.equal(S.refillLog("Bensin", 12, 20), "Bensin is at 12% (threshold 20%). Refilling…");
-  assert.equal(S.refilled("WC"), "WC refilled");
-  assert.equal(S.started, "Started. Checking needs every 15s.");
-  for (const v of Object.values(S)) assert.doesNotMatch(typeof v === "function" ? v("X", 1, 2) : v, EMOJI);
-  assert.equal(kebutuhanHud.KEBUTUHAN_TEXT.refillNeed("Kuota HP"), "Refill Kuota HP automatically");
+  assert.equal(S.started, "Started. The server checks needs every 15s.");
+  assert.equal(S.inBrowser, "Running in this browser while the game is open.");
+  assert.equal(S.onServer, "Running on the server.");
+  for (const v of Object.values(S)) {
+    const text = typeof v === "function" ? v("X") : v;
+    assert.doesNotMatch(text, EMOJI);
+    assert.doesNotMatch(text, INDONESIAN_UI);
+  }
+  assert.equal(kebutuhanHud.KEBUTUHAN_TEXT.refillNeed("Makan", 50), "Refill Makan automatically below 50%");
 });
 
-function kebutuhanRuntime(routes, presentation = "legacy") {
-  const dom = fakeDom();
-  const requests = [];
-  const env = baseSandbox(dom, {
-    fetch: async (url) => {
-      requests.push(String(url));
-      const r = routes[String(url)];
-      return r ? json(r[0], r[1]) : json(404, null);
-    }
+const KEB_FLAGS_ON = { makan: true, kesehatan: true, fisik: true, rekreasi: true, penampilan: true, rumah: true, kebersihan: true, wc: true };
+const KEB_FLAGS_OFF = Object.fromEntries(Object.keys(KEB_FLAGS_ON).map((k) => [k, false]));
+
+/** Server tiruan: state akun + kontrol start/stop/need (setelan yang sama dengan dashboard web). */
+function kebutuhanServer({ asleep = false, up = true } = {}) {
+  const server = { flags: { ...KEB_FLAGS_OFF }, worker: "stopped", calls: [], up };
+  server.state = () => ({
+    account: { id: "a1", name: "Tester" },
+    worker: server.worker,
+    executor: server.worker === "running" ? "browser" : "off",
+    flags: { ...server.flags },
+    thresholds: { makan: 50 },
+    needs: { makan: 10 },
+    bars: { bensin: 50, kendaraan: 60, kuota: 70 },
+    asleep
   });
+  server.handle = (m) => {
+    server.calls.push(m.action);
+    if (!server.up) return { ok: false, issue: "offline" };
+    if (m.action === "start") { server.flags = { ...KEB_FLAGS_ON }; server.worker = "running"; }
+    if (m.action === "stop") { server.flags = { ...KEB_FLAGS_OFF }; server.worker = "stopped"; }
+    if (m.action === "need") server.flags[m.need] = m.enabled;
+    return { ok: true, state: server.state(), issue: null };
+  };
+  return server;
+}
+
+function kebutuhanRuntime(server, presentation = "legacy") {
+  const dom = fakeDom();
+  const env = baseSandbox(dom, { fetch: async () => json(404, null) });
+  env.sandbox.chrome.runtime = {
+    lastError: undefined,
+    sendMessage: (m, cb) => cb(server.handle(m)),
+    connect: () => ({ onMessage: { addListener() {} }, onDisconnect: { addListener() {} }, postMessage() {}, disconnect() {} })
+  };
   const p = startPresentation("features/kebutuhan/content.ts", env, dom, presentation, "kebutuhan");
   return {
-    dom, stop: p.stop, host: p.host, mount: p.mount, unmount: p.unmount, container: p.container, requests,
+    dom, stop: p.stop, host: p.host, mount: p.mount, unmount: p.unmount, container: p.container,
     html: () => (presentation === "legacy" ? dom.html("ks-kebutuhan-hud") : p.container.innerHTML)
   };
 }
 
-for (const presentation of PRESENTATIONS) test(`kebutuhan hud (${presentation}): awal Ready; grup kendaraan 'Vehicle needs'; karakter tidur → Waiting`, async () => {
-  const rt = kebutuhanRuntime({
-    "/api/kebutuhan": [200, { asleep: true, needs: [{ id: "makan", value: 10 }] }],
-    "/api/ojol": [200, { bars: { bensin: 50, kendaraan: 60, kuota: 70 } }]
-  }, presentation);
+for (const presentation of PRESENTATIONS) test(`kebutuhan hud (${presentation}): awal Ready; grup 'Ojol needs' dengan toggle sendiri; Start/Stop lewat server; tidur → Waiting`, async () => {
+  const server = kebutuhanServer({ asleep: true });
+  const rt = kebutuhanRuntime(server, presentation);
+  await settle();
   const html = rt.html();
   if (presentation === "workspace") {
     assert.equal(rt.dom.byId.get("ks-kebutuhan-hud"), undefined, "tanpa panel lama");
@@ -327,60 +349,56 @@ for (const presentation of PRESENTATIONS) test(`kebutuhan hud (${presentation}):
     assert.equal(rt.host.get("kebutuhan").activity.followsContext, false);
   }
   assert.match(html, /class="ks-hud__title kp-with-icon"><svg[^>]*data-icon="kebutuhan"[\s\S]*?<\/svg>Kebutuhan</);
-  assert.match(html, /\/> Bensin<\/label>/, "nama kebutuhan game tanpa emoji");
+  assert.match(html, /class="kp-check" id="ks-keb-chk-bensin" \/> Bensin/, "kebutuhan Ojol punya toggle sendiri");
   assert.doesNotMatch(html, EMOJI);
-  // R6.3C: kelompok bernama dan terlihat (heading), bukan hanya aria-label.
-  assert.match(html, /aria-labelledby="ks-keb-sec-vehicle"[\s\S]*?>Vehicle needs<\/h4>/);
+  assert.match(html, /aria-labelledby="ks-keb-sec-vehicle"[\s\S]*?>Ojol needs<\/h4>/);
   assert.match(html, /aria-labelledby="ks-keb-sec-char"[\s\S]*?>Character needs<\/h4>/);
   assert.match(html, /class="kp-check" id="ks-keb-chk-makan"/, "pilihan kebutuhan = daftar checkbox");
-  assert.match(html, /title="Refill Bensin automatically"/);
-  assert.match(html, /title="Check and refill now" aria-label="Check and refill now"/);
-  assert.match(html, /Refill below \(%\)/);
+  assert.match(html, />Auto Ojol \(web or extension\) always refills these\./);
   assert.doesNotMatch(html, INDONESIAN_UI);
   assert.equal(rt.dom.text("ks-keb-badge"), "Ready");
   assert.equal(toneText(rt.dom.byId.get("ks-keb-status")), MESSAGE.readyPressStart);
 
   rt.dom.byId.get("ks-keb-btn-start").onclick();
   await settle();
+  assert.equal(server.calls.at(-1), "start");
   assert.equal(rt.dom.text("ks-keb-badge"), "Waiting");
   assert.equal(toneText(rt.dom.byId.get("ks-keb-status")), "Character is asleep. Waiting until they wake up.");
   assert.equal(rt.dom.byId.get("ks-keb-status").dataset.tone, "wait");
   assert.equal(rt.dom.text("ks-keb-btn-start"), "Stop");
-  assert.equal(findLog(rt.dom.html("ks-keb-log-list"), /^Started\. Checking needs every 15s\.$/)?.tone, "info");
+  assert.equal(findLog(rt.dom.html("ks-keb-log-list"), /^Started\. The server checks needs every 15s\.$/)?.tone, "ok");
 
   rt.dom.byId.get("ks-keb-btn-start").onclick();
+  await settle();
+  assert.equal(server.calls.at(-1), "stop");
   assert.equal(rt.dom.text("ks-keb-badge"), "Ready");
   assert.equal(rt.dom.text("ks-keb-btn-start"), "Start");
   const kebRows = logRows(rt.dom.html("ks-keb-log-list"));
-  assert.deepEqual(kebRows.map((r) => r.text), ["Stopped.", "Started. Checking needs every 15s."], "terbaru di depan");
+  assert.deepEqual(kebRows.map((r) => r.text), ["Stopped.", "Started. The server checks needs every 15s."], "terbaru di depan");
   rt.stop();
 });
 
-test("R6.2A kebutuhan workspace: lepas/pasang tampilan tidak menyentuh mesin; penyegaran saat dipasang dibatasi", async () => {
-  const rt = kebutuhanRuntime({
-    "/api/kebutuhan": [200, { asleep: true, needs: [{ id: "makan", value: 10 }] }],
-    "/api/ojol": [200, { bars: { bensin: 50, kendaraan: 60, kuota: 70 } }]
-  }, "workspace");
+test("R6.2A kebutuhan workspace: lepas/pasang tampilan tidak menyentuh state; penyegaran saat dipasang dibatasi", async () => {
+  const server = kebutuhanServer({ asleep: true });
+  const rt = kebutuhanRuntime(server, "workspace");
   await settle();
-  const bootRequests = rt.requests.length;
   rt.dom.byId.get("ks-keb-btn-start").onclick();
   await settle();
   assert.equal(rt.dom.text("ks-keb-badge"), "Waiting");
-  const afterStart = rt.requests.length;
-  assert.ok(afterStart > bootRequests, "Start memeriksa kebutuhan seperti panel lama");
+  const afterStart = server.calls.length;
 
-  // Tampilan dilepas: wadah kosong, pembaruan mesin tidak lagi menulis ke wadah.
   rt.unmount();
   assert.equal(rt.container.innerHTML, "");
   for (let i = 0; i < 10; i++) { rt.mount(); rt.unmount(); }
   rt.mount();
   await settle();
-  assert.equal(rt.requests.length, afterStart, "berpindah tampilan dalam 15 dtk tidak memicu GET tambahan");
+  assert.equal(server.calls.length, afterStart, "berpindah tampilan dalam 15 dtk tidak memicu pembacaan tambahan");
   assert.equal(rt.dom.text("ks-keb-badge"), "Waiting", "eksekusi tetap berjalan lintas pasang ulang");
   assert.equal(rt.dom.text("ks-keb-btn-start"), "Stop");
-  assert.equal(findLog(rt.dom.html("ks-keb-log-list"), /^Started\. Checking needs every 15s\.$/)?.tone, "info", "log dipertahankan mesin");
+  assert.equal(findLog(rt.dom.html("ks-keb-log-list"), /^Started\. The server checks needs every 15s\.$/)?.tone, "ok", "log dipertahankan");
 
   rt.dom.byId.get("ks-keb-btn-start").onclick();
+  await settle();
   assert.equal(rt.dom.text("ks-keb-badge"), "Ready");
   rt.stop();
   assert.equal(rt.host.get("kebutuhan"), undefined, "stop() melepas pendaftaran workspace");
@@ -412,27 +430,21 @@ test("R6.2A minigame workspace: tampilan dilepas saat berjalan; mesin selesai; p
   assert.equal(rt.host.get("minigame"), undefined);
 });
 
-test("R6.2A.1 (C-01) kebutuhan workspace: muat awal gagal dicoba lagi; Refresh manual tidak terkena cooldown", async () => {
-  let up = false;
-  const routes = {};
-  const rt = kebutuhanRuntime(new Proxy(routes, { get: (_t, url) => (up
-    ? { "/api/kebutuhan": [200, { asleep: false, needs: [{ id: "makan", value: 90 }] }], "/api/ojol": [200, { bars: { bensin: 90, kendaraan: 90, kuota: 90 } }] }[url]
-    : [500, null]) }), "workspace");
+test("R6.2A.1 (C-01) kebutuhan workspace: muat awal gagal dicoba lagi; muat berhasil memulai cooldown", async () => {
+  const server = kebutuhanServer({ up: false });
+  const rt = kebutuhanRuntime(server, "workspace");
   await settle();
-  const count = (url) => rt.requests.filter((u) => u === url).length;
-  const failedLoads = count("/api/kebutuhan");
-  assert.ok(failedLoads >= 1, "muat awal saat tampilan dipasang");
+  const count = () => server.calls.filter((a) => a === "state").length;
+  const failedLoads = count();
+  assert.ok(failedLoads >= 1, "muat awal");
   rt.unmount(); rt.mount(); await settle();
-  assert.equal(count("/api/kebutuhan"), failedLoads + 1, "muat yang gagal tidak memulai cooldown");
-  up = true;
+  assert.equal(count(), failedLoads + 1, "muat yang gagal tidak memulai cooldown");
+  server.up = true;
   rt.unmount(); rt.mount(); await settle();
-  const loaded = count("/api/kebutuhan");
+  const loaded = count();
   assert.equal(loaded, failedLoads + 2, "berhasil dimuat");
   rt.unmount(); rt.mount(); await settle();
-  assert.equal(count("/api/kebutuhan"), loaded, "cooldown 15 dtk setelah muat berhasil");
-  rt.dom.byId.get("ks-keb-btn-now").onclick();
-  await settle();
-  assert.equal(count("/api/kebutuhan"), loaded + 1, "Refresh manual selalu memuat");
+  assert.equal(count(), loaded, "cooldown 15 dtk setelah muat berhasil");
   rt.stop();
 });
 
@@ -455,36 +467,6 @@ test("R6.2A.1 (C-01) minigame workspace: muat awal gagal dicoba lagi; Refresh ma
   rt.dom.byId.get("ks-mg-btn-refresh").onclick(); await settle();
   assert.equal(rt.gets(), 5, "Refresh manual selalu memuat");
   rt.stop();
-});
-
-function fakeDeps(routes) {
-  const respond = (method, url, body) => {
-    const r = routes[`${method} ${url}`];
-    return Promise.resolve((typeof r === "function" ? r(body) : r) ?? { ok: false, status: 404, data: null });
-  };
-  return { get: (url) => respond("GET", url), post: (url, body) => respond("POST", url, body), sleep: async () => {}, requestId: () => "rid" };
-}
-
-test("kebutuhan actions: galat tanpa pesan server ramah & tanpa kode HTTP; pesan server tetap apa adanya", async () => {
-  const { fulfillOjolNeed, fulfillCharacterNeed } = kebutuhanActions;
-  assert.deepEqual(await fulfillOjolNeed(fakeDeps({ "GET /api/kendaraan": { ok: false, status: 500, data: null } }), "bensin"),
-    { success: false, error: "Couldn't read your vehicle." });
-  assert.deepEqual(await fulfillCharacterNeed(fakeDeps({ "POST /api/rumah/kamar-mandi": { ok: false, status: 500, data: null } }), "wc", 10, null),
-    { success: false, error: "Couldn't use the WC." });
-  assert.deepEqual(await fulfillCharacterNeed(fakeDeps({ "POST /api/rumah/kamar-mandi": { ok: false, status: 400, data: { error: "Air mati" } } }), "wc", 10, null),
-    { success: false, error: "Air mati" }, "pesan server = data game");
-  assert.deepEqual(await fulfillOjolNeed(fakeDeps({}), "kuota", "motor", () => 0.5), { success: false, error: "No Kuota HP shop available." });
-  const http500 = fakeDeps({
-    "GET /api/game/me": { ok: true, status: 200, data: { home: { desa: "desa-utara" }, balanceMilli: 10000 } },
-    "GET /api/tujuan": { ok: true, status: 200, data: { usaha: [{ item: "konter-pulsa", businessId: "k1", plotId: "P1", name: "Konter 1", x: 1, y: 1 }] } },
-    "GET /api/shops/k1": { ok: true, status: 200, data: { open: true, mine: false, menu: [{ item: "pulsa", priceMilli: 500 }] } },
-    "POST /api/shops/k1/buy": { ok: false, status: 500, data: null }
-  });
-  const res = await fulfillOjolNeed(http500, "kuota", "motor", () => 0.5);
-  assert.equal(res.success, false);
-  assert.doesNotMatch(res.error, LEAKED);
-  assert.deepEqual(await fulfillCharacterNeed(fakeDeps({ "POST /api/rumah/kamar-mandi": { ok: true, status: 200, data: {} } }), "wc", 10, null),
-    { success: true, detail: "Bathroom (WC)" });
 });
 
 // --- Ojol --------------------------------------------------------------------------------------

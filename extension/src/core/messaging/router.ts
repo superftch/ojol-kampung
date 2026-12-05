@@ -48,6 +48,8 @@ export function createMessageListener(handlers: HandlerTable) {
         return run(handlers.ks_extension_latest, request, sender, sendResponse);
       case "ks_web_account":
         return run(handlers.ks_web_account, request, sender, sendResponse);
+      case "ks_kebutuhan_remote":
+        return run(handlers.ks_kebutuhan_remote, request, sender, sendResponse);
     }
   };
 }

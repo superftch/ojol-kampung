@@ -58,7 +58,7 @@ memastikan setiap `features/*/content.*` diimpor langsung oleh `content.ts` dan 
 | diving | `content.ts` (orkestrasi) + `hud.ts` (markup) | `game-bridge/*` | `background.ts` (OTA, tracker) | `avoid/human/hunt/open/route/shark/seabed.ts`, `hud-model.ts` (parser event & logika tampilan) |
 | mancing | `content.ts` (loop, orkestrasi) + `cast.ts`, `game-dom.ts`, `hud-styles.ts` | `game-bridge/*` | `background.ts` (proteksi tab, lobby) | lihat tabel modul mancing di bawah |
 | ojol | `content.ts` + `hud.ts` | `game-bridge/ojol-autopilot.ts` | - | `engine.ts` (keputusan & parser), `captcha.ts`, `shops.ts` (klien API toko/SPBU) |
-| kebutuhan | `content.ts` + `hud.ts` | - | - | `engine.ts` (katalog, parser, solver), `actions.ts` (eksekutor API dengan klien disuntikkan) |
+| kebutuhan | `content.ts` (state server, Port relay `ks_kebutuhan_relay`, eksekusi `fetch` same-origin) + `hud.ts` | - | `background.ts` (WebSocket relay `/api/extension/relay`, kontrol `ks_kebutuhan_remote`; token tetap di service worker) | `engine.ts` (metadata & parser state server), `relay-routes.ts` (allowlist relay = `RELAY_ROUTES` server, executor dengan `fetch` disuntikkan) |
 | kerja | `content.ts` + `hud.ts` | `game-bridge/*` (`ks_kantor_api_event`) | - | `engine.ts` |
 | tpu | `content.ts` + `hud.ts` | `game-bridge/tpu.ts` | - | `engine.ts` (data benda, A*, navigator waypoint) |
 | minigame | `content.ts` (orkestrasi) + `hud.ts` (markup/render) | - | - | `engine.ts` |

@@ -16,6 +16,7 @@ from app.core.models import NEEDS, ROOT, Settings, now
 from app.core.storage import write_private
 from app.integrations.cloudflared import CloudflaredTunnel
 from app.integrations.kampung.http_api import HttpCoreError, OjolHttpApi
+from app.integrations.kampung.relay import RELAY_SOCKET_ENV
 from app.modules.auth.import_access import LoginAccess
 from app.modules.gameplay.cleanup import find_unvisited, scan
 from app.modules.gameplay.kerja import is_work_active_now
@@ -35,6 +36,12 @@ from app.modules.worker.status import (
 )
 
 WORKER_SHUTDOWN = "worker-shutdown"
+
+
+def _relay_socket(runtime_dir):
+    from app.modules.worker.supervisor import get_relay_socket_path
+
+    return get_relay_socket_path(runtime_dir)
 
 
 class ControlService:
@@ -528,6 +535,7 @@ class ControlService:
                 "OJOL_RUNTIME_DIR": str(self.settings.runtime_dir),
                 "OJOL_ACCOUNT_NAME": self.settings.account_name,
                 "OJOL_ACCOUNT_ID": self.account_id or "",
+                RELAY_SOCKET_ENV: str(_relay_socket(self.settings.runtime_dir)),
                 "OJOL_WORKER_AUTO_START": "1" if auto_start else "0",
                 "OJOL_MAINTENANCE_FILE": str(self.maintenance_file),
                 **(

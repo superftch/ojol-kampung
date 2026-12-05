@@ -8,6 +8,43 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Ditambahkan
+- **Connect lewat link auto-connect (kode jadi cadangan)**: *Connect* di extension langsung membuka
+  `/extension/connect?pair=…` di tab baru. Setelah login (bila perlu), pengguna cukup menekan *Hubungkan extension
+  ini* sekali. Link sekali pakai, disimpan ter-hash, hanya berlaku dari jaringan yang sama dengan extension yang
+  memulai pairing (IPv4 sama / IPv6 /64 sama), dan token link hanya ada di service worker. Bila link ditolak
+  (jaringan lain/kedaluwarsa), halaman beralih ke input kode yang tetap ditampilkan di workspace.
+- **Auto kebutuhan butuh extension tertaut**: saat belum tertaut, tombol panel Kebutuhan menjadi *Connect* dan
+  memulai pairing; panel membaca ulang state segera setelah akun web berubah.
+- **Kebutuhan Ojol (Bensin/Mesin/Kuota) punya toggle sendiri** di web (*Auto Bensin/Mesin/Kuota*) dan panel Kebutuhan
+  extension (grup *Ojol needs*), kunci `bensin`/`kendaraan`/`kuota` di `auto-settings.json` (default mati). Tanpa
+  Auto Ojol, worker mengisi resource yang togglenya ON saat di bawah ambang.
+- **Auto Listrik** bisa diatur dari panel Kebutuhan extension (sama dengan toggle web).
+
+### Diubah
+- **Auto-hunt Berburu melewati satwa di seberang sungai**: satwa yang terpisah sungai dari warga tidak lagi dipilih
+  sebagai target, termasuk saat tepi terdekatnya masih dalam jarak tembak, karena bangkainya tidak bisa diambil.
+  Auto-hunt tidak lagi menunggu di tepi; bila hanya tersisa satwa seberang, statusnya menjelaskan alasannya.
+- **Auto kebutuhan satu sumber kebenaran (worker server)**: logika auto kebutuhan hanya ada di worker Python.
+  Selama extension tertaut dan tab game terbuka, request game alur kebutuhan dikirim **lewat browser pengguna**
+  (relay: worker → `relay.sock` control app → WebSocket `/api/extension/relay` → tab game, `fetch` same-origin).
+  Tanpa tab game, worker kembali request langsung dari server. Allowlist relay sama di
+  `app/integrations/kampung/relay.py` dan `extension/src/features/kebutuhan/relay-routes.ts` (ditegakkan tes).
+  POST yang terputus di tengah relay tidak diulang langsung; hasilnya diperlakukan belum pasti dan direkonsiliasi journal.
+- **Panel Kebutuhan extension = setelan web**: Start/Stop dan toggle per kebutuhan menulis `auto-settings.json`
+  akun yang sama dengan dashboard (`POST /api/extension/kebutuhan/state|control`, akun dicocokkan lewat hash
+  cookie sesi game). Status menampilkan di mana auto kebutuhan berjalan (*this browser* / *server*).
+
+- **Auto Ojol memaksa kebutuhan Ojol** (web & extension, mesin berbeda, perilaku sama): selama Auto Ojol menyala,
+  Bensin/Mesin/Kuota selalu diisi. Opsi *Refill between orders* di Auto Ojol extension kini terkunci ON. Toggle
+  kebutuhan Ojol di web/extension tampil terkunci ON selama Auto Ojol web menyala.
+- Toggle Auto web dan panel extension memakai satu fungsi server (`apply_auto_flag`: syarat Auto Ojol, interaksi Jaga).
+
+### Dihapus
+- Mesin auto kebutuhan lokal extension (`features/kebutuhan/actions.ts`, evaluator/solver di `engine.ts`) beserta
+  input ambang lokal dan tombol *Check and refill now*. Ambang mengikuti server. Bar Bensin/Mesin/Kuota hanya
+  ditampilkan (diisi Auto Ojol).
+
 ## [4.1.0] — Extension v4.1.0 — 2026-12-05
 
 Naik MINOR: fitur baru yang terlihat pengguna (cek versi, akun web & Sync cookie) dan tetap kompatibel.

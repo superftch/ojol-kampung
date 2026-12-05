@@ -40,9 +40,9 @@ export interface WebAccountState {
   offline: boolean;
 }
 
-export type WebAccountAction = "state" | "refresh" | "pairStart" | "pairPoll" | "pairCancel" | "guest" | "unlink" | "syncCookie";
+export type WebAccountAction = "state" | "refresh" | "pairStart" | "pairPoll" | "pairCancel" | "pairOpen" | "guest" | "unlink" | "syncCookie";
 export const WEB_ACCOUNT_ACTIONS: readonly WebAccountAction[] = [
-  "state", "refresh", "pairStart", "pairPoll", "pairCancel", "guest", "unlink", "syncCookie"
+  "state", "refresh", "pairStart", "pairPoll", "pairCancel", "pairOpen", "guest", "unlink", "syncCookie"
 ];
 
 export interface WebAccountResult {
@@ -62,8 +62,8 @@ export const WEB_TEXT = {
   connect: "Connect",
   useGuest: "Use as guest",
   pairTitle: "Approve this extension",
-  pairBody: "Open ojol.jnck.pl, sign in, and enter this code:",
-  pairOpen: "Open ojol.jnck.pl",
+  pairBody: "We opened ojol.jnck.pl in a new tab. Sign in if asked, then press the connect button there. Or enter this code:",
+  pairOpen: "Open approval page",
   pairWaiting: "Waiting for approval…",
   pairExpired: "The code expired. Connect again.",
   cancel: "Cancel",
@@ -119,7 +119,14 @@ export function parseGameAccounts(value: unknown): WebGameAccount[] {
   return rows;
 }
 
-export interface PairStart { deviceCode: string; userCode: string; expiresIn: number; verifyPath: string }
+export interface PairStart {
+  deviceCode: string;
+  userCode: string;
+  expiresIn: number;
+  verifyPath: string;
+  /** Link auto-connect satu klik (berisi token rahasia; hanya disimpan service worker). */
+  linkPath: string | null;
+}
 
 export function parsePairStart(value: unknown): PairStart | null {
   if (!isRecord(value)) return null;
@@ -127,7 +134,8 @@ export function parsePairStart(value: unknown): PairStart | null {
   const userCode = typeof value.user_code === "string" && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(value.user_code) ? value.user_code : null;
   const verifyPath = typeof value.verify_path === "string" && /^\/[A-Za-z0-9/_-]{1,64}$/.test(value.verify_path) ? value.verify_path : null;
   const expiresIn = typeof value.expires_in === "number" && value.expires_in > 0 && value.expires_in <= 3600 ? value.expires_in : null;
-  return deviceCode && userCode && verifyPath && expiresIn ? { deviceCode, userCode, expiresIn, verifyPath } : null;
+  const linkPath = typeof value.link_path === "string" && /^\/extension\/connect\?pair=[A-Za-z0-9_-]{32}$/.test(value.link_path) ? value.link_path : null;
+  return deviceCode && userCode && verifyPath && expiresIn ? { deviceCode, userCode, expiresIn, verifyPath, linkPath } : null;
 }
 
 export type PairPoll = { state: "pending" } | { state: "expired" } | { state: "linked"; token: string; user: WebUser };

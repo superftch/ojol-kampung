@@ -78,7 +78,8 @@ test("R6.2B ojol workspace: Start/Stop, pengaturan & log tetap; lepas/pasang ula
   const chk = rt.el("ks-ojol-chk-auto-kebutuhan");
   chk.checked = false;
   chk.onchange();
-  assert.equal(JSON.parse(env.sandbox.localStorage.getItem("ks_ojol_config")).autoKebutuhan, false);
+  assert.equal(chk.disabled, true, "isi ulang dipaksa selama Auto Ojol");
+  assert.equal(JSON.parse(env.sandbox.localStorage.getItem("ks_ojol_config")).autoKebutuhan, true);
 
   const staleBadge = rt.el("ks-ojol-badge-status");
   rt.unmount();
@@ -93,10 +94,10 @@ test("R6.2B ojol workspace: Start/Stop, pengaturan & log tetap; lepas/pasang ula
   assert.deepEqual(intervals(env), [550], "tetap satu loop mesin");
   assert.equal(staleBadge.textContent, "Running", "tampilan lama tidak lagi ditulis");
   assert.equal(rt.el("ks-ojol-badge-status").textContent, "Running", "eksekusi tetap berjalan lintas pasang ulang");
-  assert.equal(rt.el("ks-ojol-chk-auto-kebutuhan").checked, false, "pengaturan tampil dari mesin");
+  assert.equal(rt.el("ks-ojol-chk-auto-kebutuhan").checked, true, "pengaturan tampil dari mesin (dipaksa)");
   const log = rt.el("ks-ojol-log-list").innerHTML;
   assert.match(log, /Started\./);
-  assert.match(log, /Refill between orders: Disabled/);
+  assert.match(log, /Refill between orders: Enabled/);
 
   rt.el("ks-ojol-btn-start").onclick();
   assert.equal(rt.el("ks-ojol-badge-status").textContent, "Ready");

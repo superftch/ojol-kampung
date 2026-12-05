@@ -33,7 +33,13 @@ from app.modules.worker.ojol_jitter import (
     maybe_start_ojol_jitter,
 )
 from app.modules.worker.planner import is_sleeping, next_step, select_need, select_shop
-from app.modules.worker.settings import auto_flags, set_auto_flag, should_maintain_online_presence
+from app.modules.worker.settings import (
+    VEHICLE_FLAGS,
+    auto_flags,
+    set_auto_flag,
+    should_maintain_online_presence,
+    vehicle_refill_enabled,
+)
 
 logger = logging.getLogger(__name__)
 LISTRIK_CHECK_SECONDS = 30 * 60
@@ -391,6 +397,33 @@ class Controller:
         in_hours, today = work_hours_context(job, getattr(snap, "observed_at", None))
         return stres_rekreasi_threshold(base, job, in_work_hours=in_hours, today=today)
 
+    def vehicle_allowed(self, resource, is_ojol_maint: bool) -> bool:
+        """Bensin/Mesin/Kuota: dipaksa Auto Ojol yang aktif, atau toggle kebutuhan Ojol sendiri."""
+        flags = auto_flags(self.settings.runtime_dir)
+        if flags.get(VEHICLE_FLAGS.get(resource, "")) is True:
+            return True
+        return flags.get("ojol") is True and not is_ojol_maint
+
+    async def refill_vehicle(self, flags) -> bool:
+        """Saat Auto Ojol tidak sedang narik: isi Bensin/Mesin/Kuota yang togglenya ON dan di bawah ambang."""
+        state = self.observed_state
+        due = sorted(
+            (state.resource_value(resource), resource)
+            for resource, flag in VEHICLE_FLAGS.items()
+            if flags.get(flag) is True
+            and state.resource_value(resource) < self.settings.threshold_for(resource)
+            and time.monotonic() >= self.need_retry_at.get(resource, 0)
+        )
+        for _value, resource in due:
+            try:
+                purchased = await self.purchase(state, resource)
+            except RuntimeError:
+                purchased = False
+            if purchased:
+                return True
+            self.need_retry_at[resource] = time.monotonic() + 300
+        return False
+
     async def purchase(self, before, resource, *, free_only=False):
         self.check_cancel()
         if is_sleeping(before):
@@ -407,13 +440,8 @@ class Controller:
         if is_need:
             if is_global_maint or not auto_flags(self.settings.runtime_dir)[feature]:
                 return False
-        else:
-            if (
-                is_global_maint
-                or is_ojol_maint
-                or not auto_flags(self.settings.runtime_dir)["ojol"]
-            ):
-                return False
+        elif is_global_maint or not self.vehicle_allowed(resource, is_ojol_maint):
+            return False
         current = before.resource_value(resource)
         self.stage = f"shop.preview.{resource}"
         try:
@@ -432,9 +460,10 @@ class Controller:
                 self.settings.runtime_dir
             )[feature]:
                 return False
-        else:
-            if bool(window) or is_ojol_maint or not auto_flags(self.settings.runtime_dir)["ojol"]:
-                return False
+        elif (
+            window is not None and getattr(window, "target", "all") == "all"
+        ) or not self.vehicle_allowed(resource, is_ojol_maint):
+            return False
         last_purchases = {}
         streak_product, streak_count = (
             self.journal.recent_product_streak(resource)
@@ -619,7 +648,9 @@ class Controller:
             advertised_gain=plan.product.effects[resource],
             observed_gain=after.resource_value(resource) - current,
             overflow_points=max(0, current + plan.product.effects[resource] - 100),
-            auto_enabled=auto_flags(self.settings.runtime_dir)[resource if is_need else "ojol"],
+            auto_enabled=auto_flags(self.settings.runtime_dir)[resource]
+            if is_need
+            else vehicle_refill_enabled(auto_flags(self.settings.runtime_dir), resource),
         )
         return True
 
@@ -1090,6 +1121,8 @@ class Controller:
                     except (HttpCoreError, OSError, ValueError) as exc:
                         logger.debug("Could not verify listrik (%s)", type(exc).__name__)
                 if await run_gym(self):
+                    continue
+                if await self.refill_vehicle(flags):
                     continue
                 need = min(
                     (

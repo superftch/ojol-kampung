@@ -131,12 +131,14 @@ def setup_password_html(user: dict[str, Any], error: str = "") -> str:
     )
 
 
-def connect_extension_html(user: dict[str, Any]) -> str:
+def connect_extension_html(user: dict[str, Any], pair_token: str = "", pair_label: str = "") -> str:
     return _render_template(
         "connect_extension.html",
         {
             "__BRAND_MARK__": BRAND_MARK,
             "__CURRENT_USERNAME__": html.escape(str(user.get("username", ""))),
+            "__PAIR_TOKEN__": html.escape(pair_token),
+            "__PAIR_LABEL__": html.escape(pair_label),
         },
     )
 

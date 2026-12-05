@@ -291,3 +291,62 @@ def test_login_returns_to_connect_page_only_for_whitelisted_next(web):
         follow_redirects=False,
     )
     assert wrong.headers["location"].endswith("&next=%2Fextension%2Fconnect")
+
+
+def test_auto_connect_link_requires_same_network_and_falls_back_to_code(web):
+    client, manager, _install = web
+    start = client.post("/api/extension/pair/start").json()
+    link = start["link_path"]
+    assert link.startswith("/extension/connect?pair=") and "device_code" not in link
+
+    anon = TestClient(client.app)
+    redirected = anon.get(link, follow_redirects=False)
+    assert redirected.status_code == 303
+    assert redirected.headers["location"].startswith("/login?next=/extension/connect%3Fpair%3D"), (
+        "login membawa link kembali"
+    )
+    page = client.get(link)
+    assert page.status_code == 200 and 'data-pair="' + link.split("=", 1)[1] + '"' in page.text
+    assert 'data-pair=""' in client.get("/extension/connect?pair=" + "x" * 32).text, (
+        "link asing diabaikan"
+    )
+
+    token = link.split("=", 1)[1]
+    links = client.app.state.extension_links
+    with manager.registry.db() as db:
+        db.execute("UPDATE extension_pairings SET client='203.0.113.9'")
+    other = client.post("/api/extension/pair/approve", json={"link": token})
+    assert other.status_code == 409, "jaringan berbeda: wajib ketik kode"
+    with manager.registry.db() as db:
+        db.execute("UPDATE extension_pairings SET client='testclient'")
+    assert client.post("/api/extension/pair/approve", json={"link": token}).status_code == 200
+    assert client.post("/api/extension/pair/approve", json={"link": token}).status_code == 400, (
+        "sekali pakai"
+    )
+    linked = client.post(
+        "/api/extension/pair/poll", json={"device_code": start["device_code"]}
+    ).json()
+    assert linked["state"] == "linked"
+    assert links.link_pairing(token) is None
+
+    # Kode tetap berfungsi dan mematikan link pairing yang sama.
+    again = client.post("/api/extension/pair/start").json()
+    assert (
+        client.post("/api/extension/pair/approve", json={"code": again["user_code"]}).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/extension/pair/approve", json={"link": again["link_path"].split("=", 1)[1]}
+        ).status_code
+        == 400
+    )
+
+
+def test_login_next_allows_only_connect_link_shape():
+    from app.modules.auth.router import safe_next
+
+    assert safe_next("/extension/connect") == "/extension/connect"
+    assert safe_next("/extension/connect?pair=" + "a" * 32) == "/extension/connect?pair=" + "a" * 32
+    assert safe_next("/extension/connect?pair=" + "a" * 32 + "&x=//evil") == ""
+    assert safe_next("https://evil.example/extension/connect") == ""

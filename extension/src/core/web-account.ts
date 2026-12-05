@@ -18,7 +18,7 @@ const TIMEOUT_MS = 8000;
 /** Server memverifikasi cookie ke game, menghentikan worker (≤30 dtk), lalu memasang sesi. */
 const SYNC_TIMEOUT_MS = 60000;
 
-interface PairSecret { deviceCode: string }
+interface PairSecret { deviceCode: string; linkPath: string | null }
 
 type ApiResult = { ok: true; status: number; data: unknown } | { ok: false; status: number; data: unknown };
 
@@ -62,9 +62,20 @@ const readToken = (): Promise<string | null> => read(LINK_KEY, (v) => {
   return typeof token === "string" && token.length > 0 && token.length <= 128 ? token : null;
 });
 const readPair = (): Promise<PairSecret | null> => read(PAIR_KEY, (v) => {
-  const code = typeof v === "object" && v !== null ? (v as Record<string, unknown>).deviceCode : null;
-  return typeof code === "string" && code.length > 0 && code.length <= 128 ? { deviceCode: code } : null;
+  const rec = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+  const code = rec.deviceCode;
+  const link = typeof rec.linkPath === "string" && /^\/extension\/connect\?pair=[A-Za-z0-9_-]{32}$/.test(rec.linkPath) ? rec.linkPath : null;
+  return typeof code === "string" && code.length > 0 && code.length <= 128 ? { deviceCode: code, linkPath: link } : null;
 });
+
+/** Buka halaman persetujuan (link auto-connect bila ada, selain itu halaman kode) di tab baru. */
+async function openApproval(pair: PairSecret | null, fallbackUrl: string | null): Promise<void> {
+  const url = pair?.linkPath ? `${WEB_BASE_URL}${pair.linkPath}` : fallbackUrl;
+  if (!url) return;
+  try {
+    await chrome.tabs.create({ url, active: true });
+  } catch { /* tab tidak bisa dibuka: kode tetap tampil di workspace */ }
+}
 const readState = (): Promise<WebAccountState> => read(WEB_STATE_KEY, parseWebState).then((s) => s ?? { ...EMPTY_WEB_STATE });
 
 async function saveState(state: WebAccountState): Promise<WebAccountState> {
@@ -94,12 +105,15 @@ async function pairStart(): Promise<WebAccountResult> {
   const start = res.ok ? parsePairStart(res.data) : null;
   const current = await readState();
   if (!start) return { ok: false, state: current, message: detail(res.data) ?? WEB_TEXT.failed };
-  await chrome.storage.local.set({ [PAIR_KEY]: { deviceCode: start.deviceCode } satisfies PairSecret }).catch(() => {});
+  const secret: PairSecret = { deviceCode: start.deviceCode, linkPath: start.linkPath };
+  await chrome.storage.local.set({ [PAIR_KEY]: secret }).catch(() => {});
   const state = await saveState({
     ...EMPTY_WEB_STATE,
     mode: "pairing",
     pairing: { code: start.userCode, url: `${WEB_BASE_URL}${start.verifyPath}`, expiresAt: Date.now() + start.expiresIn * 1000 }
   });
+  // Default: langsung buka link auto-connect (satu klik di web). Kode di workspace = cadangan.
+  await openApproval(secret, null);
   return { ok: true, state };
 }
 
@@ -169,6 +183,9 @@ async function run(action: WebAccountAction): Promise<WebAccountResult> {
       return state.mode === "linked" ? { ok: true, state } : pairStart();
     case "pairPoll":
       return pairPoll(state);
+    case "pairOpen":
+      if (state.mode === "pairing") await openApproval(await readPair(), state.pairing?.url ?? null);
+      return { ok: true, state };
     case "pairCancel":
       return state.mode === "pairing" ? { ok: true, state: await forget("unset") } : { ok: true, state };
     case "guest":

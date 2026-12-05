@@ -186,6 +186,26 @@ async def stop_kerja_cmd(
     return await _run_worker_command(ctx, user, request, "stop_kerja")
 
 
+async def apply_auto_flag(service, flag: str, enabled: bool) -> str | None:
+    """Ubah satu flag Auto biasa (kebutuhan, listrik, ojol, ...) dengan aturan yang sama untuk web & extension.
+
+    Mengembalikan pesan bila ada (mis. status Auto Jaga setelah Auto Ojol dimatikan). ``ValueError`` /
+    ``HTTPException`` bila flag tidak valid atau akun tidak memenuhi syarat.
+    """
+    if flag == "ojol" and enabled:
+        _validate_ojol_eligible(service)
+    directory = service.settings.runtime_dir
+    set_auto_flag(directory, flag, enabled)
+    if flag == "ojol" and auto_flags(directory)["jaga"]:
+        if not enabled:
+            try:
+                return await service.ensure_jaga_worker()
+            except (RuntimeError, ValueError, OSError) as exc:
+                return str(exc)
+        wake_jaga_worker(directory)
+    return None
+
+
 @router.post("/api/control/toggle-auto")
 async def toggle_auto_api(
     request: Request,
@@ -230,18 +250,9 @@ async def toggle_auto_api(
                 raise HTTPException(400, str(exc)) from None
             return {"success": True, "flag": flag, "enabled": enabled, "message": message}
         else:
-            if flag == "ojol" and enabled:
-                _validate_ojol_eligible(cur_service)
-            directory = cur_service.settings.runtime_dir
-            set_auto_flag(directory, flag, enabled)
-            if flag == "ojol" and auto_flags(directory)["jaga"]:
-                if not enabled:
-                    try:
-                        message = await cur_service.ensure_jaga_worker()
-                    except (RuntimeError, ValueError, OSError) as exc:
-                        message = str(exc)
-                    return {"success": True, "flag": flag, "enabled": enabled, "message": message}
-                wake_jaga_worker(directory)
+            message = await apply_auto_flag(cur_service, flag, enabled)
+            if message is not None:
+                return {"success": True, "flag": flag, "enabled": enabled, "message": message}
         return {"success": True, "flag": flag, "enabled": enabled}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
