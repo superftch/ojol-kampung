@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.3.0] — Extension v5.3.0 — 2026-12-05
+
+Naik MINOR: fitur baru yang terlihat pengguna (tab **Otomatis** di aktivitas Ojol untuk Auto Ojol web) dan aturan
+status web vs extension yang baru, tanpa perubahan breaking (API `/api/extension/kebutuhan/*` hanya menambah field
+`session`, `LOBBY_PROTOCOL_VERSION` tetap, izin `manifest` tidak berubah).
+
 ### Diubah
 - **Ojol › tab Kendarai / Otomatis**: Auto Ojol worker web pindah dari panel Kebutuhan ke aktivitas Ojol. Tab
   **Kendarai** = mesin di tab game (seperti sebelumnya); tab **Otomatis** = Auto Ojol server, sama dengan tombol
