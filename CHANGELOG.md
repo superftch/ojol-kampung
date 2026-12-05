@@ -8,6 +8,11 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.0.3] — Extension v5.0.3 — 2026-12-05
+
+Naik PATCH: perbaikan perilaku Auto Ojol dan penempatan workspace tanpa fitur/toggle baru. Tidak ada izin extension
+baru; protokol lobby Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
 ### Diubah
 - **Auto Ojol mode Kendarai tidak lagi berkedip/spam klik**: content script tidak lagi mencocokkan tombol lewat
   teks longgar ("Jalan", "kiri", "putar") yang bisa mengklik tombol web lain; mode kendarai dikenali dari
