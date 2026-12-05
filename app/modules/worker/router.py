@@ -96,13 +96,24 @@ async def run_ojol(
     ctx: Annotated[WebContext, Depends(get_ctx)],
 ):
     cur_service = _require_account_service(ctx, user, request)
-    _validate_ojol_eligible(cur_service)
-    mode = getattr(cur_service.settings, "ojol_mode", "otomatis")
     try:
-        res = await cur_service.command("run", mode=mode)
+        res = await run_auto_ojol(cur_service)
         return {"success": True, "message": res}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+async def run_auto_ojol(service, mode: str | None = None) -> str:
+    """Jalankan Auto Ojol (web & extension): cek mitra Ojol, lalu perintah ``run``.
+
+    ``mode`` kosong = mode Ojol bawaan akun. ``HTTPException`` 400 bila akun belum mitra Ojol.
+    """
+    _validate_ojol_eligible(service)
+    return await service.command(
+        "run", mode=mode or getattr(service.settings, "ojol_mode", "otomatis")
+    )
 
 
 @router.post("/api/control/stop")

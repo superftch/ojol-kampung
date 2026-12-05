@@ -8,6 +8,15 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Ditambahkan
+- **Kebutuhan › "Keep running when the game is closed"**: toggle per fitur web (Auto Kebutuhan dan Auto Ojol web).
+  Default ON (perilaku lama). Saat OFF, worker server menjeda fitur itu selama tidak ada tab game yang tersambung
+  lewat extension (tenggang 90 dtk untuk muat ulang), lalu melanjutkannya sendiri saat game dibuka lagi. Setelan
+  Auto tidak diubah; trip Ojol yang sedang berjalan tetap diselesaikan. Disimpan di `keep-running.json` akun.
+- **Kebutuhan › Auto Ojol (web)**: menyalakan/mematikan Auto Ojol worker server (mode Otomatis) dari extension,
+  dengan syarat yang sama seperti Kebutuhan (akun web tertaut + cookie game tersinkron). Tidak bisa dinyalakan
+  selama Ojol extension berjalan di tab itu, dan Ojol extension berhenti sendiri bila Auto Ojol web sudah aktif.
+
 ## [5.0.3] — Extension v5.0.3 — 2026-12-05
 
 Naik PATCH: perbaikan perilaku Auto Ojol dan penempatan workspace tanpa fitur/toggle baru. Tidak ada izin extension

@@ -1,7 +1,7 @@
 // KampungSebelah - Kebutuhan HUD (presentasi & adapter DOM)
 import { makeDraggable } from "../../shared/draggable.ts";
 import { refreshDock } from "../../shared/hud-dock.ts";
-import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, syncHideButton, type LogItem, type Tone } from "../../shared/hud-shell.ts";
+import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, switchRow, syncHideButton, type LogItem, type Tone } from "../../shared/hud-shell.ts";
 import { escapeHtml } from "../../shared/html.ts";
 import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
@@ -17,7 +17,8 @@ import {
   type CharacterNeed,
   type NeedKey,
   type OjolNeed,
-  type AutoToggle
+  type AutoToggle,
+  type KeepRunningTarget
 } from "./engine.ts";
 
 /** Teks khusus panel Kebutuhan (CONTENT-GUIDELINES). Nama kebutuhan tetap dari NEED_META. */
@@ -35,6 +36,13 @@ export const KEBUTUHAN_TEXT = {
   startButton: "Start",
   stopButton: "Stop",
   connectButton: "Connect",
+  /** Setelan per fitur web: OFF = server menjeda fitur selama tidak ada tab game terbuka. */
+  keepRunning: "Keep running when the game is closed",
+  keepRunningHint: "When off, it pauses while no game tab is open and resumes when you open the game.",
+  webOjol: "Auto Ojol (web)",
+  webOjolSwitch: "Run Auto Ojol on the server",
+  webOjolHint: "Takes orders in Otomatis mode, same as Run Ojol on the web dashboard.",
+  webOjolBlocked: "Stop Ojol in this browser first.",
   unavailable: "Kebutuhan isn't available on this page. It works everywhere except Diving, Mancing and Berburu, or while it's running."
 } as const;
 
@@ -43,6 +51,8 @@ export const HUD_POS_STORAGE_KEY = "ks_hud_pos_kebutuhan";
 
 export interface KebutuhanHudHandlers {
   onToggleNeed(key: AutoToggle, enabled: boolean): void;
+  onToggleKeepRunning(target: KeepRunningTarget, enabled: boolean): void;
+  onToggleWebOjol(enabled: boolean): void;
   onStartStop(): void;
   onClose(): void;
 }
@@ -55,6 +65,8 @@ export interface KebutuhanHudConfig {
   /** Auto Ojol web menyala: toggle kebutuhan Ojol terkunci ON. */
   readonly vehicleForced: boolean;
   readonly thresholds: Readonly<Partial<Record<CharacterNeed, number>>>;
+  /** Setelan "tetap jalan saat game ditutup" per fitur web (default true). */
+  readonly keepRunning: Readonly<Record<KeepRunningTarget, boolean>>;
 }
 
 /** View model presentasi Kebutuhan (R6.2A): ditulis mesin, dibaca HUD lama ATAU tampilan workspace. */
@@ -77,6 +89,8 @@ export interface KebutuhanHudState {
   readonly canControl: boolean;
   /** Belum tertaut ke akun web: tombol utama memulai Connect (auto kebutuhan wajib tertaut). */
   readonly needsConnect: boolean;
+  /** Ojol extension sedang berjalan di tab ini: Auto Ojol web tidak boleh dinyalakan bersamaan. */
+  readonly webOjolBlocked: boolean;
 }
 
 export interface KebutuhanHudController {
@@ -119,6 +133,12 @@ function bodyMarkup(): string {
           <div class="ks-hud__actions">
             <button type="button" id="ks-keb-btn-start" class="ks-hud__primary">${KEBUTUHAN_TEXT.startButton}</button>
           </div>
+          ${switchRow("ks-keb-keep-kebutuhan", KEBUTUHAN_TEXT.keepRunning, true, { desc: KEBUTUHAN_TEXT.keepRunningHint })}
+          <section class="ks-hud__section" aria-labelledby="ks-keb-sec-ojol">
+            <h4 id="ks-keb-sec-ojol" class="kp-t-section kp-group__title">${KEBUTUHAN_TEXT.webOjol}</h4>
+            ${switchRow("ks-keb-ojol-web", KEBUTUHAN_TEXT.webOjolSwitch, false, { desc: KEBUTUHAN_TEXT.webOjolHint })}
+            ${switchRow("ks-keb-keep-ojol", KEBUTUHAN_TEXT.keepRunning, true, { desc: KEBUTUHAN_TEXT.keepRunningHint })}
+          </section>
           <details class="ks-hud__section ks-hud__logs">
             <summary>${KEBUTUHAN_TEXT.activityLog}</summary>
             <div id="ks-keb-log-list" class="ks-hud__log" aria-label="${KEBUTUHAN_TEXT.activityLog}" aria-live="polite">
@@ -143,6 +163,16 @@ function bindControls(scope: HTMLElement, handlers: KebutuhanHudHandlers, runRoo
   }
   const btnStart = q<HTMLButtonElement>("ks-keb-btn-start");
   if (btnStart) btnStart.onclick = () => handlers.onStartStop();
+  const keepSwitches: Record<KeepRunningTarget, HTMLInputElement | null> = {
+    kebutuhan: q<HTMLInputElement>("ks-keb-keep-kebutuhan"),
+    ojol: q<HTMLInputElement>("ks-keb-keep-ojol")
+  };
+  for (const target of ["kebutuhan", "ojol"] as const) {
+    const sw = keepSwitches[target];
+    if (sw) sw.onchange = () => handlers.onToggleKeepRunning(target, sw.checked);
+  }
+  const webOjol = q<HTMLInputElement>("ks-keb-ojol-web");
+  if (webOjol) webOjol.onchange = () => handlers.onToggleWebOjol(webOjol.checked);
 
   const badge = q("ks-keb-badge");
   const statusText = q("ks-keb-status");
@@ -164,6 +194,19 @@ function bindControls(scope: HTMLElement, handlers: KebutuhanHudHandlers, runRoo
       }
       runRoot.dataset.run = on ? "on" : "off";
       setToneText(statusText, state.statusMessage, state.statusTone);
+
+      for (const target of ["kebutuhan", "ojol"] as const) {
+        const sw = keepSwitches[target];
+        if (!sw) continue;
+        sw.checked = state.config.keepRunning[target];
+        sw.disabled = !state.canControl;
+      }
+      if (webOjol) {
+        webOjol.checked = state.config.vehicleForced;
+        // Mematikan selalu boleh; menyalakan diblok selama Ojol extension berjalan di tab ini.
+        webOjol.disabled = !state.canControl || (state.webOjolBlocked && !state.config.vehicleForced);
+        webOjol.title = webOjol.disabled && state.webOjolBlocked ? KEBUTUHAN_TEXT.webOjolBlocked : "";
+      }
 
       const listrik = q<HTMLInputElement>("ks-keb-chk-listrik");
       if (listrik) {

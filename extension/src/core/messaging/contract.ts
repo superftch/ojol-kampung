@@ -39,7 +39,13 @@ export type KebutuhanRemoteAction =
   | { action: "state" }
   | { action: "start" }
   | { action: "stop" }
-  | { action: "need"; need: string; enabled: boolean };
+  | { action: "need"; need: string; enabled: boolean }
+  /** Auto Ojol worker web (mode Otomatis). */
+  | { action: "ojol"; enabled: boolean }
+  /** "Tetap jalan saat game ditutup" untuk fitur web. */
+  | { action: "keep"; target: KeepRunningTarget; enabled: boolean };
+
+export type KeepRunningTarget = "kebutuhan" | "ojol";
 
 export interface DivingConfig {
   schemaVersion: 1;
@@ -219,6 +225,12 @@ function parseKebutuhanRemote(message: Record<string, unknown>): RuntimeRequest 
     case "need":
       return typeof message.need === "string" && message.need.length <= 16 && typeof message.enabled === "boolean"
         ? { type: "ks_kebutuhan_remote", action: "need", need: message.need, enabled: message.enabled }
+        : null;
+    case "ojol":
+      return typeof message.enabled === "boolean" ? { type: "ks_kebutuhan_remote", action: "ojol", enabled: message.enabled } : null;
+    case "keep":
+      return (message.target === "kebutuhan" || message.target === "ojol") && typeof message.enabled === "boolean"
+        ? { type: "ks_kebutuhan_remote", action: "keep", target: message.target, enabled: message.enabled }
         : null;
     default:
       return null;

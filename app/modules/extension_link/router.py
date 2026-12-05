@@ -26,8 +26,14 @@ from app.modules.extension_link.relay_hub import RelayConnection, RelayHub
 from app.modules.extension_link.service import ExtensionLinks, device_label
 from app.modules.worker.capacity import WorkerCapacityError
 from app.modules.worker.maintenance import held_window
-from app.modules.worker.router import apply_auto_flag
-from app.modules.worker.settings import VEHICLE_FLAGS, auto_flags, set_auto_flag
+from app.modules.worker.router import apply_auto_flag, run_auto_ojol
+from app.modules.worker.settings import (
+    VEHICLE_FLAGS,
+    auto_flags,
+    keep_running,
+    set_auto_flag,
+    set_keep_running,
+)
 from app.modules.worker.status import inspect_runtime_status
 from app.modules.worker.supervisor import get_relay_socket_path
 from app.web.deps import (
@@ -425,8 +431,11 @@ class KebutuhanQuery(BaseModel):
 
 
 class KebutuhanControl(KebutuhanQuery):
-    action: Literal["start", "stop", "need"]
+    # start/stop/need = Auto Kebutuhan; ojol = Auto Ojol web (mode otomatis); keep = "tetap jalan saat game
+    # ditutup" untuk ``target``.
+    action: Literal["start", "stop", "need", "ojol", "keep"]
     need: str | None = Field(default=None, max_length=16)
+    target: Literal["kebutuhan", "ojol"] | None = None
     enabled: bool | None = None
 
 
@@ -466,6 +475,7 @@ def kebutuhan_state(service, account: dict, relay_online: bool) -> dict:
         "relay": relay_online,
         "enabled": any(flags.get(k) for k in NEEDS),
         "flags": {k: flags.get(k) is True for k in (*PANEL_TOGGLES, "ojol")},
+        "keep_running": keep_running(directory),
         "thresholds": {k: service.settings.threshold_for(k) for k in NEEDS},
         "needs": needs,
         "bars": bars,
@@ -501,6 +511,20 @@ async def extension_kebutuhan_control(
                 raise HTTPException(400, "Kebutuhan tidak valid")
             # Aturan sama dengan toggle web (syarat Auto Ojol, interaksi Auto Jaga).
             await apply_auto_flag(service, str(body.need), body.enabled)
+        elif body.action == "keep":
+            if body.target is None or body.enabled is None:
+                raise HTTPException(400, "Pilihan tidak valid")
+            set_keep_running(directory, body.target, body.enabled)
+        elif body.action == "ojol":
+            if body.enabled is None:
+                raise HTTPException(400, "Pilihan tidak valid")
+            if body.enabled:
+                if maintenance := held_window(service.maintenance_file):
+                    raise HTTPException(503, maintenance.message())
+                # Sama dengan tombol "Jalankan Ojol" di web, dengan mode Otomatis.
+                await run_auto_ojol(service, "otomatis")
+            else:
+                await service.command("stop_ojol")
         elif body.action == "stop":
             await service.command("stop_kebutuhan")
         else:

@@ -64,6 +64,9 @@ test("Kebutuhan: state server divalidasi (data tidak tepercaya)", () => {
   assert.equal(odd.worker, "stopped");
   assert.equal(odd.enabled, false, "hanya true literal yang menyalakan kebutuhan");
   assert.equal(odd.listrik, false);
+  assert.deepEqual(plain(state.keepRunning), { kebutuhan: true, ojol: true }, "tanpa setelan: tetap jalan (perilaku lama)");
+  const keep = parseRemoteState({ ...SERVER_STATE, keep_running: { kebutuhan: false, ojol: "no" } });
+  assert.deepEqual(plain(keep.keepRunning), { kebutuhan: false, ojol: true }, "hanya false literal yang menjeda");
 });
 
 test("Kebutuhan: status eksekusi & teks mengikuti server dan tautan tab", () => {
@@ -336,4 +339,16 @@ test("Kebutuhan runtime: belum tertaut -> tombol Connect memulai pairing (link a
   assert.notEqual(button.textContent, "Connect", "setelah tertaut tombol kembali ke Start");
   assert.equal(timers.filter((t) => t.ms === 3000).length, 0, "polling berhenti setelah tertaut");
   stop();
+});
+
+test("Kebutuhan: pesan Auto Ojol web & tetap jalan divalidasi service worker", async () => {
+  const { parseRuntimeRequest } = await import("../src/core/messaging/contract.ts");
+  assert.deepEqual(parseRuntimeRequest({ type: "ks_kebutuhan_remote", action: "ojol", enabled: true }), { type: "ks_kebutuhan_remote", action: "ojol", enabled: true });
+  assert.equal(parseRuntimeRequest({ type: "ks_kebutuhan_remote", action: "ojol", enabled: "yes" }), null);
+  assert.deepEqual(
+    parseRuntimeRequest({ type: "ks_kebutuhan_remote", action: "keep", target: "kebutuhan", enabled: false }),
+    { type: "ks_kebutuhan_remote", action: "keep", target: "kebutuhan", enabled: false }
+  );
+  assert.equal(parseRuntimeRequest({ type: "ks_kebutuhan_remote", action: "keep", target: "kerja", enabled: false }), null);
+  assert.equal(parseRuntimeRequest({ type: "ks_kebutuhan_remote", action: "keep", target: "ojol" }), null);
 });

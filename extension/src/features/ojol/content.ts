@@ -83,6 +83,7 @@ const NEED_LABEL: Record<KebutuhanNeed["name"], string> = { bensin: "Bensin", ko
 export const OJOL_STATUS = {
   started: "Started.",
   stopped: "Stopped.",
+  webOjolRunning: "Auto Ojol is already running on the server. Turn it off in Kebutuhan › Auto Ojol (web) first.",
   lookingForOrders: "Looking for orders or checking the current trip…",
   refilling: (label: string): string => `Refilling ${label}…`,
   refilled: (label: string, shop: string): string => `${label} refilled at ${shop}.`,
@@ -413,6 +414,7 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     if (next) {
       addLog(OJOL_STATUS.started, "info");
       setStatus(OJOL_STATUS.lookingForOrders);
+      stopIfWebOjolRunning();
     } else {
       setAutopilot(false, true);
       waiting = false;
@@ -421,6 +423,30 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     }
     applyHudVisibility();
     updateHUDView();
+  }
+
+  // Auto Ojol worker web dan mesin di tab ini tidak boleh mengemudikan akun yang sama bersamaan. State server
+  // dibaca lewat jalur Kebutuhan (butuh akun web tertaut); tanpa tautan/galat, Ojol tab ini tetap berjalan.
+  function stopIfWebOjolRunning(): void {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+    try {
+      chrome.runtime.sendMessage({ type: "ks_kebutuhan_remote", action: "state" }, (res: unknown) => {
+        void chrome.runtime.lastError;
+        if (life.disposed || !ojolConfig.autoOjol) return;
+        const result = typeof res === "object" && res !== null ? (res as Record<string, unknown>) : null;
+        const state = result?.ok === true && typeof result.state === "object" && result.state !== null ? (result.state as Record<string, unknown>) : null;
+        const flags = state && typeof state.flags === "object" && state.flags !== null ? (state.flags as Record<string, unknown>) : null;
+        if (flags?.ojol !== true) return;
+        ojolConfig.autoOjol = false;
+        saveSettings();
+        setAutopilot(false, true);
+        waiting = false;
+        addLog(OJOL_STATUS.webOjolRunning, "warn");
+        setStatus(OJOL_STATUS.webOjolRunning, "warn");
+        applyHudVisibility();
+        updateHUDView();
+      });
+    } catch { /* konteks extension tidak valid */ }
   }
 
   // Buka sheet kerja atau ojol
@@ -770,6 +796,8 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   function init(): void {
     if (life.disposed) return;
     mountHUD();
+    // Ojol tersimpan menyala dari sesi lalu: jangan ikut jalan bila Auto Ojol web sudah aktif.
+    if (ojolConfig.autoOjol) stopIfWebOjolRunning();
     life.interval(() => { void tickAutoOjol(); }, TICK_MS);
   }
 

@@ -91,6 +91,24 @@ async def relay_call(socket_path: str, message: dict[str, Any], timeout: float) 
     return reply
 
 
+async def game_present(socket_path: str | None, account_id: str | None) -> bool | None:
+    """Apakah pengguna sedang membuka game (extension tersambung ke hub, dengan masa tenggang)?
+
+    ``None`` = tidak bisa ditanyakan (hub belum berjalan/restart, socket tidak ada, galat): pemanggil memakai
+    nilai terakhir, agar deploy atau gangguan sesaat tidak menjeda fitur. Hanya jawaban eksplisit hub yang dipakai.
+    """
+    if not socket_path or not account_id:
+        return None
+    try:
+        reply = await relay_call(
+            socket_path, {"type": "presence", "account_id": account_id}, timeout=3.0
+        )
+    except (RelayNotSent, OSError, TimeoutError, ValueError):
+        return None
+    present = reply.get("present")
+    return present if type(present) is bool else None
+
+
 class RelayTransport(httpx.AsyncBaseTransport):
     """Kirim request kebutuhan lewat extension bila aktif; selain itu HTTP langsung.
 

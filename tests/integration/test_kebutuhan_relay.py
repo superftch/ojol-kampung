@@ -13,8 +13,9 @@ import pytest
 
 from app.core.models import ROOT
 from app.integrations.kampung.relay import RELAY_ROUTES, RelayTransport, relay_allowed
+from app.modules.extension_link import router as extension_router
 from app.modules.extension_link.relay_hub import RelayConnection, RelayHub
-from app.modules.worker.settings import auto_flags
+from app.modules.worker.settings import auto_flags, keep_running, set_auto_flag
 from app.modules.worker.supervisor import get_relay_socket_path
 from tests.integration.test_extension_link import _pair, web  # noqa: F401 - fixture
 
@@ -247,6 +248,46 @@ def test_extension_kebutuhan_state_and_control_share_web_settings(web):  # noqa:
         json={"cookie_hash": cookie_hash, "action": "stop"},
     )
     assert stopped.status_code == 200 and stopped.json()["enabled"] is False
+
+
+def test_extension_controls_keep_running_and_web_auto_ojol(web, monkeypatch):  # noqa: F811
+    client, manager, _install = web
+    _account_id, directory, cookie_hash = _install_cookie(client, manager)
+    auth = {"Authorization": f"Bearer {_pair(client)}"}
+
+    def control(**body):
+        return client.post(
+            "/api/extension/kebutuhan/control",
+            headers=auth,
+            json={"cookie_hash": cookie_hash, **body},
+        )
+
+    state = client.post(
+        "/api/extension/kebutuhan/state", headers=auth, json={"cookie_hash": cookie_hash}
+    ).json()
+    assert state["keep_running"] == {"kebutuhan": True, "ojol": True}
+
+    keep = control(action="keep", target="ojol", enabled=False)
+    assert keep.status_code == 200
+    assert keep.json()["keep_running"] == {"kebutuhan": True, "ojol": False}
+    assert keep_running(directory)["ojol"] is False
+    assert control(action="keep", target="kerja", enabled=False).status_code == 400
+    assert control(action="keep", target="ojol").status_code == 400
+
+    started = []
+
+    async def fake_run(service, mode=None):
+        started.append(mode)
+        set_auto_flag(service.settings.runtime_dir, "ojol", True)
+        return "ok"
+
+    monkeypatch.setattr(extension_router, "run_auto_ojol", fake_run)
+    on = control(action="ojol", enabled=True)
+    assert on.status_code == 200 and on.json()["flags"]["ojol"] is True
+    assert started == ["otomatis"], "Auto Ojol web dari extension = mode Otomatis"
+    off = control(action="ojol", enabled=False)
+    assert off.status_code == 200 and off.json()["flags"]["ojol"] is False
+    assert auto_flags(directory)["ojol"] is False
 
 
 def test_relay_websocket_binds_to_matching_account_and_forwards(web, settings):  # noqa: F811

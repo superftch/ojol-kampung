@@ -24,6 +24,9 @@ logger = logging.getLogger("ojol.relay")
 MAX_SOCKET_LINE = MAX_RELAY_BODY * 2
 # Galat extension yang pasti terjadi sebelum fetch ke game.
 NOT_SENT_ERRORS = frozenset({"no_tab", "rejected", "account_changed"})
+# Tab game dianggap masih terbuka sebentar setelah koneksi putus: muat ulang/pindah halaman memutus Port
+# sesaat, dan fitur "jeda saat game ditutup" tidak boleh berkedip.
+PRESENCE_GRACE_SECONDS = 90.0
 
 
 @dataclass(eq=False)
@@ -75,9 +78,22 @@ class RelayHub:
         self.connections: dict[str, RelayConnection] = {}
         self.server: asyncio.Server | None = None
         self._start_lock = asyncio.Lock()
+        # Waktu (monotonic) koneksi terakhir akun putus; dipakai masa tenggang ``present``.
+        self.left_at: dict[str, float] = {}
+        # Control app baru (re)start: extension butuh waktu menyambung ulang, jadi semua akun dianggap hadir.
+        self.started_at = time.monotonic()
 
     def online(self, account_id: str) -> bool:
         return account_id in self.connections
+
+    def present(self, account_id: str) -> bool:
+        """Ada tab game terbuka (extension tersambung), atau baru putus dalam masa tenggang."""
+        if account_id in self.connections:
+            return True
+        if time.monotonic() - self.started_at < PRESENCE_GRACE_SECONDS:
+            return True
+        left = self.left_at.get(account_id)
+        return left is not None and time.monotonic() - left < PRESENCE_GRACE_SECONDS
 
     async def ensure_server(self) -> None:
         """Unix socket dibuat saat extension pertama tersambung; sebelum itu worker langsung HTTP."""
@@ -113,6 +129,7 @@ class RelayHub:
     def detach(self, conn: RelayConnection) -> None:
         if self.connections.get(conn.account_id) is conn:
             del self.connections[conn.account_id]
+            self.left_at[conn.account_id] = time.monotonic()
         conn.fail_all()
 
     async def forward(
@@ -149,6 +166,12 @@ class RelayHub:
             line = await asyncio.wait_for(reader.readline(), timeout=5.0)
             data = json.loads(line.decode()) if line else None
             if (
+                isinstance(data, dict)
+                and data.get("type") == "presence"
+                and isinstance(data.get("account_id"), str)
+            ):
+                reply = {"status": "ok", "present": self.present(data["account_id"])}
+            elif (
                 isinstance(data, dict)
                 and isinstance(data.get("account_id"), str)
                 and data.get("method") in {"GET", "POST"}

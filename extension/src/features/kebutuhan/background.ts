@@ -265,6 +265,11 @@ async function remote(request: KebutuhanRemoteAction): Promise<KebutuhanRemoteRe
   if (request.action === "need") {
     body.need = request.need;
     body.enabled = request.enabled;
+  } else if (request.action === "ojol") {
+    body.enabled = request.enabled;
+  } else if (request.action === "keep") {
+    body.target = request.target;
+    body.enabled = request.enabled;
   }
   try {
     const response = await fetch(`${WEB_BASE_URL}${path}`, {
@@ -274,8 +279,8 @@ async function remote(request: KebutuhanRemoteAction): Promise<KebutuhanRemoteRe
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
-      // start/stop dapat menunggu worker berhenti (≤30 dtk).
-      signal: timeoutSignal(request.action === "state" || request.action === "need" ? 8000 : 45000)
+      // start/stop/ojol dapat menunggu worker mulai/berhenti (≤30 dtk).
+      signal: timeoutSignal(request.action === "state" || request.action === "need" || request.action === "keep" ? 8000 : 45000)
     });
     const data: unknown = await response.json().catch(() => null);
     if (response.ok) {

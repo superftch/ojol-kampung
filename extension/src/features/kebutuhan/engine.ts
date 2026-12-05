@@ -10,6 +10,9 @@ export type NeedKey = CharacterNeed | OjolNeed;
 /** Toggle Auto di panel: kebutuhan karakter + Auto Listrik (token PLN rumah), kunci sama dengan auto-settings server. */
 export type AutoToggle = CharacterNeed | "listrik" | OjolNeed;
 
+/** Fitur web yang punya setelan "tetap jalan saat game ditutup" (kunci sama dengan keep-running.json server). */
+export type KeepRunningTarget = "kebutuhan" | "ojol";
+
 export const CHARACTER_NEEDS: readonly CharacterNeed[] = [
   "makan",
   "kesehatan",
@@ -77,8 +80,10 @@ export interface KebutuhanRemoteState {
   listrik: boolean;
   /** Toggle kebutuhan Ojol sendiri (Bensin/Mesin/Kuota), kunci sama dengan web. */
   vehicleFlags: Record<OjolNeed, boolean>;
-  /** Auto Ojol web menyala: kebutuhan Ojol dipaksa (hanya dibaca). */
+  /** Auto Ojol web menyala: kebutuhan Ojol dipaksa. Diubah lewat aksi `ojol`. */
   ojolForced: boolean;
+  /** "Tetap jalan saat game ditutup" per fitur web; default true (server tetap berjalan tanpa tab game). */
+  keepRunning: Record<KeepRunningTarget, boolean>;
   thresholds: Record<CharacterNeed, number>;
   needs: Partial<Record<CharacterNeed, number>>;
   bars: Record<OjolNeed, number | null>;
@@ -94,6 +99,7 @@ export function parseRemoteState(raw: unknown): KebutuhanRemoteState | null {
   const thresholdsRaw = isRecord(raw.thresholds) ? raw.thresholds : {};
   const needsRaw = isRecord(raw.needs) ? raw.needs : {};
   const barsRaw = isRecord(raw.bars) ? raw.bars : {};
+  const keepRaw = isRecord(raw.keep_running) ? raw.keep_running : {};
   const flags = {} as Record<CharacterNeed, boolean>;
   const thresholds = {} as Record<CharacterNeed, number>;
   const needs: Partial<Record<CharacterNeed, number>> = {};
@@ -117,6 +123,7 @@ export function parseRemoteState(raw: unknown): KebutuhanRemoteState | null {
     listrik: flagsRaw.listrik === true,
     vehicleFlags: { bensin: flagsRaw.bensin === true, kendaraan: flagsRaw.kendaraan === true, kuota: flagsRaw.kuota === true },
     ojolForced: flagsRaw.ojol === true,
+    keepRunning: { kebutuhan: keepRaw.kebutuhan !== false, ojol: keepRaw.ojol !== false },
     thresholds,
     needs,
     bars,

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.core.exceptions import HttpCoreError, StopRequested
 from app.core.models import NEEDS, Resource, Snapshot, Step, now
+from app.integrations.kampung.relay import RELAY_SOCKET_ENV, game_present
 from app.modules.gameplay.ayam import run_ayam
 from app.modules.gameplay.garden import run_garden
 from app.modules.gameplay.gym import run_gym
@@ -34,8 +35,11 @@ from app.modules.worker.ojol_jitter import (
 )
 from app.modules.worker.planner import is_sleeping, next_step, select_need, select_shop
 from app.modules.worker.settings import (
+    KEEP_RUNNING_KEYS,
     VEHICLE_FLAGS,
     auto_flags,
+    keep_running,
+    pause_when_game_closed,
     set_auto_flag,
     should_maintain_online_presence,
     vehicle_refill_enabled,
@@ -43,6 +47,9 @@ from app.modules.worker.settings import (
 
 logger = logging.getLogger(__name__)
 LISTRIK_CHECK_SECONDS = 30 * 60
+# Status tab game (extension) dibaca ulang paling sering sekali per interval ini.
+PRESENCE_CHECK_SECONDS = 15
+PAUSE_LABELS = {"kebutuhan": "Auto Kebutuhan", "ojol": "Auto Ojol"}
 
 
 class VerificationPending(RuntimeError):
@@ -78,6 +85,12 @@ class Controller:
         self.claim_failures = {}
         self.claim_errors = {}
         self.observation_failures = 0
+        # Fitur yang sedang dijeda karena game ditutup (setelan "tetap jalan saat game ditutup" OFF).
+        self.paused_by_game: frozenset[str] = frozenset()
+        self.keep_running = dict.fromkeys(KEEP_RUNNING_KEYS, True)
+        self.presence_checked_at = float("-inf")
+        # Belum pernah terjawab hub: anggap game terbuka (fail-open, sama dengan perilaku lama).
+        self.game_open = True
         self.maintenance_file = Path(
             os.environ.get("OJOL_MAINTENANCE_FILE", str(settings.runtime_dir / SCHEDULE_FILE))
         )
@@ -205,6 +218,50 @@ class Controller:
         if message and not event_text(event, payload):
             queue_notice(self.settings, redact(message), {"event": event, "run_id": self.run_id})
 
+    def mask_paused(self, flags: dict) -> dict:
+        """Terapkan jeda "game ditutup" yang terakhir diketahui ke flags (tanpa I/O)."""
+        if not self.paused_by_game:
+            return flags
+        return pause_when_game_closed(
+            flags, {key: key not in self.paused_by_game for key in KEEP_RUNNING_KEYS}
+        )
+
+    async def effective_flags(self, directory) -> dict:
+        """Flags Auto akun, dengan fitur yang tidak boleh jalan tanpa tab game dijeda selama game ditutup.
+
+        Hanya menjeda (tidak mengubah auto-settings.json): fitur lanjut sendiri saat game dibuka lagi. Perjalanan
+        Ojol yang sedang berjalan tetap diselesaikan karena alur trip aktif tidak bergantung pada flag ojol.
+        """
+        flags = auto_flags(directory)
+        with contextlib.suppress(OSError):
+            self.keep_running = keep_running(directory)
+        gated = {key for key in KEEP_RUNNING_KEYS if not self.keep_running[key]}
+        if not gated:
+            paused: frozenset[str] = frozenset()
+        else:
+            if time.monotonic() - self.presence_checked_at >= PRESENCE_CHECK_SECONDS:
+                self.presence_checked_at = time.monotonic()
+                answer = await game_present(
+                    os.environ.get(RELAY_SOCKET_ENV), os.environ.get("OJOL_ACCOUNT_ID")
+                )
+                if answer is not None:
+                    self.game_open = answer
+            paused = frozenset() if self.game_open else frozenset(gated)
+        for key in sorted(paused - self.paused_by_game):
+            self.report(
+                "jeda_game_ditutup",
+                feature=key,
+                message=f"Game ditutup: {PAUSE_LABELS[key]} dijeda sampai game dibuka lagi.",
+            )
+        for key in sorted(self.paused_by_game - paused):
+            self.report(
+                "lanjut_game_dibuka",
+                feature=key,
+                message=f"{PAUSE_LABELS[key]} dilanjutkan.",
+            )
+        self.paused_by_game = paused
+        return self.mask_paused(flags)
+
     async def wait(self, seconds):
         if self.state and self.state.sleep_schedule and self.snapshot_read_at is not None:
             boundary = self.state.sleep_schedule.next_transition(self.state.observed_at)
@@ -228,7 +285,7 @@ class Controller:
             await asyncio.sleep(min(0.25, max(0, deadline - time.monotonic())))
             if time.monotonic() - last_presence >= 35:
                 if hasattr(self.ui, "fetch_online_status") and should_maintain_online_presence(
-                    auto_flags(self.settings.runtime_dir)
+                    self.mask_paused(auto_flags(self.settings.runtime_dir))
                 ):
                     try:
                         await self.ui.fetch_online_status()
@@ -666,7 +723,9 @@ class Controller:
         )
         if (window and getattr(window, "target", "all") == "all") or (
             kind != "complete"
-            and (not auto_flags(self.settings.runtime_dir)["ojol"] or is_ojol_maint)
+            and (
+                not self.mask_paused(auto_flags(self.settings.runtime_dir))["ojol"] or is_ojol_maint
+            )
         ):
             return
         patterns = {
@@ -839,7 +898,7 @@ class Controller:
         directory = self.settings.runtime_dir
         while True:
             self.check_cancel()
-            flags = auto_flags(directory)
+            flags = await self.effective_flags(directory)
             if not dry_run:
                 if self.jaga is None and (
                     flags["jaga"] or (directory / JAGA_STATUS_FILE).is_file()
@@ -848,12 +907,14 @@ class Controller:
                 if self.jaga is not None:
                     maintenance = held_window(self.maintenance_file)
                     if await self.jaga.before_waits(
-                        self, flags, maintenance=bool(maintenance and maintenance.target == "all")
+                        self,
+                        auto_flags(directory),
+                        maintenance=bool(maintenance and maintenance.target == "all"),
                     ):
                         continue
             await self.wait_for_maintenance()
             self.check_cancel()
-            flags = auto_flags(directory)
+            flags = await self.effective_flags(directory)
             if not dry_run and self.jaga is None and flags["jaga"]:
                 continue
             if (
@@ -932,7 +993,7 @@ class Controller:
                 if hasattr(getattr(self.ui, "api", None), "ojol_failure_error"):
                     self.ui.api.ojol_failure_error = None
                 if self.handle_ojol_failure(ojol_err):
-                    flags = auto_flags(self.settings.runtime_dir)
+                    flags = self.mask_paused(auto_flags(self.settings.runtime_dir))
             if is_global_maint:
                 self.state = previous
                 self.snapshot_received_at = previous_received_at
@@ -1161,7 +1222,7 @@ class Controller:
             if self.observed_state.phase == "idle" and await run_kerja(self):
                 continue
             if self.jaga is not None and flags["jaga"]:
-                if await self.jaga.start_step(self, flags):
+                if await self.jaga.start_step(self, auto_flags(directory)):
                     await self.wait(SCAN_PAUSE_SECONDS)
                     continue
                 if self.jaga.data.session is not None:
