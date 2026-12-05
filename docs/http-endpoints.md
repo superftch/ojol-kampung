@@ -660,3 +660,20 @@ Ditemukan statis di bundle `41v1a--ekilbh.js` (snapshot `.local/all-chunks-20261
 | GET `/api/komplek`, POST `/api/komplek/bayar`, POST `/api/komplek/pilih` | Komplek Sultan: kavling 2x2 dibayar rupiah (`hargaRp` 100000, QRIS), lalu `{"unit"}` dipilih | Statis + GET live (`/api/komplek`) |
 | POST `/api/houses/bongkar` | `{"plotId","requestId"}` memisah rumah lebar menjadi rumah 1 kavling + tanah kosong (25 koin) | Statis |
 | GET `/api/chat/rw` | Obrolan RW (ketua, anggota, pesan) | Statis |
+
+## Bukti Manajemen Usaha, Pemasok & Bahan Baku (#359, #388, #392 — 5 Desember 2026, statis)
+
+Sumber: bundle client `41v1a--ekilbh.js` dan `3hk6r8c0vunqp.js` (diunduh ke `.local/usaha-chunks-20261205/` dengan `OjolHttpApi.browser_headers`, tanpa cookie). Seluruh temuan di bawah **statis** dari kode client.
+
+| Endpoint | Pemakaian & Bentuk Data | Bukti |
+|---|---|---|
+| GET `/api/businesses/semua` | Daftar usaha milik akun (`min_usaha: 2`): `usaha[]` (`id`, `plang`, `jenis`, `status`, `plotId`, `x`, `y`, `tahap`, `kasMilli`, `kas7 {masukMilli, keluarMilli}`, `bahan {habis, cukupHari, isiMilli}`), `total` (`kasMilli`, `bisaDipungutMilli`, `perluBahan`, `isiBahanMilli`, `belumTahapMaks`), `tahapMaks` (4), `bahanHari`, `sekaligus` (Warga Plus), `rekap`. | Statis `41v1a--ekilbh.js` |
+| POST `/api/businesses/semua/restok` | Restok sekaligus (Warga Plus): `{"requestId": uuid}` → `{jumlah, totalMilli, ...}`. | Statis `41v1a--ekilbh.js` |
+| POST `/api/businesses/semua/pungut` | Pungut kas sekaligus (Warga Plus): `{"requestId": uuid}` → `{jumlah, totalMilli, ...}`. | Statis `41v1a--ekilbh.js` |
+| GET `/api/game/me?biz={businessId}` | Memuat `me.businesses[]` (`id`, `name`, `catalogId`, `visual`), `me.catalog.business[]`, `me.catalog.house[]`, `me.speedup` (`{minMilli, milliPerHour}`), dan `me.business` (`withdrawableMilli`, `visual`, `upgrading {id, catalogId, finishAt}`, `buildingId`, `openAt`) untuk usaha terpilih (`me.businesses[]` sendiri tidak membawa `upgrading`). | Statis `41v1a--ekilbh.js` |
+| POST `/api/businesses/{id}/upgrade` | Naik tahap usaha: `{"catalogId": "<base>-t<1..4>", "requestId": uuid}`. Usaha `toko-pancing` dan `spbu-pertamina` tidak punya tier upgrade. | Statis `41v1a--ekilbh.js`, `3hk6r8c0vunqp.js` |
+| POST `/api/speedup` | Mempercepat pembangunan atau upgrade usaha: `{"kind": "building", "id": upgrading.id \| buildingId, "requestId": uuid}`. Biaya `max(speedup.minMilli, ceil(remainingHours) * speedup.milliPerHour)`. | Statis `41v1a--ekilbh.js` |
+| POST `/api/businesses/{id}/withdraw` | Pungut kas usaha: `{"amountMilli": int, "requestId": uuid}` (`amountMilli` diambil dari `withdrawableMilli`). | Statis `41v1a--ekilbh.js` |
+| GET `/api/businesses/{id}/bahan` | Produsen & pembeli bahan baku: `aktif`, `peran` (`"produsen" \| "pembeli"`), `maksHari`, `jangkauan`, `bagianBps`, `grosir {harga_bps}`, `penawaran {aktif, minBps, maksBps, gantiJam, ongkosJauhBps}`, `gudang[]` (`bahan`, `nama`, `stokMilli`, `maksMilli`, `produksiMilli`, `hargaBps`, `ubahHargaAt`, `pelanggan`), `bahan[]` (`bahan`, `nama`, `hari`, `bisaDipasok`, `jumlahPenawaran`, `terdekat`, `langganan {id, plang, ada, hargaBps}`, `penawaran[] {id, plang, jarak, hargaBps, ongkosBps, efektifBps, stokMilli, stokHari}`), `terimaTelur`, `pilihan[] {hari, totalMilli, wargaMilli}`. | Statis `41v1a--ekilbh.js` |
+| POST `/api/businesses/{id}/bahan` | Aksi bahan baku: atur harga produsen `{"bahan", "hargaBps"}` (`8000..13000` kelipatan `500`, cooldown `gantiJam` = 24 jam); pilih pemasok langganan `{"bahan", "pemasokId": id \| null}` (`null` = otomatis termurah); isi stok `{"hari", "requestId"}`; toggle telur `{"terimaTelur": bool}`. | Statis `41v1a--ekilbh.js` |
+| GET `/api/shops/{id}` (`toko-pancing`) | Jenis usaha baru #392 (`toko-pancing`, kavling `tepi-air`): mengembalikan `pancing {tempat, bagianBps}`. | Statis `41v1a--ekilbh.js`, `3hk6r8c0vunqp.js` |

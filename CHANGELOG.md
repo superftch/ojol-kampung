@@ -17,6 +17,16 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   file konfigurasi, sehingga loop supervisor 2 detik tidak lagi membaca ulang semua akun.
 
 ### Ditambahkan
+- **Manajemen Usaha di Extension (`Activities -> Usaha`)**: dukungan pengelolaan 30+ usaha di Workspace
+  Kampung Pocket Lite, dengan mode panel lebar opsional (`380px` ↔ `560px` ter-clamp viewport), filter
+  `Below Tahap 4` / `Needs stock`, `Go to location` ke peta 3D via `game-bridge`, deteksi proses
+  upgrade/bangun (`me.business` & cek live `GET /api/game/me?biz={id}`) yang membedakan tegas antara
+  **Start upgrade** (`POST /api/businesses/{id}/upgrade`) vs **Speed up · Percepat** (`POST /api/speedup`,
+  dengan biaya sesuai sisa waktu) melalui konfirmasi aman `armedConfirm`, `Collect` / `Collect all` /
+  `Restock all` (Warga Plus), tab `Expand` (daftar jenis usaha yang belum dimiliki beserta biaya/skill/kavling
+  + `Find empty plot`), dan tab `Suppliers` (#359) untuk mengatur persentase harga produsen (`80%–130%`,
+  individual & massal) serta memilih pemasok milik sendiri (`Use own suppliers` dengan prioritas stok > 0
+  lalu termurah/terdekat).
 - **Backup state runtime**: `scripts/backup-state.sh` (snapshot SQLite konsisten via online backup API +
   file runtime, retensi lokal, salin offsite opsional via rclone) beserta panduan cron dan restore.
 

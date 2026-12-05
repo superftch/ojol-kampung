@@ -7,10 +7,12 @@ import type { IconName } from "../icons/icon.ts";
 import type { Disposer, Lifecycle } from "../lifecycle.ts";
 
 export interface WorkspaceActivity {
-  /** Sama dengan id panel di HUD_PANELS (mis. "tpu"). */
+  /** Sama dengan id panel di HUD_PANELS (mis. "tpu") atau id fitur workspace-native (mis. "usaha"). */
   id: string;
   label: string;
   icon: IconName;
+  /** Lokasi tempat aktivitas tersedia (untuk grup "Other areas" bagi fitur workspace-native di luar HUD_PANELS). */
+  area?: string;
   /** Pasang tampilan ke wadah. Semua sumber daya tampilan didaftarkan ke `life` (dilepas saat unmount). */
   mount(container: HTMLElement, life: Lifecycle): void;
   /**
@@ -66,14 +68,20 @@ export interface WorkspaceHost {
   /** R7A.2: bagian Overview (urut `order`). */
   registerSection(section: OverviewSection): Disposer;
   sections(): readonly OverviewSection[];
+  /** Mode panel lebar opsional (mis. Usaha 30+ baris); otomatis direset saat keluar aktivitas. */
+  isPanelWide(): boolean;
+  setPanelWide(wide: boolean): void;
+  onPanelWideChange(fn: () => void): Disposer;
 }
 
 export function createWorkspaceHost(): WorkspaceHost {
   const entries = new Map<string, { activity: WorkspaceActivity; available: boolean }>();
   const listeners = new Set<() => void>();
   const openListeners = new Set<(id: string) => void>();
+  const wideListeners = new Set<() => void>();
   const sectionMap = new Map<string, OverviewSection>();
   let rootEl: HTMLElement | null = null;
+  let panelWide = false;
   const notify = (): void => {
     // Salinan + cek keanggotaan: pendengar yang dilepas di tengah notifikasi (tampilan dibongkar) tidak dipanggil lagi.
     for (const fn of [...listeners]) {
@@ -132,7 +140,20 @@ export function createWorkspaceHost(): WorkspaceHost {
         notify();
       };
     },
-    sections: () => [...sectionMap.values()].sort((a, b) => a.order - b.order)
+    sections: () => [...sectionMap.values()].sort((a, b) => a.order - b.order),
+    isPanelWide: () => panelWide,
+    setPanelWide(wide) {
+      const next = Boolean(wide);
+      if (next === panelWide) return;
+      panelWide = next;
+      for (const fn of [...wideListeners]) {
+        try { fn(); } catch { /* pendengar rusak */ }
+      }
+    },
+    onPanelWideChange(fn) {
+      wideListeners.add(fn);
+      return () => { wideListeners.delete(fn); };
+    }
   };
 }
 

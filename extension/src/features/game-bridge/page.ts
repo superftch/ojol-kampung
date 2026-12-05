@@ -21,6 +21,7 @@ import {
 import { installOjolAutopilot } from "./ojol-autopilot.ts";
 import { installPrototypeHooks } from "./prototype-hooks.ts";
 import { installTpuCommands, installTpuGaris, installTpuRefresh, isTpuFiberInstance, tpuDataFromInstance, tpuDataFromKeadaan, type TpuData } from "./tpu.ts";
+import { installUsahaNavigation } from "./usaha.ts";
 
 const FIBER_SCAN_FAST_MS = 50;
 const FIBER_SCAN_SLOW_MS = 1000;
@@ -251,5 +252,8 @@ export function start(): () => void {
 
     // 5. Auto-pilot Ojol mode kendarai
     installOjolAutopilot(life);
+
+    // 6. Navigasi peta Usaha (ke lokasi / cari kavling kosong)
+    installUsahaNavigation(life);
   });
 }

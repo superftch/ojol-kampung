@@ -141,7 +141,8 @@ const PURE_MODULES = {
   kerja: ["engine"],
   tpu: ["engine"],
   ojol: ["engine", "shops"],
-  berburu: ["engine", "ballistics", "nav", "hud"]
+  berburu: ["engine", "ballistics", "nav", "hud"],
+  usaha: ["catalog", "engine", "actions"]
 };
 const PURE_FILES = Object.entries(PURE_MODULES).flatMap(([feature, names]) => names.map((n) => `features/${feature}/${n}.ts`));
 

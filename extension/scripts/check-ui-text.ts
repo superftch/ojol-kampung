@@ -25,7 +25,8 @@ export const GAME_TERMS = [
   "Kulkas", "Tas", "Loket", "Diving", "Mancing", "Ojol", "TPU", "Berburu", "Airsoft", "Futsal", "Kerja", "Kebutuhan",
   "Minigame", "Celup", "Lempar", "Sentak", "Gulung", "Umpan", "Jaring", "Joran", "Kerang", "Mutiara", "Celeng", "Urusan",
   "Kejadian", "Absen", "Koin", "koin", "Makan", "Kesehatan", "Fisik", "Rekreasi", "Kebersihan", "WC", "Penampilan", "Rumah",
-  "Bensin", "Mesin", "Kuota", "KampungSebelah", "Kampung Sebelah"
+  "Bensin", "Mesin", "Kuota", "KampungSebelah", "Kampung Sebelah",
+  "Usaha", "Tahap", "Bahan baku", "Pemasok", "Percepat", "Warga Plus", "Kavling", "Dermaga", "Kapal nelayan", "habis", "cukup"
 ];
 /** Kata UI Indonesia yang umum (huruf kecil). Istilah game di GAME_TERMS tidak dimasukkan. */
 export const INDONESIAN_WORDS = new Set([

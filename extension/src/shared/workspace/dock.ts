@@ -21,6 +21,14 @@ export const WORKSPACE_DOCK_ID = "ks-ws-dock";
 export const RAIL_DISCOVERY_DELAYS_MS = [600, 1500, 4000, 10000] as const;
 /** Lebar workspace yang dibuka (px), seukuran panel Profil bawaan game. */
 export const PANEL_WIDTH = 380;
+/** Lebar workspace saat mode lebar aktif (mis. tabel Usaha), tetap di-clamp ke viewport. */
+export const PANEL_WIDE_WIDTH = 560;
+
+export function clampPanelWidth(wide: boolean, viewWidth: number): number {
+  if (!wide) return PANEL_WIDTH;
+  const maxFit = Number.isFinite(viewWidth) && viewWidth > 0 ? Math.floor(viewWidth) - 88 : PANEL_WIDE_WIDTH;
+  return Math.max(PANEL_WIDTH, Math.min(PANEL_WIDE_WIDTH, maxFit));
+}
 /**
  * R6.3D: dikirim di `window` setiap kali dock berpindah sisi/posisi. Overlay gameplay tanpa posisi tersimpan
  * menempatkan ulang dirinya (kolom lembar workspace ikut sisi dock). Tanpa event ini overlay yang dipasang sebelum
@@ -33,6 +41,7 @@ export interface DockOptions {
   storageKey: string;
   isExpanded(): boolean;
   setExpanded(expanded: boolean): void;
+  panelWidth?(): number;
 }
 
 export interface WorkspaceDock {
@@ -125,7 +134,8 @@ export function mountWorkspaceDock(life: Lifecycle, options: DockOptions): Works
   function applyPanel(): void {
     if (!env || !options.isExpanded()) return;
     const r = dock.getBoundingClientRect();
-    const place = anchorPanel({ left: r.left, top: r.top, width: r.width, height: r.height }, side, PANEL_WIDTH, env.view, env.safeTop + env.gap, env.gap, env.rail, env.obstacles);
+    const targetWidth = options.panelWidth?.() ?? PANEL_WIDTH;
+    const place = anchorPanel({ left: r.left, top: r.top, width: r.width, height: r.height }, side, targetWidth, env.view, env.safeTop + env.gap, env.gap, env.rail, env.obstacles);
     const s = panel.style;
     const set = (prop: "left" | "right" | "width" | "top" | "bottom" | "height" | "maxHeight", value: string): void => {
       if (s[prop] !== value) s[prop] = value;

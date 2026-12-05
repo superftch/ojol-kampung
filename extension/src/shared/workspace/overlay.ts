@@ -92,9 +92,11 @@ export function overlayObstacles(doc: Document, view: Size): { obstacles: Rect[]
   const r = dock?.getBoundingClientRect?.();
   if (r && r.width > 0 && r.height > 0) {
     obstacles.push({ left: r.left, top: r.top, width: r.width, height: r.height });
+    const wsRect = doc.getElementById("ks-workspace")?.getBoundingClientRect?.();
+    const sheetWidth = Math.max(PANEL_WIDTH, Math.round(wsRect?.width ?? 0));
     const onRight = r.left + r.width / 2 >= view.width / 2;
-    const sheetLeft = onRight ? r.left - PANEL_WIDTH - 12 : r.left + r.width + 12;
-    obstacles.push({ left: sheetLeft, top: 0, width: PANEL_WIDTH, height: view.height });
+    const sheetLeft = onRight ? r.left - sheetWidth - 12 : r.left + r.width + 12;
+    obstacles.push({ left: sheetLeft, top: 0, width: sheetWidth, height: view.height });
   }
   return { obstacles, safeTop: native.safeTop };
 }

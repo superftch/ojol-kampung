@@ -17,7 +17,7 @@ import { applyTabSelection, bindTabKeyboard } from "../tabs.ts";
 import { DEFAULT_THEME, isTheme, saveTheme, THEME_ATTR, THEME_STORAGE_KEY, type Theme } from "../theme.ts";
 import { EXECUTION_LABEL, UI_TEXT, type ExecutionState } from "../ui-text.ts";
 import { parseUpdateCache, UPDATE_DOWNLOAD_URL, UPDATE_TEXT, updateState, type UpdateCache } from "../update-check.ts";
-import { mountWorkspaceDock, PANEL_WIDTH, type WorkspaceDock } from "./dock.ts";
+import { clampPanelWidth, mountWorkspaceDock, PANEL_WIDTH, type WorkspaceDock } from "./dock.ts";
 import { WORKSPACE_DOCK_POS_KEY, WORKSPACE_POS_KEY } from "./flags.ts";
 import { workspaceHost, type WorkspaceHost } from "./host.ts";
 import {
@@ -45,8 +45,8 @@ function writeStorage(key: string, value: string): void {
 }
 
 /** Label konteks di header: area aktivitas workspace > rute aktivitas > beranda/halaman lain. */
-export function contextLabel(ctx: GameContext, areaActivity: string | null): string {
-  const label = (id: string): string => HUD_PANELS.find((p) => p.id === id)?.label ?? id;
+export function contextLabel(ctx: GameContext, areaActivity: string | null, extraLabel?: (id: string) => string | undefined): string {
+  const label = (id: string): string => HUD_PANELS.find((p) => p.id === id)?.label ?? extraLabel?.(id) ?? id;
   if (areaActivity) return T.contextArea(label(areaActivity));
   if (!ctx.known) return T.contextUnknown;
   if (ctx.activity) return label(ctx.activity);
@@ -246,7 +246,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
 
     function renderHeader(states: RunStates = runStates.snapshot()): void {
       const chip = q("#ks-ws-context");
-      if (chip) chip.textContent = contextLabel(ctx, areaActivity);
+      if (chip) chip.textContent = contextLabel(ctx, areaActivity, (id) => host.get(id)?.activity.label);
       const running = RUN_FEATURES.filter((f) => states[f] === "running").length;
       dock?.setRunning(running);
       const runEl = q("#ks-ws-running");
@@ -267,6 +267,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       const open = nav.view === "activities" && nav.activity && host.get(nav.activity) ? nav.activity : null;
       const key = nav.view === "activities" ? `activities:${open ?? ""}` : nav.view;
       if (key === mounted) { applyPendingFocus(); return; }
+      if (!(nav.view === "activities" && open === "usaha")) host.setPanelWide(false);
       viewLife?.dispose();
       panelHtml.clear();
       for (const v of WORKSPACE_VIEWS) {
@@ -372,7 +373,20 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       // R7A.2: baris navigasi penuh, dikelompokkan menurut ketersediaan. Aktivitas yang tidak tersedia tetap
       // terlihat (dapat ditemukan) dengan tempatnya, bukan "Not on this page" berulang.
       const render = (states: RunStates): void => {
-        const activities = HUD_PANELS.filter((p) => p.kind !== "workspace");
+        const activities: HudPanel[] = [
+          ...HUD_PANELS.filter((p) => p.kind !== "workspace"),
+          ...host.list()
+            .filter((entry) => !HUD_PANELS.some((p) => p.id === entry.activity.id))
+            .map((entry): HudPanel => ({
+              id: entry.activity.id,
+              label: entry.activity.label,
+              icon: entry.activity.icon,
+              kind: "persistent",
+              posKeys: [],
+              area: entry.activity.area,
+              inWorkspace: true
+            }))
+        ];
         const stateOf = (p: HudPanel): ExecutionState | undefined => (p.runFeature ? states[p.runFeature] : undefined);
         const active = (p: HudPanel): boolean => { const st = stateOf(p); return Boolean(st) && st !== "ready"; };
         const inside = activities.filter((p) => host.get(p.id));
@@ -607,12 +621,21 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
           if (minimized && (!active || active === document.body || el.contains(active))) dock?.element.focus();
         }
       });
+      const panelTargetWidth = (): number => clampPanelWidth(
+        host.isPanelWide(),
+        window.innerWidth || document.documentElement.clientWidth || 1024
+      );
       dock = mountWorkspaceDock(life, {
         panel: el,
         storageKey: WORKSPACE_DOCK_POS_KEY,
         isExpanded: () => !minimize.isMinimized(),
-        setExpanded: (expanded) => minimize.set(!expanded)
+        setExpanded: (expanded) => minimize.set(!expanded),
+        panelWidth: panelTargetWidth
       });
+      life.add(host.onPanelWideChange(() => {
+        if (root) root.style.width = `${panelTargetWidth()}px`;
+        dock?.syncExpanded();
+      }));
       life.add(() => { dock = null; });
       // R7A.2: popup minimal → "Open workspace" (tab ini) atau permintaan tersimpan untuk tab game baru.
       const openFromPopup = (req: OpenWorkspaceRequest): boolean => {

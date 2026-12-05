@@ -176,6 +176,7 @@
 .ks-hud[data-activity="berburu"], :is(.ks-hud, .kp-popup) [data-activity="berburu"] { --kp-activity: #9a5d33; }
 .ks-hud[data-activity="airsoft"], :is(.ks-hud, .kp-popup) [data-activity="airsoft"] { --kp-activity: #a8432f; }
 .ks-hud[data-activity="futsal"], :is(.ks-hud, .kp-popup) [data-activity="futsal"] { --kp-activity: #2f7d45; }
+.ks-hud[data-activity="usaha"], :is(.ks-hud, .kp-popup) [data-activity="usaha"] { --kp-activity: #7a520c; }
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="diving"], :is(.ks-hud, .kp-popup) [data-activity="diving"]) { --kp-activity: #6bb7d6; }
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="mancing"], :is(.ks-hud, .kp-popup) [data-activity="mancing"]) { --kp-activity: #6cc0c8; }
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="ojol"], :is(.ks-hud, .kp-popup) [data-activity="ojol"]) { --kp-activity: #b4d88c; }
@@ -186,6 +187,7 @@
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="berburu"], :is(.ks-hud, .kp-popup) [data-activity="berburu"]) { --kp-activity: #e0a173; }
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="airsoft"], :is(.ks-hud, .kp-popup) [data-activity="airsoft"]) { --kp-activity: #f08a74; }
 :root[data-kp-theme="dark"] :is(.ks-hud[data-activity="futsal"], :is(.ks-hud, .kp-popup) [data-activity="futsal"]) { --kp-activity: #7ccf8e; }
+:root[data-kp-theme="dark"] :is(.ks-hud[data-activity="usaha"], :is(.ks-hud, .kp-popup) [data-activity="usaha"]) { --kp-activity: #e8c46e; }
 
 /* @end-tokens */
 
@@ -1561,3 +1563,43 @@
 :is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-stat > .ks-hud__row { flex-wrap: wrap; gap: 0 6px; }
 #ks-ws-activity-view .ks-protection-status > .ks-hud__badge + .ks-hud__badge { margin-left: 12px; }
 :is(#ks-diving-radar-hud, #ks-diving-view) .ks-diving-seg--2 > .ks-diving-stat + .ks-diving-stat { border-left: 1px solid var(--kp-line); padding-left: 10px; }
+
+/* Usaha management view (R4 tokens, responsive between 380px compact and 560px wide). */
+#ks-usaha-view .ks-usaha-controls { display: grid; gap: var(--kp-space-3); }
+#ks-usaha-view .ks-usaha-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--kp-space-3); }
+#ks-usaha-view .ks-usaha-list { display: grid; gap: var(--kp-space-3); }
+#ks-usaha-view .ks-usaha-row {
+  display: grid; gap: var(--kp-space-2); padding: var(--kp-space-4);
+  background: var(--kp-surface); border: 1px solid var(--kp-line); border-radius: var(--kp-radius-control);
+}
+#ks-usaha-view .ks-usaha-tier {
+  flex: none; font: var(--kp-fw-strong) var(--kp-fs-meta)/1 var(--kp-font-mono);
+  color: var(--kp-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+#ks-usaha-view .ks-usaha-actions { display: flex; flex-wrap: wrap; gap: var(--kp-space-2); margin-top: var(--kp-space-1); }
+#ks-usaha-view .ks-usaha-detail {
+  display: grid; gap: var(--kp-space-3); margin-top: var(--kp-space-2); padding-top: var(--kp-space-3);
+  border-top: 1px solid var(--kp-line);
+}
+#ks-usaha-view :is(.ks-usaha-bulk-row, .ks-usaha-price-row) {
+  display: grid; grid-template-columns: minmax(90px, 1fr) auto; gap: var(--kp-space-2); align-items: center;
+}
+#ks-usaha-view .ks-usaha-offer {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--kp-space-3);
+  padding: var(--kp-space-2) var(--kp-space-3);
+  background: var(--kp-screen); border: 1px solid var(--kp-line); border-radius: var(--kp-radius-control);
+}
+#ks-usaha-view .ks-usaha-offer__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+#ks-usaha-view .ks-usaha-own {
+  flex: none; padding: 2px 6px; border-radius: var(--kp-radius-control);
+  background: var(--kp-run-bg); color: var(--kp-run-text);
+  font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-strong); line-height: 1.2;
+}
+#ks-usaha-view .kp-seg--buttons { display: flex; flex-wrap: wrap; }
+#ks-usaha-view .kp-seg--buttons > button { flex: 1 1 auto; }
+#ks-usaha-view .ks-usaha-build-banner {
+  display: inline-flex; align-items: center; gap: var(--kp-space-2);
+  padding: 4px 8px; border-radius: var(--kp-radius-control);
+  background: var(--kp-wait-bg); color: var(--kp-wait-text);
+  font-size: var(--kp-fs-meta); font-weight: var(--kp-fw-strong); line-height: 1.3;
+}
