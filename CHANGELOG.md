@@ -8,6 +8,11 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diubah
+- **Auto-hunt Berburu melewati satwa di seberang sungai**: satwa yang terpisah sungai dari warga tidak lagi dipilih
+  sebagai target, termasuk saat tepi terdekatnya masih dalam jarak tembak, karena bangkainya tidak bisa diambil.
+  Auto-hunt tidak lagi menunggu di tepi; bila hanya tersisa satwa seberang, statusnya menjelaskan alasannya.
+
 ## [5.0.0] — Extension v5.0.0 — 2026-12-05
 
 Naik MAJOR: cara pakai berubah. Auto kebutuhan di extension kini wajib extension tertaut ke akun web (mode guest

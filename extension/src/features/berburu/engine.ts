@@ -806,13 +806,12 @@ export function isUnreachable(a: BerburuAnimal | null | undefined): boolean {
 }
 
 /**
- * Satwa hidup yang layak dikejar: terjangkau, atau di seberang tetapi tepi terdekat masih dalam jarak
- * tembak (tembak dari tepi), atau sudah bisa ditembak sekarang.
+ * Satwa hidup yang layak dikejar: hanya yang satu wilayah jalan dengan warga. Satwa di seberang
+ * sungai dilewati walau bisa ditembak dari tepi, karena bangkainya tidak bisa diambil (ambil butuh
+ * berdiri di dekatnya) dan menunggu di tepi hanya membuang waktu dan peluru.
  */
 export function canEngage(a: BerburuAnimal): boolean {
-  if (!isUnreachable(a)) return true;
-  if (isShootableNow(a)) return true;
-  return (a.reachDist ?? Infinity) <= getMaxShootDist(a);
+  return !isUnreachable(a);
 }
 
 export function selectBestTarget(
@@ -1381,6 +1380,9 @@ export function decideAutoHuntAction(
   }
 
   if (!target) {
+    if (living.some(isUnreachable)) {
+      return { type: "idle", reason: "Remaining animals are across the river (can't be collected), skipping them" };
+    }
     return { type: "idle", reason: allowed ? "No animals left in the plan match this filter" : "No animals match this filter" };
   }
 

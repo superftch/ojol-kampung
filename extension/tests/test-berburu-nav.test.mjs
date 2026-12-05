@@ -113,11 +113,18 @@ test("engine: satwa di seberang sungai tidak dikejar/diambil, tidak dianggap anc
   assert.equal(far.reachDist, 120);
   assert.equal(selectBestTarget([far, near], "all")?.i, 2);
   assert.equal(selectBestTarget([far], "all"), null);
-  // Tepi terdekat masih dalam jarak tembak → tetap boleh dibidik dari tepi.
+  // Tepi terdekat dalam jarak tembak, bahkan sudah bisa ditembak → tetap dilewati (bangkai tak bisa diambil).
   const bankShot = { ...far, reachDist: 10 };
-  assert.equal(selectBestTarget([bankShot], "all")?.i, 1);
+  assert.equal(selectBestTarget([bankShot], "all"), null);
+  const shootableAcross = { ...far, los: true, dist: 20, reachDist: 5, keadaan: "tenang" };
+  assert.equal(selectBestTarget([shootableAcross], "all"), null);
+  assert.equal(selectBestTarget([shootableAcross], "all", 1), null);
 
   const snap = (animals) => ({ ready: true, me, hutan: { luas_m: { w: 260, h: 520 } }, state: { peluru: 10 }, animals });
+  // Hanya ada satwa seberang (walau dalam jarak tembak): diam dengan alasan jelas, tidak membidik/jalan ke tepi.
+  const d0 = decideAutoHuntAction(snap([shootableAcross]), "all");
+  assert.equal(d0.type, "idle");
+  assert.match(d0.reason, /across the river/);
   const corpse = { ...far, i: 3, hidup: false };
   const d1 = decideAutoHuntAction(snap([corpse]), "all");
   assert.notEqual(d1.type === "walk" && d1.intent, "corpse");
