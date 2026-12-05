@@ -24,6 +24,7 @@ import {
   navOnContext, navOpenActivity, navSelect, parseFollow, parseNav, serializeNav, WORKSPACE_VIEWS,
   type NavState, type WorkspaceView
 } from "./model.ts";
+import { shouldYieldToNativePanel, type Rect } from "./placement.ts";
 import { parseStoredOpenRequest, startOpenRequestResponder, WORKSPACE_OPEN_REQUEST_KEY, type OpenWorkspaceRequest } from "./open-request.ts";
 import { WORKSPACE_TEXT as T } from "./text.ts";
 import { webAboutHtml, webNoticeHtml, type WebUiStatus } from "./web-account-ui.ts";
@@ -635,6 +636,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
         setExpanded: (expanded) => minimize.set(!expanded)
       });
       life.add(() => { dock = null; });
+      bindNativePanelYield(life, el, minimize);
       // R7A.2: popup minimal → "Open workspace" (tab ini) atau permintaan tersimpan untuk tab game baru.
       const openFromPopup = (req: OpenWorkspaceRequest): boolean => {
         if (life.disposed) return false;
@@ -693,4 +695,44 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     if (document.readyState === "loading") life.listen(document, "DOMContentLoaded", mount);
     else mount();
   });
+}
+
+/** Panel samping bawaan game yang terbuka (bukan versi kecil `data-min` saat jalan-jalan). */
+const NATIVE_PANEL_SELECTOR = 'section[data-testid="panel"]:not([data-min])';
+const YIELD_POLL_MS = 400;
+
+/**
+ * Workspace mengalah ke panel samping game: saat panel game terbuka dan menumpuk lembar workspace, lembar dilipat
+ * ke dock; saat panel game ditutup/dikecilkan, lembar dibuka lagi. Bila pengguna membuka workspace sendiri selama
+ * panel game masih terbuka, pilihan itu dihormati sampai panel game ditutup. Hanya mengubah visibilitas, tidak
+ * pernah memulai/menghentikan otomasi.
+ */
+function bindNativePanelYield(life: Lifecycle, sheet: HTMLElement, minimize: { isMinimized(): boolean; set(v: boolean): void }): void {
+  let lastSheet: Rect | null = null;
+  let yielded = false;
+  let userOverride = false;
+  const rectOf = (el: Element): Rect => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  };
+  life.interval(() => {
+    const expanded = !minimize.isMinimized();
+    if (expanded) {
+      const r = rectOf(sheet);
+      if (r.width > 0 && r.height > 0) lastSheet = r;
+    }
+    const nativeEl = document.querySelector(NATIVE_PANEL_SELECTOR);
+    const native = nativeEl ? rectOf(nativeEl) : null;
+    const blocking = shouldYieldToNativePanel(native, lastSheet);
+    if (blocking) {
+      if (yielded && expanded) { yielded = false; userOverride = true; } // dibuka lagi oleh pengguna
+      if (!yielded && !userOverride && expanded) { yielded = true; minimize.set(true); }
+      return;
+    }
+    userOverride = false;
+    if (yielded) {
+      yielded = false;
+      if (minimize.isMinimized()) minimize.set(false);
+    }
+  }, YIELD_POLL_MS);
 }

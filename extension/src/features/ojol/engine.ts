@@ -503,6 +503,10 @@ export function parseOjolSnapshot(data: unknown): OjolSnapshot | null {
 export interface NavTick {
   readonly hasRoute: boolean;
   readonly distToFinal: number | null;
+  /** false bila pathfinder tidak menemukan jalan ke tujuan (bawaan true bila tidak dikirim). */
+  readonly connected: boolean;
+  /** Kendali game memakai joystik: kemudi bawaan mati sehingga auto-pilot tidak bisa membelok. */
+  readonly needsTombol: boolean;
 }
 
 /** Detail `ks_ojol_nav_tick` dari dunia halaman; hanya bidang yang dipakai HUD. */
@@ -510,7 +514,9 @@ export function parseNavTick(detail: unknown): NavTick | null {
   if (!isObject(detail)) return null;
   return {
     hasRoute: detail.hasRoute === true,
-    distToFinal: isFiniteNumber(detail.distToFinal) ? detail.distToFinal : null
+    distToFinal: isFiniteNumber(detail.distToFinal) ? detail.distToFinal : null,
+    connected: detail.connected !== false,
+    needsTombol: detail.needsTombol === true
   };
 }
 

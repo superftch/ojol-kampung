@@ -8,6 +8,16 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diubah
+- **Auto Ojol mode Kendarai tidak lagi berkedip/spam klik**: content script tidak lagi mencocokkan tombol lewat
+  teks longgar ("Jalan", "kiri", "putar") yang bisa mengklik tombol web lain; mode kendarai dikenali dari
+  `data-testid` resmi game dan start/stop autopilot hanya dikirim saat berubah.
+- **Auto-pilot Ojol memakai pathfinder jalan**: menyetir lewat kemudi bawaan game (tanpa teleport posisi atau
+  menahan W), mencari jalan terdekat dengan BFS di graf jalan game, mengantre belok/putar balik sebelum
+  persimpangan, dan mengerem agar berhenti di tujuan. Butuh pengaturan Kendali game = Tombol.
+- **Workspace Pocket mengalah ke panel samping game**: saat panel game (mis. Kerja › Ojol desa) terbuka dan
+  tertutup lembar Pocket, lembar dilipat ke dock dan dibuka lagi saat panel game ditutup.
+
 ## [5.0.2] — Extension v5.0.2 — 2026-12-05
 
 Naik PATCH: perbaikan perilaku pemberitahuan sesi web tanpa fitur baru. Tidak ada izin extension baru; protokol lobby

@@ -307,3 +307,12 @@ test("posisi dock punya kunci sendiri; reset hanya menghapus kunci dock, posisi 
   assert.deepEqual([...ws.posKeys], [flags.WORKSPACE_DOCK_POS_KEY], "popup Reset positions → penempatan otomatis");
   assert.equal(ws.posKeys.includes(flags.WORKSPACE_POS_KEY), false, "kunci panel lama tidak dihapus reset");
 });
+
+test("workspace mengalah ke panel samping game hanya bila benar-benar bertumpuk", () => {
+  const sheet = { left: 360, top: 60, width: 380, height: 700 };
+  assert.equal(P.shouldYieldToNativePanel({ left: 40, top: 50, width: 380, height: 760 }, sheet), true, "panel Ojol desa di bawah lembar");
+  assert.equal(P.shouldYieldToNativePanel({ left: 0, top: 50, width: 370, height: 760 }, sheet), false, "hanya bersinggungan < 24 px");
+  assert.equal(P.shouldYieldToNativePanel(null, sheet), false, "panel game tertutup");
+  assert.equal(P.shouldYieldToNativePanel({ left: 40, top: 50, width: 0, height: 0 }, sheet), false, "panel tersembunyi");
+  assert.equal(P.shouldYieldToNativePanel({ left: 40, top: 50, width: 380, height: 760 }, null), false, "lembar belum pernah terukur");
+});

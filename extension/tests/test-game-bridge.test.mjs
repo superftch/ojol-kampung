@@ -201,27 +201,113 @@ test("diving-scene: ambil-alih manual menjeda lalu lanjut setelah tombol dilepas
   assert.match(scene.computeLiveAction({ ...base, manual: { paused: false, held: false, resumeInMs: 0 } }), /to Kerang #3/);
 });
 
-test("ojol-autopilot: langkah navigasi mengikuti jalan, tiba, dan dorong saat macet", () => {
+// Graf jalan seperti modul 914801 game: "x,y" -> { links: Set("E"|"S"|"W"|"N") }, link dua arah.
+function roadGraph(segments) {
+  const roads = new Map();
+  const node = (x, y) => {
+    const k = `${x},${y}`;
+    if (!roads.has(k)) roads.set(k, { x, y, links: new Set() });
+    return roads.get(k);
+  };
+  for (const [ax, ay, bx, by] of segments) {
+    const dx = Math.sign(bx - ax);
+    const dy = Math.sign(by - ay);
+    for (let x = ax, y = ay; ; x += dx, y += dy) {
+      const n = node(x, y);
+      if (x !== ax || y !== ay) n.links.add(dx ? (dx > 0 ? "W" : "E") : (dy > 0 ? "N" : "S"));
+      if (x === bx && y === by) break;
+      n.links.add(dx ? (dx > 0 ? "E" : "W") : (dy > 0 ? "S" : "N"));
+    }
+  }
+  return roads;
+}
+
+// Kisi: jalan horizontal y=0 dan y=4 (x 0..8), vertikal x=0, x=4, x=8 (y 0..4).
+const grid = () => roadGraph([[0, 0, 8, 0], [0, 4, 8, 4], [0, 0, 0, 4], [4, 0, 4, 4], [8, 0, 8, 4]]);
+const kemudiAt = (over) => ({ from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, t: 0.5, dir: [1, 0], belok: null, jalan: true, tunggu: false, speed: 3, ...over });
+const memo = () => ({ lastPutarAt: 0, lastJalanAt: 0 });
+
+test("ojol-autopilot: pathfinder BFS memilih jalan terdekat di graf jalan game", () => {
+  const roads = grid();
+  const path = ojol.findRoadPath(roads, { x: 0, y: 0 }, { x: 8, y: 4 });
+  assert.equal(path.length, 13, "12 langkah: 8 ke timur + 4 ke selatan");
+  assert.deepEqual(path[0], { x: 0, y: 0 });
+  assert.deepEqual(path.at(-1), { x: 8, y: 4 });
+  assert.equal(ojol.findRoadPath(roads, { x: 0, y: 0 }, { x: 20, y: 20 }), null, "tujuan bukan jalan");
+  assert.deepEqual(ojol.nearestRoadTile(roads, { x: 4.4, y: 2.2 }), { x: 4, y: 2 });
+  assert.deepEqual(ojol.nearestRoadTile(roads, { x: 2.2, y: 1.6 }), { x: 2, y: 0 }, "di luar jalan: petak jalan terdekat");
+  assert.deepEqual(ojol.leftOf([1, 0]), [0, -1], "menghadap timur, kiri = utara (y ke selatan)");
+  assert.deepEqual(ojol.rightOf([0, 1]), [-1, 0], "menghadap selatan, kanan = barat");
+});
+
+test("ojol-autopilot: antre belok tepat sebelum persimpangan, lurus bila searah", () => {
+  const roads = grid();
+  const goal = { x: 4, y: 4 };
+  // Menuju simpang (4,0) dari barat: tujuan di selatan -> belok kanan diantre.
+  const turn = ojol.planOjolSteer({ roads, goal, held: false, now: 10_000, pos: { x: 3.5, y: 0 },
+    kemudi: kemudiAt({ from: { x: 3, y: 0 }, to: { x: 4, y: 0 } }) }, memo());
+  assert.equal(turn.command, "kanan");
+  assert.equal(turn.connected, true);
+  assert.ok(Math.abs(turn.tilesLeft - 4.5) < 1e-9);
+  // Belok sudah terantre: tidak mengirim ulang (setKemudi belok yang sama = batal di game).
+  const queued = ojol.planOjolSteer({ roads, goal, held: false, now: 10_050, pos: { x: 3.6, y: 0 },
+    kemudi: kemudiAt({ from: { x: 3, y: 0 }, to: { x: 4, y: 0 }, belok: "kanan" }) }, memo());
+  assert.equal(queued.command, null);
+  // Petak sebelum simpang: lurus; belok lama yang salah dibatalkan dengan perintah yang sama.
+  const straight = ojol.planOjolSteer({ roads, goal, held: false, now: 10_100, pos: { x: 2.5, y: 0 },
+    kemudi: kemudiAt({ from: { x: 2, y: 0 }, to: { x: 3, y: 0 } }) }, memo());
+  assert.equal(straight.command, null);
+  const cancel = ojol.planOjolSteer({ roads, goal, held: false, now: 10_100, pos: { x: 2.5, y: 0 },
+    kemudi: kemudiAt({ from: { x: 2, y: 0 }, to: { x: 3, y: 0 }, belok: "kiri" }) }, memo());
+  assert.equal(cancel.command, "kiri");
+  // Berhenti di simpang menunggu "Pilih arah": belok langsung dikirim.
+  const wait = ojol.planOjolSteer({ roads, goal: { x: 8, y: 4 }, held: false, now: 10_200, pos: { x: 4, y: 4 },
+    kemudi: kemudiAt({ from: { x: 4, y: 4 }, to: { x: 4, y: 4 }, t: 0, dir: [0, 1], jalan: false, tunggu: true, speed: 0 }) }, memo());
+  assert.equal(wait.command, "kiri", "menghadap selatan, timur = kiri");
+});
+
+test("ojol-autopilot: putar balik bila tujuan di belakang, jalan bila diam, berhenti di tujuan", () => {
+  const roads = grid();
+  const m = memo();
+  const back = ojol.planOjolSteer({ roads, goal: { x: 0, y: 4 }, held: false, now: 10_000, pos: { x: 2.5, y: 0 },
+    kemudi: kemudiAt({ from: { x: 2, y: 0 }, to: { x: 3, y: 0 } }) }, m);
+  assert.equal(back.command, "putar");
+  const again = ojol.planOjolSteer({ roads, goal: { x: 0, y: 4 }, held: false, now: 10_200, pos: { x: 2.5, y: 0 },
+    kemudi: kemudiAt({ from: { x: 2, y: 0 }, to: { x: 3, y: 0 } }) }, m);
+  assert.equal(again.command, null, "jeda putar balik: tidak bolak-balik tiap tick");
+
+  const idle = kemudiAt({ from: { x: 1, y: 0 }, to: { x: 2, y: 0 }, t: 0.2, jalan: false, speed: 0 });
+  const go = ojol.planOjolSteer({ roads, goal: { x: 8, y: 0 }, held: false, now: 20_000, pos: { x: 1.2, y: 0 }, kemudi: idle }, memo());
+  assert.equal(go.command, "jalan");
+  const heldRes = ojol.planOjolSteer({ roads, goal: { x: 8, y: 0 }, held: true, now: 20_000, pos: { x: 1.2, y: 0 }, kemudi: idle }, memo());
+  assert.equal(heldRes.command, null, "game menahan kendaraan: tidak dipaksa jalan");
+
+  const near = ojol.planOjolSteer({ roads, goal: { x: 8, y: 0 }, held: false, now: 30_000, pos: { x: 7.3, y: 0 },
+    kemudi: kemudiAt({ from: { x: 7, y: 0 }, to: { x: 8, y: 0 } }) }, memo());
+  assert.equal(near.arrived, true);
+  assert.equal(near.command, "berhenti");
+  const parked = ojol.planOjolSteer({ roads, goal: { x: 8, y: 0 }, held: false, now: 30_000, pos: { x: 7.12, y: 0 },
+    kemudi: kemudiAt({ from: { x: 7, y: 0 }, to: { x: 8, y: 0 }, t: 0.12, jalan: false, speed: 0 }) }, memo());
+  assert.equal(parked.arrived, true, "radius sampai sama dengan game (0,9)");
+  assert.equal(parked.command, null, "sudah berhenti di tujuan: tidak dijalankan lagi");
+  const braking = ojol.planOjolSteer({ roads, goal: { x: 8, y: 0 }, held: false, now: 30_000, pos: { x: 7.05, y: 0 },
+    kemudi: kemudiAt({ from: { x: 7, y: 0 }, to: { x: 8, y: 0 }, t: 0.05, speed: 4 }) }, memo());
+  assert.equal(braking.arrived, false);
+  assert.equal(braking.command, "berhenti", "rem lebih awal sesuai laju agar berhenti di dalam radius");
+  const lost = ojol.planOjolSteer({ roads, goal: { x: 20, y: 20 }, held: false, now: 30_000, pos: { x: 1.5, y: 0 },
+    kemudi: kemudiAt() }, memo());
+  assert.equal(lost.connected, false);
+  assert.equal(lost.command, "berhenti", "tanpa jalan ke tujuan: berhenti, tidak menebak arah");
+});
+
+test("ojol-autopilot: pembaca rute/kemudi dan perintah", () => {
   const pts = [{ x: 0, y: 0 }, { x: 0, y: 10 }, { x: 10, y: 10 }];
   const to = { x: 10, y: 10 };
-  const stuck = { lastX: null, lastY: null, stuckTicks: 0 };
-  const r1 = ojol.ojolNavStep({ x: 0.6, y: 2, heading: 0 }, pts, to, stuck);
-  assert.equal(r1.arrived, false);
-  assert.equal(r1.seg, 0);
-  assert.equal(r1.checkpoint, pts[1]);
-  assert.equal(r1.x, 0.25, "ditarik ke tengah jalan vertikal");
-  assert.equal(r1.y, 2);
-  assert.ok(Math.abs(r1.heading) <= 0.35 + 1e-9, "belok maks 0,35 rad/tick");
-  for (let i = 0; i < 6; i++) ojol.ojolNavStep({ x: 0, y: 2, heading: 0 }, pts, to, stuck);
-  const pushed = ojol.ojolNavStep({ x: 0, y: 2, heading: 0 }, pts, to, stuck);
-  assert.deepEqual([pushed.x, pushed.y], [0, 2.35], "macet ~300 ms: didorong searah jalan");
-  assert.equal(stuck.stuckTicks, 0);
-  const turn = ojol.ojolNavStep({ x: 0, y: 9.8, heading: 0 }, pts, to, stuck);
-  assert.equal(turn.seg, 1, "checkpoint tikungan tercapai: lanjut segmen berikutnya");
-  assert.equal(ojol.ojolNavStep({ x: 9, y: 10, heading: 0 }, pts, to, stuck).arrived, true);
-
   assert.equal(ojol.readOjolRoute({ nav: { route: { pts: [{ x: 0, y: "1" }], to } } }), null);
-  assert.equal(ojol.readOjolRoute({ kemudiTujuan: { nav: { route: { pts, to } } } }).pts.length, 3);
+  assert.equal(ojol.readOjolRoute({ nav: { route: { pts, to } } }).pts.length, 3);
+  assert.equal(ojol.readOjolRoute({ kemudiTujuan: { nav: { route: { pts, to } } } }), null, "kemudiTujuan basi saat trip Ojol");
+  assert.equal(ojol.readKemudi({ from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, dir: [1] }), null);
+  assert.equal(ojol.readKemudi(kemudiAt({ belok: 3 })).belok, null);
   assert.equal(ojol.parseOjolCommand({ action: "start" }), "start");
   assert.equal(ojol.parseOjolCommand({ action: "go" }), null);
 });
@@ -488,6 +574,42 @@ test("diving-wallhack: proyektor ESP menghitung arah kamera sekali dan memakai u
   assert.equal(constructed, 2, "satu vektor kerja + satu vektor arah, berapa pun entitasnya");
 
   assert.equal(createProjector(cam, { x: 0, y: 0, z: 0 }, 200, 100), null, "posisi kamera tanpa konstruktor Vector3");
+});
+
+test("game-bridge: auto-pilot Ojol hanya memberi perintah kemudi game, tanpa teleport atau rebut mode kemudi", () => {
+  const h = makeHarness();
+  const stop = runModule("features/game-bridge/page.ts", h.ctx).start();
+  const w = { x: 3.5, y: 0, heading: 1.57, speed: 3, ride: "motor" };
+  const calls = [];
+  const keyOps = [];
+  const inst = {
+    walk: { w, obj: { rotation: { y: 1.57 } } },
+    nav: { route: { pts: [{ x: 3.5, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }], to: { x: 4.2, y: 4.3 } } },
+    navRoads: grid(),
+    navParkir: () => ({ x: 4, y: 4 }),
+    kemudiPakai: true,
+    kemudi: kemudiAt({ from: { x: 3, y: 0 }, to: { x: 4, y: 0 } }),
+    keys: { add: (k) => keyOps.push(`add:${k}`), delete: (k) => keyOps.push(`del:${k}`) },
+    setKemudiMode: (v) => calls.push(`mode:${v}`),
+    setKemudi(cmd) {
+      calls.push(cmd);
+      if (cmd === "kiri" || cmd === "kanan") this.kemudi = { ...this.kemudi, belok: this.kemudi.belok === cmd ? null : cmd };
+    }
+  };
+  h.win.__KS_VILLAGE_INSTANCE = inst;
+  const ticks = [];
+  h.win.addEventListener("ks_ojol_nav_tick", (e) => ticks.push(e.detail));
+  const before = new Set(h.timers.keys());
+  h.win.dispatchEvent(new h.win.CustomEvent("ks_ojol_autopilot_command", { detail: { action: "start" } }));
+  const nav = [...h.timers.entries()].find(([id, t]) => !before.has(id) && t.ms === 50)[1];
+  for (let i = 0; i < 4; i++) nav.fn();
+  assert.deepEqual(calls, ["kanan"], "satu belok kanan diantre, tidak dikirim ulang tiap tick");
+  assert.deepEqual([w.x, w.y, w.heading], [3.5, 0, 1.57], "posisi & arah kendaraan tidak ditulis (tanpa teleport)");
+  assert.equal(inst.walk.obj.rotation.y, 1.57);
+  assert.deepEqual(keyOps, [], "tidak menahan tombol W");
+  assert.equal(inst.kemudiPakai, true, "mode kemudi game tidak dimatikan");
+  assert.ok(ticks.length >= 4 && ticks.at(-1).hasRoute === true && ticks.at(-1).connected === true);
+  stop();
 });
 
 test("game-bridge: interval auto-pilot Ojol 50 ms hanya hidup selama autopilot aktif (R6.0)", () => {

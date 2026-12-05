@@ -484,7 +484,7 @@ test("ojol: omzet = jumlah fareMilli (milli-koin) → koin 1 desimal; teks order
   assert.equal(S.driving("(9 tiles left)"), "Driving to the destination (9 tiles left)…");
   assert.equal(S.refillOption(true), "Refill between orders: Enabled");
   assert.equal(S.refillOption(false), "Refill between orders: Disabled");
-  assert.equal(S.turnLeft, "Turning left at the junction");
+  assert.equal(S.noRoadPath, "No road leads to the destination from here. Drive onto a connected road.");
   for (const v of Object.values(S)) assert.doesNotMatch(typeof v === "function" ? v(1000, 1, true) : v, EMOJI);
   assert.equal(ojolEngine.describeRemaining(null, "Antar: Pasar · sisa 4 petak"), "(4 tiles left)");
 });

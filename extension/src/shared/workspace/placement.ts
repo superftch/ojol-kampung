@@ -270,3 +270,15 @@ export function snapOverlay(drop: { left: number; top: number }, size: Size, vie
     .sort((a, b) => Math.hypot(a.left - start.left, a.top - start.top) - Math.hypot(b.left - start.left, b.top - start.top));
   return options[0] ?? start;
 }
+
+/**
+ * Panel samping bawaan game (`section[data-testid="panel"]`, mis. Kerja › Ojol desa) sedang terbuka dan
+ * bertumpuk dengan lembar workspace: workspace mengalah (dilipat ke dock) agar kontrol game tidak tertutup.
+ * Tumpang tindih kecil (< 24 px, mis. bayangan/tepi) diabaikan.
+ */
+export function shouldYieldToNativePanel(native: Rect | null, sheet: Rect | null): boolean {
+  if (!native || !sheet || native.width <= 0 || native.height <= 0 || sheet.width <= 0 || sheet.height <= 0) return false;
+  const dx = Math.min(right(native), right(sheet)) - Math.max(native.left, sheet.left);
+  const dy = Math.min(bottom(native), bottom(sheet)) - Math.max(native.top, sheet.top);
+  return dx >= 24 && dy >= 24;
+}

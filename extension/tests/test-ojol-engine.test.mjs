@@ -578,8 +578,9 @@ test("parser data tak tepercaya: config/stats localStorage, /api/ojol, dan detai
   });
 
   assert.equal(parseNavTick(null), null);
-  assert.deepEqual(parseNavTick({ hasRoute: "yes", distToFinal: NaN }), { hasRoute: false, distToFinal: null });
-  assert.deepEqual(parseNavTick({ hasRoute: true, distToFinal: 12.4 }), { hasRoute: true, distToFinal: 12.4 });
+  assert.deepEqual(parseNavTick({ hasRoute: "yes", distToFinal: NaN }), { hasRoute: false, distToFinal: null, connected: true, needsTombol: false });
+  assert.deepEqual(parseNavTick({ hasRoute: true, distToFinal: 12.4 }), { hasRoute: true, distToFinal: 12.4, connected: true, needsTombol: false });
+  assert.deepEqual(parseNavTick({ hasRoute: true, connected: false, needsTombol: true }), { hasRoute: true, distToFinal: null, connected: false, needsTombol: true });
 
   assert.equal(describeRemaining({ hasRoute: true, distToFinal: 12.4 }, "x"), "(12 tiles left)");
   assert.equal(describeRemaining(null, "Jemput: Pasar · sisa 9 petak"), "(9 tiles left)");
@@ -753,6 +754,31 @@ test("ojol/content.ts: tombol Mulai menyimpan config; halaman /diving tidak mema
   assert.equal(off.count(off.navListeners), 1);
   stopOff();
   assert.equal(off.count(off.navListeners), 0);
+});
+
+test("ojol/content.ts: di luar mode kendarai tidak mengklik tombol berlabel \"Jalan\" dan tidak menyalakan autopilot", async () => {
+  const env = ojolSandbox({ pathname: "/kampung", saved: { ks_ojol_config: JSON.stringify({ autoOjol: true }) } });
+  const clicks = [];
+  const button = (text) => ({
+    tagName: "BUTTON", textContent: text, disabled: false, offsetParent: {},
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 80, height: 30 }),
+    dispatchEvent: (ev) => { clicks.push(`${text}:${ev.type}`); return true; },
+    click() { clicks.push(`${text}:click()`); }
+  });
+  const buttons = [button("Jalan-jalan"), button("Pilih kiri"), button("Putar musik")];
+  env.sandbox.document.querySelector = (sel) => (sel === "canvas" ? { tagName: "CANVAS" } : null);
+  env.sandbox.document.querySelectorAll = (sel) => (sel === "button" ? buttons : []);
+  env.sandbox.PointerEvent = env.sandbox.MouseEvent = class { constructor(type) { this.type = type; } };
+  const stop = runModule("features/ojol/content.ts", env.sandbox).start({ presentation: "legacy" });
+  const loop = [...env.timers.values()].find((t) => t.kind === "interval" && t.ms === 550);
+  for (let i = 0; i < 6; i++) {
+    loop.fn();
+    for (let k = 0; k < 10; k++) await Promise.resolve();
+  }
+  assert.deepEqual(clicks, [], "tombol web yang kebetulan memuat kata Jalan/kiri/putar tidak diklik");
+  assert.ok(!env.dispatched.some((ev) => ev.type === "ks_ojol_autopilot_command" && ev.detail?.action === "start"), "autopilot tidak dinyalakan");
+  stop();
 });
 
 test("ojol/content.ts: kode cek pengemudi tidak dibaca, diisi, maupun dikirim; Auto-Ojol menunggu pemain", async () => {

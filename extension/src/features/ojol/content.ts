@@ -12,7 +12,6 @@ import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import { gameContext, watchGameContext } from "../../shared/game-context.ts";
 import {
   describeRemaining,
-  determineKemudiAction,
   evaluateKebutuhanRefill,
   evaluateOrders,
   humanJitter,
@@ -114,11 +113,8 @@ export const OJOL_STATUS = {
     `Picked the best fare: ${formatMilliKoin(fareMilli, 1)} (${tiles} tiles)${resident ? " · resident order" : ""}`,
   requestingOffers: "Requesting new order offers…",
   searchingLog: "Searching for orders…",
-  stopForTurn: "Stopping briefly to prepare a turn…",
-  turnLeft: "Turning left at the junction",
-  turnRight: "Turning right at the junction",
-  uTurn: "Making a U-turn",
-  resumeDriving: "Driving on",
+  needsButtonSteering: "Ojol can't steer with the joystick. In the game, set the driving control to buttons.",
+  noRoadPath: "No road leads to the destination from here. Drive onto a connected road.",
   driving: (remaining: string): string => `Driving to the destination${remaining ? ` ${remaining}` : ""}…`,
   refillOption: (enabled: boolean): string => `Refill between orders: ${configLabel(enabled)}`
 } as const;
@@ -256,9 +252,8 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   let arrivedDetectedAt = 0;
   let verificationNoticeShown = false;
   let liveNavData: NavTick | null = null;
-  let lastPutarTime = 0;
-  let lastTurnTime = 0;
-  let lastGoTime = 0;
+  /** Perintah terakhir ke auto-pilot dunia halaman; start/stop hanya dikirim saat berubah. */
+  let autopilotOn = false;
   const submittedSpbu = new WeakSet<Element>();
   let lastSpbuCheck = 0;
   /** Run aktif tetapi tertahan kondisi (kode cek, penumpang turun, perlu ke SPBU) → Waiting. */
@@ -320,7 +315,11 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     ojolStats.statusTone = tone;
   }
 
-  function setAutopilot(active: boolean): void {
+  /** `force`: tetap kirim walau sama (Stop dari pengguna mematikan autopilot yang mungkin tertinggal). */
+  function setAutopilot(active: boolean, force = false): void {
+    if (active === autopilotOn && !force) return;
+    autopilotOn = active;
+    if (!active) liveNavData = null;
     window.dispatchEvent(new CustomEvent("ks_ojol_autopilot_command", {
       detail: { action: active ? "start" : "stop" }
     }));
@@ -415,7 +414,7 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
       addLog(OJOL_STATUS.started, "info");
       setStatus(OJOL_STATUS.lookingForOrders);
     } else {
-      setAutopilot(false);
+      setAutopilot(false, true);
       waiting = false;
       addLog(OJOL_STATUS.stopped, "info");
       setStatus(MESSAGE.readyPressStart);
@@ -513,7 +512,7 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     const ojolCekInput = document.querySelector<HTMLInputElement>('[data-testid="ojol-cek"]');
     const captchaImg = document.querySelector<HTMLImageElement>('img[src*="/api/ojol/cek"]');
     const ojolLanjutBtn = document.querySelector<HTMLButtonElement>('[data-testid="ojol-lanjut"]');
-    const ojolTungguBtn = document.querySelector('[data-testid="ojol-tunggu"]') ?? allButtons.find((b) => hasText(b, "Tunggu"));
+    const ojolTungguBtn = document.querySelector('[data-testid="ojol-tunggu"]');
     const ojolTungguTurunMsg = document.querySelector('[data-testid="ojol-tunggu-turun"]')
       // ui-text-allow: game DOM text
       ?? Array.from(document.querySelectorAll("div, p, span")).find((el) => hasText(el, "Penumpang sedang turun"));
@@ -587,7 +586,7 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     }
 
     // 2d. Cek apakah sedang dalam Mode Kendarai di peta 3D desa
-    if (await driveStep(allButtons)) return;
+    if (driveStep()) return;
 
     // 2e. Jika ada perjalanan yang sedang berlangsung (Mode Otomatis progress bar)
     if (document.querySelectorAll('[role="progressbar"]').length > 0) {
@@ -662,77 +661,30 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     }
   }
 
-  /** Langkah Mode Kendarai; true bila langkah ini menangani tick. */
-  async function driveStep(allButtons: HTMLButtonElement[]): Promise<boolean> {
-    const lowerHas = (b: HTMLButtonElement, word: string): boolean => (b.textContent || "").trim().toLowerCase().includes(word);
-    const hasWalk3DCanvas = !!document.querySelector("canvas");
-    // ui-text-allow: game DOM text
-    const hasSelesaiJalanBtn = allButtons.some((b) => hasText(b, "Selesai jalan-jalan"));
-    const walkNav = document.querySelector('[data-testid="walk-nav"]');
-    // ui-text-allow: game DOM text
-    const kemudiGo = document.querySelector<HTMLButtonElement>('[data-testid="kemudi-go"]') ?? allButtons.find((b) => hasText(b, "Ikut jalan", "Berhenti", "Jalan"));
-    const kemudiPutar = document.querySelector<HTMLElement>('[data-testid="kemudi-putar"]') ?? allButtons.find((b) => lowerHas(b, "putar"));
-    const kemudiKiri = document.querySelector<HTMLElement>('[data-testid="kemudi-kiri"]') ?? allButtons.find((b) => lowerHas(b, "kiri"));
-    const kemudiKanan = document.querySelector<HTMLElement>('[data-testid="kemudi-kanan"]') ?? allButtons.find((b) => lowerHas(b, "kanan"));
-    const gpsBanner = Array.from(document.querySelectorAll("div, p, span, button")).find((el) =>
-      hasText(el, "Jemput:", "Antar:", "Putar balik", "Belok kiri", "Belok kanan") && hasText(el, "petak", "sisa"));
-    const hasActiveRoute = !!liveNavData?.hasRoute || !!gpsBanner || !!walkNav || !!kemudiGo;
-    const isSheetOpen = !!(document.querySelector('[data-testid="ojol-pilihan"]') || document.querySelector('[data-testid="ojol-cari"]') || document.querySelector('[data-testid="ojol-mode"]'));
-
-    if (!(hasWalk3DCanvas && (hasSelesaiJalanBtn || hasActiveRoute) && !isSheetOpen)) return false;
-
-    // Cek interaksi arah / persimpangan rute (teks game)
-    // ui-text-allow: game DOM text
-    const isTunggu = Array.from(document.querySelectorAll("div, span, p, button")).some((el) => hasText(el, "Pilih arah", "Ketuk ← atau →"));
-    const bannerText = (gpsBanner?.textContent || "").trim();
-    const kemudiGoOn = !!(kemudiGo && (hasText(kemudiGo, "Berhenti") || kemudiGo.getAttribute("data-active") === "true"));
-    const kemudiGoDisabled = !!kemudiGo?.disabled;
-
-    const decision = determineKemudiAction({
-      walkNavTurn: walkNav?.getAttribute("data-turn") || null,
-      gpsBannerText: bannerText,
-      kemudiGoOn,
-      kemudiGoDisabled,
-      isTunggu,
-      hasKemudiPutar: !!kemudiPutar,
-      hasKemudiKiri: !!kemudiKiri,
-      hasKemudiKanan: !!kemudiKanan,
-      hasKemudiGo: !!kemudiGo,
-      now: Date.now(),
-      lastPutarTime,
-      lastTurnTime,
-      lastGoTime
-    });
-
-    const press = async (el: HTMLElement, log: string): Promise<true> => {
-      dispatchHumanClick(el);
-      addLog(log);
-      await sleep(humanJitter(400, 600));
-      return true;
-    };
-    if (decision.action === "stop_for_turn" && kemudiGo) {
-      lastGoTime = Date.now();
-      return press(kemudiGo, OJOL_STATUS.stopForTurn);
-    }
-    if (decision.action === "kiri" && kemudiKiri) {
-      lastTurnTime = Date.now();
-      return press(kemudiKiri, OJOL_STATUS.turnLeft);
-    }
-    if (decision.action === "kanan" && kemudiKanan) {
-      lastTurnTime = Date.now();
-      return press(kemudiKanan, OJOL_STATUS.turnRight);
-    }
-    if (decision.action === "putar" && kemudiPutar) {
-      lastPutarTime = Date.now();
-      return press(kemudiPutar, OJOL_STATUS.uTurn);
-    }
-    if (decision.action === "jalan" && kemudiGo) {
-      lastGoTime = Date.now();
-      return press(kemudiGo, OJOL_STATUS.resumeDriving);
-    }
+  /**
+   * Langkah Mode Kendarai; true bila langkah ini menangani tick. Kemudi (belok, putar balik, jalan,
+   * berhenti di tujuan) sepenuhnya diputuskan auto-pilot dunia halaman lewat pathfinder jalan; di sini
+   * hanya deteksi lewat data-testid resmi game, tanpa klik tombol kemudi.
+   */
+  function driveStep(): boolean {
+    const inWalk = !!document.querySelector('[data-testid="walk-kemudi"], [data-testid="walk-nav"]');
+    const gpsBanner = document.querySelector<HTMLElement>('[data-testid="walk-nav"]');
+    const hasRoute = !!gpsBanner || !!liveNavData?.hasRoute;
+    const isSheetOpen = !!document.querySelector('[data-testid="ojol-pilihan"], [data-testid="ojol-cari"], [data-testid="ojol-mode"]');
+    if (!inWalk || !hasRoute || isSheetOpen) return false;
 
     ojolStats.phase = "DRIVING";
     setAutopilot(true);
+    if (liveNavData?.needsTombol) {
+      waiting = true;
+      setStatus(OJOL_STATUS.needsButtonSteering, "warn");
+      return true;
+    }
+    if (liveNavData && !liveNavData.connected) {
+      waiting = true;
+      setStatus(OJOL_STATUS.noRoadPath, "warn");
+      return true;
+    }
     const sisa = describeRemaining(liveNavData, gpsBanner ? (gpsBanner.textContent ?? "") : null);
     setStatus(OJOL_STATUS.driving(sisa));
     return true;
