@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.1.0] — Extension v5.1.0 — 2026-12-05
+
+Naik MINOR: toggle baru yang terlihat pengguna (Keep running when the game is closed, Auto Ojol web di panel
+Kebutuhan). Tidak ada izin extension baru; protokol lobby Mancing (`LOBBY_PROTOCOL_VERSION` 2) dan protokol relay
+tidak berubah. Termasuk refactor internal `d67f70c` (hapus kode kemudi Ojol yang tidak terpakai).
+
 ### Ditambahkan
 - **Kebutuhan › "Keep running when the game is closed"**: toggle per fitur web (Auto Kebutuhan dan Auto Ojol web).
   Default ON (perilaku lama). Saat OFF, worker server menjeda fitur itu selama tidak ada tab game yang tersambung
