@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,6 +10,11 @@ from fastapi.responses import Response, StreamingResponse
 
 from app.modules.captcha import get_bank_templates
 from app.web.dashboard_queries import build_dashboard_payload
+from app.web.dashboard_stream import (
+    STREAM_INTERVAL_SEC,
+    STREAM_RESEND_SEC,
+    DashboardStreamCache,
+)
 from app.web.deps import (
     WebContext,
     client_ip,
@@ -206,25 +212,46 @@ async def get_dashboard(
     return await asyncio.to_thread(build_dashboard_payload, ctx, user)
 
 
+def _dashboard_stream_cache(request: Request) -> DashboardStreamCache:
+    cache = getattr(request.app.state, "dashboard_stream_cache", None)
+    if cache is None:
+        cache = DashboardStreamCache()
+        request.app.state.dashboard_stream_cache = cache
+    return cache
+
+
 @router.get("/api/dashboard/stream")
 async def get_dashboard_stream(
     request: Request,
     user: Annotated[dict, Depends(require_user)],
     ctx: Annotated[WebContext, Depends(get_ctx)],
 ):
+    cache = _dashboard_stream_cache(request)
+
     async def event_generator():
+        last_body: str | None = None
+        last_sent = 0.0
         while True:
             if await request.is_disconnected():
                 break
             try:
-                current = get_current_user(request, ctx)
+                current = await asyncio.to_thread(get_current_user, request, ctx)
                 if not current or current["status"] != "approved":
                     break
-                payload = await asyncio.to_thread(build_dashboard_payload, ctx, current)
-                yield f"data: {json.dumps(payload, default=str)}\n\n"
+                key = (current["id"], current.get("role"), bool(current.get("impersonating")))
+                body = await cache.get(
+                    key,
+                    lambda current=current: json.dumps(
+                        build_dashboard_payload(ctx, current), default=str
+                    ),
+                )
             except Exception:
                 break
-            await asyncio.sleep(2)
+            now = time.monotonic()
+            if body != last_body or now - last_sent >= STREAM_RESEND_SEC:
+                last_body, last_sent = body, now
+                yield f"data: {body}\n\n"
+            await asyncio.sleep(STREAM_INTERVAL_SEC)
 
     return StreamingResponse(
         event_generator(),

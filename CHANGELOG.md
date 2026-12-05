@@ -20,11 +20,10 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
   extension (grup *Ojol needs*), kunci `bensin`/`kendaraan`/`kuota` di `auto-settings.json` (default mati). Tanpa
   Auto Ojol, worker mengisi resource yang togglenya ON saat di bawah ambang.
 - **Auto Listrik** bisa diatur dari panel Kebutuhan extension (sama dengan toggle web).
+- **Backup state runtime**: `scripts/backup-state.sh` (snapshot SQLite konsisten via online backup API +
+  file runtime, retensi lokal, salin offsite opsional via rclone) beserta panduan cron dan restore.
 
 ### Diubah
-- **Auto-hunt Berburu melewati satwa di seberang sungai**: satwa yang terpisah sungai dari warga tidak lagi dipilih
-  sebagai target, termasuk saat tepi terdekatnya masih dalam jarak tembak, karena bangkainya tidak bisa diambil.
-  Auto-hunt tidak lagi menunggu di tepi; bila hanya tersisa satwa seberang, statusnya menjelaskan alasannya.
 - **Auto kebutuhan satu sumber kebenaran (worker server)**: logika auto kebutuhan hanya ada di worker Python.
   Selama extension tertaut dan tab game terbuka, request game alur kebutuhan dikirim **lewat browser pengguna**
   (relay: worker → `relay.sock` control app → WebSocket `/api/extension/relay` → tab game, `fetch` same-origin).
@@ -34,16 +33,20 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 - **Panel Kebutuhan extension = setelan web**: Start/Stop dan toggle per kebutuhan menulis `auto-settings.json`
   akun yang sama dengan dashboard (`POST /api/extension/kebutuhan/state|control`, akun dicocokkan lewat hash
   cookie sesi game). Status menampilkan di mana auto kebutuhan berjalan (*this browser* / *server*).
-
 - **Auto Ojol memaksa kebutuhan Ojol** (web & extension, mesin berbeda, perilaku sama): selama Auto Ojol menyala,
   Bensin/Mesin/Kuota selalu diisi. Opsi *Refill between orders* di Auto Ojol extension kini terkunci ON. Toggle
   kebutuhan Ojol di web/extension tampil terkunci ON selama Auto Ojol web menyala.
 - Toggle Auto web dan panel extension memakai satu fungsi server (`apply_auto_flag`: syarat Auto Ojol, interaksi Jaga).
+- **Live stream dashboard lebih hemat CPU**: `/api/dashboard/stream` membangun payload sekali per interval untuk
+  semua tab milik pengguna yang sama, mengirim ulang hanya saat isinya berubah (atau tiap 15 detik), dan
+  pencarian sesi tidak lagi memblokir event loop. Tab dashboard yang tersembunyi menutup stream-nya dan
+  memuat ulang data saat terlihat lagi.
+- **Siklus Job/Land Sniper**: akun yang jadwal cek berikutnya belum tiba dilewati sebelum membaca SQLite dan
+  file konfigurasi, sehingga loop supervisor 2 detik tidak lagi membaca ulang semua akun.
 
 ### Dihapus
 - Mesin auto kebutuhan lokal extension (`features/kebutuhan/actions.ts`, evaluator/solver di `engine.ts`) beserta
-  input ambang lokal dan tombol *Check and refill now*. Ambang mengikuti server. Bar Bensin/Mesin/Kuota hanya
-  ditampilkan (diisi Auto Ojol).
+  input ambang lokal dan tombol *Check and refill now*. Ambang mengikuti server.
 
 ## [4.1.0] — Extension v4.1.0 — 2026-12-05
 
