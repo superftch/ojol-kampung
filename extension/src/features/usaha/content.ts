@@ -35,7 +35,7 @@ import {
   type SingleBusinessDetail
 } from "./engine.ts";
 import { mountUsahaWorkspaceView, type UsahaSubTab, type UsahaViewController, type UsahaViewModel } from "./hud.ts";
-import type { BusinessGroup } from "./catalog.ts";
+import { getBusinessMeta, type BusinessGroup } from "./catalog.ts";
 
 export const USAHA_WIDE_STORAGE_KEY = "ks_usaha_wide";
 
@@ -306,8 +306,13 @@ export function start(options: UsahaStartOptions = {}): () => void {
     };
 
     life.listen<CustomEvent<unknown>>(window, "ks_usaha_nav_result", (ev) => {
-      const d = ev.detail as { ok?: unknown; message?: unknown } | null;
+      const d = ev.detail as { ok?: unknown; plotId?: unknown; message?: unknown } | null;
       if (!d || typeof d !== "object") return;
+      if (d.ok === true && typeof d.plotId === "string" && d.plotId) {
+        setStatus(`Selected Kavling ${d.plotId} on the map.`, "ok");
+        paint();
+        return;
+      }
       if (d.ok === false && typeof d.message === "string" && d.message) {
         setStatus(d.message, "warn");
         paint();
@@ -510,9 +515,16 @@ export function start(options: UsahaStartOptions = {}): () => void {
             paint();
           },
           onFindEmptyPlot: (catalogId: string) => {
+            const meta = getBusinessMeta(catalogId);
             setStatus("Locating empty Kavling on the map...", "ok");
             paint();
-            dispatchMapNav({ id: makeRequestId(), kind: "pick_business", catalogId });
+            dispatchMapNav({
+              id: makeRequestId(),
+              kind: "pick_business",
+              catalogId,
+              footprint: meta?.footprint,
+              zone: meta?.zone
+            });
           },
           onScanSuppliers: (force: boolean) => {
             void runBahanScan(force);

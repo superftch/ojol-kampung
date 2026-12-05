@@ -102,3 +102,41 @@ test("installUsahaNavigation dispatches onSelect / onPickBusiness via fiber and 
   life.dispose();
   assert.equal((env.listeners.get("ks_usaha_nav_request") ?? []).length, 0);
 });
+
+test("installUsahaNavigation falls back to world.plots + onSelect when onPickBusiness is not mounted", async () => {
+  const env = makeBridgeEnv();
+  env.el.__reactFiber$test.return.memoizedProps = {
+    onSelect: (plotId, coords) => env.selectCalls.push({ plotId, coords }),
+    me: { home: { x: 10, y: 10 } },
+    world: {
+      plots: [
+        { id: "A01-U01", k: "U", s: "O", x: 12, y: 10 },
+        { id: "B02-U02", k: "U", s: "A", x: 15, y: 12 },
+        { id: "C03-U03", k: "U", s: "A", x: 90, y: 90 },
+        { id: "P17-D01", k: "U", s: "A", x: 113, y: -23 }
+      ]
+    }
+  };
+  const lifecycle = await import("../src/shared/lifecycle.ts");
+  const mod = runModule("features/game-bridge/usaha.ts", env.sandbox);
+  const life = lifecycle.createLifecycle();
+  mod.installUsahaNavigation(life);
+
+  env.sandbox.window.dispatchEvent(
+    new env.sandbox.CustomEvent("ks_usaha_nav_request", {
+      detail: { id: "4", kind: "pick_business", catalogId: "warung", footprint: { w: 1, h: 1 } }
+    })
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(env.selectCalls)), [{ plotId: "B02-U02", coords: { x: 15, y: 12 } }]);
+  assert.equal(env.dispatched.at(-1)?.detail?.ok, true);
+  assert.equal(env.dispatched.at(-1)?.detail?.plotId, "B02-U02");
+
+  env.sandbox.window.dispatchEvent(
+    new env.sandbox.CustomEvent("ks_usaha_nav_request", {
+      detail: { id: "5", kind: "pick_business", catalogId: "kapal-nelayan", footprint: { w: 1, h: 1 }, zone: "dermaga" }
+    })
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(env.selectCalls.at(-1))), { plotId: "P17-D01", coords: { x: 113, y: -23 } });
+
+  life.dispose();
+});
