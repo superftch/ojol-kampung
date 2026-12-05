@@ -8,6 +8,11 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.4.0] — Extension v5.4.0 — 2026-12-05
+
+Naik MINOR: fitur baru yang terlihat pengguna (tab Mutiara, switch Stay on Pulau Seberang) plus perbaikan,
+tanpa perubahan breaking atau perubahan protokol lobby (`LOBBY_PROTOCOL_VERSION` tetap).
+
 ### Diving (extension)
 - **Tab Mutiara baru**: potensi mutiara (300/100 koin) dipindah dari Overview ke tab sendiri, digabung dengan
   kuota hari ini (temuan server semua pemain), jadwal spawn per jendela WIB (Spawned / Open · % / Upcoming),
