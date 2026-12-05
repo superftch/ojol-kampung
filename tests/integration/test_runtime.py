@@ -44,6 +44,7 @@ def test_journal_write_before_click_blocks_unknown_replay(settings, state):
     journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_verified_by_wallet_and_resource(settings, state, shop_preview):
     product = Product(
         name="Isi pulsa", price="0.5", effects={"data": 40}, row_text="fixture", enabled=True
@@ -63,6 +64,7 @@ async def test_purchase_verified_by_wallet_and_resource(settings, state, shop_pr
     journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_timeout_does_not_repeat_purchase(settings, state, shop_preview):
     product = Product(
         name="Isi pulsa", price="0.5", effects={"data": 40}, row_text="fixture", enabled=True
@@ -81,6 +83,7 @@ async def test_timeout_does_not_repeat_purchase(settings, state, shop_preview):
 
 
 @pytest.mark.parametrize("stage", ["preview", "buy"])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_need_errors_notify_without_stopping_worker(settings, state, shop_preview, stage):
     state = state.model_copy(update={"needs": {"makan": 45}})
     product = Product(
@@ -189,6 +192,7 @@ async def test_worker_pauses_before_game_calls_and_resumes(settings, state, monk
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_needs_only_worker_skips_disabled_need_and_all_ojol_actions(
     settings, state, shop_preview
 ):
@@ -222,6 +226,7 @@ async def test_needs_only_worker_skips_disabled_need_and_all_ojol_actions(
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_worker_auto_ojol_maintenance_allows_needs_purchases_and_skips_ojol_actions(
     settings, state, shop_preview
 ):
@@ -266,6 +271,7 @@ async def test_worker_auto_ojol_maintenance_allows_needs_purchases_and_skips_ojo
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_worker_auto_kesehatan_bpjs_priority_then_medicine_fallback(
     settings, state, shop_preview
 ):
@@ -402,6 +408,7 @@ async def test_purchase_does_not_start_if_maintenance_begins_during_preview(
 
 
 @pytest.mark.parametrize("sleep_during_verification", [False, True])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_trip_completion_verified_only_after_history_change(
     settings, state, sleep_during_verification
 ):
@@ -425,6 +432,7 @@ async def test_trip_completion_verified_only_after_history_change(
 
 
 @pytest.mark.parametrize("kind", ["search", "complete"])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_job_sleep_preflight_rejection_waits_without_uncertain_action(settings, state, kind):
     before = state.model_copy(
         update={
@@ -560,6 +568,7 @@ async def test_stop_still_interrupts_sleep_without_gameplay(settings, state):
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_verification_waits_through_sleep_without_repeating_buy(
     settings, state, shop_preview
 ):
@@ -590,6 +599,7 @@ async def test_purchase_verification_waits_through_sleep_without_repeating_buy(
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_search_accepts_in_progress_once_without_repeating_click(settings, state):
     before = state.model_copy(update={"buttons": ["📲 Cari order"]})
     searching = before.model_copy(update={"phase": "searching", "buttons": ["⏳ Mencari…"]})
@@ -687,6 +697,7 @@ async def test_complete_loop_maintains_searches_waits_and_claims(settings, state
     journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_capacity_deferral_checks_next_resource_on_same_snapshot(
     settings, state, shop_preview
 ):
@@ -715,6 +726,7 @@ async def test_capacity_deferral_checks_next_resource_on_same_snapshot(
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_unavailable_data_after_fuel_deferral_still_searches(settings, state, shop_preview):
     settings = settings.model_copy(update={"max_spend": None, "min_balance": Decimal(20)})
     state = state.model_copy(
@@ -834,6 +846,7 @@ def test_status_shows_elapsed_countdown_in_wib(settings, monkeypatch, capsys):
     assert output["wait_until_wib"].endswith("+07:00")
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_stuck_search_stops_without_clicking_again(settings, state):
     import time
 
@@ -985,6 +998,7 @@ def test_cli_failure_only_stops_its_own_live_run(settings, monkeypatch, live):
     assert details["fatal"] is live
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_observation_failure_after_verified_claim_does_not_reopen_or_repeat_claim(
     settings, state
 ):
@@ -1013,6 +1027,7 @@ async def test_observation_failure_after_verified_claim_does_not_reopen_or_repea
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_ojol_failure_keeps_auto_kebutuhan_running(settings, state, shop_preview):
     from app.modules.worker.settings import auto_flags, set_auto_flag
 
@@ -1083,6 +1098,7 @@ async def test_ojol_failure_keeps_auto_kebutuhan_running(settings, state, shop_p
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_ojol_stop_step_keeps_auto_kebutuhan_running(settings, state, shop_preview):
     from app.modules.worker.settings import auto_flags, set_auto_flag
 
@@ -1149,6 +1165,7 @@ async def test_ojol_stop_step_keeps_auto_kebutuhan_running(settings, state, shop
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_ojol_refill_failure_keeps_auto_kebutuhan_running(settings, state, shop_preview):
     from app.modules.worker.settings import auto_flags, set_auto_flag
 
@@ -1438,6 +1455,7 @@ def test_select_need_picks_most_worth_it_regardless_of_brand_or_distance_and_ran
     assert plan_fb.product.name == "Nasi Super Hemat"
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_observation_transport_failure_auto_reconnects_and_recovers(
     settings, state, monkeypatch
 ):
@@ -1494,6 +1512,7 @@ async def test_observation_transport_failure_exceeding_limit_raises(settings, st
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_job_action_complete_waits_over_10s_human_jitter(settings, state):
     complete_state = state.model_copy(
         update={

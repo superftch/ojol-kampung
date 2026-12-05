@@ -56,6 +56,7 @@ def claim_states(state):
     return before, after
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_timed_out_claim_reconciles_receipt_without_another_post(settings, state):
     before, after = claim_states(state)
     ui = SimpleNamespace(job_click=AsyncMock(), snapshot=AsyncMock(return_value=after))
@@ -75,6 +76,7 @@ async def test_timed_out_claim_reconciles_receipt_without_another_post(settings,
 
 @pytest.mark.parametrize("resource", ["fuel", "condition", "data", "makan"])
 @pytest.mark.parametrize("failure", ["verify", "uncertain", "transport"])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_reconciles_delayed_result_without_another_post(
     settings, state, shop_preview, monkeypatch, resource, failure
 ):
@@ -132,6 +134,7 @@ async def test_purchase_reconciles_delayed_result_without_another_post(
     assert sum("berhasil diperbarui" in text for text in notices) == 1
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_handoff_preserves_session_budget_without_booking_unproven_cost(
     settings, state, shop_preview, monkeypatch
 ):
@@ -164,6 +167,7 @@ async def test_purchase_handoff_preserves_session_budget_without_booking_unprove
     assert not any("berhasil diperbarui" in text for text in notices)
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_stop_interrupts_purchase_recovery_without_replaying(
     settings, state, shop_preview, monkeypatch
 ):
@@ -192,6 +196,7 @@ async def test_stop_interrupts_purchase_recovery_without_replaying(
 
 
 @pytest.mark.parametrize("category", ["auth", "schema"])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_recovery_does_not_swallow_permanent_errors(
     settings, state, shop_preview, category
 ):
@@ -680,6 +685,7 @@ async def test_auto_reconcile_can_succeed_on_third_attempt(settings, state, monk
     assert all(data["context"].get("http_category") != "reconciliation_failed" for data in notices)
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_stops_after_reconciliation_limit_without_replaying_or_booking_cost(
     settings, state, shop_preview, monkeypatch
 ):

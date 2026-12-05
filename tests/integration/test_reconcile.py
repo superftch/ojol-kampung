@@ -248,6 +248,7 @@ def test_idle_search_requires_two_distinct_stable_observations(
 
 @pytest.mark.parametrize("age_minutes", [2, 20])
 @pytest.mark.parametrize("matching_route", [True, False])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_reconcile_claim_requires_exact_receipt_and_never_replays_or_double_books(
     settings, state, monkeypatch, age_minutes, matching_route
 ):
@@ -295,6 +296,7 @@ async def test_reconcile_claim_requires_exact_receipt_and_never_replays_or_doubl
 
 
 @pytest.mark.parametrize("phase", ["complete", "delivering", "idle"])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_reconciled_search_hands_off_current_trip_without_claiming_early_or_replaying(
     settings, search_before, monkeypatch, phase
 ):

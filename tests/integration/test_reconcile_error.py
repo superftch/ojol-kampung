@@ -136,6 +136,7 @@ def test_worker_reconcile_error_saves_pending_action_references(settings, purcha
     assert archive.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_purchase_outside_verification_window_stays_uncertain(purchase_error, capsys):
     journal, action, other, after, details = purchase_error
     after = after.model_copy(update={"observed_at": after.observed_at + timedelta(minutes=10)})

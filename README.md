@@ -282,8 +282,10 @@ uv sync --frozen
 uv run ruff check .
 uv run ruff format --check .
 uv run python scripts/test.py --prepare
-uv run python scripts/test.py           # Cakupan fitur web cepat (~3.5 detik, 264 pengujian)
-uv run python scripts/test.py --all     # Seluruh test suite (771 pengujian)
+uv run python scripts/test.py           # Area web (cepat)
+uv run python scripts/test.py --area worker            # Satu area; boleh "worker,ledger" atau diulang
+uv run python scripts/test.py --list-areas             # Daftar area: web, worker, http, extension-link, ledger, gameplay, tooling
+uv run python scripts/test.py --all     # Seluruh test suite (~913 pengujian, ~8 detik)
 docker build --target test -t ojol-kampung:test .
 ```
 

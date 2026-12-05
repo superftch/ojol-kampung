@@ -204,6 +204,7 @@ async def test_study_transport_loss_never_replays_post(
     assert len([request for request in api.calls if request.method == "POST"]) == 1
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_house_material_is_bought_and_applied_even_when_not_service(
     api, world, settings, monkeypatch
 ):
@@ -592,6 +593,7 @@ def _kendara_posts(world, pilihan):
     world["post_responses"] = {"/api/ojol": respond}
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_job_action_otomatis_mode_tawar_picks_highest_fare_regardless_of_distance(api, world):
     world["ojol"]["pakai"] = {"bensin": 5, "kendaraan": 2, "kuota": 4}
     _kendara_posts(
@@ -610,6 +612,7 @@ async def test_job_action_otomatis_mode_tawar_picks_highest_fare_regardless_of_d
     ]
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_job_action_kendara_mode_tawar_picks_highest_fare(api, world):
     world["ojol"]["pakai"] = {"bensin": 5, "kendaraan": 2, "kuota": 4}
     _kendara_posts(
@@ -897,6 +900,7 @@ async def test_invalid_sleep_schedule_cannot_allow_job_post(api, world, field, v
     assert all(request.method == "GET" for request in api.calls)
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_sleep_during_purchase_preflight_waits_without_post_or_uncertain_ledger(
     api, world, settings, monkeypatch
 ):
@@ -960,6 +964,7 @@ def setup_food_catalog(world):
     )
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_worker_buys_best_value_for_food_then_returns_to_ojol(
     api, world, settings, monkeypatch
 ):
@@ -1375,6 +1380,7 @@ async def test_purchase_uses_fresh_observed_item_and_single_request_id(api):
 
 
 @pytest.mark.parametrize("change", [{"balanceMilli": 20250}, {"configVersion": "fixture-v2"}])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_state_change_during_catalog_read_rejects_without_locking_journal(
     api, world, settings, monkeypatch, change
 ):
@@ -1677,6 +1683,7 @@ async def test_http_ui_blocks_live_snapshot_in_testing(settings):
 
 
 @pytest.mark.parametrize("preferred", [False, True])
+@pytest.mark.usefixtures("virtual_clock")
 async def test_http_controller_keeps_pending_request_id_and_books_once(
     api, world, settings, preferred, monkeypatch
 ):
@@ -1740,6 +1747,7 @@ async def test_http_controller_keeps_pending_request_id_and_books_once(
         journal.close()
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_controller_prefers_cheapest_and_randomizes_equal_non_akademis_shops(
     api, world, settings, monkeypatch
 ):
@@ -2828,6 +2836,7 @@ async def test_penampilan_fallback_kampung_sebelah(api, world):
     assert any(b.get("item") == "potong-rambut" for b in bought)
 
 
+@pytest.mark.usefixtures("virtual_clock")
 async def test_ojol_failure_continues_auto_kebutuhan(api, world, settings):
     from app.modules.worker.settings import auto_flags
 
