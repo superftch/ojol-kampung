@@ -8,6 +8,19 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.2.1] — Extension v5.2.1 — 2026-12-05
+
+Naik PATCH: perbaikan bug tanpa fitur baru, perubahan breaking, atau perubahan protokol lobby
+(`LOBBY_PROTOCOL_VERSION` tetap, izin `manifest` tidak berubah).
+
+### Diperbaiki
+- **Sambung ulang otomatis ke ojol.jnck.pl**: semua request extension ke server (Kebutuhan/Otomatis, akun web,
+  config OTA, update check, statistik diving, upload futsal, lobby Mancing) kini mencoba ulang galat sementara
+  (Cloudflare 52x, 502/504, jaringan putus) dengan exponential backoff + jitter, maksimal ~20 dtk per request.
+  Request yang tidak aman diulang (POST lobby/telemetri) hanya diulang bila Cloudflare memastikan request belum
+  sampai ke server. Pesan galat Cloudflare tidak lagi muncul di log; gantinya "Server unavailable. Try again
+  shortly." WebSocket relay & lobby tetap memakai backoff sambung ulangnya sendiri.
+
 ## [5.2.0] — Extension v5.2.0 — 2026-12-05
 
 Naik MINOR: fitur baru yang terlihat pengguna (`Activities -> Usaha` lengkap dengan filter `Below Tahap 4`,
