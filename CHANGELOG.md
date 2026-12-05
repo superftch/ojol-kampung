@@ -8,6 +8,11 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.0.1] — Extension v5.0.1 — 2026-12-05
+
+Naik PATCH: perbaikan perilaku auto-hunt Berburu tanpa fitur baru. Tidak ada izin extension baru; protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
 ### Diubah
 - **Auto-hunt Berburu melewati satwa di seberang sungai**: satwa yang terpisah sungai dari warga tidak lagi dipilih
   sebagai target, termasuk saat tepi terdekatnya masih dalam jarak tembak, karena bangkainya tidak bisa diambil.
