@@ -25,14 +25,14 @@ test("Kerja: Kantor tutup = satu baris ketersediaan (alasan + jam buka), bukan d
   });
   assert.equal(view.progressText, null);
   assert.match(view.progressHtml, /class="ks-kerja-avail" data-state="closed"/);
-  assert.match(view.progressHtml, /Kantor &lt;tutup&gt;<\/span> · opens in ~\S+/, "teks server di-escape; jam buka di baris yang sama");
+  assert.match(view.progressHtml, /Kantor &lt;tutup&gt;<\/span><span class="ks-kerja-opens">Opens in ~[^<]+<\/span>/, "teks server di-escape; jam buka di baris sendiri di bawah alasan");
   assert.match(view.jobHtml, /<b>Bank<\/b>/, "baris pekerjaan tetap nama Kantor");
 
   // Status eksekusi saat diam menjelaskan perilaku Start yang sudah ada, tanpa mengulang alasan tutup.
   assert.equal(kerjaContent.KERJA_STATUS.closedIdle(true), "Start waits for office hours, then works.");
   assert.match(kerjaContent.KERJA_STATUS.closedIdle(false), /^Start stops right away while the Kantor is closed\. Turn on Wait for office hours in Advanced/);
   for (const s of [kerjaContent.KERJA_STATUS.closedIdle(true), kerjaContent.KERJA_STATUS.closedFor, kerjaContent.KERJA_STATUS.closedStopped]) {
-    assert.doesNotMatch(s, /opens in/, "jam buka hanya di baris ketersediaan");
+    assert.doesNotMatch(s, /opens in/i, "jam buka hanya di baris ketersediaan");
   }
 });
 

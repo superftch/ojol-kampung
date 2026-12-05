@@ -618,6 +618,10 @@
   padding: 12px 0 0;
 }
 .ks-hud--workspace > .ks-hud__body > .ks-hud__tabs { flex: none; margin-inline: 12px; }
+/* Notices above the tabs (web account, update): same side inset as the tabs and a gap before them. */
+.ks-hud--workspace > .ks-hud__body > :is(#ks-ws-web, #ks-ws-update) { flex: none; margin: 0 12px 10px; }
+.ks-hud--workspace > .ks-hud__body > :is(#ks-ws-web, #ks-ws-update) .kp-callout > div > b { display: block; margin-bottom: 2px; }
+.ks-hud--workspace > .ks-hud__body > #ks-ws-web .kp-callout > div > .ks-hud__small { margin-top: 4px; }
 .ks-hud--workspace > .ks-hud__body > [role="tabpanel"] {
   flex: 1 1 auto;
   min-height: 0;
@@ -912,7 +916,11 @@
 .ks-hud details.ks-hud__logs > summary { font-weight: var(--kp-fw-regular); font-size: var(--kp-fs-meta); color: var(--kp-text-muted); }
 .ks-hud details.ks-hud__logs[open] > summary { color: var(--kp-text); }
 /* Kerja (R6.3D): Kantor availability (open/closed) is its own line, separate from the execution status. */
-.ks-hud .ks-kerja-avail { display: inline-flex; align-items: center; gap: var(--kp-space-2); font-weight: var(--kp-fw-strong); color: var(--kp-wait-text); }
+.ks-hud #ks-kerja-job { display: grid; gap: 2px; }
+.ks-hud #ks-kerja-progress:has(.ks-kerja-avail) { display: grid; gap: 2px; }
+.ks-hud #ks-kerja-session { margin-top: var(--kp-space-3); }
+.ks-hud .ks-kerja-avail { display: flex; align-items: flex-start; gap: var(--kp-space-2); font-weight: var(--kp-fw-strong); color: var(--kp-wait-text); }
+.ks-hud .ks-kerja-avail .kp-icon { flex: none; margin-top: 1px; }
 .ks-hud .ks-kerja-avail[data-state="open"] { color: var(--kp-run-text); }
 .ks-hud__actions--tools { grid-template-columns: 1fr auto auto; }
 .ks-hud__actions--tools > .ks-hud__primary { grid-column: auto; }

@@ -41,7 +41,7 @@ export const KERJA_TEXT = {
   jobSignedOut: "Job status is unavailable while signed out",
   open: "Open",
   closedShort: "Closed",
-  opensIn: (duration: string): string => `opens in ~${duration}`,
+  opensIn: (duration: string): string => `Opens in ~${duration}`,
   unavailable: "Kerja isn't available on this page. It works everywhere except Mancing, Diving, Berburu and Airsoft, or while it's running."
 } as const;
 
@@ -189,10 +189,11 @@ export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKa
     const prof = typeof saya.profesi === "string" ? saya.profesi : "";
     const jam = isRecord(kantor.jam) ? kantor.jam : {};
     const jamTxt = jam.from && jam.to ? formatTimeRangeWib(String(jam.from), String(jam.to)) : "";
+    // Nama Kantor di baris sendiri; profesi & jam kerja satu baris meta di bawahnya.
+    const metaTxt = [prof, jamTxt].filter(Boolean).join(" · ");
     const jobHtml =
       `<b>${escapeHtml(fac)}</b>` +
-      (prof ? ` · <span class="ks-hud__meta">${escapeHtml(prof)}</span>` : "") +
-      (jamTxt ? ` <span class="ks-hud__meta">${escapeHtml(jamTxt)}</span>` : "");
+      (metaTxt ? `<span class="ks-hud__meta">${escapeHtml(metaTxt)}</span>` : "");
     if ("summary" in plan) {
       const s = plan.summary;
       const sesiTxt = s.sesi.enabled
@@ -206,10 +207,10 @@ export function describeJob(state: Pick<KerjaHudState, "activeJobMode" | "lastKa
         sessionText
       };
     }
-    // R6.3D: availability (closed/holiday + opening time) on one line, apart from the execution status line.
+    // R6.3D: availability (closed/holiday + opening time), apart from the execution status line.
     const alasan = typeof kantor.alasan === "string" && kantor.alasan ? kantor.alasan : null;
     const label = alasan ?? (kantor.libur ? KERJA_TEXT.holiday : KERJA_TEXT.closed);
-    const opens = plan.type === "closed" ? ` · ${KERJA_TEXT.opensIn(formatDurationShort(plan.waitSec))}` : "";
+    const opens = plan.type === "closed" ? `<span class="ks-kerja-opens">${KERJA_TEXT.opensIn(formatDurationShort(plan.waitSec))}</span>` : "";
     const progressHtml = `<span class="ks-kerja-avail" data-state="closed">${icon("locked", { size: "sm" })}${escapeHtml(label)}</span>${opens}`;
     return { jobHtml, jobText: null, progressHtml, progressText: null, sessionText };
   }

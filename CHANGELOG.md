@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diperbaiki
+- **Workspace › pemberitahuan di atas tab** (sesi web kedaluwarsa, onboarding/pairing, update): kini sejajar
+  dengan inset 12px tab dan konten, diberi jarak sebelum tab, dan judulnya di baris sendiri agar lebih mudah dibaca.
+- **Kerja › kartu pekerjaan**: nama Kantor di baris sendiri, profesi · jam kerja satu baris meta di bawahnya;
+  alasan tutup/libur dan "Opens in ~…" kini di baris terpisah (ikon kunci rata atas), statistik sesi diberi jarak.
+
 ## [5.3.0] — Extension v5.3.0 — 2026-12-05
 
 Naik MINOR: fitur baru yang terlihat pengguna (tab **Otomatis** di aktivitas Ojol untuk Auto Ojol web) dan aturan

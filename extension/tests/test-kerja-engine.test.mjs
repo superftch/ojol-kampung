@@ -356,7 +356,7 @@ test("Auto-Kerja validasi data tak tepercaya", async (t) => {
     // R6.3D: availability line (label + opening time), separate from the execution status.
     assert.equal(closed.progressText, null);
     assert.match(closed.progressHtml, /data-state="closed"/);
-    assert.match(closed.progressHtml, /Kantor holiday<\/span> · opens in ~/);
+    assert.match(closed.progressHtml, /Kantor holiday<\/span><span class="ks-kerja-opens">Opens in ~/);
   });
 
 });
