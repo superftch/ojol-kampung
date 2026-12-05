@@ -67,6 +67,8 @@ test("Kebutuhan: state server divalidasi (data tidak tepercaya)", () => {
   assert.deepEqual(plain(state.keepRunning), { kebutuhan: true, ojol: true }, "tanpa setelan: tetap jalan (perilaku lama)");
   const keep = parseRemoteState({ ...SERVER_STATE, keep_running: { kebutuhan: false, ojol: "no" } });
   assert.deepEqual(plain(keep.keepRunning), { kebutuhan: false, ojol: true }, "hanya false literal yang menjeda");
+  assert.deepEqual(plain(state.session), { kebutuhan: false, ojol: false });
+  assert.deepEqual(plain(parseRemoteState({ ...SERVER_STATE, session: { ojol: true, kebutuhan: 1 } }).session), { kebutuhan: false, ojol: true });
 });
 
 test("Kebutuhan: status eksekusi & teks mengikuti server dan tautan tab", () => {

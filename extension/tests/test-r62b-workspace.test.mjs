@@ -238,3 +238,66 @@ test("R6.2B registri: Ojol & Kerja di dalam workspace tanpa switch visibilitas; 
   assert.deepEqual(HUD_PANELS.find((x) => x.id === "ojol").posKeys, ["ks_hud_pos_ojol"]);
   assert.deepEqual(HUD_PANELS.find((x) => x.id === "kerja").posKeys, ["ks_auto_kerja_hud_pos"]);
 });
+
+test("Ojol tab Otomatis: Start/Stop worker web, Connect saat belum tertaut, satu pengemudi per akun", async () => {
+  const env = sandboxFor("/", { fetch: async () => json(200, { bars: { bensin: 42, kendaraan: 80, kuota: 12 } }) });
+  const sent = [];
+  const last = () => JSON.parse(JSON.stringify(sent.at(-1)));
+  let server = { ojol: false, keep: true, session: false };
+  let linked = true;
+  env.sandbox.chrome.runtime.sendMessage = (message, cb) => {
+    sent.push(message);
+    if (message.type !== "ks_kebutuhan_remote") { cb?.({ state: { mode: "pairing" } }); return; }
+    // Server: Start extension dengan keep-running OFF = sesi game; Stop melepas sesi; keep ON melepas sesi.
+    if (message.action === "ojol") server = { ...server, ojol: message.enabled, session: message.enabled && !server.keep };
+    if (message.action === "keep") server = { ...server, keep: message.enabled, session: message.enabled ? false : server.session };
+    cb?.(linked
+      ? { ok: true, issue: null, state: { account: { name: "T" }, worker: server.ojol ? "running" : "stopped", flags: { ojol: server.ojol },
+        keep_running: { ojol: server.keep }, session: { ojol: server.session }, bars: { bensin: 70, kendaraan: 50, kuota: 30 } } }
+      : { ok: false, issue: "unlinked" });
+  };
+  const rt = startWorkspaceFeature("features/ojol/content.ts", "ojol", env);
+  rt.mount();
+  await settle();
+  assert.deepEqual(intervals(env), [550], "polling server ikut loop mesin, tanpa interval kedua");
+  assert.equal(rt.el("ks-ojol-panel-kendarai").hidden, false, "tab bawaan: Kendarai");
+  assert.equal(rt.el("ks-ojol-panel-otomatis").hidden, true);
+
+  rt.el("ks-ojol-tab-otomatis").onclick();
+  await settle();
+  assert.equal(rt.el("ks-ojol-panel-otomatis").hidden, false);
+  assert.equal(rt.el("ks-ojol-panel-kendarai").hidden, true);
+  assert.equal(rt.el("ks-ojol-web-btn").textContent, "Start");
+  assert.equal(rt.el("ks-ojol-web-val-bensin").textContent, "70%", "meter dari server");
+
+  rt.el("ks-ojol-web-btn").onclick();
+  await settle();
+  assert.deepEqual(last(), { type: "ks_kebutuhan_remote", action: "ojol", enabled: true });
+  assert.equal(rt.el("ks-ojol-web-btn").textContent, "Stop");
+  assert.equal(rt.el("ks-ojol-btn-start").disabled, true, "Kendarai terkunci selama Otomatis berjalan");
+
+  rt.el("ks-ojol-web-keep").checked = false;
+  rt.el("ks-ojol-web-keep").onchange();
+  await settle();
+  assert.deepEqual(last(), { type: "ks_kebutuhan_remote", action: "keep", target: "ojol", enabled: false });
+  assert.equal(rt.el("ks-ojol-web-keep").checked, false);
+
+  rt.el("ks-ojol-web-btn").onclick();
+  await settle();
+  assert.deepEqual(last(), { type: "ks_kebutuhan_remote", action: "ojol", enabled: false }, "Stop di sini = stop di web");
+  assert.equal(rt.el("ks-ojol-btn-start").disabled, false);
+
+  rt.el("ks-ojol-web-btn").onclick(); // keep-running OFF -> sesi game
+  await settle();
+  assert.equal(toneText(rt.el("ks-ojol-web-status")), "Running while the game is open. Closing the game stops it.");
+  rt.el("ks-ojol-web-btn").onclick();
+  await settle();
+
+  linked = false;
+  env.setStored("ks_web_state", { mode: "unset" }); // Disconnect di tab lain -> baca ulang
+  await settle();
+  assert.equal(rt.el("ks-ojol-web-btn").textContent, "Connect", "belum tertaut: Connect dulu");
+  rt.el("ks-ojol-web-btn").onclick();
+  assert.deepEqual(last(), { type: "ks_web_account", action: "pairStart" });
+  rt.stop();
+});

@@ -25,7 +25,7 @@ from app.modules.notifications.service import queue_error, queue_notice
 from app.modules.worker.capacity import WorkerCapacityError
 from app.modules.worker.jaga_settings import wake_jaga_worker
 from app.modules.worker.maintenance import GAME_COMMANDS, SCHEDULE_FILE, held_window
-from app.modules.worker.settings import auto_flags, set_auto_flag
+from app.modules.worker.settings import auto_flags, set_auto_flag, set_game_session
 from app.modules.worker.status import (
     build_account_summary,
     format_auto_needs_summary,
@@ -42,6 +42,16 @@ def _relay_socket(runtime_dir):
     from app.modules.worker.supervisor import get_relay_socket_path
 
     return get_relay_socket_path(runtime_dir)
+
+
+# Perintah Start/Stop manual -> fitur yang penanda sesi gamenya dilepas.
+SESSION_COMMANDS = {
+    "run": ("ojol",),
+    "stop_ojol": ("ojol",),
+    "run_kebutuhan": ("kebutuhan",),
+    "stop_kebutuhan": ("kebutuhan",),
+    "stop": ("ojol", "kebutuhan"),
+}
 
 
 class ControlService:
@@ -185,6 +195,11 @@ class ControlService:
             return f"{self.public_url()}{self.url_prefix}/access/{ticket}"
 
     async def command(self, command, *, auto_start=False, mode=None):
+        if not auto_start:
+            # Start/Stop manual (web, Telegram, atau extension) menggantikan run sesi game sebelumnya;
+            # extension menandai ulang sesinya sendiri setelah perintah ini bila keep-running OFF.
+            for key in SESSION_COMMANDS.get(command, ()):
+                set_game_session(self.settings.runtime_dir, key, None)
         if (
             command in GAME_COMMANDS
             and (maintenance := held_window(self.maintenance_file))

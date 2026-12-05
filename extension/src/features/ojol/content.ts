@@ -33,15 +33,88 @@ import {
 } from "./engine.ts";
 import { DEFAULT_SHOPS, buyShopItem } from "./shops.ts";
 import {
-  OJOL_TEXT, createOjolHud, mountOjolWorkspaceView,
-  type OjolHudController, type OjolHudHandlers, type OjolHudState, type OjolViewModel
+  OJOL_TEXT, createOjolHud, initialOjolWebView, mountOjolWorkspaceView,
+  type OjolHudController, type OjolHudHandlers, type OjolHudState, type OjolTab, type OjolViewModel, type OjolWebView
 } from "./hud.ts";
+import type { KebutuhanLinkIssue, KebutuhanRemoteResult } from "../../core/messaging/contract.ts";
+import { WEB_STATE_KEY } from "../../shared/web-account.ts";
+import { parseRemoteState, type KebutuhanRemoteState } from "../kebutuhan/engine.ts";
 import { createViewStore, type ViewStore } from "../../shared/view-store.ts";
 import { workspaceHost, type WorkspaceActivityHandle, type WorkspaceHost } from "../../shared/workspace/host.ts";
 
 const CONFIG_KEY = "ks_ojol_config";
 const STATS_KEY = "ks_ojol_stats";
 const HUD_VISIBLE_KEY = "ks_ojol_hud_visible";
+/** Tab mode terakhir (Kendarai/Otomatis). */
+const TAB_KEY = "ks_ojol_tab";
+/** State Auto Ojol server dibaca ulang tiap 15 dtk saat tab Otomatis aktif, tiap menit bila tidak. */
+const WEB_POLL_MS = 15000;
+const WEB_IDLE_POLL_MS = 60000;
+const PAIR_POLL_MS = 3000;
+
+/** Teks status tab Otomatis (Auto Ojol worker server). */
+export const OJOL_WEB_STATUS = {
+  unlinked: "Otomatis runs on the server and needs your ojol.jnck.pl account. Press Connect.",
+  connecting: "Approve the connection in the tab that opened.",
+  unverified: "Your web account is waiting for admin approval.",
+  account: "This game account isn't synced with the web. Sync the cookie in Settings › About.",
+  offline: "Can't reach the server. Retrying…",
+  stopped: "Stopped. Press Start to run Ojol on the server.",
+  starting: "Starting on the server…",
+  running: "Running on the server in Otomatis mode.",
+  gameSession: "Running while the game is open. Closing the game stops it.",
+  asleep: "Character is asleep. Ojol waits until they wake up.",
+  started: "Otomatis started on the server.",
+  stoppedLog: "Otomatis stopped on the server.",
+  keepOn: "Otomatis keeps running when the game is closed.",
+  keepOff: "Otomatis pauses while the game is closed.",
+  failed: (error: string): string => `Couldn't update Otomatis: ${error}`,
+  cycleError: "Couldn't update Otomatis. Try again."
+} as const;
+
+const isOjolTab = (v: unknown): v is OjolTab => v === "kendarai" || v === "otomatis";
+
+function readTab(): OjolTab {
+  try {
+    const v = localStorage.getItem(TAB_KEY);
+    return isOjolTab(v) ? v : "kendarai";
+  } catch {
+    return "kendarai";
+  }
+}
+
+/** View model tab Otomatis dari state server + kondisi tautan. */
+export function ojolWebView(remote: KebutuhanRemoteState | null, issue: KebutuhanLinkIssue, busy: boolean): OjolWebView {
+  const running = remote?.ojolForced === true;
+  let status: { text: string; tone?: Tone };
+  if (issue === "unlinked") status = { text: OJOL_WEB_STATUS.unlinked, tone: "warn" };
+  else if (issue === "unverified") status = { text: OJOL_WEB_STATUS.unverified, tone: "warn" };
+  else if (issue === "account") status = { text: OJOL_WEB_STATUS.account, tone: "warn" };
+  else if (!remote) status = issue === "offline" ? { text: OJOL_WEB_STATUS.offline, tone: "warn" } : { text: MESSAGE.readyPressStart };
+  else if (!running) status = { text: OJOL_WEB_STATUS.stopped };
+  else if (remote.worker === "starting") status = { text: OJOL_WEB_STATUS.starting, tone: "wait" };
+  else if (remote.asleep) status = { text: OJOL_WEB_STATUS.asleep, tone: "wait" };
+  else if (remote.session.ojol) status = { text: OJOL_WEB_STATUS.gameSession, tone: "ok" };
+  else status = { text: OJOL_WEB_STATUS.running, tone: "ok" };
+  const runState: ExecutionState = !running ? "ready" : remote?.worker !== "running" || remote.asleep ? "waiting" : "running";
+  return {
+    running,
+    runState,
+    statusMessage: status.text,
+    statusTone: status.tone,
+    bars: { bensin: remote?.bars.bensin ?? null, kondisi: remote?.bars.kendaraan ?? null, kuota: remote?.bars.kuota ?? null },
+    keepRunning: remote?.keepRunning.ojol ?? true,
+    canControl: !busy && remote !== null && issue !== "unlinked" && issue !== "account" && issue !== "unverified",
+    needsConnect: issue === "unlinked"
+  };
+}
+
+/** Mode akun web dari balasan ks_web_account (tidak tepercaya). */
+function webMode(res: unknown): string | null {
+  const state = typeof res === "object" && res !== null ? (res as Record<string, unknown>).state : null;
+  const mode = typeof state === "object" && state !== null ? (state as Record<string, unknown>).mode : null;
+  return typeof mode === "string" ? mode : null;
+}
 const TICK_MS = 550;
 
 type OjolPhase = "IDLE" | "SEARCHING" | "SELECTING" | "DRIVING" | "ARRIVED" | "CLAIMING" | "COOLDOWN" | "WAITING_TURUN" | "WAITING_VERIFICATION";
@@ -83,7 +156,8 @@ const NEED_LABEL: Record<KebutuhanNeed["name"], string> = { bensin: "Bensin", ko
 export const OJOL_STATUS = {
   started: "Started.",
   stopped: "Stopped.",
-  webOjolRunning: "Auto Ojol is already running on the server. Turn it off in Kebutuhan › Auto Ojol (web) first.",
+  // ui-text-allow: "Otomatis" = nama mode Ojol di game (istilah game, sama seperti Kendarai).
+  webOjolRunning: "Otomatis is already running on the server. Stop it in the Otomatis tab first.",
   lookingForOrders: "Looking for orders or checking the current trip…",
   refilling: (label: string): string => `Refilling ${label}…`,
   refilled: (label: string, shop: string): string => `${label} refilled at ${shop}.`,
@@ -180,12 +254,16 @@ export function start(options: OjolStartOptions = {}): () => void {
         state: {
           autoOjol: false, runState: "ready", autoKebutuhan: config.autoKebutuhan, statusMessage: MESSAGE.readyPressStart,
           ordersCompleted: stats.ordersCompleted, totalEarnedKoin: stats.totalEarnedKoin, lastRoute: "–", bars: UNKNOWN_OJOL_BARS,
-          minBensin: config.minBensin, minKondisi: config.minKondisi, minKuota: config.minKuota
+          minBensin: config.minBensin, minKondisi: config.minKondisi, minKuota: config.minKuota,
+          tab: readTab(), web: initialOjolWebView(MESSAGE.readyPressStart)
         },
         logs: []
       });
       const proxy: OjolHudHandlers = {
         onToggleRun: () => link?.impl?.onToggleRun(),
+        onSelectTab: (tab) => link?.impl?.onSelectTab(tab),
+        onWebStartStop: () => link?.impl?.onWebStartStop(),
+        onToggleKeepRunning: (enabled) => link?.impl?.onToggleKeepRunning(enabled),
         onOpenSheet: () => link?.impl?.onOpenSheet(),
         onToggleAutoKebutuhan: (enabled) => link?.impl?.onToggleAutoKebutuhan(enabled),
         onClose: () => {}
@@ -280,9 +358,19 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   let routeEligible = isOjolEligiblePath(window.location.pathname);
   const available = (): boolean => routeEligible || ojolConfig.autoOjol;
 
+  // --- Tab Otomatis: Auto Ojol worker server -------------------------------------------------------
+  let tab: OjolTab = readTab();
+  let webRemote: KebutuhanRemoteState | null = null;
+  let webIssue: KebutuhanLinkIssue = null;
+  let webBusy = false;
+  let lastWebRefreshAt = 0;
+
   function updateHUDView(): void {
-    const runState: ExecutionState = !ojolConfig.autoOjol ? "ready" : waiting ? "waiting" : "running";
-    reportRun(runState);
+    const localState: ExecutionState = !ojolConfig.autoOjol ? "ready" : waiting ? "waiting" : "running";
+    const web = ojolWebView(webRemote, webIssue, webBusy);
+    // Popup: Ojol dianggap berjalan bila salah satu mode aktif.
+    reportRun(localState !== "ready" ? localState : web.runState);
+    const runState = localState;
     const state: OjolHudState = {
       autoOjol: ojolConfig.autoOjol,
       runState,
@@ -295,7 +383,9 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
       bars: displayBars,
       minBensin: ojolConfig.minBensin,
       minKondisi: ojolConfig.minKondisi,
-      minKuota: ojolConfig.minKuota
+      minKuota: ojolConfig.minKuota,
+      tab,
+      web
     };
     hud?.update(state);
     if (link) {
@@ -429,24 +519,19 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   // dibaca lewat jalur Kebutuhan (butuh akun web tertaut); tanpa tautan/galat, Ojol tab ini tetap berjalan.
   function stopIfWebOjolRunning(): void {
     if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
-    try {
-      chrome.runtime.sendMessage({ type: "ks_kebutuhan_remote", action: "state" }, (res: unknown) => {
-        void chrome.runtime.lastError;
-        if (life.disposed || !ojolConfig.autoOjol) return;
-        const result = typeof res === "object" && res !== null ? (res as Record<string, unknown>) : null;
-        const state = result?.ok === true && typeof result.state === "object" && result.state !== null ? (result.state as Record<string, unknown>) : null;
-        const flags = state && typeof state.flags === "object" && state.flags !== null ? (state.flags as Record<string, unknown>) : null;
-        if (flags?.ojol !== true) return;
-        ojolConfig.autoOjol = false;
-        saveSettings();
-        setAutopilot(false, true);
-        waiting = false;
-        addLog(OJOL_STATUS.webOjolRunning, "warn");
-        setStatus(OJOL_STATUS.webOjolRunning, "warn");
-        applyHudVisibility();
-        updateHUDView();
-      });
-    } catch { /* konteks extension tidak valid */ }
+    lastWebRefreshAt = Date.now();
+    void sendRemote({ action: "state" }).then((result) => {
+      applyWeb(result);
+      if (life.disposed || !ojolConfig.autoOjol || webRemote?.ojolForced !== true) return;
+      ojolConfig.autoOjol = false;
+      saveSettings();
+      setAutopilot(false, true);
+      waiting = false;
+      addLog(OJOL_STATUS.webOjolRunning, "warn");
+      setStatus(OJOL_STATUS.webOjolRunning, "warn");
+      applyHudVisibility();
+      updateHUDView();
+    });
   }
 
   // Buka sheet kerja atau ojol
@@ -743,8 +828,105 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
     applyHudVisibility();
   });
 
+  function sendRemote(request: Record<string, unknown>): Promise<KebutuhanRemoteResult | null> {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: "ks_kebutuhan_remote", ...request }, (response: unknown) => {
+          void chrome.runtime.lastError;
+          resolve(typeof response === "object" && response !== null ? (response as KebutuhanRemoteResult) : null);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function applyWeb(result: KebutuhanRemoteResult | null): boolean {
+    if (life.disposed) return false;
+    if (!result) {
+      webIssue = "offline";
+      updateHUDView();
+      return false;
+    }
+    webIssue = result.issue;
+    const parsed = result.ok ? parseRemoteState(result.state) : null;
+    if (parsed) webRemote = parsed;
+    else if (!result.ok && result.message) addLog(OJOL_WEB_STATUS.failed(result.message), "warn");
+    updateHUDView();
+    return Boolean(parsed);
+  }
+
+  async function refreshWeb(): Promise<void> {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+    // Waktu percobaan (bukan keberhasilan): galat dicoba lagi pada interval poll berikutnya.
+    lastWebRefreshAt = Date.now();
+    applyWeb(await sendRemote({ action: "state" }));
+  }
+
+  async function controlWeb(request: Record<string, unknown>, okLog: string): Promise<void> {
+    if (webBusy) return;
+    webBusy = true;
+    updateHUDView();
+    try {
+      if (applyWeb(await sendRemote(request))) addLog(okLog, "ok");
+    } catch {
+      addLog(OJOL_WEB_STATUS.cycleError, "fail");
+    } finally {
+      webBusy = false;
+      updateHUDView();
+    }
+  }
+
+  let pairPollPending = false;
+  function schedulePairPoll(): void {
+    if (pairPollPending || life.disposed) return;
+    pairPollPending = true;
+    life.timeout(() => {
+      pairPollPending = false;
+      if (life.disposed || webIssue !== "unlinked") return;
+      try {
+        chrome.runtime.sendMessage({ type: "ks_web_account", action: "pairPoll" }, (res: unknown) => {
+          void chrome.runtime.lastError;
+          const mode = webMode(res);
+          if (mode === "pairing") schedulePairPoll();
+          else if (mode === "linked") void refreshWeb();
+        });
+      } catch { /* konteks extension tidak valid */ }
+    }, PAIR_POLL_MS);
+  }
+
   const handlers: OjolHudHandlers = {
     onToggleRun: () => toggleAutoOjol(),
+    onSelectTab(next) {
+      if (next === tab) return;
+      tab = next;
+      try { localStorage.setItem(TAB_KEY, next); } catch { /* storage diblokir */ }
+      updateHUDView();
+      if (next === "otomatis" && Date.now() - lastWebRefreshAt >= 3000) void refreshWeb();
+    },
+    onWebStartStop() {
+      if (webIssue === "unlinked") {
+        try {
+          chrome.runtime.sendMessage({ type: "ks_web_account", action: "pairStart" }, (res: unknown) => {
+            void chrome.runtime.lastError;
+            if (webMode(res) === "pairing") schedulePairPoll();
+          });
+          addLog(OJOL_WEB_STATUS.connecting, "info");
+        } catch {
+          addLog(OJOL_WEB_STATUS.cycleError, "fail");
+        }
+        return;
+      }
+      const running = webRemote?.ojolForced === true;
+      if (!running && ojolConfig.autoOjol) {
+        addLog(OJOL_TEXT.stopOtherFirst, "warn");
+        return;
+      }
+      void controlWeb({ action: "ojol", enabled: !running }, running ? OJOL_WEB_STATUS.stoppedLog : OJOL_WEB_STATUS.started);
+    },
+    onToggleKeepRunning(enabled) {
+      void controlWeb({ action: "keep", target: "ojol", enabled }, enabled ? OJOL_WEB_STATUS.keepOn : OJOL_WEB_STATUS.keepOff);
+    },
     onOpenSheet: () => openOjolSheet(),
     onToggleAutoKebutuhan() {
       // Dipaksa selama Auto Ojol jalan (sama dengan web); toggle hanya menampilkan status.
@@ -796,9 +978,25 @@ function runOjol(life: Lifecycle, link: WorkspaceLink | null): void {
   function init(): void {
     if (life.disposed) return;
     mountHUD();
-    // Ojol tersimpan menyala dari sesi lalu: jangan ikut jalan bila Auto Ojol web sudah aktif.
-    if (ojolConfig.autoOjol) stopIfWebOjolRunning();
-    life.interval(() => { void tickAutoOjol(); }, TICK_MS);
+    // Satu loop mesin: polling state server tab Otomatis ikut tick (tanpa interval kedua).
+    const webEnabled = typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function";
+    life.interval(() => {
+      void tickAutoOjol();
+      if (webEnabled && lastWebRefreshAt > 0 && Date.now() - lastWebRefreshAt >= (tab === "otomatis" ? WEB_POLL_MS : WEB_IDLE_POLL_MS)) void refreshWeb();
+    }, TICK_MS);
+    // Tab Otomatis: state server + baca ulang saat Connect/Disconnect/Sync cookie di tab mana pun.
+    if (webEnabled) {
+      // Ojol tersimpan menyala dari sesi lalu: jangan ikut jalan bila Auto Ojol web sudah aktif.
+      if (ojolConfig.autoOjol) stopIfWebOjolRunning();
+      else void refreshWeb();
+      if (chrome.storage?.onChanged) {
+        const onWebState = (changes: Record<string, chrome.storage.StorageChange>, area: string): void => {
+          if (area === "local" && changes[WEB_STATE_KEY]) void refreshWeb();
+        };
+        chrome.storage.onChanged.addListener(onWebState);
+        life.add(() => chrome.storage.onChanged.removeListener(onWebState));
+      }
+    }
   }
 
   if (document.readyState === "loading") {

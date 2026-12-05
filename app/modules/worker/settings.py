@@ -1,6 +1,6 @@
 import json
 
-from app.core.models import NEEDS, STUDY_LABELS, Resource
+from app.core.models import STUDY_LABELS, Resource
 from app.core.storage import write_private
 
 AUTO_LABELS = {
@@ -92,13 +92,16 @@ def should_maintain_online_presence(flags: dict) -> bool:
     return flags.get("ojol") is True or bool(flags.get("kerja"))
 
 
-# "Tetap jalan saat game ditutup" per fitur web (diatur dari panel extension). Default True = perilaku lama:
-# worker server tetap berjalan walau tidak ada tab game. Disimpan terpisah dari auto-settings.json agar tidak
-# terbaca sebagai flag Auto (any(flags.values()) dsb.).
+# "Tetap jalan saat game ditutup" per fitur web (setelan panel extension). Default True. Aturan status:
+# - Start/Stop dari web selalu menang dan tidak pernah terikat game.
+# - Start dari extension dengan keep-running ON = sama dengan Start di web.
+# - Start dari extension dengan keep-running OFF = "sesi game": hanya berjalan selama game dibuka; saat game
+#   ditutup worker benar-benar menghentikannya (flag Auto dimatikan) dan tidak menyala lagi sendiri.
+# Disimpan terpisah dari auto-settings.json agar tidak terbaca sebagai flag Auto (any(flags.values()) dsb.).
 KEEP_RUNNING_FILE = "keep-running.json"
 KEEP_RUNNING_KEYS = ("kebutuhan", "ojol")
-# Flag Auto yang ikut dijeda saat Auto Kebutuhan dijeda (kebutuhan karakter, listrik, kebutuhan Ojol).
-KEBUTUHAN_GATED_FLAGS = (*NEEDS, "listrik", *VEHICLE_FLAGS.values())
+# Penanda run "sesi game" yang sedang aktif: {fitur: waktu mulai (epoch detik)}.
+GAME_SESSION_FILE = "game-session.json"
 
 
 def keep_running(directory) -> dict[str, bool]:
@@ -120,13 +123,31 @@ def set_keep_running(directory, key, enabled) -> None:
     write_private(directory / KEEP_RUNNING_FILE, values)
 
 
-def pause_when_game_closed(flags: dict, keep: dict[str, bool]) -> dict:
-    """Salinan flags dengan fitur yang tidak boleh jalan tanpa tab game dimatikan (game sedang ditutup)."""
-    masked = dict(flags)
-    if not keep.get("kebutuhan", True):
-        for key in KEBUTUHAN_GATED_FLAGS:
-            if masked.get(key) is True:
-                masked[key] = False
-    if not keep.get("ojol", True) and masked.get("ojol") is True:
-        masked["ojol"] = False
-    return masked
+def game_sessions(directory) -> dict[str, float]:
+    """Fitur yang sedang berjalan sebagai sesi game (dimulai extension dengan keep-running OFF)."""
+    try:
+        saved = json.loads((directory / GAME_SESSION_FILE).read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {
+        key: float(value)
+        for key, value in saved.items()
+        if key in KEEP_RUNNING_KEYS and type(value) in (int, float)
+    }
+
+
+def set_game_session(directory, key, started_at: float | None) -> None:
+    """Tandai (``started_at``) atau lepas (``None``) run sesi game untuk ``key``."""
+    if key not in KEEP_RUNNING_KEYS:
+        raise ValueError("Pilihan tidak valid.")
+    sessions = game_sessions(directory)
+    if started_at is None:
+        if key not in sessions:
+            return
+        sessions.pop(key)
+    else:
+        sessions[key] = started_at
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    write_private(directory / GAME_SESSION_FILE, sessions)

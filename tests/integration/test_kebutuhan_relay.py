@@ -15,7 +15,7 @@ from app.core.models import ROOT
 from app.integrations.kampung.relay import RELAY_ROUTES, RelayTransport, relay_allowed
 from app.modules.extension_link import router as extension_router
 from app.modules.extension_link.relay_hub import RelayConnection, RelayHub
-from app.modules.worker.settings import auto_flags, keep_running, set_auto_flag
+from app.modules.worker.settings import auto_flags, game_sessions, keep_running, set_auto_flag
 from app.modules.worker.supervisor import get_relay_socket_path
 from tests.integration.test_extension_link import _pair, web  # noqa: F401 - fixture
 
@@ -285,9 +285,27 @@ def test_extension_controls_keep_running_and_web_auto_ojol(web, monkeypatch):  #
     on = control(action="ojol", enabled=True)
     assert on.status_code == 200 and on.json()["flags"]["ojol"] is True
     assert started == ["otomatis"], "Auto Ojol web dari extension = mode Otomatis"
+    assert on.json()["session"] == {"kebutuhan": False, "ojol": True}, (
+        "keep-running OFF: Start extension = sesi game, tidak menimpa status web"
+    )
+    assert "ojol" in game_sessions(directory)
+
+    keep_on = control(action="keep", target="ojol", enabled=True)
+    assert keep_on.json()["session"]["ojol"] is False, "keep-running ON: kini jalan terus di server"
+
+    control(action="keep", target="ojol", enabled=False)
+    control(action="ojol", enabled=True)
+    assert "ojol" in game_sessions(directory)
+    web_stop = client.post("/api/control/stop")
+    assert web_stop.status_code == 200 and game_sessions(directory) == {}, (
+        "Stop dari web menang atas sesi extension"
+    )
+    control(action="ojol", enabled=True)
+    assert "ojol" in game_sessions(directory)
     off = control(action="ojol", enabled=False)
-    assert off.status_code == 200 and off.json()["flags"]["ojol"] is False
+    assert off.status_code == 200 and off.json()["flags"]["ojol"] is False, "Stop selalu menang"
     assert auto_flags(directory)["ojol"] is False
+    assert game_sessions(directory) == {}
 
 
 def test_relay_websocket_binds_to_matching_account_and_forwards(web, settings):  # noqa: F811

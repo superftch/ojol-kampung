@@ -1,19 +1,24 @@
-"""Setelan "tetap jalan saat game ditutup": worker menjeda fitur web selama tidak ada tab game."""
+"""Status web vs extension: web selalu menang; Start extension hanya menimpa web bila keep-running ON.
+
+Start extension dengan keep-running OFF = sesi game: dihentikan (bukan dijeda) saat game ditutup.
+"""
 
 import time
 
 from app.core.models import NEEDS
-from app.integrations.kampung.relay import game_present
-from app.modules.extension_link.relay_hub import PRESENCE_GRACE_SECONDS, RelayHub
+from app.integrations.kampung.relay import PRESENCE_GRACE_SECONDS, game_present
+from app.modules.extension_link.relay_hub import RelayHub
 from app.modules.ledger.repository import Journal
 from app.modules.worker import controller as controller_module
 from app.modules.worker.controller import Controller
 from app.modules.worker.settings import (
+    GAME_SESSION_FILE,
     KEEP_RUNNING_FILE,
     auto_flags,
+    game_sessions,
     keep_running,
-    pause_when_game_closed,
     set_auto_flag,
+    set_game_session,
     set_keep_running,
 )
 from app.modules.worker.supervisor import get_relay_socket_path
@@ -24,25 +29,18 @@ def test_keep_running_defaults_on_and_is_separate_from_auto_flags(tmp_path):
     set_keep_running(tmp_path, "ojol", False)
     assert keep_running(tmp_path) == {"kebutuhan": True, "ojol": False}
     assert not (tmp_path / "auto-settings.json").exists(), "bukan flag Auto"
-    assert set(auto_flags(tmp_path)) >= {"ojol"}, "auto-settings tetap valid"
     (tmp_path / KEEP_RUNNING_FILE).write_text("rusak")
     assert keep_running(tmp_path) == {"kebutuhan": True, "ojol": True}
 
 
-def test_pause_masks_only_features_that_must_not_run_without_game():
-    flags = {
-        **dict.fromkeys(NEEDS, True),
-        "listrik": True,
-        "bensin": True,
-        "ojol": True,
-        "kebun": True,
-    }
-    masked = pause_when_game_closed(flags, {"kebutuhan": False, "ojol": True})
-    assert not any(masked[k] for k in NEEDS) and masked["listrik"] is False
-    assert masked["bensin"] is False and masked["ojol"] is True and masked["kebun"] is True
-    assert flags["makan"] is True, "salinan, bukan mengubah setelan"
-    masked = pause_when_game_closed({"ojol": "maintenance"}, {"kebutuhan": True, "ojol": False})
-    assert masked["ojol"] == "maintenance"
+def test_game_session_marker_roundtrip(tmp_path):
+    assert game_sessions(tmp_path) == {}
+    set_game_session(tmp_path, "ojol", 123.0)
+    assert game_sessions(tmp_path) == {"ojol": 123.0}
+    set_game_session(tmp_path, "ojol", None)
+    assert game_sessions(tmp_path) == {}
+    (tmp_path / GAME_SESSION_FILE).write_text('{"ojol": "x", "kerja": 1}')
+    assert game_sessions(tmp_path) == {}, "nilai rusak/kunci asing diabaikan"
 
 
 async def test_hub_reports_presence_with_grace_over_socket(tmp_path):
@@ -62,7 +60,7 @@ async def test_hub_reports_presence_with_grace_over_socket(tmp_path):
         await hub.close()
 
 
-async def test_controller_pauses_and_resumes_with_game(settings, monkeypatch):
+async def test_closed_game_ends_only_extension_session_runs(settings, monkeypatch):
     directory = settings.runtime_dir
     for key in NEEDS:
         set_auto_flag(directory, key, True)
@@ -76,23 +74,32 @@ async def test_controller_pauses_and_resumes_with_game(settings, monkeypatch):
     journal = Journal(directory)
     try:
         controller = Controller(None, settings, journal, journal.start(settings))
-        flags = await controller.effective_flags(directory)
-        assert flags["ojol"] is True and flags["makan"] is True, "default: tetap jalan"
+        flags = await controller.end_closed_game_sessions(directory)
+        assert flags["ojol"] is True and flags["makan"] is True, "run dari web: tidak terikat game"
 
-        set_keep_running(directory, "kebutuhan", False)
-        flags = await controller.effective_flags(directory)
-        assert flags["makan"] is False and flags["ojol"] is True
-        assert controller.paused_by_game == {"kebutuhan"}
-        assert auto_flags(directory)["makan"] is True, "jeda tidak mengubah setelan Auto"
+        set_game_session(directory, "ojol", time.time())
+        flags = await controller.end_closed_game_sessions(directory)
+        assert flags["ojol"] is True, "sesi baru: tunggu extension menyambung dulu"
+
+        set_game_session(directory, "ojol", time.time() - PRESENCE_GRACE_SECONDS - 1)
+        present["value"] = True
+        controller.presence_checked_at = float("-inf")
+        assert (await controller.end_closed_game_sessions(directory))["ojol"] is True, "game dibuka"
 
         present["value"] = None
         controller.presence_checked_at = float("-inf")
-        flags = await controller.effective_flags(directory)
-        assert flags["makan"] is False, "hub tak terjawab: pakai status terakhir, tidak berkedip"
+        assert (await controller.end_closed_game_sessions(directory))["ojol"] is True, (
+            "hub tak terjawab: pakai status terakhir"
+        )
 
-        present["value"] = True
+        present["value"] = False
         controller.presence_checked_at = float("-inf")
-        flags = await controller.effective_flags(directory)
-        assert flags["makan"] is True and controller.paused_by_game == frozenset()
+        flags = await controller.end_closed_game_sessions(directory)
+        assert flags["ojol"] is False and auto_flags(directory)["ojol"] is False, (
+            "dihentikan sungguhan: status web kembali OFF"
+        )
+        assert flags["makan"] is True, "Kebutuhan dari web tetap jalan"
+        assert game_sessions(directory) == {}
+        assert controller.stop_when_idle is False, "masih ada fitur lain"
     finally:
         journal.close()

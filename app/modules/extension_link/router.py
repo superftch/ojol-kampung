@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import re
+import time
 from contextlib import nullcontext
 from typing import Annotated, Literal
 from urllib.parse import quote, quote_plus
@@ -28,10 +29,13 @@ from app.modules.worker.capacity import WorkerCapacityError
 from app.modules.worker.maintenance import held_window
 from app.modules.worker.router import apply_auto_flag, run_auto_ojol
 from app.modules.worker.settings import (
+    KEEP_RUNNING_KEYS,
     VEHICLE_FLAGS,
     auto_flags,
+    game_sessions,
     keep_running,
     set_auto_flag,
+    set_game_session,
     set_keep_running,
 )
 from app.modules.worker.status import inspect_runtime_status
@@ -468,6 +472,7 @@ def kebutuhan_state(service, account: dict, relay_online: bool) -> dict:
         for name, key in (("bensin", "fuel"), ("kendaraan", "condition"), ("kuota", "data"))
     }
     active = bool(info.active)
+    sessions = game_sessions(directory)
     return {
         "account": {"id": account["id"], "name": account["name"]},
         "worker": "running" if active else "starting" if info.starting else "stopped",
@@ -476,12 +481,19 @@ def kebutuhan_state(service, account: dict, relay_online: bool) -> dict:
         "enabled": any(flags.get(k) for k in NEEDS),
         "flags": {k: flags.get(k) is True for k in (*PANEL_TOGGLES, "ojol")},
         "keep_running": keep_running(directory),
+        # Fitur yang berjalan sebagai sesi game (berhenti saat game ditutup).
+        "session": {key: key in sessions for key in KEEP_RUNNING_KEYS},
         "thresholds": {k: service.settings.threshold_for(k) for k in NEEDS},
         "needs": needs,
         "bars": bars,
         "asleep": state.get("phase") == "sleeping",
         "observed_at": info.observed.isoformat() if info.observed else None,
     }
+
+
+def _mark_game_session(directory, key: str) -> None:
+    """Start dari extension: hanya menimpa status web (jalan terus) bila keep-running ON; selain itu sesi game."""
+    set_game_session(directory, key, None if keep_running(directory)[key] else time.time())
 
 
 @router.post("/api/extension/kebutuhan/state")
@@ -515,6 +527,9 @@ async def extension_kebutuhan_control(
             if body.target is None or body.enabled is None:
                 raise HTTPException(400, "Pilihan tidak valid")
             set_keep_running(directory, body.target, body.enabled)
+            if body.enabled:
+                # Run sesi game yang sedang jalan kini boleh terus berjalan di server.
+                set_game_session(directory, body.target, None)
         elif body.action == "ojol":
             if body.enabled is None:
                 raise HTTPException(400, "Pilihan tidak valid")
@@ -523,6 +538,7 @@ async def extension_kebutuhan_control(
                     raise HTTPException(503, maintenance.message())
                 # Sama dengan tombol "Jalankan Ojol" di web, dengan mode Otomatis.
                 await run_auto_ojol(service, "otomatis")
+                _mark_game_session(directory, "ojol")
             else:
                 await service.command("stop_ojol")
         elif body.action == "stop":
@@ -536,6 +552,7 @@ async def extension_kebutuhan_control(
             if not service.summary().get("active"):
                 # Worker mati: jalankan seperti tombol "Jalankan Kebutuhan" di web.
                 await service.command("run_kebutuhan")
+            _mark_game_session(directory, "kebutuhan")
     except WorkerCapacityError as exc:
         raise HTTPException(409, str(exc)) from None
     except (RuntimeError, ValueError, OSError) as exc:

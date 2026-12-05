@@ -10,7 +10,7 @@ import { startFeature, type Lifecycle } from "../../shared/lifecycle.ts";
 import { gameContext, watchGameContext } from "../../shared/game-context.ts";
 import { formatDuration } from "../../shared/format.ts";
 import { logEntry, type LogEntry, type Tone } from "../../shared/hud-shell.ts";
-import { localRunStates, trackRunState } from "../../shared/run-state.ts";
+import { trackRunState } from "../../shared/run-state.ts";
 import { WEB_STATE_KEY } from "../../shared/web-account.ts";
 import { MESSAGE, type ExecutionState } from "../../shared/ui-text.ts";
 import { NEED_META, parseRemoteState, type AutoToggle, type KebutuhanRemoteState, type KeepRunningTarget } from "./engine.ts";
@@ -41,6 +41,7 @@ export const KEBUTUHAN_STATUS = {
   asleep: "Character is asleep. Waiting until they wake up.",
   inBrowser: "Running in this browser while the game is open.",
   onServer: "Running on the server.",
+  gameSession: "Running while the game is open. Closing the game stops it.",
   starting: "Starting on the server…",
   stoppedOnServer: "Stopped. Press Start to run it on the server.",
   unlinked: "Kebutuhan needs your ojol.jnck.pl account. Press Connect.",
@@ -52,8 +53,6 @@ export const KEBUTUHAN_STATUS = {
   handedToServer: "Now running on the server.",
   keepOn: (name: string): string => `${name} keeps running when the game is closed`,
   keepOff: (name: string): string => `${name} pauses while the game is closed`,
-  webOjolOn: "Auto Ojol started on the server.",
-  webOjolOff: "Auto Ojol stopped on the server.",
   needOn: (name: string): string => `${name} turned on`,
   needOff: (name: string): string => `${name} turned off`,
   started: `Started. The server checks needs every ${formatDuration(POLL_INTERVAL_MS)}.`,
@@ -82,6 +81,7 @@ export function kebutuhanStatusMessage(
     return state.worker === "starting" ? { text: KEBUTUHAN_STATUS.starting, tone: "wait" } : { text: KEBUTUHAN_STATUS.stoppedOnServer };
   }
   if (state.asleep) return { text: KEBUTUHAN_STATUS.asleep, tone: "wait" };
+  if (state.session.kebutuhan) return { text: KEBUTUHAN_STATUS.gameSession, tone: "ok" };
   return state.executor === "browser" ? { text: KEBUTUHAN_STATUS.inBrowser, tone: "ok" } : { text: KEBUTUHAN_STATUS.onServer, tone: "ok" };
 }
 
@@ -98,8 +98,7 @@ function initialHudState(): KebutuhanHudState {
     needs: {},
     ojolBars: { bensin: null, kendaraan: null, kuota: null },
     canControl: false,
-    needsConnect: false,
-    webOjolBlocked: false
+    needsConnect: false
   };
 }
 
@@ -142,7 +141,6 @@ export function start(options: KebutuhanStartOptions = {}): () => void {
         onToggleNeed: (key, enabled) => link?.impl?.onToggleNeed(key, enabled),
         onStartStop: () => link?.impl?.onStartStop(),
         onToggleKeepRunning: (target, enabled) => link?.impl?.onToggleKeepRunning(target, enabled),
-        onToggleWebOjol: (enabled) => link?.impl?.onToggleWebOjol(enabled),
         onClose: () => {}
       };
       const activity = host.register({
@@ -193,11 +191,6 @@ function runKebutuhan(life: Lifecycle, link: WorkspaceLink | null): void {
   let routeEligible = isKebutuhanPage(window.location.pathname);
 
   const running = (): boolean => Boolean(remote?.enabled && remote.worker !== "stopped");
-  /** Ojol extension (mesin di tab ini) aktif: dua pengemudi pada akun yang sama tidak boleh berjalan bersamaan. */
-  const localOjolActive = (): boolean => {
-    const state = localRunStates.snapshot().ojol;
-    return state === "running" || state === "waiting";
-  };
   /** Ketersediaan kontrol = aturan lama panel: rute Kebutuhan, atau di mana pun selama berjalan. */
   const available = (): boolean => routeEligible || running();
 
@@ -213,8 +206,7 @@ function runKebutuhan(life: Lifecycle, link: WorkspaceLink | null): void {
       needs: remote?.needs ?? {},
       ojolBars: remote?.bars ?? { bensin: null, kendaraan: null, kuota: null },
       canControl: !busy && remote !== null && issue !== "unlinked" && issue !== "account" && issue !== "unverified",
-      needsConnect: issue === "unlinked",
-      webOjolBlocked: localOjolActive()
+      needsConnect: issue === "unlinked"
     };
   }
 
@@ -382,16 +374,7 @@ function runKebutuhan(life: Lifecycle, link: WorkspaceLink | null): void {
       void control({ action: "need", need: key, enabled }, enabled ? KEBUTUHAN_STATUS.needOn(name) : KEBUTUHAN_STATUS.needOff(name));
     },
     onToggleKeepRunning(target: KeepRunningTarget, enabled) {
-      const name = target === "ojol" ? "Auto Ojol" : KEBUTUHAN_TEXT.title;
-      void control({ action: "keep", target, enabled }, enabled ? KEBUTUHAN_STATUS.keepOn(name) : KEBUTUHAN_STATUS.keepOff(name));
-    },
-    onToggleWebOjol(enabled) {
-      if (enabled && localOjolActive()) {
-        addLog(KEBUTUHAN_TEXT.webOjolBlocked, "warn");
-        updateHUDView();
-        return;
-      }
-      void control({ action: "ojol", enabled }, enabled ? KEBUTUHAN_STATUS.webOjolOn : KEBUTUHAN_STATUS.webOjolOff);
+      void control({ action: "keep", target, enabled }, enabled ? KEBUTUHAN_STATUS.keepOn(KEBUTUHAN_TEXT.title) : KEBUTUHAN_STATUS.keepOff(KEBUTUHAN_TEXT.title));
     },
     onStartStop() {
       if (issue === "unlinked") {
@@ -456,7 +439,6 @@ function runKebutuhan(life: Lifecycle, link: WorkspaceLink | null): void {
       chrome.storage.onChanged.addListener(onWebState);
       life.add(() => chrome.storage.onChanged.removeListener(onWebState));
     }
-    life.add(localRunStates.subscribe(() => updateHUDView()));
     updateHUDView();
     openRelayPort();
     void refresh();

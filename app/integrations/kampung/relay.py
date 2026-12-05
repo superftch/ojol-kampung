@@ -26,6 +26,9 @@ RELAY_SOCKET_NAME = "relay.sock"
 # Batas request API worker 30 dtk; relay menyisakan ruang untuk Unix socket.
 RELAY_TIMEOUT_SECONDS = 25.0
 MAX_RELAY_BODY = 2_000_000
+# Tab game dianggap masih terbuka sebentar setelah koneksi extension putus (muat ulang/pindah halaman) dan setelah
+# control app restart (extension perlu waktu menyambung ulang).
+PRESENCE_GRACE_SECONDS = 90.0
 
 _UUID = r"[a-f0-9-]{36}"
 RELAY_ROUTES: tuple[tuple[str, str], ...] = (

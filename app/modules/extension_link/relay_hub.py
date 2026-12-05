@@ -18,15 +18,17 @@ from uuid import uuid4
 
 from fastapi import WebSocket
 
-from app.integrations.kampung.relay import MAX_RELAY_BODY, RELAY_TIMEOUT_SECONDS, relay_allowed
+from app.integrations.kampung.relay import (
+    MAX_RELAY_BODY,
+    PRESENCE_GRACE_SECONDS,
+    RELAY_TIMEOUT_SECONDS,
+    relay_allowed,
+)
 
 logger = logging.getLogger("ojol.relay")
 MAX_SOCKET_LINE = MAX_RELAY_BODY * 2
 # Galat extension yang pasti terjadi sebelum fetch ke game.
 NOT_SENT_ERRORS = frozenset({"no_tab", "rejected", "account_changed"})
-# Tab game dianggap masih terbuka sebentar setelah koneksi putus: muat ulang/pindah halaman memutus Port
-# sesaat, dan fitur "jeda saat game ditutup" tidak boleh berkedip.
-PRESENCE_GRACE_SECONDS = 90.0
 
 
 @dataclass(eq=False)

@@ -84,6 +84,8 @@ export interface KebutuhanRemoteState {
   ojolForced: boolean;
   /** "Tetap jalan saat game ditutup" per fitur web; default true (server tetap berjalan tanpa tab game). */
   keepRunning: Record<KeepRunningTarget, boolean>;
+  /** Berjalan sebagai sesi game (Start extension dengan keep-running OFF): berhenti saat game ditutup. */
+  session: Record<KeepRunningTarget, boolean>;
   thresholds: Record<CharacterNeed, number>;
   needs: Partial<Record<CharacterNeed, number>>;
   bars: Record<OjolNeed, number | null>;
@@ -100,6 +102,7 @@ export function parseRemoteState(raw: unknown): KebutuhanRemoteState | null {
   const needsRaw = isRecord(raw.needs) ? raw.needs : {};
   const barsRaw = isRecord(raw.bars) ? raw.bars : {};
   const keepRaw = isRecord(raw.keep_running) ? raw.keep_running : {};
+  const sessionRaw = isRecord(raw.session) ? raw.session : {};
   const flags = {} as Record<CharacterNeed, boolean>;
   const thresholds = {} as Record<CharacterNeed, number>;
   const needs: Partial<Record<CharacterNeed, number>> = {};
@@ -124,6 +127,7 @@ export function parseRemoteState(raw: unknown): KebutuhanRemoteState | null {
     vehicleFlags: { bensin: flagsRaw.bensin === true, kendaraan: flagsRaw.kendaraan === true, kuota: flagsRaw.kuota === true },
     ojolForced: flagsRaw.ojol === true,
     keepRunning: { kebutuhan: keepRaw.kebutuhan !== false, ojol: keepRaw.ojol !== false },
+    session: { kebutuhan: sessionRaw.kebutuhan === true, ojol: sessionRaw.ojol === true },
     thresholds,
     needs,
     bars,

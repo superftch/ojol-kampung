@@ -29,7 +29,9 @@ const LEGACY_JS = new Set([]);
 // Dependensi lintas fitur yang disengaja. game-bridge adalah satu-satunya pintu ke engine game
 // untuk diving, jadi ia memakai modul navigasi diving.
 // R7A.2: today (status harian di workspace Overview) memakai label kebutuhan (NEED_META) untuk baris Kebutuhan.
-const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), today: new Set(["kebutuhan"]) };
+const ALLOWED_CROSS_FEATURE = { "game-bridge": new Set(["diving"]), today: new Set(["kebutuhan"]),
+  // Tab Otomatis Ojol membaca state worker web lewat parser murni Kebutuhan (kebutuhan/engine.ts).
+  ojol: new Set(["kebutuhan"]) };
 
 // API chrome.* yang boleh dipakai tiap konteks (prefiks rantai anggota).
 const CHROME_API = {

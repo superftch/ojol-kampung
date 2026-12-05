@@ -6,6 +6,7 @@ import { bindMinimize, createLogRenderer, minimizeStorageKey, setToneText, switc
 import { escapeHtml } from "../../shared/html.ts";
 import { icon } from "../../shared/icons/icon.ts";
 import type { Lifecycle } from "../../shared/lifecycle.ts";
+import { applyTabSelection, bindTabKeyboard, type TabElement } from "../../shared/tabs.ts";
 import { formatMilliKoinDelta } from "../../shared/format.ts";
 import { EXECUTION_LABEL, MESSAGE, UI_TEXT, type ExecutionState } from "../../shared/ui-text.ts";
 import type { OjolDisplayBars } from "./engine.ts";
@@ -24,8 +25,41 @@ export const OJOL_TEXT = {
   openSheet: "Open Ojol sheet",
   devDashboard: "Dev dashboard",
   activityLog: "Activity log",
-  unavailable: "Ojol isn't available on this page. It works everywhere except Diving, Mancing and Berburu, or while it's running."
+  unavailable: "Ojol isn't available on this page. It works everywhere except Diving, Mancing and Berburu, or while it's running.",
+  /** Tab mode: Kendarai = mesin di tab game ini; Otomatis = Auto Ojol worker server (sama dengan dashboard web). */
+  modeTabs: "Ojol mode",
+  tabKendarai: "Kendarai",
+  tabOtomatis: "Otomatis",
+  otomatisNote: "Same as Run Ojol on the web. Stop here stops it on the web too.",
+  connectButton: "Connect",
+  keepRunning: "Keep running when the game is closed",
+  keepRunningHint: "When off, Start here runs it only while the game is open and closing the game stops it. Start and Stop on the web always win.",
+  stopOtherFirst: "Stop the other Ojol mode first."
 } as const;
+
+export type OjolTab = "kendarai" | "otomatis";
+export const OJOL_TABS: readonly OjolTab[] = ["kendarai", "otomatis"];
+
+/** Tab Otomatis: state Auto Ojol worker server (dibaca lewat jalur akun web extension). */
+export interface OjolWebView {
+  readonly running: boolean;
+  readonly runState: ExecutionState;
+  readonly statusMessage: string;
+  readonly statusTone?: Tone;
+  readonly bars: Readonly<Record<"bensin" | "kondisi" | "kuota", number | null>>;
+  readonly keepRunning: boolean;
+  /** Kontrol server dapat dipakai (akun web tertaut & cookie tersinkron, tidak sedang mengirim). */
+  readonly canControl: boolean;
+  /** Belum tertaut ke akun web: tombol utama memulai Connect. */
+  readonly needsConnect: boolean;
+}
+
+export function initialOjolWebView(statusMessage: string): OjolWebView {
+  return {
+    running: false, runState: "ready", statusMessage, bars: { bensin: null, kondisi: null, kuota: null },
+    keepRunning: true, canControl: false, needsConnect: false
+  };
+}
 
 /**
  * Omzet sesi untuk statistik sempit: "+12.5 koin". `totalEarnedMilli` adalah jumlah `fareMilli`
@@ -38,6 +72,9 @@ export const OJOL_HUD_POS_KEY = "ks_hud_pos_ojol";
 
 export interface OjolHudHandlers {
   onToggleRun(): void;
+  onSelectTab(tab: OjolTab): void;
+  onWebStartStop(): void;
+  onToggleKeepRunning(enabled: boolean): void;
   onOpenSheet(): void;
   onToggleAutoKebutuhan(enabled: boolean): void;
   onClose(): void;
@@ -59,6 +96,8 @@ export interface OjolHudState {
   readonly minBensin: number;
   readonly minKondisi: number;
   readonly minKuota: number;
+  readonly tab: OjolTab;
+  readonly web: OjolWebView;
 }
 
 /** View model presentasi Ojol (R6.2B): ditulis mesin, dibaca panel lama ATAU tampilan workspace. */
@@ -100,8 +139,32 @@ function headerMarkup(): string {
 }
 
 /** Isi kontrol (sama untuk panel lama & workspace; id sama, hanya satu presentasi yang aktif). */
+function meterMarkup(prefix: string, key: string, label: string): string {
+  return `
+        <div class="ks-hud__meter" id="${prefix}-meter-${key}" data-level="none">
+          <span class="ks-hud__meter-label">${label}</span>
+          <span id="${prefix}-val-${key}" class="ks-hud__meter-value">–</span>
+          <div class="ks-hud__meter-track"><div id="${prefix}-bar-${key}" class="ks-hud__meter-fill"></div></div>
+        </div>`;
+}
+
 function bodyMarkup(openPanelClass: string, devLinks: string): string {
   return `
+    <div class="ks-hud__tabs" role="tablist" aria-label="${OJOL_TEXT.modeTabs}">
+      <button type="button" id="ks-ojol-tab-kendarai" class="ks-hud__tab" role="tab" aria-selected="true">${OJOL_TEXT.tabKendarai}</button>
+      <button type="button" id="ks-ojol-tab-otomatis" class="ks-hud__tab" role="tab" aria-selected="false" tabindex="-1">${OJOL_TEXT.tabOtomatis}</button>
+    </div>
+    <div id="ks-ojol-panel-otomatis" class="ks-hud__stack" role="tabpanel" aria-labelledby="ks-ojol-tab-otomatis" hidden>
+      <div id="ks-ojol-web-status" class="ks-hud__status" role="status" data-idle="true">${MESSAGE.readyPressStart}</div>
+      <div class="ks-hud__section ks-hud__meters">${meterMarkup("ks-ojol-web", "bensin", "Bensin")}${meterMarkup("ks-ojol-web", "kondisi", "Mesin")}${meterMarkup("ks-ojol-web", "kuota", "Kuota")}
+      </div>
+      <p class="kp-t-desc">${OJOL_TEXT.otomatisNote}</p>
+      ${switchRow("ks-ojol-web-keep", OJOL_TEXT.keepRunning, true, { desc: OJOL_TEXT.keepRunningHint })}
+      <div class="ks-hud__actions">
+        <button type="button" id="ks-ojol-web-btn" class="ks-hud__primary ks-hud__wide">${OJOL_TEXT.startButton}</button>
+      </div>
+    </div>
+    <div id="ks-ojol-panel-kendarai" class="ks-hud__stack" role="tabpanel" aria-labelledby="ks-ojol-tab-kendarai">
     <div id="ks-ojol-status-text" class="ks-hud__status" role="status" data-idle="true">${MESSAGE.readyPressStart}</div>
 
     <div class="ks-hud__stats">
@@ -140,6 +203,7 @@ function bodyMarkup(openPanelClass: string, devLinks: string): string {
       <button type="button" id="ks-ojol-btn-start" class="ks-hud__primary">${OJOL_TEXT.startButton}</button>
       <button type="button" id="ks-ojol-btn-open-panel"${openPanelClass}>${OJOL_TEXT.openSheet}</button>
       ${devLinks}
+    </div>
     </div>
 
     <details class="ks-hud__section ks-hud__logs">
@@ -186,8 +250,19 @@ function bindControls(
   find: (id: string) => HTMLElement | null,
   handlers: OjolHudHandlers,
   runRoot: () => HTMLElement | null,
-  closeBtn: HTMLElement | null
+  closeBtn: HTMLElement | null,
+  life: Lifecycle
 ): OjolControls {
+  const tabEl = (id: OjolTab): TabElement | null => find(`ks-ojol-tab-${id}`) as TabElement | null;
+  for (const id of OJOL_TABS) {
+    const el = find(`ks-ojol-tab-${id}`);
+    if (el) el.onclick = () => handlers.onSelectTab(id);
+  }
+  life.add(bindTabKeyboard({ ids: OJOL_TABS, tab: tabEl, panelId: (id) => `ks-ojol-panel-${id}`, select: (id) => handlers.onSelectTab(id) }));
+  const webBtn = find("ks-ojol-web-btn") as HTMLButtonElement | null;
+  if (webBtn) webBtn.onclick = () => handlers.onWebStartStop();
+  const webKeep = find("ks-ojol-web-keep") as HTMLInputElement | null;
+  if (webKeep) webKeep.onchange = () => handlers.onToggleKeepRunning(webKeep.checked);
   const btnStart = find("ks-ojol-btn-start");
   if (btnStart) btnStart.onclick = () => handlers.onToggleRun();
   const btnOpenPanel = find("ks-ojol-btn-open-panel");
@@ -196,14 +271,14 @@ function bindControls(
   if (chkAutoKebutuhan) chkAutoKebutuhan.onchange = () => handlers.onToggleAutoKebutuhan(!!chkAutoKebutuhan.checked);
   const renderLogs = createLogRenderer(find("ks-ojol-log-list"), { emptyText: MESSAGE.noActivityYet });
 
-  function updateMeter(key: "bensin" | "kondisi" | "kuota", val: number | null, critical: number, warning: number): void {
-    const valElem = find(`ks-ojol-val-${key}`);
-    const barElem = find(`ks-ojol-bar-${key}`);
+  function updateMeter(key: "bensin" | "kondisi" | "kuota", val: number | null, critical: number, warning: number, prefix = "ks-ojol"): void {
+    const valElem = find(`${prefix}-val-${key}`);
+    const barElem = find(`${prefix}-bar-${key}`);
     if (!valElem || !barElem) return;
     const reading = meterReading(val, critical, warning);
     valElem.textContent = reading ? `${reading.percent}%` : "–";
     barElem.style.width = `${reading ? reading.percent : 0}%`;
-    const meter = find(`ks-ojol-meter-${key}`);
+    const meter = find(`${prefix}-meter-${key}`);
     if (meter) meter.dataset.level = reading ? reading.level : "none";
   }
 
@@ -224,12 +299,41 @@ function bindControls(
       updateMeter("kondisi", state.bars.kondisi, state.minKondisi || 25, 40);
       updateMeter("kuota", state.bars.kuota, state.minKuota || 16, 30);
 
-      badge.textContent = EXECUTION_LABEL[state.runState];
-      badge.dataset.live = String(state.autoOjol);
+      // Tab & panel aktif.
+      const otomatis = state.tab === "otomatis";
+      applyTabSelection(OJOL_TABS, state.tab, tabEl);
+      for (const id of OJOL_TABS) {
+        const panel = find(`ks-ojol-panel-${id}`);
+        if (panel) panel.hidden = id !== state.tab;
+      }
+      const web = state.web;
+      const live = otomatis ? web.running : state.autoOjol;
+      badge.textContent = EXECUTION_LABEL[otomatis ? web.runState : state.runState];
+      badge.dataset.live = String(live);
       start.textContent = state.autoOjol ? OJOL_TEXT.stopButton : OJOL_TEXT.startButton;
       start.dataset.action = state.autoOjol ? "stop" : "";
+      // Satu pengemudi per akun: Start Kendarai terkunci selama Otomatis berjalan di server (Stop selalu boleh).
+      const kendaraiBlocked = !state.autoOjol && web.running;
+      (start as HTMLButtonElement).disabled = kendaraiBlocked;
+      start.title = kendaraiBlocked ? OJOL_TEXT.stopOtherFirst : "";
       const root = runRoot();
-      if (root) root.dataset.run = state.autoOjol ? "on" : "off";
+      if (root) root.dataset.run = live ? "on" : "off";
+
+      setToneText(find("ks-ojol-web-status"), web.statusMessage, web.statusTone);
+      updateMeter("bensin", web.bars.bensin, state.minBensin || 20, 35, "ks-ojol-web");
+      updateMeter("kondisi", web.bars.kondisi, state.minKondisi || 25, 40, "ks-ojol-web");
+      updateMeter("kuota", web.bars.kuota, state.minKuota || 16, 30, "ks-ojol-web");
+      if (webKeep) {
+        webKeep.checked = web.keepRunning;
+        webKeep.disabled = !web.canControl;
+      }
+      if (webBtn) {
+        const otomatisBlocked = !web.running && state.autoOjol;
+        webBtn.textContent = web.needsConnect ? OJOL_TEXT.connectButton : web.running ? OJOL_TEXT.stopButton : OJOL_TEXT.startButton;
+        webBtn.dataset.action = web.needsConnect ? "connect" : web.running ? "stop" : "";
+        webBtn.disabled = !web.needsConnect && (!web.canControl || otomatisBlocked);
+        webBtn.title = otomatisBlocked ? OJOL_TEXT.stopOtherFirst : "";
+      }
 
       setToneText(find("ks-ojol-status-text"), state.statusMessage, state.statusTone);
       const statCount = find("ks-ojol-stat-count");
@@ -266,7 +370,7 @@ export function createOjolHud(handlers: OjolHudHandlers, life: Lifecycle, option
   bindMinimize({ button: byId("ks-ojol-toggle-min"), body: byId("ks-ojol-body"), storageKey: minimizeStorageKey(OJOL_HUD_POS_KEY) });
   const closeHudBtn = byId<HTMLButtonElement>("ks-ojol-close-hud");
   if (closeHudBtn) closeHudBtn.onclick = () => handlers.onClose();
-  const controls = bindControls((id) => byId(id), handlers, () => hud, closeHudBtn);
+  const controls = bindControls((id) => byId(id), handlers, () => hud, closeHudBtn, life);
 
   return {
     setVisible(visible) {
@@ -301,7 +405,7 @@ export function mountOjolWorkspaceView(
         </div>
       </div>`;
   const find = (id: string): HTMLElement | null => container.querySelector<HTMLElement>(`#${id}`);
-  const controls = bindControls(find, handlers, () => find("ks-ojol-view"), null);
+  const controls = bindControls(find, handlers, () => find("ks-ojol-view"), null, life);
   const notice = find("ks-ojol-unavailable");
   const body = find("ks-ojol-body");
   const render = (m: OjolViewModel): void => {

@@ -27,7 +27,7 @@ from app.modules.worker.schemas import (
     OjolModeChange,
     StudySubjectChange,
 )
-from app.modules.worker.settings import auto_flags, set_auto_flag
+from app.modules.worker.settings import auto_flags, set_auto_flag, set_game_session
 from app.modules.worker.status import status_record
 from app.web.dashboard_queries import dashboard_snapshot
 from app.web.deps import WebContext, get_ctx, require_user, resolve_account_service
@@ -207,6 +207,9 @@ async def apply_auto_flag(service, flag: str, enabled: bool) -> str | None:
         _validate_ojol_eligible(service)
     directory = service.settings.runtime_dir
     set_auto_flag(directory, flag, enabled)
+    if flag == "ojol":
+        # Toggle Auto Ojol dari web menang atas run sesi game extension.
+        set_game_session(directory, "ojol", None)
     if flag == "ojol" and auto_flags(directory)["jaga"]:
         if not enabled:
             try:
