@@ -4,6 +4,48 @@ import { WEB_ACCOUNT_ACTIONS, type WebAccountAction, type WebAccountResult } fro
 // background memvalidasi payload saat runtime karena pengirim bisa saja skrip lama/rusak.
 
 export const LOBBY_WS_PORT = "ks_mancing_lobby_ws";
+/** Port tab game -> service worker: selama terbuka, tab ini menjalankan request relay auto kebutuhan. */
+export const KEBUTUHAN_RELAY_PORT = "ks_kebutuhan_relay";
+
+/** Kenapa tab ini tidak sedang menjalankan relay: belum login web, akun game belum tersinkron, atau putus. */
+export type KebutuhanLinkIssue = "unlinked" | "unverified" | "account" | "offline" | null;
+
+export interface KebutuhanRemoteResult {
+  ok: boolean;
+  /** Body JSON server (tidak tepercaya) bila ok. */
+  state?: unknown;
+  issue: KebutuhanLinkIssue;
+  /** Pesan galat server (dipotong) untuk log. */
+  message?: string;
+}
+
+/** Pesan service worker -> tab game lewat Port relay. */
+export type RelayPortEvent =
+  | { type: "relay_status"; online: boolean; issue: KebutuhanLinkIssue }
+  | { type: "relay_exec"; id: string; method: "GET" | "POST"; path: string; body?: string };
+
+/** Balasan tab game -> service worker. */
+export interface RelayPortResult {
+  type: "relay_result";
+  id: string;
+  code?: number;
+  contentType?: string;
+  body?: string;
+  error?: string;
+}
+
+/** Aksi Kebutuhan ke server (setelan akun yang sama dengan dashboard web). */
+export type KebutuhanRemoteAction =
+  | { action: "state" }
+  | { action: "start" }
+  | { action: "stop" }
+  | { action: "need"; need: string; enabled: boolean }
+  /** Auto Ojol worker web (mode Otomatis). */
+  | { action: "ojol"; enabled: boolean }
+  /** "Tetap jalan saat game ditutup" untuk fitur web. */
+  | { action: "keep"; target: KeepRunningTarget; enabled: boolean };
+
+export type KeepRunningTarget = "kebutuhan" | "ojol";
 
 export interface DivingConfig {
   schemaVersion: 1;
@@ -89,7 +131,8 @@ export type RuntimeRequest =
   | { type: "ks_mancing_lobby_req"; url: string; method?: "GET" | "POST"; body?: unknown }
   | { type: "ks_mancing_protection"; active: boolean }
   | { type: "ks_extension_latest" }
-  | { type: "ks_web_account"; action: WebAccountAction };
+  | { type: "ks_web_account"; action: WebAccountAction }
+  | ({ type: "ks_kebutuhan_remote" } & KebutuhanRemoteAction);
 
 export type RuntimeRequestType = RuntimeRequest["type"];
 
@@ -105,6 +148,7 @@ export interface RuntimeResponseMap {
   /** Versi build terbaru di server + waktu cek (null bila belum pernah berhasil). */
   ks_extension_latest: { latest: string; checkedAt: number } | null;
   ks_web_account: WebAccountResult;
+  ks_kebutuhan_remote: KebutuhanRemoteResult;
 }
 
 export type RequestOf<T extends RuntimeRequestType> = Extract<RuntimeRequest, { type: T }>;
@@ -119,7 +163,8 @@ export const REQUEST_TYPES: ReadonlySet<string> = new Set<RuntimeRequestType>([
   "ks_mancing_lobby_req",
   "ks_mancing_protection",
   "ks_extension_latest",
-  "ks_web_account"
+  "ks_web_account",
+  "ks_kebutuhan_remote"
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,6 +208,29 @@ export function parseRuntimeRequest(message: unknown): RuntimeRequest | null {
     case "ks_web_account":
       return typeof message.action === "string" && (WEB_ACCOUNT_ACTIONS as readonly string[]).includes(message.action)
         ? { type: "ks_web_account", action: message.action as WebAccountAction }
+        : null;
+    case "ks_kebutuhan_remote":
+      return parseKebutuhanRemote(message);
+    default:
+      return null;
+  }
+}
+
+function parseKebutuhanRemote(message: Record<string, unknown>): RuntimeRequest | null {
+  switch (message.action) {
+    case "state":
+    case "start":
+    case "stop":
+      return { type: "ks_kebutuhan_remote", action: message.action };
+    case "need":
+      return typeof message.need === "string" && message.need.length <= 16 && typeof message.enabled === "boolean"
+        ? { type: "ks_kebutuhan_remote", action: "need", need: message.need, enabled: message.enabled }
+        : null;
+    case "ojol":
+      return typeof message.enabled === "boolean" ? { type: "ks_kebutuhan_remote", action: "ojol", enabled: message.enabled } : null;
+    case "keep":
+      return (message.target === "kebutuhan" || message.target === "ojol") && typeof message.enabled === "boolean"
+        ? { type: "ks_kebutuhan_remote", action: "keep", target: message.target, enabled: message.enabled }
         : null;
     default:
       return null;

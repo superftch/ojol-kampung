@@ -17,6 +17,7 @@ export const OJOL_TEXT = {
   earned: "Earned",
   /** ojolConfig.autoKebutuhan: isi Bensin/Mesin/Kuota saat tidak ada perjalanan aktif. */
   refillBetweenOrders: "Refill between orders",
+  refillForced: "Always on while Auto Ojol runs, same as the web.",
   lastOrder: "Last order:",
   startButton: "Start",
   stopButton: "Stop",
@@ -130,7 +131,7 @@ function bodyMarkup(openPanelClass: string, devLinks: string): string {
           <span id="ks-ojol-val-kuota" class="ks-hud__meter-value">–</span>
           <div class="ks-hud__meter-track"><div id="ks-ojol-bar-kuota" class="ks-hud__meter-fill"></div></div>
         </div>
-      ${switchRow("ks-ojol-chk-auto-kebutuhan", OJOL_TEXT.refillBetweenOrders, false)}
+      ${switchRow("ks-ojol-chk-auto-kebutuhan", OJOL_TEXT.refillBetweenOrders, true, { desc: OJOL_TEXT.refillForced })}
     </div>
 
     <div class="ks-hud__meta">${OJOL_TEXT.lastOrder} <span id="ks-ojol-last-route" class="ks-hud__strong">–</span></div>
@@ -214,7 +215,10 @@ function bindControls(
       if (!badge || !start) return;
 
       const chk = find("ks-ojol-chk-auto-kebutuhan") as HTMLInputElement | null;
-      if (chk) chk.checked = state.autoKebutuhan;
+      if (chk) {
+        chk.checked = state.autoKebutuhan;
+        chk.disabled = true;
+      }
 
       updateMeter("bensin", state.bars.bensin, state.minBensin || 20, 35);
       updateMeter("kondisi", state.bars.kondisi, state.minKondisi || 25, 40);

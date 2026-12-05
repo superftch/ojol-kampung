@@ -24,10 +24,13 @@ import {
   navOnContext, navOpenActivity, navSelect, parseFollow, parseNav, serializeNav, WORKSPACE_VIEWS,
   type NavState, type WorkspaceView
 } from "./model.ts";
+import { shouldYieldToNativePanel, type Rect } from "./placement.ts";
 import { parseStoredOpenRequest, startOpenRequestResponder, WORKSPACE_OPEN_REQUEST_KEY, type OpenWorkspaceRequest } from "./open-request.ts";
 import { WORKSPACE_TEXT as T } from "./text.ts";
 import { webAboutHtml, webNoticeHtml, type WebUiStatus } from "./web-account-ui.ts";
-import { parseWebState, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountState } from "../web-account.ts";
+import {
+  accountsNeedingSync, parseGameNickname, parseWebState, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountState
+} from "../web-account.ts";
 
 export const WORKSPACE_ROOT_ID = "ks-workspace";
 export const WORKSPACE_NAV_KEY = "ks_workspace_nav";
@@ -132,6 +135,10 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     let web: WebAccountState | null = null;
     const webUi: WebUiStatus = { busy: null, message: null, failed: false };
     let stopPairPoll: (() => void) | null = null;
+    /** Akun game yang login di browser ini (GET /api/game/me); null = belum diketahui. */
+    let gameNick: string | null = null;
+    /** Sudah dicek sejak tab terakhir terlihat (hasil null tidak dicek ulang tiap render). */
+    let gameNickChecked = false;
 
     const q = <E extends HTMLElement = HTMLElement>(sel: string): E | null => root?.querySelector<E>(sel) ?? null;
     const currentArea = (): string | null =>
@@ -168,7 +175,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     function renderWeb(): void {
       const box = q("#ks-ws-web");
       if (box) {
-        const markup = webNoticeHtml(web, webUi);
+        const markup = webNoticeHtml(web, webUi, gameNick);
         box.hidden = !markup;
         if (box.innerHTML !== markup) {
           box.innerHTML = markup;
@@ -178,6 +185,20 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       const about = q("#ks-ws-about-account");
       if (about) about.innerHTML = webAboutHtml(web, webUi);
       schedulePairPoll();
+      if (!gameNickChecked && web && accountsNeedingSync(web).length > 0) loadGameNick();
+    }
+
+    /** Hanya dibaca saat ada sesi web kedaluwarsa: menentukan apakah Sync dari browser ini membantu. */
+    function loadGameNick(): void {
+      gameNickChecked = true;
+      void fetch("/api/game/me", { credentials: "same-origin", headers: { accept: "application/json" } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(parseGameNickname, () => null)
+        .then((nick) => {
+          if (life.disposed || nick === gameNick) return;
+          gameNick = nick;
+          renderWeb();
+        });
     }
 
     /** Kode pairing hanya di shadow root tertutup (tidak terbaca skrip halaman game). */
@@ -226,6 +247,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       if (!e.isTrusted) return true;
       if (action === "web-connect") webAction("pairStart", "connect");
       else if (action === "web-guest") webAction("guest");
+      else if (action === "web-open") webAction("pairOpen");
       else if (action === "web-cancel") webAction("pairCancel");
       else if (action === "web-sync") webAction("syncCookie", "sync");
       else if (action === "web-disconnect") webAction("unlink");
@@ -637,6 +659,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
         dock?.syncExpanded();
       }));
       life.add(() => { dock = null; });
+      bindNativePanelYield(life, el, minimize);
       // R7A.2: popup minimal → "Open workspace" (tab ini) atau permintaan tersimpan untuk tab game baru.
       const openFromPopup = (req: OpenWorkspaceRequest): boolean => {
         if (life.disposed) return false;
@@ -667,7 +690,9 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       if (webBox) onAction(webBox, life, (action, _el, e) => { onWebAction(action, e); });
       webAction("state");
       life.listen(document, "visibilitychange", () => {
-        if (document.visibilityState === "visible") webAction("state");
+        if (document.visibilityState !== "visible") return;
+        gameNickChecked = false; // akun game bisa berganti saat tab tersembunyi
+        webAction("state");
       });
       // Tab lain (pairing selesai, sync, disconnect) memperbarui state publik yang sama.
       if (onStorageChanged) {
@@ -693,4 +718,44 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     if (document.readyState === "loading") life.listen(document, "DOMContentLoaded", mount);
     else mount();
   });
+}
+
+/** Panel samping bawaan game yang terbuka (bukan versi kecil `data-min` saat jalan-jalan). */
+const NATIVE_PANEL_SELECTOR = 'section[data-testid="panel"]:not([data-min])';
+const YIELD_POLL_MS = 400;
+
+/**
+ * Workspace mengalah ke panel samping game: saat panel game terbuka dan menumpuk lembar workspace, lembar dilipat
+ * ke dock; saat panel game ditutup/dikecilkan, lembar dibuka lagi. Bila pengguna membuka workspace sendiri selama
+ * panel game masih terbuka, pilihan itu dihormati sampai panel game ditutup. Hanya mengubah visibilitas, tidak
+ * pernah memulai/menghentikan otomasi.
+ */
+function bindNativePanelYield(life: Lifecycle, sheet: HTMLElement, minimize: { isMinimized(): boolean; set(v: boolean): void }): void {
+  let lastSheet: Rect | null = null;
+  let yielded = false;
+  let userOverride = false;
+  const rectOf = (el: Element): Rect => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  };
+  life.interval(() => {
+    const expanded = !minimize.isMinimized();
+    if (expanded) {
+      const r = rectOf(sheet);
+      if (r.width > 0 && r.height > 0) lastSheet = r;
+    }
+    const nativeEl = document.querySelector(NATIVE_PANEL_SELECTOR);
+    const native = nativeEl ? rectOf(nativeEl) : null;
+    const blocking = shouldYieldToNativePanel(native, lastSheet);
+    if (blocking) {
+      if (yielded && expanded) { yielded = false; userOverride = true; } // dibuka lagi oleh pengguna
+      if (!yielded && !userOverride && expanded) { yielded = true; minimize.set(true); }
+      return;
+    }
+    userOverride = false;
+    if (yielded) {
+      yielded = false;
+      if (minimize.isMinimized()) minimize.set(false);
+    }
+  }, YIELD_POLL_MS);
 }

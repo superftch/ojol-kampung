@@ -581,6 +581,15 @@ function renderDashboard(data) {
     if (document.getElementById('autoPenampilan')) document.getElementById('autoPenampilan').checked = !!flags.penampilan;
     if (document.getElementById('autoRumah')) document.getElementById('autoRumah').checked = !!flags.rumah;
     if (document.getElementById('autoListrik')) document.getElementById('autoListrik').checked = !!flags.listrik;
+    // Kebutuhan Ojol: dipaksa ON selama Auto Ojol menyala; selain itu toggle sendiri.
+    const ojolForcesVehicle = flags.ojol === true;
+    [['autoBensin', 'bensin'], ['autoKendaraan', 'kendaraan'], ['autoKuota', 'kuota']].forEach(([id, key]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.checked = ojolForcesVehicle || !!flags[key];
+        el.disabled = ojolForcesVehicle;
+        el.title = ojolForcesVehicle ? 'Selalu aktif selama Auto Ojol menyala' : '';
+    });
     if (document.getElementById('autoGarden')) document.getElementById('autoGarden').checked = !!(flags.kebun || flags.garden);
     if (document.getElementById('autoIkan')) document.getElementById('autoIkan').checked = !!flags.ikan;
     if (document.getElementById('autoJualKebun')) document.getElementById('autoJualKebun').checked = !!flags.jual_kebun;

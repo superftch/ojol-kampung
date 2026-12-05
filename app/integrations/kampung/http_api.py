@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -57,6 +58,7 @@ from app.integrations.kampung.game_parsers import (
 )
 from app.integrations.kampung.game_wallet import WalletReport, read_daily_wallet, valid_cursor
 from app.integrations.kampung.identity import save_profile, verified_profile
+from app.integrations.kampung.relay import RELAY_SOCKET_ENV, RelayTransport
 from app.integrations.kampung.shop_workflows import ShopWorkflows
 from app.integrations.kampung.trip_orders import TripOrders
 from app.modules.gameplay.study import (
@@ -403,8 +405,21 @@ class OjolHttpApi:
                 follow_redirects=False,
                 timeout=10,
                 headers={"User-Agent": self.browser_identity["user_agent"]},
+                transport=self._relay_transport(),
             )
         return self
+
+    def _relay_transport(self) -> httpx.AsyncBaseTransport | None:
+        """Worker akun (bukan probe/sesi sementara) memakai relay extension bila tersedia."""
+        socket_path = os.environ.get(RELAY_SOCKET_ENV)
+        account_id = os.environ.get("OJOL_ACCOUNT_ID")
+        if (
+            not socket_path
+            or not account_id
+            or self.session_file != self.directory / "http-session.json"
+        ):
+            return None
+        return RelayTransport(httpx.AsyncHTTPTransport(trust_env=False), socket_path, account_id)
 
     async def __aexit__(self, *args):
         if self.owns_client and self.client:

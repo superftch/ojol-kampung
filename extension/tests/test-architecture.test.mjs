@@ -137,7 +137,7 @@ const PURE_MODULES = {
   futsal: ["engine", "snapshot", "stats", "control"],
   minigame: ["engine"],
   airsoft: ["engine"],
-  kebutuhan: ["engine", "actions"],
+  kebutuhan: ["engine", "relay-routes"],
   kerja: ["engine"],
   tpu: ["engine"],
   ojol: ["engine", "shops"],

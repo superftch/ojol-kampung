@@ -22,16 +22,20 @@ Gunakan standar [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`)
 
 ### Kapan versi dinaikkan
 
-Versi naik **sekali per rilis**, bukan per commit atau per fitur.
+**`main` = deploy.** Semua yang masuk `main` langsung ter-deploy, jadi `main` tidak boleh menumpuk perubahan
+produk yang belum dirilis. Versi naik **sekali per push ke `main`** yang membawa perubahan produk (bukan per commit
+lokal atau per fitur).
 
-- **Jangan** mengubah `version` di [extension/package.json](extension/package.json) saat mengerjakan fitur/perbaikan biasa, dan jangan menaikkannya di branch fitur. Catat perubahan di bagian `## [Unreleased]` pada [CHANGELOG.md](CHANGELOG.md) tanpa nomor versi.
-- Versi hanya dinaikkan saat rilis diminta secara eksplisit, di `main`, dalam satu commit rilis (`chore(release): vX.Y.Z`).
-- **Validasi tingkat bump sebelum menaikkan versi.** Tinjau seluruh perubahan sejak rilis terakhir (`git log`/`git diff` dari commit rilis sebelumnya dan isi `[Unreleased]`), lalu tentukan satu tingkat bump berdasarkan perubahan paling berat:
+- Di branch fitur atau selama bekerja, **jangan** mengubah `version` di [extension/package.json](extension/package.json). Catat perubahan di bagian `## [Unreleased]` pada [CHANGELOG.md](CHANGELOG.md) tanpa nomor versi.
+- Saat user meminta commit/push ke `main` (atau merge ke `main`), agent **wajib memberi rekomendasi bump** dan menyertakan commit rilis (`chore(release): vX.Y.Z`: `version` di `extension/package.json` + `package-lock.json`, `[Unreleased]` dipindah ke `## [X.Y.Z]` bertanggal) dalam push yang sama.
+- **Cek tumpukan yang belum dirilis.** Sebelum push ke `main`, periksa commit sejak commit `chore(release)` terakhir (`git log <rilis-terakhir>..origin/main` dan lokal) serta isi `[Unreleased]`. Commit produk yang sudah ada di `main` tetapi belum dirilis ikut dihitung dalam bump ini; laporkan ke user bila ada.
+- Perubahan yang hanya dokumentasi, tes, tooling, atau konfigurasi agent tidak perlu bump; boleh di-push tanpa rilis.
+- **Validasi tingkat bump.** Tinjau seluruh perubahan sejak rilis terakhir (`git log`/`git diff` dari commit rilis sebelumnya dan isi `[Unreleased]`), lalu tentukan satu tingkat bump berdasarkan perubahan paling berat:
   - Ada perubahan yang membuat extension lama tidak kompatibel atau pengguna harus mengubah cara pakai → **MAJOR**.
   - Tidak ada itu, tetapi ada fitur/opsi/toggle baru yang terlihat pengguna → **MINOR**.
   - Hanya perbaikan bug, penyesuaian tampilan/teks, atau tuning nilai → **PATCH**.
   - Refactor internal, migrasi tooling/build, tes, dan dokumentasi **tidak** menaikkan MAJOR atau MINOR; jika hanya itu yang berubah, cukup PATCH atau tidak perlu rilis.
-- Sebutkan hasil validasi (tingkat bump beserta alasannya, dengan menunjuk perubahan yang menentukannya) kepada user dan tunggu persetujuan sebelum mengubah `version`.
+- Sebutkan hasil validasi (tingkat bump beserta alasannya, dengan menunjuk perubahan yang menentukannya) kepada user. Permintaan user untuk push ke `main` dengan bump versi sudah menjadi persetujuan; bila tingkatnya meragukan (mis. MAJOR vs MINOR) atau user belum meminta bump, tanyakan dulu sebelum mengubah `version`.
 - Versi baru harus selalu lebih besar dari versi rilis sebelumnya. Chrome tidak memperbarui extension ke versi yang lebih kecil.
 
 ### Kompatibilitas lobby mancing

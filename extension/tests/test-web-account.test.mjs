@@ -13,6 +13,7 @@ function background(routes, { cookie = null } = {}) {
   let listener;
   const storage = new Map();
   const calls = [];
+  const tabsOpened = [];
   const cookieCalls = [];
   const event = { addListener() {} };
   runModule("entrypoints/background.ts", {
@@ -34,14 +35,14 @@ function background(routes, { cookie = null } = {}) {
         }
       },
       cookies: { get: async (details) => { cookieCalls.push(details); return cookie; } },
-      tabs: { onRemoved: event, onReplaced: event, onUpdated: event }
+      tabs: { onRemoved: event, onReplaced: event, onUpdated: event, create: async (props) => { tabsOpened.push(props); return {}; } }
     }
   });
   const send = (action, sender = gameTab) => new Promise((resolve) => {
     const handled = listener({ type: "ks_web_account", action }, sender, resolve);
     if (handled === undefined) resolve(undefined);
   });
-  return { send, calls, cookieCalls, storage };
+  return { send, calls, cookieCalls, storage, tabsOpened };
 }
 
 const ME = [200, {
@@ -53,10 +54,12 @@ const ME = [200, {
   ]
 }];
 
+const LINK = "L".repeat(32);
+
 test("pairing: kode pengguna tampil, kode perangkat & token tidak pernah masuk state publik", async () => {
   let approved = false;
   const client = background({
-    "POST /api/extension/pair/start": [200, { device_code: "DEVICE-SECRET", user_code: "ABCD-EFGH", expires_in: 600, verify_path: "/extension/connect" }],
+    "POST /api/extension/pair/start": [200, { device_code: "DEVICE-SECRET", user_code: "ABCD-EFGH", expires_in: 600, verify_path: "/extension/connect", link_path: `/extension/connect?pair=${LINK}` }],
     "POST /api/extension/pair/poll": () => approved
       ? [200, { state: "linked", token: "TOKEN-SECRET", user: ME[1].user }]
       : [200, { state: "pending" }],
@@ -68,7 +71,11 @@ test("pairing: kode pengguna tampil, kode perangkat & token tidak pernah masuk s
   const started = await client.send("pairStart");
   assert.equal(started.state.mode, "pairing");
   assert.equal(started.state.pairing.code, "ABCD-EFGH");
-  assert.equal(started.state.pairing.url, `${BASE}/extension/connect`);
+  assert.equal(started.state.pairing.url, `${BASE}/extension/connect`, "URL publik tanpa token link");
+  assert.deepEqual(plain(client.tabsOpened), [{ url: `${BASE}/extension/connect?pair=${LINK}`, active: true }], "link auto-connect dibuka otomatis");
+  assert.doesNotMatch(JSON.stringify(client.storage.get(W.WEB_STATE_KEY)), new RegExp(LINK), "token link hanya di service worker");
+  await client.send("pairOpen");
+  assert.equal(client.tabsOpened.length, 2, "Open approval page membuka link lagi");
   assert.equal((await client.send("pairPoll")).state.mode, "pairing");
   assert.deepEqual(client.calls.at(-1).body, { device_code: "DEVICE-SECRET" });
 
@@ -148,15 +155,17 @@ test("UI: onboarding, pairing, sesi kedaluwarsa & About; data server di-escape",
   assert.match(UI.webNoticeHtml(W.parseWebState({ mode: "unset" }), idle), /data-ws-action="web-connect".*data-ws-action="web-guest"/s);
   assert.equal(UI.webNoticeHtml(W.parseWebState({ mode: "guest" }), idle), "");
   const pairing = W.parseWebState({ mode: "pairing", pairing: { code: "ABCD-EFGH", url: `${BASE}/extension/connect`, expiresAt: 1 } });
-  assert.match(UI.webNoticeHtml(pairing, idle), /href="https:\/\/ojol\.jnck\.pl\/extension\/connect" target="_blank" rel="noopener noreferrer"/);
+  assert.match(UI.webNoticeHtml(pairing, idle), /data-ws-action="web-open"[^>]*>.*Open approval page/s, "link dibuka service worker, bukan href di DOM halaman");
+  assert.doesNotMatch(UI.webNoticeHtml(pairing, idle), /href=|pair=/);
   assert.doesNotMatch(UI.webNoticeHtml(pairing, idle), /ABCD-EFGH/, "kode pairing tidak pernah ada di DOM halaman (diisi di shadow root tertutup)");
   assert.match(UI.webNoticeHtml(pairing, idle), /data-ws-pair-code/);
   assert.equal(W.parseWebState({ mode: "pairing", pairing: { code: "A", url: "https://evil.example/", expiresAt: 1 } }).pairing, null, "URL pairing hanya ojol.jnck.pl");
 
   const linked = W.parseWebState({ mode: "linked", user: { username: "<b>kuki</b>", status: "approved", verified: true },
     accounts: [{ id: "a", name: "n", nickname: "<img src=x>", session: "expired", running: false }] });
-  const notice = UI.webNoticeHtml(linked, { busy: "sync", message: null, failed: false });
+  const notice = UI.webNoticeHtml(linked, { busy: "sync", message: null, failed: false }, "<IMG src=x>");
   assert.match(notice, /data-tone="warn"/);
+  assert.match(notice, /data-ws-action="web-sync"/, "akun game di browser ini kedaluwarsa: Sync tersedia");
   assert.match(notice, /aria-busy="true"/);
   assert.doesNotMatch(notice, /<img/);
   assert.match(notice, /to &lt;b&gt;kuki&lt;\/b&gt; on ojol\.jnck\.pl/, "Sync menyebut akun web tujuan");
@@ -166,6 +175,45 @@ test("UI: onboarding, pairing, sesi kedaluwarsa & About; data server di-escape",
   assert.match(about, /data-ws-action="web-disconnect"/);
   assert.match(UI.webAboutHtml(W.parseWebState({ mode: "guest" }), idle), /Guest.*data-ws-action="web-connect"/s);
   const pending = W.parseWebState({ mode: "linked", user: { username: "kuki", status: "pending", verified: false }, accounts: [{ id: "a", name: "n", session: "expired" }] });
+  assert.equal(UI.webNoticeHtml(pending, idle, "n"), "", "belum diverifikasi: tanpa pemberitahuan");
   assert.match(UI.webAboutHtml(pending, idle), /Pending approval · kuki/);
   assert.equal(W.accountsNeedingSync(pending).length, 0, "belum diverifikasi: tanpa peringatan sync");
+});
+
+test("UI: sesi kedaluwarsa akun game lain hanya informasi, tanpa tombol Sync", () => {
+  const idle = { busy: null, message: null, failed: false };
+  const state = W.parseWebState({ mode: "linked", user: { username: "zeta", status: "approved", verified: true }, accounts: [
+    { id: "a1", name: "Satu", nickname: "Eskobar", session: "expired", running: false },
+    { id: "a2", name: "Dua", nickname: "Eskanor", session: "expired", running: false },
+    { id: "a3", name: "Tiga", nickname: "baelz", session: "ok", running: true }
+  ] });
+
+  const other = UI.webNoticeHtml(state, idle, "baelz");
+  assert.doesNotMatch(other, /web-sync/, "browser login sebagai akun lain: Sync tidak membantu");
+  assert.doesNotMatch(other, /data-tone="warn"/);
+  assert.doesNotMatch(other, /kp-callout__actions/);
+  assert.match(other, /Eskobar, Eskanor stopped on ojol\.jnck\.pl/);
+  assert.match(other, /signed in as baelz, a different game account/);
+
+  const unknown = UI.webNoticeHtml(state, idle, null);
+  assert.doesNotMatch(unknown, /web-sync/, "akun browser belum diketahui: tanpa Sync");
+  assert.match(unknown, /Couldn&#39;t tell which game account/);
+
+  const mine = UI.webNoticeHtml(state, idle, "eskanor");
+  assert.match(mine, /data-ws-action="web-sync"/, "nickname dicocokkan tanpa beda huruf besar/kecil");
+  assert.match(mine, /Eskanor stopped on ojol\.jnck\.pl.*signed in as Eskanor/s);
+  assert.match(mine, /Also expired: Eskobar/);
+
+  const byName = W.sessionNotice(W.parseWebState({ mode: "linked", user: { username: "zeta", status: "approved", verified: true },
+    accounts: [{ id: "a", name: "Kuki", session: "expired", running: false }] }), "kuki");
+  assert.equal(byName?.kind, "sync", "akun tanpa profil tersimpan dicocokkan lewat nama akun");
+});
+
+test("parseGameNickname: bentuk respons /api/game/me", () => {
+  assert.equal(W.parseGameNickname({ profile: { nickname: " baelz " } }), "baelz");
+  assert.equal(W.parseGameNickname({ nickname: "a" }), "a");
+  assert.equal(W.parseGameNickname({ profile: { nama: "b" } }), "b");
+  assert.equal(W.parseGameNickname({ profile: {} }), null);
+  assert.equal(W.parseGameNickname("x"), null);
+  assert.equal(W.parseGameNickname({ nickname: "x".repeat(41) }), null);
 });

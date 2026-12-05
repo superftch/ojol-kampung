@@ -8,20 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
-## [4.2.0] — Extension v4.2.0 — 2026-12-05
+## [5.2.0] — Extension v5.2.0 — 2026-12-05
 
 Naik MINOR: fitur baru yang terlihat pengguna (`Activities -> Usaha` lengkap dengan filter `Below Tahap 4`,
-`Go to location`, `Start upgrade` vs `Speed up · Percepat`, tab `Expand`, tab `Suppliers` #359, dan
-Workspace `Wide` mode `560px`) serta optimasi server/skrip backup tanpa perubahan breaking atau protokol lobby
-(`LOBBY_PROTOCOL_VERSION` 2, `manifest` izin tidak berubah).
-
-### Diubah
-- **Live stream dashboard lebih hemat CPU**: `/api/dashboard/stream` membangun payload sekali per interval untuk
-  semua tab milik pengguna yang sama, mengirim ulang hanya saat isinya berubah (atau tiap 15 detik), dan
-  pencarian sesi tidak lagi memblokir event loop. Tab dashboard yang tersembunyi menutup stream-nya dan
-  memuat ulang data saat terlihat lagi.
-- **Siklus Job/Land Sniper**: akun yang jadwal cek berikutnya belum tiba dilewati sebelum membaca SQLite dan
-  file konfigurasi, sehingga loop supervisor 2 detik tidak lagi membaca ulang semua akun.
+`Go to location`, `Start upgrade` vs `Speed up · Percepat`, tab `Expand` beserta `Find empty plot` via
+`world.plots`, tab `Suppliers` #359, dan Workspace `Wide` mode `560px`) tanpa perubahan breaking atau protokol
+lobby (`LOBBY_PROTOCOL_VERSION` 2, `manifest` izin tidak berubah).
 
 ### Ditambahkan
 - **Manajemen Usaha di Extension (`Activities -> Usaha`)**: dukungan pengelolaan 30+ usaha di Workspace
@@ -31,11 +23,108 @@ Workspace `Wide` mode `560px`) serta optimasi server/skrip backup tanpa perubaha
   **Start upgrade** (`POST /api/businesses/{id}/upgrade`) vs **Speed up · Percepat** (`POST /api/speedup`,
   dengan biaya sesuai sisa waktu) melalui konfirmasi aman `armedConfirm`, `Collect` / `Collect all` /
   `Restock all` (Warga Plus), tab `Expand` (daftar jenis usaha yang belum dimiliki beserta biaya/skill/kavling
-  + `Find empty plot`), dan tab `Suppliers` (#359) untuk mengatur persentase harga produsen (`80%–130%`,
-  individual & massal) serta memilih pemasok milik sendiri (`Use own suppliers` dengan prioritas stok > 0
-  lalu termurah/terdekat).
+  + `Find empty plot` dengan fallback `world.plots` + `onSelect`), dan tab `Suppliers` (#359) untuk mengatur
+  persentase harga produsen (`80%–130%`, individual & massal) serta memilih pemasok milik sendiri
+  (`Use own suppliers` dengan prioritas stok > 0 lalu termurah/terdekat).
+
+## [5.1.0] — Extension v5.1.0 — 2026-12-05
+
+Naik MINOR: toggle baru yang terlihat pengguna (Keep running when the game is closed, Auto Ojol web di panel
+Kebutuhan). Tidak ada izin extension baru; protokol lobby Mancing (`LOBBY_PROTOCOL_VERSION` 2) dan protokol relay
+tidak berubah. Termasuk refactor internal `d67f70c` (hapus kode kemudi Ojol yang tidak terpakai).
+
+### Ditambahkan
+- **Kebutuhan › "Keep running when the game is closed"**: toggle per fitur web (Auto Kebutuhan dan Auto Ojol web).
+  Default ON (perilaku lama). Saat OFF, worker server menjeda fitur itu selama tidak ada tab game yang tersambung
+  lewat extension (tenggang 90 dtk untuk muat ulang), lalu melanjutkannya sendiri saat game dibuka lagi. Setelan
+  Auto tidak diubah; trip Ojol yang sedang berjalan tetap diselesaikan. Disimpan di `keep-running.json` akun.
+- **Kebutuhan › Auto Ojol (web)**: menyalakan/mematikan Auto Ojol worker server (mode Otomatis) dari extension,
+  dengan syarat yang sama seperti Kebutuhan (akun web tertaut + cookie game tersinkron). Tidak bisa dinyalakan
+  selama Ojol extension berjalan di tab itu, dan Ojol extension berhenti sendiri bila Auto Ojol web sudah aktif.
+
+## [5.0.3] — Extension v5.0.3 — 2026-12-05
+
+Naik PATCH: perbaikan perilaku Auto Ojol dan penempatan workspace tanpa fitur/toggle baru. Tidak ada izin extension
+baru; protokol lobby Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
+### Diubah
+- **Auto Ojol mode Kendarai tidak lagi berkedip/spam klik**: content script tidak lagi mencocokkan tombol lewat
+  teks longgar ("Jalan", "kiri", "putar") yang bisa mengklik tombol web lain; mode kendarai dikenali dari
+  `data-testid` resmi game dan start/stop autopilot hanya dikirim saat berubah.
+- **Auto-pilot Ojol memakai pathfinder jalan**: menyetir lewat kemudi bawaan game (tanpa teleport posisi atau
+  menahan W), mencari jalan terdekat dengan BFS di graf jalan game, mengantre belok/putar balik sebelum
+  persimpangan, dan mengerem agar berhenti di tujuan. Butuh pengaturan Kendali game = Tombol.
+- **Workspace Pocket mengalah ke panel samping game**: saat panel game (mis. Kerja › Ojol desa) terbuka dan
+  tertutup lembar Pocket, lembar dilipat ke dock dan dibuka lagi saat panel game ditutup.
+
+## [5.0.2] — Extension v5.0.2 — 2026-12-05
+
+Naik PATCH: perbaikan perilaku pemberitahuan sesi web tanpa fitur baru. Tidak ada izin extension baru; protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
+### Diubah
+- **Pemberitahuan "Web session expired" di workspace**: tombol Sync cookie hanya muncul bila akun game yang login
+  di browser ini (dari `/api/game/me`) termasuk akun yang sesinya kedaluwarsa. Bila yang kedaluwarsa akun lain,
+  pemberitahuan menjadi informasi saja (tanpa tombol) dan menjelaskan akun yang sedang login serta cara
+  memperbaruinya.
+
+## [5.0.1] — Extension v5.0.1 — 2026-12-05
+
+Naik PATCH: perbaikan perilaku auto-hunt Berburu tanpa fitur baru. Tidak ada izin extension baru; protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
+### Diubah
+- **Auto-hunt Berburu melewati satwa di seberang sungai**: satwa yang terpisah sungai dari warga tidak lagi dipilih
+  sebagai target, termasuk saat tepi terdekatnya masih dalam jarak tembak, karena bangkainya tidak bisa diambil.
+  Auto-hunt tidak lagi menunggu di tepi; bila hanya tersisa satwa seberang, statusnya menjelaskan alasannya.
+
+## [5.0.0] — Extension v5.0.0 — 2026-12-05
+
+Naik MAJOR: cara pakai berubah. Auto kebutuhan di extension kini wajib extension tertaut ke akun web (mode guest
+tidak bisa lagi memakainya), mesin auto kebutuhan lokal dihapus (ambang ikut server), dan *Refill between orders*
+Auto Ojol extension tidak bisa dimatikan lagi. Selain itu ada fitur baru (link auto-connect, toggle kebutuhan
+Ojol, Auto Listrik di extension) dan perbaikan performa dashboard. Tidak ada izin extension baru. Protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
+### Ditambahkan
+- **Connect lewat link auto-connect (kode jadi cadangan)**: *Connect* di extension langsung membuka
+  `/extension/connect?pair=…` di tab baru. Setelah login (bila perlu), pengguna cukup menekan *Hubungkan extension
+  ini* sekali. Link sekali pakai, disimpan ter-hash, hanya berlaku dari jaringan yang sama dengan extension yang
+  memulai pairing (IPv4 sama / IPv6 /64 sama), dan token link hanya ada di service worker. Bila link ditolak
+  (jaringan lain/kedaluwarsa), halaman beralih ke input kode yang tetap ditampilkan di workspace.
+- **Auto kebutuhan butuh extension tertaut**: saat belum tertaut, tombol panel Kebutuhan menjadi *Connect* dan
+  memulai pairing; panel membaca ulang state segera setelah akun web berubah.
+- **Kebutuhan Ojol (Bensin/Mesin/Kuota) punya toggle sendiri** di web (*Auto Bensin/Mesin/Kuota*) dan panel Kebutuhan
+  extension (grup *Ojol needs*), kunci `bensin`/`kendaraan`/`kuota` di `auto-settings.json` (default mati). Tanpa
+  Auto Ojol, worker mengisi resource yang togglenya ON saat di bawah ambang.
+- **Auto Listrik** bisa diatur dari panel Kebutuhan extension (sama dengan toggle web).
 - **Backup state runtime**: `scripts/backup-state.sh` (snapshot SQLite konsisten via online backup API +
   file runtime, retensi lokal, salin offsite opsional via rclone) beserta panduan cron dan restore.
+
+### Diubah
+- **Auto kebutuhan satu sumber kebenaran (worker server)**: logika auto kebutuhan hanya ada di worker Python.
+  Selama extension tertaut dan tab game terbuka, request game alur kebutuhan dikirim **lewat browser pengguna**
+  (relay: worker → `relay.sock` control app → WebSocket `/api/extension/relay` → tab game, `fetch` same-origin).
+  Tanpa tab game, worker kembali request langsung dari server. Allowlist relay sama di
+  `app/integrations/kampung/relay.py` dan `extension/src/features/kebutuhan/relay-routes.ts` (ditegakkan tes).
+  POST yang terputus di tengah relay tidak diulang langsung; hasilnya diperlakukan belum pasti dan direkonsiliasi journal.
+- **Panel Kebutuhan extension = setelan web**: Start/Stop dan toggle per kebutuhan menulis `auto-settings.json`
+  akun yang sama dengan dashboard (`POST /api/extension/kebutuhan/state|control`, akun dicocokkan lewat hash
+  cookie sesi game). Status menampilkan di mana auto kebutuhan berjalan (*this browser* / *server*).
+- **Auto Ojol memaksa kebutuhan Ojol** (web & extension, mesin berbeda, perilaku sama): selama Auto Ojol menyala,
+  Bensin/Mesin/Kuota selalu diisi. Opsi *Refill between orders* di Auto Ojol extension kini terkunci ON. Toggle
+  kebutuhan Ojol di web/extension tampil terkunci ON selama Auto Ojol web menyala.
+- Toggle Auto web dan panel extension memakai satu fungsi server (`apply_auto_flag`: syarat Auto Ojol, interaksi Jaga).
+- **Live stream dashboard lebih hemat CPU**: `/api/dashboard/stream` membangun payload sekali per interval untuk
+  semua tab milik pengguna yang sama, mengirim ulang hanya saat isinya berubah (atau tiap 15 detik), dan
+  pencarian sesi tidak lagi memblokir event loop. Tab dashboard yang tersembunyi menutup stream-nya dan
+  memuat ulang data saat terlihat lagi.
+- **Siklus Job/Land Sniper**: akun yang jadwal cek berikutnya belum tiba dilewati sebelum membaca SQLite dan
+  file konfigurasi, sehingga loop supervisor 2 detik tidak lagi membaca ulang semua akun.
+
+### Dihapus
+- Mesin auto kebutuhan lokal extension (`features/kebutuhan/actions.ts`, evaluator/solver di `engine.ts`) beserta
+  input ambang lokal dan tombol *Check and refill now*. Ambang mengikuti server.
 
 ## [4.1.0] — Extension v4.1.0 — 2026-12-05
 

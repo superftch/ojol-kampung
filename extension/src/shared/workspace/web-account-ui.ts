@@ -3,7 +3,7 @@
 import { escapeHtml } from "../html.ts";
 import { icon } from "../icons/icon.ts";
 import {
-  accountDisplayName, accountLabel, accountsNeedingSync, sessionLabel, WEB_TEXT, type WebAccountState
+  accountDisplayName, accountLabel, sessionLabel, sessionNotice, WEB_TEXT, type WebAccountState
 } from "../web-account.ts";
 
 /** Aksi yang sedang berjalan (tombolnya aria-busy) dan pesan hasil terakhir. */
@@ -23,11 +23,17 @@ const messageLine = (ui: WebUiStatus): string =>
 function callout(tone: "info" | "warn", iconName: "info" | "warning", title: string, body: string, actions: string, extra = ""): string {
   const toneAttr = tone === "warn" ? ' data-tone="warn"' : "";
   return `<div class="kp-callout"${toneAttr}><span data-icon="${iconName}">${icon(iconName, { size: "sm" })}</span><div><b>${escapeHtml(title)}</b> ${body}` +
-    `${extra}<div class="kp-callout__actions">${actions}</div></div></div>`;
+    `${extra}${actions ? `<div class="kp-callout__actions">${actions}</div>` : ""}</div></div>`;
 }
 
-/** Pemberitahuan di atas tab workspace; string kosong bila tidak ada yang perlu ditampilkan. */
-export function webNoticeHtml(state: WebAccountState | null, ui: WebUiStatus): string {
+const muted = (text: string): string => `<div class="ks-hud__small ks-hud__tone-muted">${escapeHtml(text)}</div>`;
+
+/**
+ * Pemberitahuan di atas tab workspace; string kosong bila tidak ada yang perlu ditampilkan.
+ * `browserNickname`: akun game yang login di browser ini (null = belum/tidak diketahui). Tombol Sync
+ * hanya muncul bila akun itu termasuk yang kedaluwarsa; akun lain cukup diinformasikan.
+ */
+export function webNoticeHtml(state: WebAccountState | null, ui: WebUiStatus, browserNickname: string | null = null): string {
   if (!state) return "";
   if (state.mode === "unset") {
     return callout("info", "info", WEB_TEXT.onboardTitle, escapeHtml(WEB_TEXT.onboardBody),
@@ -35,20 +41,27 @@ export function webNoticeHtml(state: WebAccountState | null, ui: WebUiStatus): s
       messageLine(ui));
   }
   if (state.mode === "pairing" && state.pairing) {
-    const { url } = state.pairing;
-    // Kode pairing tidak ditulis ke DOM halaman: shell mengisinya di shadow root tertutup
-    // (skrip halaman game tidak bisa membacanya lalu menyetujuinya dengan akun lain).
+    // Kode pairing & link auto-connect tidak ditulis ke DOM halaman: kode diisi shell di shadow root tertutup,
+    // link hanya dibuka service worker (skrip halaman game tidak bisa menyetujuinya dengan akun lain).
     return callout("info", "info", WEB_TEXT.pairTitle, escapeHtml(WEB_TEXT.pairBody),
-      `<a class="kp-btn kp-btn--sm kp-btn--primary kp-with-icon" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${icon("open", { size: "sm" })}${escapeHtml(WEB_TEXT.pairOpen)}</a>` +
+      btn("web-open", WEB_TEXT.pairOpen, { primary: true, iconName: "open" }) +
       btn("web-cancel", WEB_TEXT.cancel),
       `<div class="ks-hud__strong" data-ws-pair-code></div><div class="ks-hud__small ks-hud__tone-muted" role="status">${escapeHtml(WEB_TEXT.pairWaiting)}</div>`);
   }
-  const stale = accountsNeedingSync(state);
-  if (stale.length > 0) {
-    const names = stale.map(accountDisplayName).join(", ");
-    return callout("warn", "warning", WEB_TEXT.sessionTitle, escapeHtml(WEB_TEXT.sessionBody(names)),
+  const notice = sessionNotice(state, browserNickname);
+  if (notice?.kind === "sync") {
+    const name = accountDisplayName(notice.account);
+    const others = notice.others.length > 0 ? muted(WEB_TEXT.sessionOthersAlso(notice.others.map(accountDisplayName).join(", "))) : "";
+    return callout("warn", "warning", WEB_TEXT.sessionTitle,
+      `${escapeHtml(WEB_TEXT.sessionBody(name))} ${escapeHtml(WEB_TEXT.sessionSyncHere(name))}`,
       btn("web-sync", ui.busy === "sync" ? WEB_TEXT.syncing : WEB_TEXT.syncCookie, { primary: true, busy: ui.busy === "sync", iconName: "refresh" }),
-      `<div class="ks-hud__small ks-hud__tone-muted">${escapeHtml(WEB_TEXT.sessionHint(state.user?.username ?? ""))}</div>${messageLine(ui)}`);
+      `${others}${muted(WEB_TEXT.sessionHint(state.user?.username ?? ""))}${messageLine(ui)}`);
+  }
+  if (notice?.kind === "info") {
+    const names = notice.accounts.map(accountDisplayName).join(", ");
+    const who = browserNickname ? WEB_TEXT.sessionOtherAccount(browserNickname) : WEB_TEXT.sessionUnknownAccount;
+    return callout("info", "info", WEB_TEXT.sessionTitle, escapeHtml(WEB_TEXT.sessionBody(names)), "",
+      `${muted(who)}${muted(WEB_TEXT.sessionHowToFix)}${messageLine(ui)}`);
   }
   // Hasil aksi tanpa pemberitahuan lain (mis. sync berhasil, token dicabut) tetap terlihat di tempat.
   return ui.message ? messageLine(ui) : "";
