@@ -8,6 +8,12 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+### Diubah
+- **Pemberitahuan "Web session expired" di workspace**: tombol Sync cookie hanya muncul bila akun game yang login
+  di browser ini (dari `/api/game/me`) termasuk akun yang sesinya kedaluwarsa. Bila yang kedaluwarsa akun lain,
+  pemberitahuan menjadi informasi saja (tanpa tombol) dan menjelaskan akun yang sedang login serta cara
+  memperbaruinya.
+
 ## [5.0.1] — Extension v5.0.1 — 2026-12-05
 
 Naik PATCH: perbaikan perilaku auto-hunt Berburu tanpa fitur baru. Tidak ada izin extension baru; protokol lobby

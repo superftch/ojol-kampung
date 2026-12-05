@@ -163,8 +163,9 @@ test("UI: onboarding, pairing, sesi kedaluwarsa & About; data server di-escape",
 
   const linked = W.parseWebState({ mode: "linked", user: { username: "<b>kuki</b>", status: "approved", verified: true },
     accounts: [{ id: "a", name: "n", nickname: "<img src=x>", session: "expired", running: false }] });
-  const notice = UI.webNoticeHtml(linked, { busy: "sync", message: null, failed: false });
+  const notice = UI.webNoticeHtml(linked, { busy: "sync", message: null, failed: false }, "<IMG src=x>");
   assert.match(notice, /data-tone="warn"/);
+  assert.match(notice, /data-ws-action="web-sync"/, "akun game di browser ini kedaluwarsa: Sync tersedia");
   assert.match(notice, /aria-busy="true"/);
   assert.doesNotMatch(notice, /<img/);
   assert.match(notice, /to &lt;b&gt;kuki&lt;\/b&gt; on ojol\.jnck\.pl/, "Sync menyebut akun web tujuan");
@@ -174,6 +175,45 @@ test("UI: onboarding, pairing, sesi kedaluwarsa & About; data server di-escape",
   assert.match(about, /data-ws-action="web-disconnect"/);
   assert.match(UI.webAboutHtml(W.parseWebState({ mode: "guest" }), idle), /Guest.*data-ws-action="web-connect"/s);
   const pending = W.parseWebState({ mode: "linked", user: { username: "kuki", status: "pending", verified: false }, accounts: [{ id: "a", name: "n", session: "expired" }] });
+  assert.equal(UI.webNoticeHtml(pending, idle, "n"), "", "belum diverifikasi: tanpa pemberitahuan");
   assert.match(UI.webAboutHtml(pending, idle), /Pending approval · kuki/);
   assert.equal(W.accountsNeedingSync(pending).length, 0, "belum diverifikasi: tanpa peringatan sync");
+});
+
+test("UI: sesi kedaluwarsa akun game lain hanya informasi, tanpa tombol Sync", () => {
+  const idle = { busy: null, message: null, failed: false };
+  const state = W.parseWebState({ mode: "linked", user: { username: "zeta", status: "approved", verified: true }, accounts: [
+    { id: "a1", name: "Satu", nickname: "Eskobar", session: "expired", running: false },
+    { id: "a2", name: "Dua", nickname: "Eskanor", session: "expired", running: false },
+    { id: "a3", name: "Tiga", nickname: "baelz", session: "ok", running: true }
+  ] });
+
+  const other = UI.webNoticeHtml(state, idle, "baelz");
+  assert.doesNotMatch(other, /web-sync/, "browser login sebagai akun lain: Sync tidak membantu");
+  assert.doesNotMatch(other, /data-tone="warn"/);
+  assert.doesNotMatch(other, /kp-callout__actions/);
+  assert.match(other, /Eskobar, Eskanor stopped on ojol\.jnck\.pl/);
+  assert.match(other, /signed in as baelz, a different game account/);
+
+  const unknown = UI.webNoticeHtml(state, idle, null);
+  assert.doesNotMatch(unknown, /web-sync/, "akun browser belum diketahui: tanpa Sync");
+  assert.match(unknown, /Couldn&#39;t tell which game account/);
+
+  const mine = UI.webNoticeHtml(state, idle, "eskanor");
+  assert.match(mine, /data-ws-action="web-sync"/, "nickname dicocokkan tanpa beda huruf besar/kecil");
+  assert.match(mine, /Eskanor stopped on ojol\.jnck\.pl.*signed in as Eskanor/s);
+  assert.match(mine, /Also expired: Eskobar/);
+
+  const byName = W.sessionNotice(W.parseWebState({ mode: "linked", user: { username: "zeta", status: "approved", verified: true },
+    accounts: [{ id: "a", name: "Kuki", session: "expired", running: false }] }), "kuki");
+  assert.equal(byName?.kind, "sync", "akun tanpa profil tersimpan dicocokkan lewat nama akun");
+});
+
+test("parseGameNickname: bentuk respons /api/game/me", () => {
+  assert.equal(W.parseGameNickname({ profile: { nickname: " baelz " } }), "baelz");
+  assert.equal(W.parseGameNickname({ nickname: "a" }), "a");
+  assert.equal(W.parseGameNickname({ profile: { nama: "b" } }), "b");
+  assert.equal(W.parseGameNickname({ profile: {} }), null);
+  assert.equal(W.parseGameNickname("x"), null);
+  assert.equal(W.parseGameNickname({ nickname: "x".repeat(41) }), null);
 });

@@ -27,7 +27,9 @@ import {
 import { parseStoredOpenRequest, startOpenRequestResponder, WORKSPACE_OPEN_REQUEST_KEY, type OpenWorkspaceRequest } from "./open-request.ts";
 import { WORKSPACE_TEXT as T } from "./text.ts";
 import { webAboutHtml, webNoticeHtml, type WebUiStatus } from "./web-account-ui.ts";
-import { parseWebState, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountState } from "../web-account.ts";
+import {
+  accountsNeedingSync, parseGameNickname, parseWebState, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountState
+} from "../web-account.ts";
 
 export const WORKSPACE_ROOT_ID = "ks-workspace";
 export const WORKSPACE_NAV_KEY = "ks_workspace_nav";
@@ -132,6 +134,10 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     let web: WebAccountState | null = null;
     const webUi: WebUiStatus = { busy: null, message: null, failed: false };
     let stopPairPoll: (() => void) | null = null;
+    /** Akun game yang login di browser ini (GET /api/game/me); null = belum diketahui. */
+    let gameNick: string | null = null;
+    /** Sudah dicek sejak tab terakhir terlihat (hasil null tidak dicek ulang tiap render). */
+    let gameNickChecked = false;
 
     const q = <E extends HTMLElement = HTMLElement>(sel: string): E | null => root?.querySelector<E>(sel) ?? null;
     const currentArea = (): string | null =>
@@ -168,7 +174,7 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
     function renderWeb(): void {
       const box = q("#ks-ws-web");
       if (box) {
-        const markup = webNoticeHtml(web, webUi);
+        const markup = webNoticeHtml(web, webUi, gameNick);
         box.hidden = !markup;
         if (box.innerHTML !== markup) {
           box.innerHTML = markup;
@@ -178,6 +184,20 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       const about = q("#ks-ws-about-account");
       if (about) about.innerHTML = webAboutHtml(web, webUi);
       schedulePairPoll();
+      if (!gameNickChecked && web && accountsNeedingSync(web).length > 0) loadGameNick();
+    }
+
+    /** Hanya dibaca saat ada sesi web kedaluwarsa: menentukan apakah Sync dari browser ini membantu. */
+    function loadGameNick(): void {
+      gameNickChecked = true;
+      void fetch("/api/game/me", { credentials: "same-origin", headers: { accept: "application/json" } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(parseGameNickname, () => null)
+        .then((nick) => {
+          if (life.disposed || nick === gameNick) return;
+          gameNick = nick;
+          renderWeb();
+        });
     }
 
     /** Kode pairing hanya di shadow root tertutup (tidak terbaca skrip halaman game). */
@@ -645,7 +665,9 @@ export function startWorkspace(options: WorkspaceOptions = {}): () => void {
       if (webBox) onAction(webBox, life, (action, _el, e) => { onWebAction(action, e); });
       webAction("state");
       life.listen(document, "visibilitychange", () => {
-        if (document.visibilityState === "visible") webAction("state");
+        if (document.visibilityState !== "visible") return;
+        gameNickChecked = false; // akun game bisa berganti saat tab tersembunyi
+        webAction("state");
       });
       // Tab lain (pairing selesai, sync, disconnect) memperbarui state publik yang sama.
       if (onStorageChanged) {

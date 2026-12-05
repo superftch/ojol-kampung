@@ -68,9 +68,15 @@ export const WEB_TEXT = {
   pairExpired: "The code expired. Connect again.",
   cancel: "Cancel",
   sessionTitle: "Web session expired",
-  sessionBody: (names: string): string => `${names} stopped on the web. Sync the game session from this browser.`,
+  sessionBody: (names: string): string => `${names} stopped on ojol.jnck.pl because the saved game session expired.`,
   sessionHint: (username: string): string => `Sends the game session signed in on this browser to ${username} on ojol.jnck.pl.`,
-  popupSyncHint: "Open the workspace in a game tab to sync.",
+  sessionSyncHere: (name: string): string => `This browser is signed in as ${name}, so you can sync it now.`,
+  sessionOthersAlso: (names: string): string => `Also expired: ${names}. Sign in as that account in this browser to sync it.`,
+  sessionOtherAccount: (name: string): string =>
+    `This browser is signed in as ${name}, a different game account, so it can't renew them here.`,
+  sessionUnknownAccount: "Couldn't tell which game account this browser is signed in as.",
+  sessionHowToFix: "To renew one, sign in to KampungSebelah as that account in this browser and sync from here, or update its cookie on the web dashboard.",
+  popupSyncHint: "Sign in as that account in a game tab and open the workspace to sync.",
   syncCookie: "Sync cookie",
   syncing: "Syncing…",
   accountTitle: "Account",
@@ -173,6 +179,36 @@ export function parseWebState(value: unknown): WebAccountState {
 export function accountsNeedingSync(state: WebAccountState): WebGameAccount[] {
   if (state.mode !== "linked" || !state.user?.verified) return [];
   return state.accounts.filter((a) => a.session === "expired");
+}
+
+/** Nickname pemain dari GET /api/game/me (respons game tidak tepercaya); null bila tidak ada. */
+export function parseGameNickname(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const profile = isRecord(body.profile) ? body.profile : null;
+  const pick = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+  const nick = pick(profile?.nickname) || pick(body.nickname) || pick(profile?.nama) || pick(body.nama);
+  return nick && nick.length <= 40 ? nick : null;
+}
+
+/** Akun web ini memakai akun game yang sedang login di browser (nickname profil atau nama akun). */
+export function isBrowserAccount(account: WebGameAccount, browserNickname: string | null): boolean {
+  if (!browserNickname) return false;
+  const wanted = browserNickname.toLowerCase();
+  return [account.nickname, account.name].some((n) => n !== null && n.toLowerCase() === wanted);
+}
+
+export type SessionNotice =
+  /** Akun game di browser ini termasuk yang kedaluwarsa: Sync bisa memulihkannya. */
+  | { kind: "sync"; account: WebGameAccount; others: WebGameAccount[] }
+  /** Hanya akun lain yang kedaluwarsa: informasi saja, Sync dari browser ini tidak membantu. */
+  | { kind: "info"; accounts: WebGameAccount[] };
+
+export function sessionNotice(state: WebAccountState, browserNickname: string | null): SessionNotice | null {
+  const stale = accountsNeedingSync(state);
+  if (stale.length === 0) return null;
+  const account = stale.find((a) => isBrowserAccount(a, browserNickname));
+  if (!account) return { kind: "info", accounts: stale };
+  return { kind: "sync", account, others: stale.filter((a) => a !== account) };
 }
 
 export function accountLabel(state: WebAccountState): string {
