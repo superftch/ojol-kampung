@@ -7,11 +7,12 @@ import {
   type ProtectionStatus
 } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { GAME_ORIGIN_RE, timeoutSignal } from "../../core/net.ts";
+import { GAME_ORIGIN_RE, serverFetch } from "../../core/net.ts";
 
 const PROTECTED_TABS_KEY = "ks_mancing_protected_tabs";
 const MANCING_PAGE_RE = /^https:\/\/(?:www\.)?kampungsebelah\.com\/mancing/;
 const LOBBY_REQUEST_TIMEOUT_MS = 10000;
+const LOBBY_RETRY_BUDGET_MS = 6000;
 const LOBBY_WS_PATH_RE = /^\/api\/mancing-lobby\/ws\/[A-Z0-9]{1,16}$/;
 const LOBBY_WS_KEEPALIVE_MS = 20000;
 
@@ -126,15 +127,12 @@ export const lobbyRequestHandler: Handler<"ks_mancing_lobby_req"> = {
       return { ok: false, status: 400, error: "Invalid lobby URL" };
     }
     const method = request.method === "POST" ? "POST" : "GET";
-    const init: RequestInit = {
-      method,
-      headers: { "content-type": "application/json" },
-      signal: timeoutSignal(LOBBY_REQUEST_TIMEOUT_MS)
-    };
+    const init: RequestInit = { method, headers: { "content-type": "application/json" } };
     if (method === "POST" && request.body !== undefined) {
       init.body = typeof request.body === "string" ? request.body : JSON.stringify(request.body);
     }
-    return fetch(request.url, init)
+    // Budget pendek: controller lobby sudah polling ulang sendiri tiap beberapa detik.
+    return serverFetch(request.url, init, { timeoutMs: LOBBY_REQUEST_TIMEOUT_MS, budgetMs: LOBBY_RETRY_BUDGET_MS })
       .then(async (res): Promise<LobbyResponse> => ({ ok: res.ok, status: res.status, data: await res.json().catch(() => null) }))
       .catch((error: unknown): LobbyResponse => ({
         ok: false,

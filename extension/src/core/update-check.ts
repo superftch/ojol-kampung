@@ -2,7 +2,7 @@
 // (UPDATE_CACHE_KEY) agar popup bisa membacanya tanpa request sendiri.
 import { parseServerInfo, parseUpdateCache, UPDATE_CACHE_KEY, type UpdateCache } from "../shared/update-check.ts";
 import type { Handler } from "./messaging/router.ts";
-import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "./net.ts";
+import { GAME_ORIGIN_RE, isOwnTopFrame, serverFetch } from "./net.ts";
 
 const INFO_URL = "https://ojol.jnck.pl/api/extension/info";
 const CACHE_TTL_MS = 60 * 60 * 1000;
@@ -24,12 +24,11 @@ async function refreshLatest(): Promise<UpdateCache | null> {
   const age = cached ? Date.now() - cached.checkedAt : Number.NaN;
   if (cached && age >= 0 && age < CACHE_TTL_MS) return cached;
   try {
-    const response = await fetch(INFO_URL, {
+    const response = await serverFetch(INFO_URL, {
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
-      signal: timeoutSignal(BACKEND_TIMEOUT_MS)
-    });
+      redirect: "error"
+    }, { timeoutMs: BACKEND_TIMEOUT_MS });
     if (!response.ok) return cached;
     const latest = parseServerInfo(await response.json());
     if (!latest) return cached;

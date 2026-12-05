@@ -6,7 +6,7 @@ import {
   WEB_BASE_URL, WEB_STATE_KEY, WEB_TEXT, type WebAccountAction, type WebAccountResult, type WebAccountState
 } from "../shared/web-account.ts";
 import type { Handler } from "./messaging/router.ts";
-import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "./net.ts";
+import { GAME_ORIGIN_RE, isOwnTopFrame, serverFetch } from "./net.ts";
 
 /** Rahasia: hanya service worker. */
 const LINK_KEY = "ks_web_link";
@@ -27,15 +27,15 @@ async function api(path: string, init: { method?: "GET" | "POST"; token?: string
   if (init.token) headers.Authorization = `Bearer ${init.token}`;
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
   try {
-    const response = await fetch(`${WEB_BASE_URL}${path}`, {
+    // Semua endpoint akun aman diulang (pair/start hanya membuat kode baru).
+    const response = await serverFetch(`${WEB_BASE_URL}${path}`, {
       method: init.method ?? "GET",
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
-      signal: timeoutSignal(init.timeoutMs ?? TIMEOUT_MS)
-    });
+      redirect: "error"
+    }, { timeoutMs: init.timeoutMs ?? TIMEOUT_MS, idempotent: true });
     const data: unknown = await response.json().catch(() => null);
     return { ok: response.ok, status: response.status, data };
   } catch {

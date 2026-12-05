@@ -1,7 +1,7 @@
 // Bagian service worker untuk Auto-Kerja: bank angka OTA (JSON glyph, bukan kode) dengan cache lokal.
 import { isValidBankAngkaConfig, type BankAngkaConfig, type BankGlyph } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { GAME_ORIGIN_RE, isOwnTopFrame, serverFetch } from "../../core/net.ts";
 
 const BANK_ANGKA_URL = "https://ojol.jnck.pl/api/extension/config/bank-angka";
 const BANK_STORAGE_KEY = "ks_kerja_bank_angka_ota";
@@ -48,12 +48,11 @@ async function refreshBankAngka(): Promise<BankAngkaConfig | null> {
   if (fallback && age >= 0 && age < BANK_TTL_MS) return fallback;
 
   try {
-    const response = await fetch(BANK_ANGKA_URL, {
+    const response = await serverFetch(BANK_ANGKA_URL, {
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
-      signal: timeoutSignal(BACKEND_TIMEOUT_MS)
-    });
+      redirect: "error"
+    }, { timeoutMs: BACKEND_TIMEOUT_MS });
     if (!response.ok) return fallback;
     const data: unknown = await response.json();
     if (!isValidBankAngkaConfig(data)) return fallback;

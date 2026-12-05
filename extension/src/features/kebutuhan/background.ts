@@ -7,7 +7,7 @@ import type {
   KebutuhanLinkIssue, KebutuhanRemoteAction, KebutuhanRemoteResult, RelayPortEvent, RelayPortResult
 } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { GAME_ORIGIN_RE, isOwnTopFrame, ServerUnavailableError, serverFetch } from "../../core/net.ts";
 import { WEB_BASE_URL } from "../../shared/web-account.ts";
 import { parseRelayRequest, RELAY_PROTOCOL_VERSION } from "./relay-routes.ts";
 
@@ -272,16 +272,16 @@ async function remote(request: KebutuhanRemoteAction): Promise<KebutuhanRemoteRe
     body.enabled = request.enabled;
   }
   try {
-    const response = await fetch(`${WEB_BASE_URL}${path}`, {
+    // Semua aksi menyetel state (bukan toggle), jadi aman diulang setelah galat sementara.
+    const response = await serverFetch(`${WEB_BASE_URL}${path}`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
+      redirect: "error"
       // start/stop/ojol dapat menunggu worker mulai/berhenti (≤30 dtk).
-      signal: timeoutSignal(request.action === "state" || request.action === "need" || request.action === "keep" ? 8000 : 45000)
-    });
+    }, { timeoutMs: request.action === "state" || request.action === "need" || request.action === "keep" ? 8000 : 45000, idempotent: true });
     const data: unknown = await response.json().catch(() => null);
     if (response.ok) {
       if (!online && issue !== "offline") reconnectKebutuhanRelay();
@@ -291,8 +291,10 @@ async function remote(request: KebutuhanRemoteAction): Promise<KebutuhanRemoteRe
     if (response.status === 403) return { ok: false, issue: "unverified", message: detail(data) };
     if (response.status === 404) return { ok: false, issue: "account" };
     return { ok: false, issue: online ? null : issue, message: detail(data) };
-  } catch {
-    return { ok: false, issue: "offline" };
+  } catch (error) {
+    // Polling state cukup menampilkan status offline; aksi pengguna yang gagal dicatat di log.
+    const message = request.action !== "state" && error instanceof ServerUnavailableError ? error.message : undefined;
+    return { ok: false, issue: "offline", ...(message ? { message } : {}) };
   }
 }
 

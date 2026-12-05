@@ -1,7 +1,7 @@
 // Bagian service worker untuk berburu: config OTA (JSON angka, bukan kode) dengan cache lokal.
 import { isValidBerburuConfig, type BerburuConfig } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { isOwnTopFrame, serverFetch } from "../../core/net.ts";
 
 const CONFIG_URL = "https://ojol.jnck.pl/api/extension/config/berburu";
 const CONFIG_STORAGE_KEY = "ks_berburu_ota_config";
@@ -47,12 +47,11 @@ async function refreshBerburuConfig(): Promise<BerburuConfig | null> {
   if (fallback && age >= 0 && age < CONFIG_TTL_MS) return fallback;
 
   try {
-    const response = await fetch(CONFIG_URL, {
+    const response = await serverFetch(CONFIG_URL, {
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
-      signal: timeoutSignal(BACKEND_TIMEOUT_MS)
-    });
+      redirect: "error"
+    }, { timeoutMs: BACKEND_TIMEOUT_MS });
     if (!response.ok) return fallback;
     const data: unknown = await response.json();
     if (!isValidBerburuConfig(data)) return fallback;

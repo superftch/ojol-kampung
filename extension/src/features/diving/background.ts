@@ -1,7 +1,7 @@
 // Bagian service worker untuk diving: config OTA (JSON, bukan kode) dan statistik kerang.
 import { isValidDivingConfig, type DivingConfig } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { isOwnTopFrame, serverFetch } from "../../core/net.ts";
 
 const BACKEND = "https://ojol.jnck.pl/api/extension";
 const CONFIG_URL = `${BACKEND}/config/diving`;
@@ -42,12 +42,11 @@ async function refreshDivingConfig(): Promise<DivingConfig | null> {
   if (fallback && age >= 0 && age < CONFIG_TTL_MS) return fallback;
 
   try {
-    const response = await fetch(CONFIG_URL, {
+    const response = await serverFetch(CONFIG_URL, {
       cache: "no-store",
       credentials: "omit",
-      redirect: "error",
-      signal: timeoutSignal(BACKEND_TIMEOUT_MS)
-    });
+      redirect: "error"
+    }, { timeoutMs: BACKEND_TIMEOUT_MS });
     if (!response.ok) return fallback;
     const data: unknown = await response.json();
     if (!isValidDivingConfig(data)) return fallback;
@@ -65,7 +64,7 @@ async function refreshDivingConfig(): Promise<DivingConfig | null> {
 
 /** Respons backend bersifat opsional: kegagalan jaringan/JSON menjadi null. */
 function fetchBackendJson(url: string, init: RequestInit = {}): Promise<unknown> {
-  return fetch(url, { cache: "no-store", credentials: "omit", signal: timeoutSignal(BACKEND_TIMEOUT_MS), ...init })
+  return serverFetch(url, { cache: "no-store", credentials: "omit", ...init }, { timeoutMs: BACKEND_TIMEOUT_MS })
     .then(async (res) => (res.ok ? await res.json().catch(() => null) : null))
     .catch(() => null);
 }

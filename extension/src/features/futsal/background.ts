@@ -1,7 +1,7 @@
 // Bagian service worker untuk futsal: unggah log laga lengkap (gzip) ke backend.
 import type { FutsalUploadResult } from "../../core/messaging/contract.ts";
 import type { Handler } from "../../core/messaging/router.ts";
-import { GAME_ORIGIN_RE, isOwnTopFrame, timeoutSignal } from "../../core/net.ts";
+import { GAME_ORIGIN_RE, isOwnTopFrame, serverFetch } from "../../core/net.ts";
 import { UPLOAD_ERROR_TOO_LARGE } from "./recorder.ts";
 
 const UPLOAD_URL = "https://ojol.jnck.pl/api/extension/futsal/telemetry";
@@ -27,15 +27,14 @@ export const futsalUploadHandler: Handler<"ks_futsal_upload_log"> = {
     const body = await gzipJson(request.payload);
     if (body.byteLength > MAX_UPLOAD_GZIP_BYTES) return { ok: false, error: UPLOAD_ERROR_TOO_LARGE };
     try {
-      const res = await fetch(UPLOAD_URL, {
+      const res = await serverFetch(UPLOAD_URL, {
         method: "POST",
         headers: { "content-type": "application/gzip" },
         body,
         cache: "no-store",
         credentials: "omit",
-        redirect: "error",
-        signal: timeoutSignal(UPLOAD_TIMEOUT_MS)
-      });
+        redirect: "error"
+      }, { timeoutMs: UPLOAD_TIMEOUT_MS });
       if (!res.ok) return { ok: false, error: await errorDetail(res) };
       const data: unknown = await res.json().catch(() => null);
       const id = typeof data === "object" && data !== null ? (data as { id?: unknown }).id : undefined;
