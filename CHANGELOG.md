@@ -8,6 +8,14 @@ Semua perubahan penting pada proyek **Ojol KampungSebelah** (`ojol-automation` &
 
 ## [Unreleased]
 
+## [5.0.0] — Extension v5.0.0 — 2026-12-05
+
+Naik MAJOR: cara pakai berubah. Auto kebutuhan di extension kini wajib extension tertaut ke akun web (mode guest
+tidak bisa lagi memakainya), mesin auto kebutuhan lokal dihapus (ambang ikut server), dan *Refill between orders*
+Auto Ojol extension tidak bisa dimatikan lagi. Selain itu ada fitur baru (link auto-connect, toggle kebutuhan
+Ojol, Auto Listrik di extension) dan perbaikan performa dashboard. Tidak ada izin extension baru. Protokol lobby
+Mancing tidak berubah (`LOBBY_PROTOCOL_VERSION` 2).
+
 ### Ditambahkan
 - **Connect lewat link auto-connect (kode jadi cadangan)**: *Connect* di extension langsung membuka
   `/extension/connect?pair=…` di tab baru. Setelah login (bila perlu), pengguna cukup menekan *Hubungkan extension
